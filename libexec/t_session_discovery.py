@@ -65,16 +65,21 @@ def discover(cfg, *, local=False, host=None, fields=('rows', 'resume'), deadline
                                          for host, target in targets.items()]}
     if 'rows' in fields and 'mcp' not in fields and ('resume' not in fields or _unified_browse()):
         payload['live'] = 'wait' if live_wait else 'browse'
+    if 'rows' in fields and 'resume' in fields and _unified_browse():
+        payload['row_projection'] = 'resume'
     if refresh:
         payload['refresh'] = True
     if observe:
         payload['observe'] = True
     view = request('discover', payload, **options)
-    if (_unified_browse() and view.get('unavailable') and
+    if (os.environ.get('T_PICKER_UNIFIED') == '1' and view.get('unavailable') and
             view.get('message', '').startswith('Session cache is stopped.')):
         legacy = _installed_discovery_request()
         if legacy is not None:
-            return legacy('discover', payload, **options)
+            view = legacy('discover', payload, **options)
+    if payload.get('row_projection') and view:
+        # Older running services ignore the optional projection.
+        _CACHE['compact_owner_rows'](view.get('hosts', []))
     return view
 
 

@@ -60,7 +60,7 @@ def test_worktree_uses_legacy_discovery_only_for_a_pre_managed_install(adapter, 
     monkeypatch.setattr(adapter, 'request', lambda *args: stopped)
     cfg = SimpleNamespace(hosts={})
     assert adapter.discover(cfg) == {'legacy': True}
-    worker.write_text('_client_context = True')
+    worker.write_text('_client_context = True\ndef request(*args): return {}')
     adapter._installed_discovery_request.cache_clear()
     assert adapter.discover(cfg) is stopped
 

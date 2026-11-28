@@ -634,6 +634,14 @@ def _collect(spec, context=None, workers=None):
     return value
 
 
+def compact_owner_rows(hosts):
+    """Resume needs identity, title and last turn. Usage and watcher payloads stay in the cache."""
+    for host in hosts:
+        value = host.get('value') or {}
+        if raw := value.get('rows'):
+            value['rows'] = ''.join('\t'.join(row.split('\t', 9)[:9]) + '\n' for row in raw.splitlines())
+
+
 class _Memory:
     """No storage access: all request handlers operate on these dictionaries."""
     def __init__(self, collect=_collect, clock=time.time, persist=lambda: None, submit=None):
@@ -939,6 +947,8 @@ class _Memory:
                             host['live_requested'] = self.inventory.request(explicit=payload.get('live') == 'wait')
                         self.inventory.project(host, host.pop('enriched', None))
                         host['refreshing'] |= host.get('live_pending', False)
+            if payload.get('row_projection') == 'resume':
+                compact_owner_rows(hosts)
             return dict(hosts=hosts, loading=self.loading, persistence_error=self.persistence_error, instance=self.instance)
 
     def _start(self, key, entry):

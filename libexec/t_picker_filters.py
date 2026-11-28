@@ -808,7 +808,7 @@ if __name__ == '__main__':
     if sys.argv[1] == '--resume-turns':
         print('\n'.join(resume_turns(sys.stdin.read(), os.environ['HOME'],
             os.environ.get('CODEX_HOME', str(Path.home() / '.codex')),
-            os.environ.get('T_RESUME_OWNER_ROWS', ''))))
+            Path(sys.argv[2]).read_text() if len(sys.argv) > 2 else '')))
         sys.exit(0)
     render(os.environ['T_PICKER_VIEWS'], os.environ['T_PICKER_SESSION_FILTERS'], sys.argv[1],
            int(os.environ['T_PICKER_HEADER_WIDTH']), os.environ.get('T_PICKER_COLUMNS', ''),

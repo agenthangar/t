@@ -169,6 +169,19 @@ def drain(jobs):
     callback(*args)
 
 
+def test_resume_projection_drops_large_display_payload_before_transport(engine):
+    memory, _, jobs, _ = engine
+    owner = 'sid\t/tree\trepo-1\tattached\tactive\tTask\tcodex\tmodel\t2026-11-27T10:00:00Z'
+    full = owner + '\twatchers\t' + 'x' * 300000 + '\n'
+    memory.collect = lambda _spec: {'rows': full, 'resume': [], 'catalog': {}}
+    payload = {'hosts': [spec('local')], 'fields': ['rows', 'resume']}
+    memory.handle('discover', payload)
+    drain(jobs)
+    selected = memory.handle('discover', dict(payload, row_projection='resume'))
+    assert selected['hosts'][0]['value']['rows'] == owner + '\n'
+    assert memory.handle('discover', payload)['hosts'][0]['value']['rows'] == full
+
+
 def test_serves_only_ram_and_one_refresh_per_host(engine):
     memory, now, jobs, saves = engine
     cold = discover(memory)

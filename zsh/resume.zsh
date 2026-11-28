@@ -800,7 +800,7 @@ _t_resume() {
   cands=("${(@)cands#*$'\t'}")
   if (( $#cands )); then
     local turn_rows
-    turn_rows=$(print -rl -- "${(@)cands}" | T_RESUME_OWNER_ROWS="$live_all" T_RESUME_CACHED=$([[ ${T_DISCOVERY_COLLECTOR:-} == 1 ]] && print 0 || print 1) python3 "$T_HOME/libexec/t_picker_filters.py" --resume-turns) || return $?
+    turn_rows=$(print -rl -- "${(@)cands}" | T_RESUME_CACHED=$([[ ${T_DISCOVERY_COLLECTOR:-} == 1 ]] && print 0 || print 1) python3 "$T_HOME/libexec/t_picker_filters.py" --resume-turns <(print -r -- "$live_all")) || return $?
     cands=("${(@f)turn_rows}")
   fi
 
