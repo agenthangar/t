@@ -402,7 +402,7 @@ _t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
             else:
                 tmux('-f', '/dev/null', 'new-session', '-d', '-x', str(width), '-y', str(height), command)
 
-        def wait(text, absent=(), ordered=(), focused=None, columns=None, timeout=None):
+        def wait(text, absent=(), ordered=(), focused=None, columns=None, timeout=None, row_pattern=None):
             if timeout is None:
                 timeout = 30 if cache_processes else 12
             deadline = time.monotonic() + timeout
@@ -420,7 +420,8 @@ _t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
                 in_order = all(p >= 0 for p in positions) and positions == sorted(positions)
                 has_focus = focused is None or any(
                     '▸' in line and focused in line for line in screen.splitlines())
-                if (text in screen and not any(value in screen for value in absent) and in_order and has_focus
+                if (text in screen and (row_pattern is None or re.search(row_pattern, screen, re.MULTILINE))
+                        and not any(value in screen for value in absent) and in_order and has_focus
                         and fits):
                     return screen
                 time.sleep(.05)
@@ -587,9 +588,10 @@ def test_resume_backfill_updates_open_picker_with_query_focus_and_marks(picker):
     keys.hold_collector()
     keys.backfill_saved_work()
     keys.release_collector()
-    screen = wait('✓   -    repo', ordered=('2/2 (1)', '✓   -    repo'), focused='First Task', timeout=30)
-    assert '> k' in screen and '2/2 (1)' in screen
-    assert any('✓   -    repo' in line and 'First Task' in line for line in screen.splitlines())
+    screen = wait('2/2 (1)', row_pattern=r'✓[^\S\n]+repo .*First Task', focused='First Task', timeout=30)
+    assert '> k' in screen
+    keys('Escape')
+    wait('Esc cancel', absent=('> k',))
     assert finish('Escape', status=130) == []
 
 

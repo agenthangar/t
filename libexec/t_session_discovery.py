@@ -485,6 +485,9 @@ def rows(view, *, prefixed=True, repo=None, cli_only=False, remote_only=False,
             roots += [a['workspace'] for r in catalog.get('conversations', []) if r['repo'] in host_identities for a in r.get('associations', [])]
         if repo and not roots and host['host'] == 'local':
             roots = [root for root in local_roots if root]
+        local_paths = repo and host['host'] == 'local'
+        if local_paths:
+            roots = [os.path.realpath(root) for root in roots]
         for row in value.get('rows', '').splitlines():
             fields = row.split('\t')
             if len(fields) >= 7:
@@ -496,8 +499,10 @@ def rows(view, *, prefixed=True, repo=None, cli_only=False, remote_only=False,
                     continue
                 if session is not None and not fields[0].startswith(session):
                     continue
-                if repo and not any(fields[1] == root or fields[1].startswith(root.rstrip('/') + '/') for root in roots):
-                    continue
+                if repo:
+                    workspace = os.path.realpath(fields[1]) if local_paths else fields[1]
+                    if not any(workspace == root or workspace.startswith(root.rstrip('/') + '/') for root in roots):
+                        continue
                 result.append((host['host'] + '\t' if prefixed else '') + row)
     return '\n'.join(result) + ('\n' if result else '')
 
