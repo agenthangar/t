@@ -3,6 +3,7 @@
 Outcomes remain in provider receipts. This display cache never implies agent
 acknowledgement, changes ownership, or polls a provider from a list command.
 """
+import fcntl
 import hashlib
 import json
 import os
@@ -123,7 +124,14 @@ class Activity:
                     json.dump(self.data, stream)
                 os.replace(temporary, path)
                 if self.local:
-                    self.publish_status()
+                    # Concurrent watches may finish together. Serialize the aggregate
+                    # read and publish so an older "active" label cannot win.
+                    fd = os.open(folder / '.status.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX)
+                        self.publish_status()
+                    finally:
+                        os.close(fd)
             except OSError as exc:
                 if not self.cache_warning:
                     print(f't watch: activity display unavailable: {exc}', file=sys.stderr)

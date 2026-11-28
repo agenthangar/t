@@ -158,6 +158,7 @@ PREVIOUS_TRAILING = TRAILING_STYLE + PREVIOUS_ACTION
 MANAGED_TRAILING = TRAILING_STYLE + PRIORITY_ACTION
 MANAGED_LEADING = PREVIOUS_LEADING.replace(status_style('session_ink', 'session', 'bold'),
                                            '#[fg=#09232c bg=#9de6f5 bold]').replace(ACTION_SPACE, '14')
+NARROW_STATUS = '#{e|<:#{client_width},48}'
 STATUS_MODELS = '#{?#{@t-appearance-command},#[align=left]#{E:@t-appearance-workflow},}'
 STAGE_NAMES = {'planning': 'plan', 'implementation': 'build', 'review': 'review', 'delivery': 'ship'}
 
@@ -363,11 +364,11 @@ def paint_workflow(tmux, pane, workflow, policy, tool, section, stage):
     lead = rows[0][2]
     entries = [] if single else rows[1:]
     mode = 'use stage models' if single else 'use one model'
-    mode_label = f'#{{?{COMPACT_STATUS},{mode.removeprefix("use ")},{mode}}}'
+    mode_label = f'#{{?{NARROW_STATUS},{mode.removeprefix("use ")},{mode}}}'
     action = ('#[align=right range=user|t-model underscore] ' + mode_label + ' ' + normal) if len(rows) > 1 else ''
     lead_part = f'lead #[fg={model_color(lead)}]{lead}' + normal
     if entries:
-        lead_part += f'#{{?{COMPACT_STATUS},, │}}'
+        lead_part += f'#{{?{NARROW_STATUS},, │}}'
     parts = []
     for key, label, model in entries:
         value = 'off' if key in off or paused else model
@@ -391,9 +392,9 @@ def paint_workflow(tmux, pane, workflow, policy, tool, section, stage):
         if overflow:
             value += '  #[range=user|t-more underscore]' + overflow + normal
         widths[width] = value + action
-    indent = f'#{{?{COMPACT_STATUS}, ,#{{s/./ /:{STATUS_SESSION}}}   }}'
+    indent = f'#{{?{NARROW_STATUS}, ,#{{s/./ /:{STATUS_SESSION}}}   }}'
     fixed = len('lead ' + lead) + (2 if entries else 0) + (len(mode)+2 if action else 0)
-    available = f'#{{e|-:#{{e|-:#{{client_width}},#{{w:{indent}}}}},#{{?{COMPACT_STATUS},{fixed - (4 if action else 0) - (2 if entries else 0)},{fixed}}}}}'
+    available = f'#{{e|-:#{{e|-:#{{client_width}},#{{w:{indent}}}}},#{{?{NARROW_STATUS},{fixed - (4 if action else 0) - (2 if entries else 0)},{fixed}}}}}'
     result = ''
     for index, (width, value) in enumerate(sorted(widths.items())):
         option = '@t-appearance-layout-' + str(index)
@@ -515,6 +516,9 @@ def signal(recovery, socket, pane, sid, owner_start, event, section='workflow', 
             section, stage = 'session', 'waiting'
         elif event == 'resume':
             section, stage = resume
+            prefs = policy.get('conversation', {})
+            if section == 'workflow' and (prefs.get('paused') or stage in prefs.get('off', [])):
+                section, stage = 'session', 'idle'
         else:
             section, stage = 'session', 'idle'
         if not recovery['current'](target):

@@ -36,7 +36,7 @@ def stage_guidance(appearance, tool, sid, cwd):
                 'and their delegation until resumed. Continue to follow repository and delivery requirements.')
     enabled = [key for key, _, _ in stages[1:] if key not in prefs.get('off', [])]
     parts = ['Conversation-specific stage settings override the scoped stage guidance.']
-    parts.append('Run only these workflow stages in order: ' + ', '.join(enabled) + '.' if enabled
+    parts.append('When staged work applies, run only these stages in order: ' + ', '.join(enabled) + '.' if enabled
                  else 'All workflow stages are off. Skip stage-specific work and delegation.')
     if prefs.get('single'):
         model = workflow['main_session_settings'](policy, tool).get('model') or 'the current lead model'

@@ -241,8 +241,9 @@ def test_migrated_idle_redraws_launch_no_renderer_on_eleven_attached_sessions(st
     if not shutil.which('tmux'):
         pytest.skip('tmux unavailable')
     counter = tmp_path / 'calls'
-    renderer = tmp_path / 't_local_status.py'
-    renderer.write_text('echo render >> ' + shlex.quote(str(counter)) + '\n')
+    renderer = tmp_path / 'libexec' / 't_local_status.py'
+    renderer.parent.mkdir()
+    renderer.write_text(f'with open({str(counter)!r}, "a") as stream: print("render", file=stream)\n')
     clients = []
     with tempfile.TemporaryDirectory(dir='/tmp', prefix='t-idle-') as directory:
         socket = directory + '/socket'
@@ -255,7 +256,7 @@ def test_migrated_idle_redraws_launch_no_renderer_on_eleven_attached_sessions(st
                 tmux('new-session', '-d', '-s', session, 'sleep 60')
                 tmux('set-option', '-t', session, 'status-interval', '1')
                 for side in ('left', 'right'):
-                    fragment = '#(' + shlex.join(['/bin/sh', str(renderer), 'render', side,
+                    fragment = '#(' + shlex.join([status.sys.executable, str(renderer), 'render', side,
                                                    str(tmp_path), socket, '#{pane_id}']) + ')'
                     tmux('set-option', '-t', session, 'status-' + side, fragment + ' custom')
                 master, slave = pty.openpty()
@@ -298,7 +299,7 @@ def test_producer_cache_expires_and_rejects_reused_panes(status, tmp_path):
         socket = folder + '/socket'
         tmux = lambda *args: status.tmux(socket, *args).stdout.strip()
         try:
-            assert not tmux('-f', '/dev/null', 'new-session', '-d', 'sleep 20')
+            assert not tmux('-f', '/dev/null', 'new-session', '-d', '-x', '80', '-y', '24', 'sleep 20')
             pid = tmux('display-message', '-p', '-t', '%0', '#{pane_pid}')
             data = {'@t-local-pid': pid, '@t-local-wide': 'wide model', '@t-local-short': 'working',
                     '@t-local-until': int(time.time()) + status.TTL}

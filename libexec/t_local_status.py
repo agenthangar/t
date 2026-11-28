@@ -166,11 +166,11 @@ MANAGED = ('#{&&:#{@t-appearance-command},'
 TITLE = '#{?#{m:* | *,#{pane_title}},#{s/ [|] .*//:pane_title},#{window_name}}'
 NATIVE_LEFT = ('#{?' + MANAGED + ',,#[push-default]#[fg=#09232c bg=#9de6f5 bold] '
                '#{q/h:#{=24/…:' + TITLE + '}} #[pop-default]'
-               '#{?#{>=:#{window_width},100}, #{q/h:#{b:pane_current_path}} ,}}')
-LOCAL = ('#{?#{&&:#{==:#{pane_pid},#{@t-local-pid}},#{<=:' + NOW + ',#{@t-local-until}}},'
-         '#{?#{>=:#{window_width},100},#{E:@t-local-wide},#{E:@t-local-short}},}')
+               '#{?#{e|>=:#{window_width},100}, #{q/h:#{b:#{d:pane_current_path}}}/#{q/h:#{b:pane_current_path}} ,}}')
+LOCAL = ('#{?#{&&:#{==:#{pane_pid},#{@t-local-pid}},#{e|<=:' + NOW + ',#{@t-local-until}}},'
+         '#{?#{e|>=:#{window_width},100},#{E:@t-local-wide},#{E:@t-local-short}},}')
 WATCH = ('#{?#{&&:#{==:#{pane_pid},#{@t-watch-pid}},#{==:#{CLAUDE_RESUME_ID},#{@t-watch-sid}}},'
-         '#{?#{<=:' + NOW + ',#{@t-watch-until}},#{@t-watch-label},#{@t-watch-expired}},}')
+         '#{?#{e|<=:' + NOW + ',#{@t-watch-until}},#{@t-watch-label},#{@t-watch-expired}},}')
 NATIVE_RIGHT = WATCH + LOCAL
 PAUSE_GUARD = '#{?0,t_local_status.py,}'
 
@@ -186,7 +186,9 @@ def legacy_prefix(value, side):
         args = shlex.split(fragment[2:-1])
     except ValueError:
         return ''
-    if (len(args) == 7 and Path(args[1]).name == 't_local_status.py'
+    if (len(args) == 7 and re.fullmatch(r'python[0-9.]*', Path(args[0]).name)
+            and Path(args[1]).parts[-2:] == ('libexec', 't_local_status.py')
+            and all(os.path.isabs(arg) for arg in (args[1], args[4], args[5]))
             and args[2:4] == ['render', side] and args[-1] == '#{pane_id}'):
         return fragment
     return ''

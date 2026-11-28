@@ -232,6 +232,8 @@ def test_workflow_line_uses_resolved_models_and_active_palette(appearance, serve
         # The stored pane format is dynamically evaluated at the client width.
         stage_format = appearance.get(tmux, '%0', appearance.WORKFLOW_STATUS)
         expression = expression.replace('#{E:@t-appearance-workflow}', stage_format)
+        expression = re.sub(r'#\{E:(@t-appearance-layout-\d+)\}',
+                            lambda m: appearance.get(tmux, '%0', m[1]), expression)
         expression = expression.replace('#{theme}', theme).replace('#{client_width}', str(width))
         return tmux('display-message', '-p', '-t', '%0', expression).stdout
 
