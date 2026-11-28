@@ -241,9 +241,12 @@ def test_workflow_line_uses_resolved_models_and_active_palette(appearance, serve
         return re.sub(r'#\[[^\]]*\]', '', render(theme, width)).strip()
 
     wide = plain('dark', 120)
-    assert 'lead Sol 6.2' in wide and '› plan Astra 6.2' in wide
-    assert 'build Sol 6.2' in wide and 'ship Sol 6.2' in wide
+    assert 'lead Sol 6.2 H' in wide and '› plan Astra 6.2 H' in wide
+    assert 'build Sol 6.2 H' in wide and 'ship Sol 6.2 H' in wide
     assert wide.endswith('use one model')
+    assert '#[fg=#092c2a bg=#9de6cf bold nounderscore]Astra 6.2' in render('dark', 120)
+    assert '#[range=user|t-model underscore]use one model#[' in render('dark', 120)
+    assert '#[fill=#273142]' in render('dark', 120)
     compact = plain('light', 80)
     assert 'lead Sol 6.2' in compact and '› plan Astra 6.2' in compact
     assert '+1' in compact and 'build Sol 6.2' in compact
@@ -405,3 +408,24 @@ scope['stage_menu'](recovery, socket, '%0', 'test', 'current')
     wait_for(lambda: '"implementation"' not in prefs.read_text())
     assert 'ship' in screen()
     tmux('send-keys', '-t', '%0', 'Escape')
+
+
+def test_ship_click_paints_before_owner_lookup_and_rolls_back(appearance, server, monkeypatch):
+    socket, tmux = server
+    workflow = appearance.helper('t_workflow')
+    policy = workflow['defaults']()['workflows']['standard']
+    policy['row_owner'] = ['thread', 'start']
+    appearance.paint_workflow(tmux, '%0', workflow, policy, 'codex', 'workflow', 'implementation')
+    state = appearance.load_option(tmux, '%0', appearance.ROW_STATE)
+    def widest():
+        return tmux('show-options', '-pqv', '-t', '%0',
+                    '@t-appearance-layout-' + str(len(state['rows']) - 1)).stdout
+    before = widest()
+    def changed_owner(*_):
+        assert widest() != before and 'off' in widest()
+        return None
+    monkeypatch.setattr(appearance, 'verified_target', changed_owner)
+    with pytest.raises(ValueError, match='conversation changed'):
+        appearance.setting(appearance.helper('t_recovery'), socket, '%0', 'thread', 'start',
+                           appearance.stage_range('delivery'))
+    assert widest() == before

@@ -214,8 +214,11 @@ on the following line when it does not fit.
 The first managed tmux row pairs the cyan session name with the conversation
 title. Click `☆ priority` or `★ priority` on the right to switch palettes.
 The second row aligns the lead model with the title and shows versioned models
-beside lowercase stage names. A chevron marks the active stage. The entire
-row uses quieter colors blended with the pane background.
+beside lowercase stage names. Both rows share one background. The second row
+uses quieter text, with a chevron for the active stage and a mint highlight
+behind its model. Each model shows one effort letter when configured.
+L, M, H and X mean low, medium, high and extra high. I means minimal,
+P means maximum, U means ultra and A means automatic.
 Click a stage to toggle it. Click `+N` to open the full stage list.
 Underlined `use one model` shows the lead alone and assigns enabled stages its
 model. Choose `use stage models` to restore individual model choices.
