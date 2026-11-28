@@ -103,13 +103,17 @@ def last_closed_candidate(view, aliases, slot=None):
     return records[selected]['raw']
 
 
-def resume_usable(view, aliases, slot=None, *, cutoff=0, last=False):
+def resume_usable(view, aliases, slot=None, *, cutoff=0, last=False, include_live=False):
     if last:
         try:
             last_closed_candidate(view, aliases, slot)
             return True
         except ValueError:
             return False
+    if include_live:
+        repo = aliases[0] if aliases and aliases != ['--all'] else None
+        if rows(view, repo=repo, cli_only=True, slot=slot):
+            return True
     owners = {(fields[1], fields[7]) for line in rows(view).splitlines()
               if len(fields := line.split('\t')) >= 8 and fields[1] != '-'}
     for raw in candidates(view, aliases, slot):

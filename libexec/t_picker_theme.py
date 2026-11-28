@@ -120,7 +120,7 @@ PICKER_CONTENT_PRIORITY = ('legend', 'status-detail', 'filter', 'sort', 'filter-
 
 
 def picker_section_rows(sections, *, short=False, budget=None, breaks=PICKER_BREAK_PRIORITY,
-                        optional=PICKER_CONTENT_PRIORITY):
+                        optional=PICKER_CONTENT_PRIORITY, format_group=None):
     """Stack present sections, giving blank rows back before optional content."""
     groups = {name: lines for name, lines in sections.items() if lines}
     gaps = set() if short else set(breaks).intersection(groups)
@@ -136,7 +136,12 @@ def picker_section_rows(sections, *, short=False, budget=None, breaks=PICKER_BRE
             if size <= budget:
                 break
             size -= len(groups.pop(name, ()))
-    return [line for name, lines in groups.items() for line in ([''] if name in gaps else []) + lines]
+    rows = []
+    for name, lines in groups.items():
+        if name in gaps:
+            rows.append('')
+        rows.extend(format_group(name, lines) if format_group else lines)
+    return rows
 
 
 def sort_rows(mode, width, enabled=True, compact=False, color=False, include_turn=True, include_closed=False, selected_role='active'):

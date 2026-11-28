@@ -12,6 +12,7 @@ from t_picker_theme import (PICKER_BREAK_PRIORITY, control_rows, key_labels, pai
                             picker_filter_disclosure, picker_filter_keys, picker_filter_summary,
                             picker_section_rows, picker_sort_keys, picker_sort_summary, sort_rows)
 from t_session_sort import RESUME_SORTS, SAVED_SORTS, natural, turn_epoch, latest_closed, sort_label
+import t_picker_unified as unified_picker
 
 FACETS = {'agent': ('Ctrl-G', 'agent'), 'interface': ('Ctrl-D', 'interface'),
           'host': ('Ctrl-O', 'host'), 'repo': ('Ctrl-R', 'repo')}
@@ -34,7 +35,7 @@ RESUME_AGENTS = {'codex': ('>_', 'agent-codex'), 'claude': ('*', 'agent-claude')
                  'cursor': ('<>', 'key')}
 
 
-def metadata(source, profile):
+def metadata(source, profile, *, unified=False):
     result = {}
     for line in source.splitlines():
         fields = line.split('\t')
@@ -43,7 +44,8 @@ def metadata(source, profile):
                 continue
             repo, slot, sid, _, _, _, location, _, origin, agent = fields[:10]
             host = (origin if origin not in ('', '-') else 'local') if location == '-' else location
-            result[tuple(fields[:3])] = dict(agent=agent or 'unknown',
+            key = unified_picker.row_key(fields) if unified else tuple(fields[:3])
+            result[key] = dict(agent=agent or 'unknown',
                 host='local' if host == 'here' else host, repo=repo, session=slot,
                 turn=fields[10] if len(fields) > 11 else '-',
                 pr=fields[12] if len(fields) > 12 and fields[12] in PR_STATES else 'UNKNOWN',
@@ -68,9 +70,9 @@ def metadata(source, profile):
 
 
 
-def sort_resume(rows, records, mode='turn'):
+def sort_resume(rows, records, mode='turn', *, unified=False):
     def key(row):
-        identity = tuple(row.split('\t')[:3])
+        identity = unified_picker.identity(row) if unified else tuple(row.split('\t')[:3])
         record = records.get(identity, {})
         primary = (-turn_epoch(record.get('closed', '-')),) if mode == 'closed' else () if mode == 'turn' else natural(record.get(mode, 'unknown'))
         return primary, -turn_epoch(record.get('turn', '-')), identity
@@ -81,10 +83,13 @@ def resume_turns(source, home, codex_home, owners=''):
     """Enrich one snapshot, honoring exact saved paths and local owner identities."""
     rows = [line.split('\t') for line in source.splitlines() if line]
     owner_ids = {}
+    owner_turns = {}
     for line in owners.splitlines():
         owner = line.split('\t')
         if len(owner) >= 8 and owner[0] == 'local' and owner[1] != '-':
             owner_ids[(owner[2], owner[3])] = owner[1]
+        if len(owner) >= 10 and turn_epoch(owner[9]) != float('-inf'):
+            owner_turns[(owner[0], owner[2], owner[3])] = owner[9]
     inputs = []
     for row in rows:
         # A remote live owner must not borrow a local transcript's activity.
@@ -101,6 +106,10 @@ def resume_turns(source, home, codex_home, owners=''):
     result = []
     for row, detail in zip(rows, details):
         turn = detail.split('\t')[-1]
+        if row[6] != '-':
+            host = row[6].removeprefix('fg:').removeprefix('app:')
+            label = row[7] if row[6].startswith('fg:') else f'{row[7] if row[7] != "-" else row[0]}-{row[1]}'
+            turn = owner_turns.get(('local' if host == 'here' else host, row[3], label), turn)
         if row[7] == 'history' and len(row) > 11 and turn_epoch(row[11]) != float('-inf'):
             turn = row[11]
         row[4] = format_last_turn(turn, '%Y-%m-%d %H:%M')
@@ -112,10 +121,14 @@ def resume_turns(source, home, codex_home, owners=''):
     return sort_resume(result, records, 'closed' if any(r['closed'] != '-' for r in records.values()) else 'turn')
 
 
-def choose(rows, records, filters):
-    return [row for row in rows if all(value is None or
-            records.get(tuple(row.split('\t')[:3]), {}).get(name, 'unknown') == value
-            for name, value in filters.items())]
+def choose(rows, records, filters, *, unified=False):
+    selected = []
+    for row in rows:
+        identity = unified_picker.identity(row) if unified else tuple(row.split('\t')[:3])
+        record = records.get(identity, {})
+        if all(value is None or record.get(name, 'unknown') == value for name, value in filters.items()):
+            selected.append(row)
+    return selected
 
 
 def pack(parts, width, separator=' · '):
@@ -140,7 +153,7 @@ def state_label(profile, mask):
 
 def header(profile, mask, filters, hidden, columns, width, sort='turn', enabled=True, color=False,
            hide_merged=False, sort_enabled=True, show_legend=False, status=(),
-           filters_expanded=False, hidden_info=False, attached_results=False, legend=''):
+           filters_expanded=False, hidden_info=False, attached_results=False, legend='', unified=None):
     if profile == 'list':
         return list_header(filters, hidden, columns, width, sort, color)
     height = int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24')
@@ -149,7 +162,7 @@ def header(profile, mask, filters, hidden, columns, width, sort='turn', enabled=
     if profile == 'resume':
         return resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
                              hide_merged, sort_enabled, show_legend, status, compact, short,
-                             filters_expanded, hidden_info, attached_results)
+                             filters_expanded, hidden_info, attached_results, unified)
     key = lambda text: key_labels(text, compact=compact)
     style = lambda text, role='hint': paint(text, role) if color else text
     def keys(parts, selected=()):
@@ -214,13 +227,20 @@ def resume_controls(mask, filters, width, sort, enabled, color, hide_merged,
 
 def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
                   hide_merged, sort_enabled, show_legend, status, compact, short,
-                  filters_expanded=False, hidden_info=False, attached_results=False):
+                  filters_expanded=False, hidden_info=False, attached_results=False, unified=None):
     style = lambda text, role='action': paint(text, role) if color else text
     controls = resume_controls(mask, filters, width, sort, enabled, color,
                                hide_merged, sort_enabled, compact, filters_expanded)
     legend = ([style('LEGEND', 'heading')] + resume_legend(width, short, color,
               attached=attached_results)) if show_legend else []
     actions = resume_action_rows(width, compact, color, attached_results)
+    if unified is not None:
+        focused, query, direction = unified
+        condensed = compact or int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24') <= 24
+        controls = unified_picker.controls(control_rows, width, condensed, color, mask, filters,
+                                           enabled, hide_merged, sort, sort_enabled, filters_expanded)
+        legend = [style('LEGEND', 'heading')] + resume_legend(width, False, color, attached=attached_results, unified=True)
+        actions = unified_picker.action_rows(pack, width, compact, color, focused, query, direction)
     columns_rows = [style(clip_columns(columns, width))] if columns else []
     # fzf before 0.75 cannot extend its native result counter. Keep its badge on
     # the first header row, directly beneath the counter, including zero.
@@ -237,14 +257,19 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
     # Blank separators and explanatory chrome yield before the primary controls.
     height = int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24')
     frame = int(os.environ.get('T_PICKER_PAN_FRAME_ROWS') or ('2' if short else '8'))
-    budget = max(3, height - frame - (1 if filters_expanded or (short and critical) else 3))
+    reserve = 3 if unified is not None else 1 if filters_expanded or (short and critical) else 3
+    budget = max(3, height - frame - reserve)
     sections = {
         'badge': badge, 'status': health[:1], 'alerts': critical, 'status-detail': health[1:],
         **controls, 'legend': [] if short else legend,
         'actions': actions, 'columns': columns_rows,
     }
     breaks = PICKER_BREAK_PRIORITY if status else PICKER_BREAK_PRIORITY[1:]
-    return '\n'.join(picker_section_rows(sections, short=short, budget=budget, breaks=breaks)) + '\n'
+    format_group = None
+    if unified is not None and color:
+        format_group = lambda name, rows: unified_picker.shade_controls(name, rows, width)
+    return '\n'.join(picker_section_rows(sections, short=short, budget=budget, breaks=breaks,
+                                          format_group=format_group)) + '\n'
 
 
 def list_header(filters, hidden, columns, width, sort, color=False):
@@ -361,14 +386,15 @@ def render(directory, profile, action, width, columns='', facet=None, identity=(
     if os.environ.get('T_PICKER_PAN') == '1' and (directory / 'pan-size').exists():
         height, width = map(int, (directory / 'pan-size').read_text().split())
         os.environ['T_PICKER_HEADER_HEIGHT'] = str(height)
-    records = metadata((directory / 'source').read_text(), profile)
+    unified = profile == 'resume' and os.environ.get('T_PICKER_UNIFIED') == '1'
+    records = metadata((directory / 'source').read_text(), profile, unified=unified)
     names = list(OPEN_FACETS) if profile == 'open' else [
         name for name in FACETS if profile != 'resume' or name != 'interface']
     state_file = directory / 'facets.json'
     filters = json.loads(state_file.read_text()) if state_file.exists() else dict.fromkeys(names)
     mask_file = directory / 'show-all'
     mask = int(mask_file.read_text().strip() or 0) if mask_file.exists() else 0
-    default_sort = 'closed' if profile == 'resume' and any(r.get('closed', '-') != '-' for r in records.values()) else 'turn'
+    default_sort = 'closed' if profile == 'resume' and not unified and any(r.get('closed', '-') != '-' for r in records.values()) else 'turn'
     sort_file = directory / 'sort'
     sort = sort_file.read_text().strip() if sort_file.exists() else (default_sort if profile in ('resume', 'list', 'open') else 'session')
     sort_enabled_file = directory / 'sort-enabled'
@@ -378,7 +404,9 @@ def render(directory, profile, action, width, columns='', facet=None, identity=(
     merged_file = directory / 'hide-merged'
     hide_merged = merged_file.exists() and merged_file.read_text() == '1'
     expanded_file = directory / 'filters-expanded'
-    filters_expanded = expanded_file.exists() and expanded_file.read_text() == '1'
+    filters_expanded = expanded_file.read_text() == '1' if expanded_file.exists() else unified
+    query_file = directory / 'pan-query'
+    focus_file = directory / 'open-focus'
     maximum = 3 if profile == 'kill' else 1
     if action == 'toggle-filters':
         enabled = not enabled
@@ -388,13 +416,18 @@ def render(directory, profile, action, width, columns='', facet=None, identity=(
         sort_enabled = not sort_enabled
     elif action == 'next-sort':
         modes = [name for name in (SAVED_SORTS if profile == 'resume' else RESUME_SORTS) if profile in ('resume', 'list', 'open') or name != 'turn']
+        if unified:
+            modes.remove('turn')
+            modes.insert(0, 'turn')
         sort = modes[(modes.index(sort) + 1) % len(modes)]
         sort_enabled = True
     elif action == 'state':
-        mask = (mask + 1) % (3 if profile == 'open' else maximum + 1)
+        mask = (mask + 1) % (4 if unified else 3 if profile == 'open' else maximum + 1)
         enabled = True
     elif action.startswith('match-') and action[6:] in names:
         name = action[6:]
+        if unified and facet:
+            identity = unified_picker.identity(facet)
         if filters[name] is not None:
             filters[name] = None
         elif tuple(identity) in records:
@@ -407,11 +440,11 @@ def render(directory, profile, action, width, columns='', facet=None, identity=(
         if chosen is not None:
             mask, filters, hide_merged = chosen
             enabled = True
-    elif action in ('all', 'default', 'reset-filters'):
-        mask = maximum if action == 'all' else 0
+    elif action in ('all', 'default', 'reset-filters') or (unified and action == 'clear-filters'):
+        mask = maximum if action == 'all' and not unified else 0
         filters = dict.fromkeys(names)
         hide_merged = False
-        if action == 'reset-filters':
+        if action == 'reset-filters' or unified:
             enabled = True
     elif profile == 'resume' and action == 'merged':
         hide_merged = not (enabled and hide_merged)
@@ -440,13 +473,27 @@ def render(directory, profile, action, width, columns='', facet=None, identity=(
         else:
             values = [None] + sorted({record.get(action, 'unknown') for record in records.values()})
             filters[action] = values[(values.index(filters[action]) + 1) % len(values)]
-    elif action == 'search' and os.environ.get('T_PICKER_PAN') == '1':
-        (directory / 'pan-query').write_text(facet or '')
+    elif action == 'search' and (unified or os.environ.get('T_PICKER_PAN') == '1'):
+        if unified and (not query_file.exists() or query_file.read_text() != (facet or '')):
+            (directory / 'open-search-folds').unlink(missing_ok=True)
+        query_file.write_text(facet or '')
+    elif unified and action in ('focus', 'expand', 'collapse'):
+        if facet:
+            focus_file.write_text(json.dumps(unified_picker.identity(facet)))
     elif action != 'current':
         raise ValueError('unknown picker filter: ' + action)
-    if mask > (2 if profile == 'open' else maximum):
+    if mask > (3 if unified else 2 if profile == 'open' else maximum):
         raise ValueError('unsupported state filter')
-    if not enabled:
+    snapshot = [row for row in (directory / 'all').read_text().splitlines() if row]
+    if unified:
+        rows = snapshot
+        if enabled and mask:
+            def included(row):
+                fields = row.split('\t')
+                return (fields[6] != '-' if mask == 1 else fields[6] == '-' if mask == 2
+                        else len(fields) > 18 and fields[17] == 'attached')
+            rows = [row for row in rows if included(row)]
+    elif not enabled:
         rows = (directory / 'all').read_text().splitlines()
     elif profile == 'open' and mask == 2:
         unattached = set((directory / 'rows-0').read_text().splitlines())
@@ -454,30 +501,50 @@ def render(directory, profile, action, width, columns='', facet=None, identity=(
     else:
         rows = (directory / f'rows-{mask}').read_text().splitlines()
     rows = [row for row in rows if row]
-    selected = choose(rows, records, filters) if enabled else rows
+    selected = choose(rows, records, filters, unified=unified) if enabled else rows
     if profile in ('resume', 'list'):
         if profile == 'resume' and enabled and hide_merged:
-            selected = [row for row in selected if records.get(tuple(row.split('\t')[:3]), {}).get('pr') != 'MERGED']
+            selected = [row for row in selected if records.get(unified_picker.identity(row) if unified
+                        else tuple(row.split('\t')[:3]), {}).get('pr') != 'MERGED']
         if action == 'default':
             sort = default_sort
         if sort_enabled:
-            selected = sort_resume(selected, records, sort)
+            selected = sort_resume(selected, records, sort, unified=unified)
         merged_file.write_text('1' if hide_merged else '0')
     if profile not in ('resume', 'list') and sort_enabled:
         selected = sort_resume(selected, records, sort)
     sort_file.write_text(sort)
     sort_enabled_file.write_text('1' if sort_enabled else '0')
-    total = sum(bool(row) for row in (directory / 'all').read_text().splitlines())
+    total = len(snapshot)
     hidden = total - len(selected)
-    attached_results = profile == 'resume' and any(len(row.split('\t')) > 6 and
-        row.split('\t')[6] != '-' for row in selected)
+    attached_results = profile == 'resume' and any(
+        (len(fields) > 18 and fields[17] == 'attached') if unified else (len(fields) > 6 and fields[6] != '-')
+        for row in selected if (fields := row.split('\t')))
     (directory / 'hidden-count').write_text(str(hidden))
-    if os.environ.get('T_PICKER_PAN') == '1':
+    unified_context = None
+    title_start = title_width = 0
+    if unified or os.environ.get('T_PICKER_PAN') == '1':
         from t_picker_viewport import search
-        query_file = directory / 'pan-query'
-        selected = search(selected, query_file.read_text() if query_file.exists() else '')
+        query = query_file.read_text() if query_file.exists() else ''
+        matches = search(selected, query)
+        if unified:
+            if (directory / 'columns').exists():
+                columns = (directory / 'columns').read_text().rstrip('\n')
+            focused = tuple(json.loads(focus_file.read_text())) if focus_file.exists() else ()
+            projected, position = unified_picker.project_history(selected, matches, directory, query, action, focused)
+            pad = int(os.environ.get('T_PICKER_PAN_HEADER_PAD', '0'))
+            selected, title_start, title_width = unified_picker.title_rows(projected, columns,
+                os.environ.get('T_PICKER_COLOR') == '1', width - RESUME_STATUS_WIDTH - pad - 1, snapshot)
+            focus_row, branch, count, opened = projected[position - 1] if projected else ((), '', 0, False)
+            direction = 'collapse' if branch or (count and opened) else 'expand' if count else ''
+            unified_context = focus_row, query, direction
+            (directory / 'open-position').write_text(str(position))
+        else:
+            selected = matches
     if profile == 'resume':
-        selected = mark_resume('\n'.join(selected), records).splitlines()
+        selected = mark_resume('\n'.join(selected), records, unified=unified).splitlines()
+        if unified and os.environ.get('T_PICKER_COLOR') == '1':
+            selected = unified_picker.shade_rows(selected, max(width, RESUME_STATUS_WIDTH + title_start + title_width))
     (directory / 'current').write_text(''.join(row + '\n' for row in selected))
     status = []
     notice = directory / 'discovery-notice'
@@ -519,7 +586,8 @@ def render(directory, profile, action, width, columns='', facet=None, identity=(
         # Legacy fzf's fixed two-cell header indent stays outside logical STATUS.
         table_columns = columns[pad:] if pad else columns
         selected, columns = project(directory, selected, table_columns, width - pad,
-                                    fixed=RESUME_STATUS_WIDTH)
+                                    fixed=RESUME_STATUS_WIDTH,
+                                    title=(title_start, title_width) if unified else None)
         columns = ' ' * pad + columns
         (directory / 'current').write_text(''.join(row + '\n' for row in selected))
     legend = ''
@@ -536,7 +604,7 @@ def render(directory, profile, action, width, columns='', facet=None, identity=(
                       sort, enabled, color, hide_merged, sort_enabled, profile == 'resume',
                       status, filters_expanded,
                       (directory / 'info-command').exists() and (directory / 'info-command').read_text() == '1',
-                      attached_results, legend)
+                      attached_results, legend, unified_context)
     prefix = '\n'.join(status) + '\n' if status and profile == 'list' else ''
     (directory / 'current-header').write_text(prefix + controls)
     enabled_file.write_text('1' if enabled else '0')
@@ -573,11 +641,16 @@ def resume_mark(text):
     return paint(text, RESUME_MARK_ROLES[text[0]])
 
 
-def resume_legend(width, short, color, *, attached=True):
+def resume_legend(width, short, color, *, attached=True, unified=False):
     close = '↶ close' if short else '↶ last closed'
     work = '↻ WIP' if width < 64 or short else '↻ work in progress'
-    status = (['● attached'] if attached else []) + [close, work, '✓ complete', '? work unknown', '↗ preview']
-    prs = ['↴ merged', '○ open', '◌ draft', '! conflict', '× closed', '? unknown', '- no PR']
+    status = (['● open'] if unified else ['● attached'] if attached else []) + [close, work]
+    prs = ['↴ merged', '○ open', '◌ draft', '! conflict', '× closed']
+    if not unified:
+        status += ['✓ complete', '? work unknown', '↗ preview']
+        prs += ['? unknown', '- no PR']
+    else:
+        status[-1] = '↻ in progress'
     agents = {glyph: (name.capitalize(), role) for name, (glyph, role) in RESUME_AGENTS.items()}
     if short:
         return [line for line in pack(status, width, '  ')] if not color else [
@@ -591,6 +664,9 @@ def resume_legend(width, short, color, *, attached=True):
         for i, line in enumerate(pack(entries, width - len(prefix), '  ')):
             formatted = '  '.join(style(part) for part in line.split('  ')) if color else line
             lines.append((prefix if not i else ' ' * len(prefix)) + formatted)
+    if unified:
+        lines += ['Rows    ' + unified_picker.resume_swatch(color) + ' resume conversation',
+                  resume_mark('? unknown') if color else '? unknown']
     return lines
 
 
@@ -679,18 +755,21 @@ def resume_health(health, width, color, refresh=False):
     return [line, *details]
 
 
-def mark_resume(source, records=None):
-    records = metadata(source, 'resume') if records is None else records
+def mark_resume(source, records=None, *, unified=False):
+    records = metadata(source, 'resume', unified=unified) if records is None else records
     latest = latest_closed(records)
     color = os.environ.get('T_PICKER_COLOR') == '1'
     result = []
     for line in source.splitlines():
         fields = line.split('\t')
-        key = tuple(fields[:3])
+        key = unified_picker.row_key(fields) if unified else tuple(fields[:3])
         record = records.get(key, {})
-        attached = len(fields) >= 10 and fields[6] != '-'
+        attached = len(fields) > 18 and fields[17] == 'attached' if unified else len(fields) >= 10 and fields[6] != '-'
         marks = ('●' if attached else ' ', '↶' if key == latest else ' ',
                  WORK_STATUS[record.get('work', 'unknown')][0], '↗' if record.get('preview') else ' ')
+        if unified:
+            work = '↻' if record.get('preview') or record.get('work') == 'unfinished' else ' ' if record.get('work') == 'complete' else '?'
+            marks = marks[:2] + (work,)
         prefix = ' '.join(resume_mark(mark) if color and mark != ' ' else mark for mark in marks)
         display = fields[-1]
         if color:

@@ -21,6 +21,8 @@ import threading
 from t_session_details import display_width
 
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+HORIZONTAL_KEYS = {b'\x1b[C': 'expand', b'\x1b[D': 'collapse', b'\x1bOC': 'expand', b'\x1bOD': 'collapse',
+                   b'\x1b[1;3C': 'right', b'\x1b[1;3D': 'left', b'\x1bf': 'right', b'\x1bb': 'left'}
 
 
 def plain(text):
@@ -72,7 +74,7 @@ def fixed_prefix(text, width):
     return text[:position], text[position:]
 
 
-def project(directory, rows, columns, width, fixed=0):
+def project(directory, rows, columns, width, fixed=0, title=None):
     directory = Path(directory)
     # Status stays fixed; its trailing gap hosts the left overflow indicator.
     # A right overflow cell remains outside the scrolling table text.
@@ -85,6 +87,11 @@ def project(directory, rows, columns, width, fixed=0):
                    for row in snapshot])
     path = directory / 'pan-offset'
     offset = int(path.read_text()) if path.exists() else 0
+    if title is not None:
+        start, length = title
+        widest = max(widest, start + length)
+        if not (directory / 'pan-manual').exists():
+            offset = max(0, min(start, start + length - size)) if size - start < min(16, length) else 0
     offset = min(max(0, offset), max(0, widest - size))
     path.write_text(str(offset))
     left, right = ('<' if offset else ' '), ('>' if offset + size < widest else ' ')
@@ -144,7 +151,10 @@ class Mouse:
                 events.append((-1 if code in (64, 66) else 1)
                               if code in (64, 65, 66, 67) and table(x, y) else raw)
                 continue
-            if self.pending in (b'\x1b', b'\x1b[', b'\x1b[2', b'\x1b[20', b'\x1b[200', b'\x1b[201'):
+            if self.pending in HORIZONTAL_KEYS:
+                events.append(self.pending); self.pending = b''; continue
+            if self.pending in (b'\x1b', b'\x1b[', b'\x1b[2', b'\x1b[20', b'\x1b[200', b'\x1b[201') or any(
+                    key.startswith(self.pending) for key in HORIZONTAL_KEYS):
                 break
             events.append(self.pending[:1]); self.pending = self.pending[1:]
         return events
@@ -158,6 +168,9 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
     """Give fzf its own controlling tty, keeping row stdin and result stdout intact."""
     from t_picker_close import Picker, identity
     from t_picker_filters import render
+    unified = os.environ.get('T_PICKER_UNIFIED') == '1'
+    if unified:
+        from t_picker_unified import identity
     terminal = os.open('/dev/tty', os.O_RDWR)
     saved = termios.tcgetattr(terminal)
     master, slave = os.openpty()
@@ -176,6 +189,7 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
     resized = True
     preview_visible = False
     sync_number = 0
+    pending_close = directory / 'open-close-pending'
     def on_resize(*_):
         nonlocal resized
         resized = True
@@ -225,7 +239,7 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                 except OSError: return
                 if not data: return
                 write_all(terminal, data)
-    def synchronize():
+    def synchronize(*, check_rows=True):
         nonlocal sync_number
         sync_number += 1
         wanted = str(sync_number)
@@ -245,6 +259,8 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
             if time.monotonic() >= deadline: raise TimeoutError('picker synchronization timed out')
             time.sleep(.005)
         os.environ['FZF_PORT'] = (directory / 'pan-port').read_text().strip()
+        if not check_rows:
+            return True
         picker = Picker(len((directory / 'all').read_text().splitlines()) + 1)
         while True:
             # Discovery may publish another serialized view while the native
@@ -264,35 +280,49 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
             return synchronize()
         finally:
             stopped.set(); reader.join()
-    def update(direction=0):
+    def update(direction=0, operation='current'):
         if not (directory / 'pan-port').exists():
             return
         stopped = threading.Event()
         reader = threading.Thread(target=drain, args=(stopped,))
         reader.start()
         try:
-            if not synchronize(): return
+            if not synchronize(check_rows=operation != 'escape'): return
             count = len((directory / 'all').read_text().splitlines())
             os.environ['FZF_PORT'] = (directory / 'pan-port').read_text().strip()
             picker = Picker(count + 1)
             before = picker.request()
+            if operation == 'escape':
+                if not before['query']:
+                    picker.request('abort')
+                    return
+                before['query'] = ''
+                operation = 'clear-search'
             marks = [identity(item['text']) for item in before['selected']]
             matches = before['matches']
             position = before['position']
-            focus = identity(matches[position]['text']) if 0 <= position < len(matches) else None
+            focused_row = matches[position]['text'] if 0 <= position < len(matches) else ''
+            focus = identity(focused_row) if focused_row else None
             path = directory / 'pan-offset'
             previous = (directory / 'current').read_text()
             path.write_text(str(int(path.read_text()) + direction * 8))
+            if unified and direction:
+                (directory / 'pan-manual').touch()
             height, width = geometry()
             os.environ['T_PICKER_HEADER_HEIGHT'] = str(height)
             os.environ['T_PICKER_HEADER_WIDTH'] = str(max(3, width - inset))
             (directory / 'pan-size').write_text(f'{height} {max(3, width - inset)}')
             (directory / 'pan-query').write_text(before['query'])
-            render(directory, os.environ.get('T_PICKER_SESSION_FILTERS', 'resume'),
-                   'current', max(3, width - inset), os.environ.get('T_PICKER_COLUMNS', ''))
+            action = 'search' if operation == 'clear-search' else operation if operation in ('expand', 'collapse') else 'current'
+            facet = '' if operation == 'clear-search' else focused_row if unified else None
+            render(directory, os.environ.get('T_PICKER_SESSION_FILTERS', 'resume'), action,
+                   max(3, width - inset), os.environ.get('T_PICKER_COLUMNS', ''), facet)
             projected = (directory / 'current').read_text()
-            if projected != previous:
-                picker.request('reload-sync(cat "$T_PICKER_CURRENT")')
+            if projected != previous or operation == 'clear-search':
+                # With track-current, fzf can retain the old query in its API
+                # until it completes a reload. Clear the query and reload together.
+                clear = 'clear-query+' if operation == 'clear-search' else ''
+                picker.request(clear + 'reload-sync(cat "$T_PICKER_CURRENT")')
                 while True:
                     picker.count = len((directory / 'all').read_text().splitlines()) + 1
                     expected = [plain(row) for row in (directory / 'current').read_text().splitlines()]
@@ -303,15 +333,20 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                     time.sleep(.005)
                 positions = {identity(item['text']): n for n, item in enumerate(state['matches'], 1)}
                 actions = ['deselect-all'] + [f'pos({positions[key]})+select' for key in marks if key in positions]
-                if focus in positions: actions.append(f'pos({positions[focus]})')
+                if operation not in ('expand', 'collapse', 'query-focus') and focus in positions:
+                    actions.append(f'pos({positions[focus]})')
                 picker.request('+'.join(actions))
                 surviving = [key for key in marks if key in positions]
                 while True:
                     restored = picker.request()
                     if ([identity(item['text']) for item in restored['selected']] == surviving
-                            and (focus not in positions or restored['position'] == positions[focus] - 1)):
+                            and (operation in ('expand', 'collapse', 'query-focus') or focus not in positions
+                                 or restored['position'] == positions[focus] - 1)):
                         break
                     time.sleep(.005)
+            if unified and operation in ('expand', 'collapse', 'query-focus') and projected:
+                position_path = directory / 'open-position'
+                picker.request(f'pos({int(position_path.read_text())})')
             picker.request('transform-header(cat "$T_PICKER_CURRENT_HEADER")')
         except (OSError, ValueError, KeyError, TimeoutError):
             # A disappearing picker is normal on cancellation. Never accept a
@@ -332,6 +367,7 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
         to_child = bytearray()
         mouse = Mouse()
         pasted = False
+        previous_query = ''
         repaint_pending = False
         last_input = time.monotonic()
         while True:
@@ -341,7 +377,7 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                 repaint_pending = True
             # fzf buffers a bracketed paste until its end delimiter. Injecting
             # the synchronization key inside it would turn the key into text.
-            if repaint_pending and not pasted and not mouse.paste:
+            if repaint_pending and not pasted and not mouse.paste and not pending_close.exists():
                 if (directory / 'pan-port').exists():
                     update()
                 repaint_pending = False
@@ -366,6 +402,9 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                 if not (directory / 'pan-port').exists():
                     to_child.extend(data)
                     continue
+                if pending_close.exists():
+                    to_child.extend(data)
+                    continue
                 # Decode and handle in order so a preview toggle changes the
                 # hitbox for mouse events later in this same terminal read.
                 def decoded():
@@ -376,11 +415,29 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                     if isinstance(event, int): direction += event
                     else:
                         if direction: update(direction); direction = 0
+                        if unified and not pasted and event == b'\x0b' and os.environ.get('T_PICKER_KILL_CALLBACK'):
+                            if (directory / 'current').stat().st_size:
+                                if not barrier(): break
+                                pending_close.touch()
+                                to_child.extend(event)
+                            continue
+                        if pending_close.exists():
+                            to_child.extend(event)
+                            continue
+                        if unified and not pasted and event in HORIZONTAL_KEYS:
+                            operation = HORIZONTAL_KEYS[event]
+                            if operation in ('left', 'right'):
+                                update(-1 if operation == 'left' else 1)
+                            else:
+                                update(operation=operation)
+                            continue
                         if (not pasted and event and event not in (b'\x03', b'\x1a')
                                 and any(c < 32 or c == 127 for c in event)):
                             if not barrier(): break
+                        if unified and not pasted and event in (b'\r', b'\n') and not (directory / 'current').stat().st_size:
+                            continue
                         if event == b'\x1b[200~': pasted = True
-                        if event == b'\x1f' and not pasted:
+                        if event == b'\x1f' and not pasted and not unified:
                             preview_visible = not preview_visible
                             to_child.extend(event)
                             # Settle the new pane geometry before the wheel
@@ -394,7 +451,16 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                         if event == b'\x1b[201~': pasted = False
                 if direction: update(direction)
             elif mouse.pending and time.monotonic() - last_input > .06:
-                to_child.extend(mouse.flush())
+                pending = mouse.flush()
+                if unified and pending == b'\x1b' and (directory / 'pan-port').exists():
+                    update(operation='escape')
+                else:
+                    to_child.extend(pending)
+            if unified and not pasted and not pending_close.exists() and (query_path := directory / 'pan-query').exists():
+                current_query = query_path.read_text()
+                if current_query != previous_query:
+                    previous_query = current_query
+                    update(operation='query-focus')
             if process.poll() is not None and not ready: break
         try:
             return process.wait(timeout=1)

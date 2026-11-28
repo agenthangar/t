@@ -5,6 +5,7 @@ from pathlib import Path
 import shlex
 import sqlite3
 import subprocess
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -1729,3 +1730,17 @@ def test_open_local_slot_honors_cached_remote_writer(app, history, store, git_re
     with pytest.raises(history.HistoryError, match='live on peer'):
         app.open_local_slot('repo', '1', str(path))
     assert not path.exists()
+
+
+def test_numbered_open_requires_selection_for_multiple_recent_saves(app, history, store, git_repo, monkeypatch):
+    path = Path(app.cfg.worktree_root) / 'repo/1'
+    now = int(time.time())
+    sources = [dict(host='local', path=str(path / 'saved.jsonl'))]
+    for sid, stamp, observed in (('first', now, 1), ('older', now - 31 * 86400, 2)):
+        store.merge({**saved_row(app, git_repo, path, sid=sid, observed=observed),
+                     'sources': sources, 'updated': stamp})
+    monkeypatch.setattr(app, 'resume', lambda *_args, **_options: 'receipt')
+    assert app.open_local_slot('repo', '1', str(path), choose=True) == 'older\tcodex\treceipt'
+    store.merge({**saved_row(app, git_repo, path, sid='second', observed=3), 'sources': sources, 'updated': now})
+    with pytest.raises(history.ChooseLocalConversation):
+        app.open_local_slot('repo', '1', str(path), choose=True)

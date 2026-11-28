@@ -1089,26 +1089,32 @@ bindings before proposing changes; history keeps its distinct pagination keys.
 
 Session picker and history searches accept full literal phrases, ignoring case. Spaces and letters stay in the query; Tab marks rows. Saved-history search covers all pages and cached metadata. Ctrl-S toggles sorting without requiring terminal Option/Meta configuration; Ctrl-Y cycles sort choices.
 
-The open picker hides attached CLI and loaded desktop sessions by default.
-Ctrl-F toggles filters without leaving the list; Ctrl-X resets filters. Ctrl-T cycles state and is highlighted whenever the enabled state filter narrows the view, including the default state. Ctrl-G/O/R matches the highlighted row’s agent/host/repo; repeat the shortcut to clear that filter. Ctrl-D matches interface (CLI or desktop) in open and close. Ctrl-S toggles sorting; Ctrl-Y cycles sort choices. Open defaults to last turn. Resume defaults to last closed when verified close evidence exists, otherwise last turn. Both retain repository, agent, host and session sorting. Unknown turn timestamps sort last. Close offers repository, agent, host and session. Turning filters or sorting off preserves their choices. Sorting off restores snapshot order.
+The shared open picker backs bare `t session open` and `t session resume`.
+It shows live sessions and saved conversations from the previous 30 days across
+repositories and registered hosts. Name a repository to narrow the list.
+`--local` limits open to this machine, `--days all` widens the saved window, and
+`--last` selects the latest verified close regardless of age. Explicit host,
+remote and foreground actions retain their existing routes.
 
-Open also supports Ctrl-P/B/V/E/W for the highlighted row’s progress/model/session/context/task.
-Ctrl-A (off) and Ctrl-L (on) remain compatibility shortcuts.
-The compatibility --attached flag starts with filtering off and defaults retained.
-Ctrl-N starts a fresh local session: a repository-scoped picker keeps that
-repository; the unscoped picker first selects a registered local repository with
-the shared single picker. Inclusive browsing never chooses a remote destination
-for new work. Explicit `--remote` and host-targeted pickers keep their existing
-remote routing and use `--new` directly. There is no details preview in open.
-Empty and filtered-empty lists stay open: Enter does nothing, Ctrl-N starts new
-work, and Esc cancels without starting anything.
-Press `Ctrl-K` to kill only the focused session, independently of multi-selection marks.
-The shortcut authorizes that session like Enter in close, retaining ownership
-and ownership safety checks. Keep the picker open and remove only successfully
-closed rows from its cached snapshot, without inventory discovery. Preserve query,
-filters, and other marks on both supported fzf versions. Failed or canceled closes
-keep their row and show the outcome in the picker. Closing the last row leaves an
-empty picker; Ctrl-N remains available and Esc exits without starting a session.
+Earlier conversations group under a live session only when their worktree
+identity matches. They start collapsed. Right expands, Left collapses, and
+search expands matching history. Saved work without a live owner has its own
+row. Esc clears the query before canceling. Enter opens the focused live owner
+or resumes the focused saved conversation. Tab marks action targets.
+
+Filter, sort and legend share a shaded panel. Ctrl-T cycles All, Live, Saved
+and Open. Ctrl-G/O/R filters to the focused row's agent, host or repository.
+Repeating a facet shortcut clears it. Ctrl-D hides explicitly merged PRs.
+Ctrl-F clears filters and Ctrl-X resets them. Ctrl-S pauses sorting and
+Ctrl-Y cycles Last turn, Last closed, Repository, Agent, Host and Session.
+A narrow table brings Title into view, with wheel or Option+arrow panning.
+
+Ctrl-N starts a fresh local session. An unscoped picker asks for a registered
+local repository. Ctrl-K confirms a close for the focused live owner and
+refreshes the snapshot after it succeeds. Ctrl-B resumes the last verified
+close within the current command scope. Empty results keep the picker open
+for search changes, Ctrl-N or Esc.
+
 A plain green ✓ selection marker stays readable on the dark cyan focus row;
 never paint a reversed-color block behind it. The marker occupies its own gutter
 beside the focus pointer, separate from status marks in the row.
@@ -1155,8 +1161,8 @@ recycled local workspaces retain historical fallback without copying replacement
 files. Local transfers do not require a bundle or inherit the remote size limit.
 Lists, discovery and canceled selections never create checkpoints.
 
-Resume never invents a historical UI. Resume defaults to verified close timestamps when available, otherwise actual user-turn timestamps,
-newest first with unknown times last; live rows have no artificial priority.
+The shared open picker sorts by actual user-turn timestamps by default, newest
+first with unknown times last. Explicit legacy resume modes retain their sort defaults.
 Ctrl-Y cycles last closed, last turn, repository, agent, host/origin, and session
 (natural numeric order). Ctrl-S toggles the selected sort. Text modes ascend with newest turn and
 stable identity as tie-breakers. Sorts apply within the private filtered snapshot
@@ -1168,41 +1174,37 @@ The resume picker labels STATUS, PRS, REPO, SLOT, AGENT, LAST TURN, and TITLE.
 TITLE prefers the recorded conversation name. A `Prompt:` prefix identifies
 an opening prompt used as a fallback. `Saved label:` identifies older display
 text whose source cannot be verified.
-A bare command outside a registered repository browses all repos, as does
-`t session resume --all`. HOST appears when results span hosts.
+A bare interactive command browses all repositories. HOST appears when results span hosts.
 LAST TURN shows the local date and time to the minute. Green Ctrl-U sits next
 to the refresh status. During an active refresh, show the previous refresh time when space permits.
 Hosts use a green ✓ for current, cyan … for refreshing, and a red × for failed
 connections, with the reason in amber. The hidden count belongs beside the
 result count. Older fzf versions show it on the first header line below the count.
-Active filters list their current value and shortcut even with the editor closed.
-Alt-F (⌥F on macOS) opens and closes the inline filter editor. Ctrl-T includes
-attached sessions or returns to the saved-only default. Return attaches to an
-existing terminal session when one is selected. The current sort and its actions
-use the same summary and action layout as filters.
+Active filters show their selected value alongside the shortcut. The inline
+filter editor can be toggled with Alt-F (⌥F on macOS).
 
 Leave one blank row between refresh, filters, sort, legend, result shortcuts,
 and column headings. The first result follows the headings immediately. Reclaim
 these blank rows first on short screens. The legend follows the table order: Status, PRs, Agent.
-Status shows attached (●), last closed (↶), session-reported work in progress
-(↻), complete (✓), unknown (?), and verified preview (↗). The report belongs to
-the exact conversation and persists across pane exits. Details explain when the
-session has supplied no report. Choosing an active workflow stage or Waiting on
-you reports unfinished work. Tab marks action targets in a separate gutter.
+Status uses ● for open, ↶ for the last verified close, and ↻ for in progress.
+Show ? for unknown work or PR state and explain it on a separate legend line.
+Completed work uses an empty work cell. A verified preview counts as in
+progress. Saved rows use a subdued blue fill with a regular-weight Resume
+label. Tab marks action targets in a separate gutter.
 Background discovery fills missing PR links when a captured branch and commit
 match a PR head.
 Matching legend entries and row icons use the same colors. The AGENT column
-shows terminal glyphs while full names remain searchable and visible in details.
+shows terminal glyphs. Full agent names remain searchable.
 Column widths remain stable while filtering and sorting. Over the table,
 wheel up pans left and wheel down pans right. Horizontal wheel input follows
 its direction. STATUS stays fixed while the other columns and their headings
 move together. Search still matches offscreen text. Up and Down move focus.
-Left and Right edit the query.
+Left and Right control history disclosure in the shared open picker.
 
 PRS shows up to two associated pull requests with vertically aligned state icons
 before their numbers (↴ merged, ○ open, ◌ draft, ! conflict, × closed, ? unknown).
-A count indicates additional PRs. A dash indicates no recorded PR. Color follows
-GitHub’s status palette, and the symbols remain visible in monochrome.
+A count indicates additional PRs. Rows with no recorded PR leave the field empty.
+Colors follow GitHub’s status palette. Symbols remain visible in monochrome.
 Ctrl-D toggles hiding merged histories using explicit snapshot metadata.
 For histories with multiple associated PRs, all must be explicitly merged before
 the row is hidden; mixed or unknown states remain visible. Live rows without

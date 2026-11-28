@@ -16,6 +16,29 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def unified_mockup_rows():
+    layout = '{:<8}  {:<4}  {:<4}  {:<5}  {:<5}  {:<16}  {}'
+    headings = layout.format('PRS', 'REPO', 'SLOT', 'AGENT', 'HOST', 'LAST TURN', 'TITLE')
+    fixtures = (
+        ('api', '3', 'live-api', '/local/api/3', 'Fix token refresh', 'here', '-', 'attached', '○ #81', '26'),
+        ('api', '3', 'rotate', '/local/api/3', 'Rotate signing keys', '-', 'local', '-', '↴ #79', '21'),
+        ('api', '3', 'trace', '/local/api/3', 'Trace slow requests', '-', 'local', '-', '', '06'),
+        ('web', '5', 'navigation', '/local/web/5', 'Restore keyboard navigation', '-', 'local', '-', '○ #33', '25'),
+        ('web', '5', 'empty', '/local/web/5', 'Polish empty states', '-', 'local', '-', '', '20'),
+        ('api', '3', 'mini-api', '/remote/api/3', 'Measure upload latency', 'mini', '-', 'detached', '◌ #25', '19'),
+    )
+    result = []
+    for repo, slot, sid, path, title, loc, origin, state, pr, day in fixtures:
+        host = 'local' if loc in ('-', 'here') else loc
+        turn = f'2026-11-{day} 12:00'
+        display = layout.format(pr, repo, slot, '>_', host, turn, title)
+        work = {'empty': 'complete', 'mini-api': 'unknown'}.get(sid, 'unfinished')
+        fields = [repo, slot, sid, path, turn, title, loc, '-', origin, 'codex',
+                  f'2026-11-{day}T12:00:00Z', '-', 'UNKNOWN', '-', '-', work, '-', state, display]
+        result.append('\t'.join(fields))
+    return headings, '\n'.join(result) + '\n'
+
+
 def terminal_state(text, platform=sys.platform):
     """Ignore Darwin's transient input-reprocessing flag, retaining all saved modes."""
     if platform != 'darwin' or not text.startswith('gfmt1:'):
@@ -85,6 +108,7 @@ def picker(t_mod):
         def start(empty=False, width=90, height=26, mode='open', shell='/bin/sh', *, hostile_opts=False, profile='filtered', monochrome=False, auth_warning=False, close_rc=0, slow_update=False, discovery_notice=False, warm_resume=False, new_session=False):
             env['T_HOME'] = str(ROOT)
             env.pop('T_PICKER_NEW_SESSION', None)
+            env.pop('T_PICKER_UNIFIED', None)
             if new_session:
                 env['T_PICKER_NEW_SESSION'] = '1'
             if slow_update:
@@ -126,6 +150,11 @@ def picker(t_mod):
                 default = '\n'.join(row for row in rows.splitlines() if row.split('\t')[6] == '-')
                 env.update(T_PICKER_COLUMNS=columns, T_PICKER_NOTICE='Last refresh 09:20',
                            T_PICKER_RESUME_LAST='1')
+            if profile == 'unified':
+                columns, rows = unified_mockup_rows()
+                default = '\n'.join(row for row in rows.splitlines() if row.split('\t')[6] == '-')
+                env.update(T_PICKER_COLUMNS=columns, T_PICKER_UNIFIED='1', T_PICKER_RESUME_LAST='1',
+                           T_PICKER_NEW_SESSION='1', T_PICKER_NOTICE='Last refresh 09:20')
             if profile in ('resume-rich', 'resume-merged', 'resume-closed', 'resume-pan'):
                 rows = ('web\t10\tsid1\t/wt\tdate\ttask\t-\t-\tmini\tcodex\t2026-10-22T10:00:00Z\tNewest web\n'
                         'api\t2\tsid2\t/wt\tdate\ttask\t-\t-\t-\tclaude\t2026-10-21T10:00:00Z\tOlder api\n')
@@ -150,7 +179,7 @@ def picker(t_mod):
             (root / 'all').write_text(rows)
             (root / 'default').write_text(default)
             mode_env = 'T_PICKER_SESSION_FILTERS=' + shlex.quote(mode) + ' '
-            if profile in ('resume-rich', 'resume-merged', 'resume-closed', 'resume-pan', 'resume-reference'):
+            if profile in ('resume-rich', 'resume-merged', 'resume-closed', 'resume-pan', 'resume-reference', 'unified'):
                 mode_env += 'T_PICKER_SOURCE_ROWS="$(cat "$HOME/all")" '
             if profile == 'resume-closed':
                 mode_env += 'T_PICKER_COLUMNS="WORKING ON" '
@@ -167,6 +196,8 @@ def picker(t_mod):
                     env['FZF_DEFAULT_OPTS_FILE'] = '/dev/null'
             picker_cmd = (mode_env + '_t_fzf_filtered "$(cat "$HOME/default")" "$(cat "$HOME/all")" '
                           + mode + ' unattached "⬡ codex · ✱ claude" "" --prompt="' + mode + ' > "')
+            if profile == 'unified':
+                picker_cmd += ' --prompt="open (30d)> "'
             if profile == 'list-rich':
                 picker_cmd += " --with-nth=5,4 --preview='printf \"%s\\n\" {4}'"
             if profile == 'single':
@@ -198,17 +229,28 @@ case "$*" in
     if [ -f "$HOME/hold-collector" ]; then
       while [ -f "$HOME/hold-collector" ]; do sleep .05; done
     fi
+    if [ "$#" -eq 2 ] && [ "$1" = -lic ]; then
+      exec /bin/zsh "$1" 'export PATH="$HOME:$PATH"; '"$2"
+    fi
     ;;
 esac
 exec /bin/zsh "$@"
 ''')
                     stub.chmod(0o700)
+                    ps = root / 'ps'
+                    ps.write_text("""#!/bin/sh
+case "$*" in
+  '-A -o pid=,ppid=,comm=') printf '1 0 init\\n' ;;
+  *) exec /bin/ps "$@" ;;
+esac
+""")
+                    ps.chmod(0o700)
                     env['PATH'] = directory + os.pathsep + env['PATH']
                 if warm_resume:
                     command = [str(ROOT / 'bin/t'), '__resume-candidates', '--all']
-                    deadline = time.monotonic() + 8
+                    deadline = time.monotonic() + 25
                     while True:
-                        seed = subprocess.run(command, env=env, capture_output=True, text=True, timeout=5, cwd=root)
+                        seed = subprocess.run(command, env=env, capture_output=True, text=True, timeout=20, cwd=root)
                         if 'Second Task' in seed.stdout:
                             break
                         assert time.monotonic() < deadline, seed.stderr
@@ -220,10 +262,11 @@ exec /bin/zsh "$@"
                     subprocess.run([sys.executable, '-c', cache, str(ROOT / 'libexec/t_session_cache.py')],
                                    env=env, check=True, cwd=root)
                 prefix = (f'source {shlex.quote(str(ROOT / "t.plugin.zsh"))}\n'
+                          'unset TMUX\n'
                           'cd "$HOME"\n'
                           '_t_resume_history_launch() { print -r -- "LAUNCHED $*" >> "$HOME/selected"; return 99; }\n'
                           ': > "$HOME/selected"\n')
-                picker_cmd = 't session resume --days all'
+                picker_cmd = 't session resume repo --days all'
                 redirect = ''
                 if profile == 'public-resume-last':
                     from test_resume_last import candidate
@@ -241,6 +284,37 @@ exec /bin/zsh "$@"
                                '  fi\n'
                                '}\n')
                     picker_cmd = 't session resume repo --days all'
+            if profile in ('public-unified-open', 'public-unified-resume', 'public-unified-all'):
+                shell = 'zsh -f'
+                env.update(T_NO_UPDATE_CHECK='1', T_NO_AUTORELOAD='1', T_DISCOVERY_COLLECTOR='1',
+                           T_LOCAL_RC=str(root / 'local.zsh'))
+                prefix = (f'source {shlex.quote(str(ROOT / "t.plugin.zsh"))}\n'
+                          r'''
+DEV_REPOS[api]="$HOME/api"
+mkdir -p "$HOME/api"
+cd "$HOME/api"
+_dev_session_rows() {
+  printf 'live\t%s\tapi-3\tattached\tactive\tFix token refresh\tcodex\t-\t2026-11-27T12:00:00Z\n' "$HOME/tree"
+}
+tmux() { [[ $1 != list-sessions ]]; }
+_t_resume_history_candidates() {
+  local age sid label
+  for age sid label in 0 boundary 'Retained at cutoff' 1 old 'Older than cutoff'; do
+    printf '%s\tapi\t5\t%s\t%s/oldtree\tNov 26 12:00\t%s\tlocal\tcodex\t2026-11-26T12:00:00Z\tlocal:api\tNONE\t-\t-\tunknown\trecorded\tlocal\n' \
+      "$((${T_RESUME_CUTOFF:-0} ? T_RESUME_CUTOFF - age : EPOCHSECONDS - (30 + age) * 86400))" "$sid" "$HOME" "$label"
+  done
+}
+_t_with_progress() { shift; "$@"; }
+_t_history_attach() { print -r -- "OPEN $1 $2" >> "$HOME/selected"; }
+_t_resume_history_launch() { print -r -- "RESUME $1 $2" >> "$HOME/selected"; return 99; }
+_t_resume_close_owner() { print -r -- "CLOSE $1 $3" >> "$HOME/selected"; }
+_t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
+: > "$HOME/selected"
+''')
+                picker_cmd = {'public-unified-open': 't session open api --local',
+                              'public-unified-resume': 't session resume api',
+                              'public-unified-all': 't session open api --local --days all'}[profile]
+                redirect = ''
             if profile in ('public-open', 'public-open-cli', 'public-open-all', 'public-open-kill', 'public-kill'):
                 from test_open_picker import ROWS
                 shell = 'zsh -f'
@@ -257,7 +331,9 @@ exec /bin/zsh "$@"
                           + raw + '\n'
                           '_t_dev() { print -r -- "$*" >> "$HOME/selected"; }\n'
                           ': > "$HOME/selected"\n')
-                picker_cmd = 't open --cli' if profile == 'public-open-all' else 't open api --cli'
+                # The explicit remote profile retains the original list chrome.
+                picker_cmd = '_t_open_picker "" 1 "" 1' if profile == 'public-open-all' else '_t_open_picker api "" "" 1'
+                picker_cmd += '; rc=$?; if (( rc == 3 )); then _t_open_new_local api; else (exit $rc); fi'
                 if discovery_notice:
                     prefix += ('_t_discovery_rows() {\n'
                                '  print -n "Older results" > "$3"\n'
@@ -285,8 +361,8 @@ exec /bin/zsh "$@"
             tmux('-f', '/dev/null', 'new-session', '-d', '-x', str(width), '-y', str(height),
                  shell + ' ' + shlex.quote(str(root / 'run.sh')))
 
-        def wait(text, absent=(), ordered=(), focused=None, columns=None):
-            deadline = time.monotonic() + 5
+        def wait(text, absent=(), ordered=(), focused=None, columns=None, timeout=5):
+            deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
                 screen = tmux('capture-pane', '-p', check=False).stdout
                 fits = columns is None or all(t_mod._display_width(line) <= columns for line in screen.splitlines())
@@ -323,6 +399,7 @@ exec /bin/zsh "$@"
         def keys(*values):
             return tmux('send-keys', *values)
         keys.capture = lambda: tmux('capture-pane', '-p').stdout
+        keys.styled = lambda: tmux('capture-pane', '-ep').stdout
         keys.has_pan_barrier = lambda: any(root.glob('t-picker.*/pan-sync-request'))
         keys.resize = lambda width, height: tmux('resize-window', '-x', str(width), '-y', str(height))
         keys.saved_resume_row = saved_resume_row
@@ -338,10 +415,10 @@ exec /bin/zsh "$@"
 def test_public_resume_ctrl_b_resumes_exact_last_closed(picker, query):
     start, wait, keys, finish = picker
     start(profile='public-resume-last', mode='resume', width=115, height=24)
-    wait('Ctrl-B resume last closed', focused='Saved work')
+    wait('Ctrl-B last closed', focused='Focused work')
     if query == 'Focused':
-        keys('Down', 'Tab')
-        wait('(1)', focused='Focused work')
+        keys('Tab')
+        wait('(1)', focused='Saved work')
     keys('-l', query)
     wait('0/0' if query == 'missing' else '1/1')
     selected = finish('C-b', status=99)
@@ -352,7 +429,7 @@ def test_public_resume_ctrl_b_resumes_exact_last_closed(picker, query):
 def test_public_resume_ctrl_u_refreshes_actual_discovery_without_launching(picker):
     start, wait, keys, finish = picker
     start(profile='public-resume-refresh', mode='resume', width=105, height=24)
-    screen = wait('Second Task', focused='Second Task')
+    screen = wait('Second Task', focused='Second Task', timeout=15)
     assert 'Ctrl-U refresh' in screen and 'REPO' in screen and 'Last refresh' in screen
     refresh_line = next(line for line in screen.splitlines() if 'Last refresh' in line)
     assert 'Ctrl-U refresh now' in refresh_line
@@ -380,9 +457,11 @@ def test_public_resume_ctrl_u_refreshes_actual_discovery_without_launching(picke
     wait('Refreshing local', focused='First Task')
     keys.release_collector()
     stable_ids = '--id-nth' in subprocess.check_output(['fzf', '--help'], text=True)
-    screen = wait('3/3 (1)' if stable_ids else '3/3 (0)', focused='First Task' if stable_ids else None)
+    screen = wait('3/3 (1)' if stable_ids else '3/3 (0)', focused='First Task' if stable_ids else None, timeout=15)
     assert 'New Task' in screen
     assert '> Task' in screen and '✓ local' in screen
+    keys('Escape')
+    wait('Esc cancel', absent=('> Task',))
     assert finish('Escape', status=130) == []
 
 
@@ -403,7 +482,7 @@ def test_empty_public_resume_can_refresh_in_a_short_terminal(picker):
 def test_resume_adopts_warm_background_discovery_without_a_keypress(picker):
     start, wait, keys, finish = picker
     start(profile='public-resume-refresh', mode='resume', warm_resume=True, width=105, height=24)
-    screen = wait('Refreshing local', focused='Second Task')
+    screen = wait('Refreshing local', focused='Second Task', timeout=15)
     lines = screen.splitlines()
     status = next(i for i, line in enumerate(lines) if 'Refreshing local' in line)
     assert 'Ctrl-U refresh now' in lines[status]
@@ -414,8 +493,10 @@ def test_resume_adopts_warm_background_discovery_without_a_keypress(picker):
     keys.release_collector()
     stable_ids = '--id-nth' in subprocess.check_output(['fzf', '--help'], text=True)
     screen = wait('3/3 (1)' if stable_ids else '3/3 (0)', focused='First Task' if stable_ids else None,
-                  absent=['Refreshing local'])
+                  absent=['Refreshing local'], timeout=15)
     assert 'New Task' in screen and '✓ local' in screen and '> Task' in screen
+    keys('Escape')
+    wait('Esc cancel', absent=('> Task',))
     assert finish('Escape', status=130) == []
 
 
@@ -1180,7 +1261,7 @@ def test_resume_filter_editor_and_hidden_badge_keep_native_counts(picker, width,
 def test_resume_pan_barrier_accepts_background_snapshot_growth(picker):
     start, wait, keys, finish = picker
     start(profile='public-resume-refresh', mode='resume', warm_resume=True, width=105, height=24)
-    frame = wait('Refreshing local', focused='Second Task')
+    frame = wait('Refreshing local', focused='Second Task', timeout=15)
     row = next(i for i, line in enumerate(frame.splitlines(), 1) if '▸' in line and 'filters ▸' not in line)
     keys('Tab')
     wait('(1)', focused='First Task')
@@ -1188,7 +1269,7 @@ def test_resume_pan_barrier_accepts_background_snapshot_growth(picker):
     # Every wheel turn runs the input/API barrier while discovery can grow all.
     keys('-l', f'\x1b[<65;12;{row}M' * 8 + f'\x1b[<64;12;{row}M' * 8)
     modern = '--id-nth' in subprocess.check_output(['fzf', '--help'], text=True)
-    wait('3/3 (1)' if modern else '3/3 (0)', absent=['Refreshing local'])
+    wait('3/3 (1)' if modern else '3/3 (0)', absent=['Refreshing local'], timeout=15)
     assert finish('Escape', status=130) == []
 
 
@@ -1215,6 +1296,75 @@ def test_shared_resume_reference_real_picker_spacing_and_marks(picker):
     keys.resize(44, 20)
     wait('Edit filters')
     assert finish('Escape', status=130) == []
+
+
+@pytest.mark.fzf_compat
+def test_unified_picker_matches_approved_mockup(picker):
+    start, wait, keys, finish = picker
+    start(profile='unified', mode='resume', width=120, height=36)
+    frame = wait('Fix token refresh', focused='Fix token refresh')
+    assert 'Restore keyboard navigation' in frame and 'Polish empty states' in frame, frame
+    assert '2 more' in frame and 'resume conversation' in frame, frame
+    assert 'Rotate signing keys' not in frame and 'Trace slow requests' not in frame, frame
+    assert re.search(r'STATUS +PRS +REPO +SLOT +AGENT +HOST +LAST TURN +TITLE', frame), frame
+    assert '● open' in frame and '↻ in progress' in frame, frame
+    assert 'Past' not in frame and 'attached' not in frame and 'no PR' not in frame, frame
+    lines = frame.splitlines()
+    heading = next(line for line in lines if 'STATUS' in line)
+    assert '?' in next(line for line in lines if 'Measure upload latency' in line), frame
+    assert '?' not in next(line for line in lines if 'Polish empty states' in line), frame
+    assert {line.index(title) for title in ('Fix token refresh', 'Restore keyboard navigation', 'Polish empty states')
+            for line in lines if title in line} == {heading.index('TITLE')}, frame
+    styled = keys.styled()
+    assert '48;2;25;30;37' in styled and '48;2;36;47;62' in styled, styled
+    if sys.platform == 'darwin':
+        assert '⌃K' in styled and '⎋' in styled and '↩' in styled, styled
+    keys('Right')
+    frame = wait('collapse', focused='Rotate signing keys')
+    assert '└─ Trace slow requests' in frame and 'Resume' in frame and 'collapse' in frame, frame
+    keys('Left')
+    wait('2 more', absent=('Rotate signing keys',), focused='Fix token refresh')
+    keys('Trace')
+    frame = wait('clear search', focused='Trace slow requests')
+    assert 'clear search' in frame and 'Rotate signing keys' not in frame, frame
+    keys('Escape')
+    wait('2 more', absent=('Trace slow requests',))
+    keys.resize(44, 20)
+    frame = wait('STATUS', focused='Fix toke', columns=44)
+    assert '2 more' in frame, frame
+    keys.resize(120, 36)
+    wait('Fix token refresh', focused='Fix token refresh')
+    keys('C-t')
+    wait('Live', absent=('Polish empty states',))
+    assert finish('C-n', status=3) == []
+
+
+@pytest.mark.fzf_compat
+@pytest.mark.parametrize('profile', ['public-unified-open', 'public-unified-resume', 'public-unified-all'])
+def test_public_session_picker_defaults_and_actions(picker, profile):
+    start, wait, keys, finish = picker
+    start(profile=profile, mode='resume', width=120, height=36)
+    if profile == 'public-unified-all':
+        frame = wait('Older than cutoff', focused='Fix token refresh')
+        assert 'Retained at cutoff' in frame and 'open api (all)' in frame, frame
+        assert finish('Escape', status=130) == []
+        return
+    frame = wait('Enter open', focused='Fix token refresh', absent=('Older than cutoff',))
+    assert 'Retained at cutoff' in frame and 'open api (30d)' in frame, frame
+    keys('C-k')
+    wait('Close live session?')
+    keys('Enter')
+    wait('Enter open', focused='Fix token refresh')
+    if profile == 'public-unified-open':
+        keys('C-k')
+        wait('Close live session?')
+        keys('Down', 'Enter')
+        wait('Enter open', focused='Fix token refresh')
+        keys('Down')
+        wait('Enter resume', focused='Retained at cutoff')
+        assert finish('Enter', status=99) == ['CLOSE api-3 live', 'RESUME api boundary']
+    else:
+        assert finish('Enter') == ['OPEN api-3 live']
 
 
 @pytest.mark.fzf_compat

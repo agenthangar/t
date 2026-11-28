@@ -595,8 +595,7 @@ def _resume_discovery_wait(refresh):
 
 def _resume_picker_stage(snapshot, cache, view, aliases, slot, shell_args):
     """Prepare all picker rows in a private directory without touching selection state."""
-    (snapshot / 'live').write_text(''.join('\t'.join(row.split('\t')[:8]) + '\n'
-                                           for row in cache['rows'](view).splitlines()))
+    (snapshot / 'live').write_text(cache['rows'](view))
     (snapshot / 'history').write_text(''.join(row + '\n' for row in cache['candidates'](view, aliases, slot)))
     source = Path(_t_source_root())
     snippet = (ZSH_PRELUDE + 'export PATH=' + shlex.quote(str(source / 'bin')) + ':"$PATH"; source ' +
@@ -14130,35 +14129,35 @@ EXAMPLES
     read.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
                       help="print machine-readable content")
 
-    sp = sub.add_parser("open", help="open or reattach a session",
+    sp = sub.add_parser("open", help="open a live session or resume a conversation",
         usage="%(prog)s [repo] [slot] [flags]",
-        description="Browse sessions with attached sessions hidden by default. Ownership is checked live. "
-            "Closing the last terminal stops verified empty or completed sessions. Explicit tmux detach keeps them running.",
+        description="Open a live session or resume a conversation from the last 30 days. Live sessions are shown by default.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""EXAMPLES
-  %(prog)s                     Browse sessions across repos
-  %(prog)s --codex --new        Start Codex directly
+  %(prog)s                     Browse live and recent sessions across repos
+  %(prog)s api --days all      Browse older conversations for api
+  %(prog)s --last              Resume the most recently verified close
 
 SELECTION
-  Tab check; Enter open; Ctrl-K kill. Ctrl-F toggles filters.
-  Ctrl-G/O/R matches row agent/host/repo; repeat to clear. Ctrl-S toggles sorting; Ctrl-Y cycles sort choices.
+  Enter opens or resumes. Tab marks. Esc clears search, then cancels.
+  Right and Left expand and collapse history under a live worktree.
+  Ctrl-K confirms a close. Ctrl-N starts a new local session.
 
 """,
         help_details="""SESSION TARGETS
   A lone slot number targets the current repo: t open 3.
-  After a session exits, use `t session resume <repo> <slot>` to select its
-  saved conversation.
+  Use --days all to include older conversations. `t session resume` also
+  opens this picker for interactive browsing.
   Use a SESSION name from `t session list` to open a foreground session:
   <repo>:<id>, <repo>:p<pid>, or a session ID. A session in tmux attaches
   in place; a foreground Claude session moves into this terminal.
   Use `t open <repo> fg` to select that repo's foreground sessions.
   Bare t open browses all repos on local and registered remote hosts,
   even from a worktree. --local limits browsing to this machine.
-  t open <repo> filters. Attached CLI rows are hidden;
-  Ctrl-F toggles filters in place; Ctrl-X resets them; Ctrl-T cycles state.
-  Ctrl-G/D/O/R matches the highlighted row's agent/interface/host/repo; repeat to clear.
-  Ctrl-P/B/V/E/W matches progress/model/session/context/task. No filter pop-ups.
-  Ctrl-S toggles sorting; Ctrl-Y cycles sort choices. Choices are last turn, repository, agent, host and session.
+  t open <repo> scopes the list. Ctrl-F clears filters, Ctrl-X resets them,
+  and Ctrl-T cycles all, live, saved and open sessions. Ctrl-D hides merged PRs.
+  Ctrl-G/O/R matches the focused row's agent, host or repo. Repeat to clear.
+  Ctrl-S pauses sorting. Ctrl-Y cycles last turn, last closed, repository, agent, host and session.
   LAST TURN shows user turn time. Sort: last turn ↓ means newest first; unknown times sort last.
   Retained sessions appear immediately; cold discovery offers wait, retry and cancel.
   Pending discovery waits up to 30 seconds. Failed hosts pause retries for
@@ -14166,25 +14165,17 @@ SELECTION
   Inventory is retained with a 24-hour reconciliation interval; activity refreshes separately.
   Turning filters or sorting off preserves their choices. Search stays in place.
   Headers use native Mac labels, or Ctrl and Alt elsewhere.
-  Status: ● attached/loaded; ○ unattached/unloaded; ✓ loaded context.
-  ↻ marks work continued after a merged PR, not current agent computation.
-  Unattached and unmarked do not mean finished. The gutter ✓ marks selection.
-  --attached starts with all rows.
-  Explicit slots still open directly. Compact resume-style rows retain agent,
-  UI, status, model, session and task details, including idle rows.
-  Column headers stay visible; narrow rows prioritize host/session and task.
+  A green dot identifies an open terminal. Blue rows resume a conversation.
+  Earlier conversations nest only under a live session. Search expands matches.
+  An explicit live slot opens directly. Narrow rows bring conversation titles into view.
   Tab marks ✓ independently of focus; Enter opens marked rows.
-  Press Ctrl-K to kill only the focused row, ignoring marks, with close safety checks.
-  Killing removes that row in place; the picker, search, filters and other marks stay.
-  Failed or canceled closes keep the row. No session inventory refresh is performed.
+  Ctrl-K confirms close for the focused live session. Ctrl-B resumes the last verified close.
   Ctrl-N starts a new local session in this repository; an unscoped picker
   first asks for a registered local repository. Empty lists stay open until
   Ctrl-N or cancellation; Enter on an empty list does nothing.
   Explicit remote browsing uses --new to start remotely.
-  Use --new to start directly. One selection opens here; multiple
-  selections each open in a new window, including the first. Remote pickers
-  add HOST. --fg opens one. Failed windows report exact attach commands.
-  Commands target only newly created windows; the invoking terminal stays free.
+  Use --new to start directly. When several rows are marked, additional sessions
+  can open in other terminal tabs. --fg opens one session.
 
 OPENING DEFAULTS
   Sessions use an isolated worktree and tmux; --fg runs inline.
@@ -14248,7 +14239,9 @@ REMOTE SESSIONS
     sp.add_argument("repo", nargs="?", help="repository alias, basename, origin name or session (default: browse all repos)")
     sp.add_argument("slot", nargs="?", help="slot number, session ID, or 'fg'")
     sp.add_argument("--new", action="store_true", help="start a fresh session")
-    sp.add_argument("--attached", action="store_true", help="include attached/loaded sessions in the picker")
+    sp.add_argument("--attached", action="store_true", help=argparse.SUPPRESS)
+    sp.add_argument("--last", action="store_true", help="resume the most recently verified close")
+    sp.add_argument("--days", metavar="DAYS|all", help="saved conversation window (default: 30 days)")
     sp.add_argument("--force", action="store_true", help="reset this slot's t state and reopen its worktree, resuming context when available")
     sp.add_argument("-y", "--yes", action="store_true", help="confirm --force for one explicit slot")
     sp.add_argument("--fg", action="store_true", help="run in this terminal, without tmux")
@@ -14458,21 +14451,22 @@ REMOTE SESSIONS
 
     sp.add_argument("-w", "--wait", action="store_true", help="wait up to 30 seconds for discovery; Ctrl-C cancels")
 
-    sp = sub.add_parser("resume", help="select and resume saved conversations",
-        description='Browse cached saved conversations; a plain slot target opens its history. '
-            'Infer the current repository, or browse local and remote repositories outside a checkout. '
+    sp = sub.add_parser("resume", help="open the session picker or select saved history",
+        description='In a terminal, browse live sessions and recent saved conversations with the session open picker. '
+            'A repository narrows the picker. A plain slot target opens its saved history. '
             'Empty pending discovery waits up to 30 seconds; Ctrl-C cancels. '
             'Repositories are cloned only after selection. Ownership is checked live before attaching or resuming.',
 
         epilog="""EXAMPLES
-  %(prog)s                   Browse the current repository
+  %(prog)s                   Browse sessions across repositories
   %(prog)s api 2             Open conversation history for api slot 2
   %(prog)s --last -w        Resume the most recently closed conversation
   In the repository resume picker, Ctrl-D hides/shows merged PR sessions.""",
         help_details=f"""DETAILS
 
-  Choose saved work associated with a repository or slot. A live selection
-  attaches to its existing owner; an inactive selection resumes saved history.
+  Interactive browsing shares the session open picker. Live sessions appear
+  with saved conversations from the last 30 days. Use --days all to widen
+  the saved window. A live selection attaches to its existing terminal.
 
   --last resumes one exact most recently verified close in the selected scope,
   across all saved history regardless of age. --all widens repository scope.
@@ -14497,79 +14491,27 @@ REMOTE SESSIONS
   unstaged edits intact. If recovery needs a fresh worktree, review the proposed
   slot first. Wait for release rechecks a busy writer. Local edits stay in the original worktree.
 
-  Offers EVERY conversation associated with the repository across registered hosts,
-  including swept and renamed workspaces and the canonical checkout (one global
-  newest-first list by recorded close, or last user turn when close times are unknown;
-  unknown times last; conversationless stubs skipped), rebuilding a reaped worktree from its
-  branch first, then resumes the pick in a fresh dev slot and attaches.
+  Saved history may include swept or renamed worktrees. The selected work
+  launches only after checking the recorded source and destination. GitHub
+  authentication failures identify the affected host in the picker.
 
-  Claude and Codex use guarded t transfers. Legacy native-handoff settings
-  are ignored.
-
-  Use t to verify the prior workspace and carry its latest commits,
-  checkpointing outstanding code first. Unreachable hosts use local code.
-
-  Names default to the cwd repo; outside any repo dir a bare `t session resume`
-  discovers local and registered-host repositories.
-
-  GitHub authentication failures warn with the affected host before selection and
-  remain at the top of the picker. Available conversations still resume. Run
-  gh auth login --hostname github.com on that host, then retry.
-
-  A plain slot target browses saved conversations: select exact
-  conversations with Tab, then Enter, even with only one result. Ctrl-F/B pages, Ctrl-R refreshes,
-  and Ctrl-/ shows details. Ctrl-S toggles sorting; Ctrl-Y cycles last closed, last turn,
-  repository, agent, host, and session. Unknown timestamps sort last.
-  Without a terminal, history lists without launching.
-  Explicit options use the resume picker below and retain their mode semantics.
-  Without a slot, one inactive candidate is taken if no live rows are excluded.
-  With explicit options, a slot without a terminal takes its newest saved chat.
+  A plain slot target browses retained conversations. Ctrl-F/B pages,
+  Ctrl-R refreshes, and Ctrl-/ opens history details. Without a terminal,
+  history lists without launching. Explicit destination options retain their
+  launch behavior.
 
 PICKER CONTROLS
-  Return (Enter) resumes a saved session or attaches to a running terminal.
-  Esc cancels. Tab marks rows with ✓.
-  Ctrl-B resumes the last verified close within the command scope.
-  Ctrl-U refreshes the picker. Ctrl-/ shows details for the focused row.
-  Wheel over the table to pan. STATUS stays fixed. Up and Down move focus,
-  and Left and Right edit the search. Search includes offscreen text.
-  PRS shows ↴ merged, ○ open, ◌ draft, ! conflict, × closed, or ? unknown.
-  STATUS shows ● attached, ↶ last closed, and ↗ verified preview.
-  Work status comes from the session: ↻ in progress, ✓ complete, ? unknown.
-  LAST TURN shows local date and time. TITLE uses the saved name when available.
-  Prompt: identifies an opening prompt. REPO is present in every view.
-  Run from outside a registered repo to browse all repos.
+  Return opens the focused live session or resumes a saved conversation.
+  Tab marks rows. Right expands history, Left collapses it, and search expands
+  matches. Esc clears search before canceling. Wheel over the table to pan.
+  Ctrl-U refreshes. Ctrl-B resumes the last verified close.
+  Ctrl-K confirms close for the focused live session. Ctrl-N starts fresh.
+  Ctrl-F clears filters, Ctrl-X resets them, and Ctrl-T cycles session states.
+  Ctrl-D toggles hiding merged PRs. Ctrl-G/O/R filters by agent, host or repo.
+  Ctrl-S pauses sorting. Ctrl-Y cycles sort choices. Last turn is the default.
 
-  Active filters show their shortcuts beside their values. Alt-F opens the
-  filter editor. Ctrl-F toggles filters, Ctrl-X resets them, and Ctrl-T
-  switches between saved only and saved plus attached.
-  Ctrl-G/O/R matches the focused row's agent, host, or repo; repeat to clear.
-  Ctrl-D hides or shows histories whose associated PRs are all merged.
-
-  Ctrl-Y cycles last closed, last turn, repo, agent, host, and session.
-  ↶ marks the latest verified close in the available results. A tie produces
-  no marker. When there is no verified close, the picker defaults to last turn.
-
-  Ctrl-S toggles sorting, retaining the chosen sort while off.
-  Text sorts ascend, with newest turn breaking ties. Filters, reset and
-  on/off preserve sorting. Ctrl-/ shows full row details.
-
-  Batch failures stop immediately with identity, reason, retry selection, ready
-  session commands, and the number not attempted. No attachment hides the error.
-
-  Every marked dead slot revives into its own detached dev slot — the first
-  attaches, the rest open in NEW terminal tabs (Terminal.app/iTerm2; `t session
-  open` hints when tabs are impossible — ssh, unrecognized terminal, no
-  Accessibility; --fg takes a single pick only).
-
-LIVE OWNERS
-  LIVE slots are excluded from the initial view but remain available through Ctrl-L
-  or Ctrl-A; -l/--live starts with all rows and Ctrl-F restores the inactive view.
-
-  Live rows show '● active' / '● on <host>'; picking one attaches to its existing
-  owner (locally or on its host) instead of resuming, only after selection.
-  A conversation is live by its ID too: one resumed into ANOTHER slot (or run as a
-  foreground session) is shown as a row pointing at that owner — never resumed a
-  second time.
+  Batch failures identify the failed selection and list any ready sessions.
+  Additional selections can open in new terminal tabs. --fg opens one.
 
 REPAIR
   If a selected saved conversation fails to resume, choose Repair or Cancel.
@@ -15894,11 +15836,19 @@ def _main(argv):
                 return 2
             slot, aliases = aliases[-1], aliases[:at]
         cache = _session_discovery()
+        cfg = Config()
+        unified = os.environ.get('T_PICKER_UNIFIED') == '1'
+        if unified:
+            try:
+                cache['require_open_network'](cfg, local=os.environ.get('T_REMOTE_QUERY_LOCAL') == '1')
+            except (OSError, ValueError) as error:
+                print(f't: {error}', file=sys.stderr)
+                return 1
         def usable(snapshot):
             return cache['resume_usable'](snapshot, aliases, slot,
                 cutoff=int(os.environ.get('T_RESUME_CUTOFF', '0')),
-                last=os.environ.get('T_RESUME_LAST') == '1')
-        view, notice = cache['bounded_snapshot'](Config(), usable=usable,
+                last=os.environ.get('T_RESUME_LAST') == '1', include_live=unified)
+        view, notice = cache['bounded_snapshot'](cfg, usable=usable,
             explicit=os.environ.get('T_DISCOVERY_EXPLICIT_WAIT') == '1')
         status_file = os.environ.get('T_RESUME_STATUS_FILE')
         if status_file:
@@ -15906,7 +15856,7 @@ def _main(argv):
         else:
             cache['announce'](view)
         if os.environ.get('T_RESUME_ROWS_FILE'):
-            Path(os.environ['T_RESUME_ROWS_FILE']).write_text(''.join('\t'.join(row.split('\t')[:8]) + '\n' for row in cache['rows'](view).splitlines()))
+            Path(os.environ['T_RESUME_ROWS_FILE']).write_text(cache['rows'](view))
         if os.environ.get('T_RESUME_NOTICE_FILE'):
             Path(os.environ['T_RESUME_NOTICE_FILE']).write_text('Older or incomplete results · new sessions may be missing' if cache['_partial'](view) else '')
         if os.environ.get('T_RESUME_LAST') == '1':
@@ -15924,7 +15874,7 @@ def _main(argv):
         history = helper['HistoryCommand'](Config(), globals())
         try:
             if argv[0] == '__open-local-slot' and len(argv) == 4:
-                receipt = history.open_local_slot(*argv[1:])
+                receipt = history.open_local_slot(*argv[1:], choose=os.environ.get('T_OPEN_CHOOSE_SAVED') == '1')
                 if receipt is None:
                     return 3
                 print(receipt)
@@ -15973,6 +15923,8 @@ def _main(argv):
             return 0
         except helper['HistoryCancelled']:
             return 130
+        except helper['ChooseLocalConversation']:
+            return 4
         except helper['HistoryError'] as error:
             print('t resume: ' + str(error), file=sys.stderr)
             return 1

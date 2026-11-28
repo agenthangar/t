@@ -1,0 +1,189 @@
+"""Layout and disclosure for the shared open and resume session picker."""
+
+import json
+import re
+
+from t_picker_theme import key_labels, paint
+from t_session_details import clip_columns, display_width
+
+_SGR = re.compile(r'\x1b\[([0-9;]*)m')
+_CONTROLS = {'filter', 'filter-options', 'sort', 'sort-options', 'legend'}
+_ROW_FILL = '36;47;62'
+_ROW_EDGE = '65;78;95'
+
+
+def identity(row):
+    return row_key(row.split('\t'))
+
+
+def row_key(fields):
+    return tuple(fields[:4] + fields[6:7] + fields[9:10])
+
+
+def worktree(fields):
+    repo, slot, _, path, _, _, location, _, origin = fields[:9]
+    host = location
+    if location == '-':
+        host = fields[18] if len(fields) >= 20 and fields[18] != '-' else origin
+    if not slot.isdigit() or path in ('', '-') or host.startswith(('fg:', 'app:')):
+        return None
+    return repo, slot, 'local' if host in ('-', 'here', 'local') else host, path.rstrip('/')
+
+
+def project_history(rows, matches, directory, query, action='current', focused=()):
+    """Retain a matching child's live parent and preserve standalone histories."""
+    items = {identity(row): row.split('\t') for row in rows}
+    owners = {}
+    for key, fields in items.items():
+        if fields[6] != '-' and (tree := worktree(fields)) is not None:
+            owners.setdefault(tree, []).append(key)
+    parents = {}
+    for key, fields in items.items():
+        if fields[6] == '-' and len(owners.get(worktree(fields), ())) == 1:
+            parents[key] = owners[worktree(fields)][0]
+    found = set(map(identity, matches))
+    children = {}
+    for key in items:
+        if key in found and key in parents:
+            children.setdefault(parents[key], []).append(key)
+
+    disclosure = directory / ('open-search-folds' if query else 'open-folds')
+    folds = {tuple(key) for key in json.loads(disclosure.read_text())} if disclosure.exists() else set()
+    parent = parents.get(focused, focused)
+    target = focused if focused in found else ()
+    if action in ('expand', 'collapse') and parent in children:
+        expanded = action == 'expand'
+        if expanded != bool(query):
+            folds.add(parent)
+        else:
+            folds.discard(parent)
+        disclosure.write_text(json.dumps(sorted(folds)))
+        target = children[parent][0] if expanded else parent
+
+    result = []
+    for key, fields in items.items():
+        if key in parents or (key not in found and key not in children):
+            continue
+        descendants = children.get(key, ())
+        expanded = bool(query) != (key in folds)
+        result.append((fields, '', len(descendants), expanded))
+        if expanded:
+            result.extend((items[child], '  └─ ' if n == len(descendants) else '  ├─ ', 0, False)
+                          for n, child in enumerate(descendants, 1))
+        if query and not target and key not in found and descendants and expanded:
+            target = descendants[0]
+    focus = next((n for n, (fields, _, _, _) in enumerate(result, 1) if row_key(fields) == target), 1)
+    return result, focus
+
+
+def title_rows(rows, columns, color, width, snapshot):
+    title_start = columns.rfind('TITLE')
+    if title_start < 0:
+        title_start = 0
+    titles = [branch + fields[5] for fields, branch, _, _ in rows]
+    actions = [('▾' if expanded else '▸') + f' {count} more' if count else
+               'Resume' if fields[6] == '-' else '' for fields, _, count, expanded in rows]
+    width_source = [row.split('\t') for row in snapshot]
+    title_width = max([5] + [display_width(fields[5]) + (5 if fields[6] == '-' else 0)
+                            for fields in width_source])
+    action_width = max(6, len(f'▸ {len(snapshot)} more'))
+    title_width = min(title_width, max(8, width - action_width - 4))
+    output = []
+    for (fields, _, _, _), title, action in zip(rows, titles, actions):
+        title = clip_columns(title, title_width)
+        suffix = ''
+        if action:
+            suffix = ' ' * (title_width - display_width(title) + 2)
+            suffix += paint(action, 'action' if action == 'Resume' else 'heading') if color else action
+        fields = list(fields)
+        fields[-1] = fields[-1][:-len(fields[5])] + title + suffix if fields[5] else fields[-1] + title + suffix
+        output.append('\t'.join(fields))
+    return output, title_start, title_width + 2 + action_width
+
+
+def controls(rows, width, compact, color, mask, filters, enabled, merged, sort, sorting, expanded):
+    def keys(labels, active=()):
+        return rows(labels, width, active, compact, color, 'current', '  ')
+
+    def heading(label):
+        return paint(label, 'heading') if color else label
+
+    facets = [('Ctrl-T State', ('', 'Live', 'Saved', 'Open')[mask]), ('Ctrl-G Agent', filters.get('agent')),
+              ('Ctrl-O Host', filters.get('host')), ('Ctrl-R Repository', filters.get('repo')),
+              ('Ctrl-D PR', 'Hide merged' if merged else '')]
+    labels = [f'{key}: {value}' if value else key for key, value in facets]
+    active = [label for (_, value), label in zip(facets, labels) if value and enabled]
+    filters_rows = ([heading('FILTER')] if not compact else [])
+    filters_rows += keys(labels, active) if expanded else keys(active + ['Alt-F Edit filters'])
+    choices = dict(turn='Last turn ↓', closed='Last closed ↓', repo='Repository ↑',
+                   agent='Agent ↑', host='Host ↑', session='Session ↑')
+    sort_header = [heading('SORT')] if not compact else []
+    sort_header += keys(list(choices.values()), [choices[sort]] if sorting else [])
+    return {'filter': filters_rows, 'filter-options': keys(['Ctrl-F Clear filters', 'Ctrl-X Reset filters']),
+            'sort': sort_header, 'sort-options': keys(['Ctrl-Y Next sort', 'Ctrl-S Pause sort' if sorting else 'Ctrl-S Resume sort'])}
+
+
+def shade_controls(name, rows, width):
+    if name not in _CONTROLS:
+        return rows
+    background = '\x1b[48;2;25;30;37m'
+    return [background + row.replace('\x1b[0m', '\x1b[0m' + background)
+            + ' ' * max(0, width - display_width(_SGR.sub('', row))) + '\x1b[0m'
+            for row in rows]
+
+
+def resume_swatch(color):
+    if not color:
+        return '██'
+    return f'\x1b[38;2;{_ROW_EDGE};48;2;{_ROW_FILL}m▎ \x1b[0m'
+
+
+def action_rows(pack, width, compact, color, row, query, direction, platform=None):
+    actions = []
+    if row:
+        actions.append(('Enter', 'open' if row[6] != '-' else 'resume'))
+    if direction:
+        actions.append(('→' if direction == 'expand' else '←', direction))
+    if row:
+        actions.append(('Tab', 'mark'))
+    actions.append(('Esc', 'clear search' if query else 'cancel'))
+    if row and row[6] != '-':
+        actions.append(('Ctrl-K', 'close'))
+    actions.extend([('Ctrl-N', 'new'), ('Ctrl-B', 'last closed')])
+    pairs = [(key_labels(key, platform, compact), label) for key, label in actions]
+    phrases = [f'{key} {label}' for key, label in pairs]
+    if compact or display_width('  '.join(phrases)) > width:
+        pairs = [(key_labels(key, platform, True), {'Tab': '', 'Esc': 'clear' if query else ''}.get(key, label))
+                 for key, label in actions]
+        phrases = [f'{key} {label}'.rstrip() for key, label in pairs]
+    if not color:
+        return pack(phrases, width, '  ')
+
+    def style(phrase):
+        key = next((key for key, _ in pairs if phrase == key or phrase.startswith(key + ' ')), '')
+        return paint(key, 'key') + paint(phrase[len(key):], 'action')
+
+    return ['  '.join(style(part) for part in line.split('  ')) for line in pack(phrases, width, '  ')]
+
+
+def shade_rows(rows, width):
+    """Project the mockup's subdued row into terminal foreground/background colors."""
+    background = f'\x1b[48;2;{_ROW_FILL}m'
+    foreground = '\x1b[38;2;86;93;104m'
+    colors = {'92': '79;98;80', '95': '106;83;122', '91': '119;77;90', '33': '112;92;64',
+              '36': '72;103;118', '94': '83;103;130', '38;5;215': '123;96;80'}
+
+    def dim(match):
+        value = colors.get(match[1])
+        return background + (f'\x1b[38;2;{value}m' if value else foreground)
+
+    output = []
+    for row in rows:
+        fields = row.split('\t')
+        if fields[6] == '-':
+            display = fields[-1]
+            size = display_width(_SGR.sub('', display))
+            fields[-1] = (background + foreground + _SGR.sub(dim, display)
+                          + ' ' * max(0, width - size) + '\x1b[0m')
+        output.append('\t'.join(fields))
+    return output

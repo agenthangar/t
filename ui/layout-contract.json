@@ -34,7 +34,9 @@
         "tests/test_picker_ui.py::test_resume_pan_excludes_details_preview_and_survives_resize_cancel",
         "tests/test_picker_ui.py::test_narrow_tall_picker_separates_filters_and_sort",
         "tests/test_recovery_run.py::test_picker_filters_and_sort",
-        "tests/test_recovery_run.py::test_recovery_picker_keyboard_and_resize"
+        "tests/test_recovery_run.py::test_recovery_picker_keyboard_and_resize",
+        "tests/test_picker_ui.py::test_unified_picker_matches_approved_mockup",
+        "tests/test_picker_ui.py::test_public_session_picker_defaults_and_actions"
       ],
       "renderers": [
         "fzf"

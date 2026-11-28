@@ -21,7 +21,7 @@ _t_fzf_worker() {
     for _t_fzf_name in COLUMNS LINES TMPDIR NO_COLOR T_HOME PATH \
       T_PICKER_COLUMNS T_PICKER_SOURCE_ROWS T_PICKER_SESSION_FILTERS T_PICKER_KILL_CALLBACK T_PICKER_NOTICE \
       T_OPEN_OBSERVE T_OPEN_REPO T_OPEN_REMOTE T_PICKER_NEW_SESSION T_PICKER_WITH_ATTACHED T_PICKER_WITH_PENDING T_PICKER_ALL_LABEL T_PICKER_AUTH_HOSTS \
-      T_PICKER_DISCOVERY_STATUS T_PICKER_REFRESH_CALLBACK; do
+      T_PICKER_DISCOVERY_STATUS T_PICKER_REFRESH_CALLBACK T_PICKER_UNIFIED T_PICKER_RESUME_LAST; do
       [[ -v $_t_fzf_name ]] && _t_fzf_inputs+=("$_t_fzf_name")
     done
     # Keep large prefix-assigned inputs out of the environment of exec itself.
@@ -372,7 +372,10 @@ Tab mark ✓"
   case $_t_picker_fzf_help in *--listen*) _t_picker_viewport=$_t_picker_terminal ;; esac
   _t_picker_start=
   case $_t_picker_fzf_help in
-    *--id-nth*) set -- --id-nth=1,2,3 "$@"; T_PICKER_CLEAR_MARKS= ;;
+    *--id-nth*)
+      if [ "${T_PICKER_UNIFIED:-}" = 1 ]; then set -- --id-nth=1,2,3,4,7,10 "$@"
+      else set -- --id-nth=1,2,3 "$@"; fi
+      T_PICKER_CLEAR_MARKS= ;;
   esac
   if [ -n "$_t_picker_source" ] || [ -n "${T_PICKER_REFRESH_CALLBACK:-}" ] || [ "${T_PICKER_NEW_SESSION:-}" = 1 ]; then
     : > "$_t_picker_dir/source"
@@ -479,7 +482,9 @@ SH
   cp "$_t_picker_input" "$T_PICKER_CURRENT"
   cp "$_t_picker_header" "$T_PICKER_CURRENT_HEADER"
   if [ -n "${T_PICKER_FILTER_HELPER:-}" ]; then
-    if [ -n "$_t_picker_show_all" ]; then
+    if [ "${T_PICKER_UNIFIED:-}" = 1 ]; then
+      printf '0\n' > "$T_PICKER_STATE"
+    elif [ -n "$_t_picker_show_all" ]; then
       printf '0\n' > "$T_PICKER_STATE"
       printf '0' > "$_t_picker_dir/filters-enabled"
     fi
@@ -513,6 +518,9 @@ SH
   if [ -n "${T_PICKER_FILTER_HELPER:-}" ]; then
     _t_picker_bind=
     _t_picker_specs='ctrl-a:off ctrl-l:on ctrl-f:toggle-filters ctrl-x:reset-filters ctrl-t:state ctrl-g:match-agent ctrl-o:match-host ctrl-r:match-repo ctrl-s:toggle-sort ctrl-y:next-sort alt-s:toggle-sort'
+    if [ "${T_PICKER_UNIFIED:-}" = 1 ]; then
+      _t_picker_specs='ctrl-a:off ctrl-l:on ctrl-f:clear-filters ctrl-x:reset-filters ctrl-t:state ctrl-g:match-agent ctrl-o:match-host ctrl-r:match-repo ctrl-s:toggle-sort ctrl-y:next-sort alt-s:toggle-sort'
+    fi
     if [ "$T_PICKER_SESSION_FILTERS" = resume ] || [ "$T_PICKER_SESSION_FILTERS" = recovery ]; then
       _t_picker_specs="$_t_picker_specs ctrl-d:merged"
     else
@@ -532,6 +540,7 @@ SH
       _t_picker_execute=execute-silent
       _t_picker_args=
       case $_t_picker_action in match-*) _t_picker_args=' - {1} {2} {3}' ;; esac
+      if [ "${T_PICKER_UNIFIED:-}" = 1 ] && [ -n "$_t_picker_args" ]; then _t_picker_args=' {}'; fi
       case $_t_picker_action in
         settings|agent|interface|host|repo) _t_picker_execute=execute ;;
       esac
@@ -595,11 +604,21 @@ SH
     # shellcheck disable=SC2016
     set -- --listen=127.0.0.1:0 --bind='change:transform-query(cat "$T_PICKER_VIEWS/action-query-locked"),ctrl-k:rebind(change)+unbind(ctrl-n)+unbind(enter)+unbind(ctrl-k)+unbind(space)+unbind(tab)+unbind(ctrl-a)+unbind(ctrl-f)+unbind(ctrl-l)+unbind(ctrl-x)+unbind(ctrl-t)+unbind(ctrl-g)+unbind(ctrl-d)+unbind(ctrl-o)+unbind(ctrl-r)+unbind(ctrl-p)+unbind(ctrl-b)+unbind(ctrl-v)+unbind(ctrl-e)+unbind(ctrl-w)+unbind(ctrl-s)+unbind(ctrl-y)+unbind(alt-s)+unbind(alt-t)+unbind(alt-r)+unbind(alt-g)+unbind(alt-o)+unbind(alt-v)+execute(python3 "$T_HOME/libexec/t_picker_close.py" close {} {q})' "$@"
   fi
-  if [ "${T_PICKER_SESSION_FILTERS:-}" = open ] && [ "${T_PICKER_NEW_SESSION:-}" = 1 ]; then
+  if { [ "${T_PICKER_SESSION_FILTERS:-}" = open ] || [ "${T_PICKER_UNIFIED:-}" = 1 ]; } && [ "${T_PICKER_NEW_SESSION:-}" = 1 ]; then
     # No row placeholder is needed: this binding also works in an empty list
     # and with a query matching nothing on fzf 0.44 and current fzf.
     # shellcheck disable=SC2016
     set -- --bind='ctrl-n:execute-silent(touch "$T_PICKER_VIEWS/new-session")+abort' "$@"
+  fi
+  if [ "${T_PICKER_UNIFIED:-}" = 1 ]; then
+    _t_picker_accept=accept-non-empty
+    _t_picker_preview_bind=,ctrl-/:ignore
+    # shellcheck disable=SC2016
+    set -- --bind='focus:execute-silent(sh "$T_PICKER_TOGGLE" focus {})+transform-header(cat "$T_PICKER_CURRENT_HEADER")' "$@"
+    if [ -n "${T_PICKER_KILL_CALLBACK:-}" ]; then
+      # shellcheck disable=SC2016
+      set -- --bind='ctrl-k:execute(if zsh -f "$T_PICKER_KILL_CALLBACK" {}; then touch "$T_PICKER_VIEWS/refresh-request"; fi; rm -f "$T_PICKER_VIEWS/open-close-pending")' "$@"
+    fi
   fi
   if [ "${T_PICKER_HEADER_HEIGHT:-24}" -le 14 ]; then
     case ${T_PICKER_SESSION_FILTERS:-} in open|resume|recovery|kill|list) set -- --info=inline "$@" ;; esac
@@ -608,7 +627,7 @@ SH
   if [ "${T_PICKER_NATIVE_FOOTER:-}" = 1 ] && [ -f "$_t_picker_dir/footer" ]; then
     set -- --footer="$(cat "$_t_picker_dir/footer")" --footer-border=none "$@"
   fi
-  if [ "${T_PICKER_SESSION_FILTERS:-}" = resume ] && [ -n "${T_PICKER_FILTER_HELPER:-}" ]; then
+  if [ "${T_PICKER_SESSION_FILTERS:-}" = resume ] && [ -n "${T_PICKER_FILTER_HELPER:-}" ] && [ "${T_PICKER_UNIFIED:-}" != 1 ]; then
     # shellcheck disable=SC2016
     set -- --preview='python3 "$T_PICKER_FILTER_HELPER" --resume-details {6} {10} {16}' "$@"
   fi

@@ -204,7 +204,7 @@ _t_dispatch() {
   case "$shell_verb" in
     open)   _t_open "${shell_args[@]}" ;;           # → _t_dev (local / -r or auto-detect remote attach / -f / fg adopt)
     pop)    _t_pop "${shell_args[@]}" ;;            # → cd + claude -r in THIS terminal
-    resume) _t_resume "${shell_args[@]}" ;;         # → revive a dead slot's chat (rebuilds a reaped worktree; --fg → here)
+    resume) _t_resume_entry "${shell_args[@]}" ;;
     push)   _t_push "${shell_args[@]}" ;;           # → sentinel handoff; claude() wrapper spawns post-exit
     find)   _t_find "${shell_args[@]}" ;;           # → rank/pick then cd + claude -r here
     cd)     _t_cd "${shell_args[@]}" ;;             # → cd THIS shell into a slot's worktree
@@ -378,6 +378,21 @@ _t_open() {
 }
 
 _t_open_impl() {
+  if (( ${@[(Ie)--last]} || ${@[(Ie)--days]} )) || [[ -n ${(M)@:#--days=*} ]]; then
+    local -a history_args
+    local -x T_REMOTE_QUERY_LOCAL=${T_REMOTE_QUERY_LOCAL:-0}
+    local history_arg
+    for history_arg in "$@"; do
+      case $history_arg in
+        -l|--local|--here) T_REMOTE_QUERY_LOCAL=1 ;;
+        --attached) ;;
+        --new|new|--force|--codex|--claude) print -u2 't open: use --last and --days with existing conversations'; return 2 ;;
+        *) history_args+=("$history_arg") ;;
+      esac
+    done
+    _T_OPEN_HISTORY=1 _t_resume_entry "${history_args[@]}"
+    return $?
+  fi
   local -a a rest mode_pos; local arg want_host= has_host= host= remote= isnew= local_only= app= cli= cli_intent= include_attached=
   for arg in "$@"; do
     if [[ -n $want_host ]]; then host=$arg; want_host=; continue; fi
@@ -437,6 +452,16 @@ _t_open_impl() {
       if [[ -n $local_only && -n $remote ]]; then
         print -u2 -- 't open: --local/--here and -r/--remote are mutually exclusive'
         return 2
+      fi
+      if [[ -z $remote && -z $include_attached ]]; then
+        local -x T_REMOTE_QUERY_LOCAL=${T_REMOTE_QUERY_LOCAL:-0}
+        [[ -z $local_only ]] || T_REMOTE_QUERY_LOCAL=1
+        if [[ -n $picker_repo ]]; then
+          _T_UNIFIED_REQUEST=1 _t_resume "$picker_repo"
+        else
+          _T_UNIFIED_REQUEST=1 _t_resume --all
+        fi
+        return $?
       fi
       _t_open_picker "$picker_repo" "$picker_remote" "$app" "$cli" "$include_attached" "" "$remote"; picker_rc=$?
       if (( picker_rc == 3 )); then
@@ -498,7 +523,25 @@ _t_open_impl() {
     return
   fi
   local _T_OPEN_REPO_ARGUMENT=1
+  local -x T_OPEN_CHOOSE_SAVED=0
+  if [[ -z $remote && -z $isnew && -z $cli_intent && -t 0 && -t 1 ]] && command -v fzf >/dev/null; then
+    T_OPEN_CHOOSE_SAVED=1
+  fi
   _t_dev "${a[@]}"
+}
+
+_t_resume_entry() {
+  local arg
+  for arg in "$@"; do
+    case $arg in
+      --host|--host=*|-f|--fg|-r|--remote) _t_resume "$@"; return $? ;;
+    esac
+  done
+  if [[ -t 0 && -t 1 ]] && command -v fzf >/dev/null 2>&1; then
+    _T_UNIFIED_REQUEST=1 _t_resume "$@"
+  else
+    _t_resume "$@"
+  fi
 }
 
 # Ctrl-N chooses a fresh local destination explicitly, independently of the
@@ -609,24 +652,10 @@ _t_open_picker_impl() {
   filtered="${(F)visible}"
   # A foreground callback retains this invocation's configuration and guarded
   # close functions without running interactive shell startup or exit hooks.
-  local action_dir action_name picker_rc
+  local action_dir picker_rc
   action_dir=$(mktemp -d "${TMPDIR:-/tmp}/t-open-action.XXXXXX") || return 1
   {
-    {
-      print -r -- 'emulate -LR zsh'
-      print -r -- "source ${(qq)T_HOME}/t.plugin.zsh"
-      for action_name in ${(k)parameters}; do
-        case $action_name in
-          DEV_*|REMOTE_HOSTS|T_*|_T_*) typeset -p "$action_name" 2>/dev/null ;;
-        esac
-      done
-      for action_name in ${(k)functions}; do
-        case $action_name in
-          _dev_*|_t_*|_term_*|_stat_*|tmux|ssh) functions "$action_name" ;;
-        esac
-      done
-      print -r -- '_dev_kill_selected "$1"'
-    } > "$action_dir/close.zsh"
+    _t_picker_close_script "$action_dir/close.zsh" _dev_kill_selected || return $?
     local new_session=1 observe_open=''
     [[ -z $6 && -f $_T_OPEN_NOTICE_FILE.owners ]] && observe_open=local
     # Explicit remote callers have their own fresh-session routing. A remote
@@ -643,6 +672,25 @@ _t_open_picker_impl() {
   (( picker_rc == 0 )) || return $picker_rc
   [[ -n $selected ]] || return 130
   _t_open_selected "$selected" "$app" "$cli"
+}
+
+_t_picker_close_script() {
+  local callback=$1 handler=$2 action_name
+  {
+    print -r -- 'emulate -LR zsh'
+    print -r -- "source ${(qq)T_HOME}/t.plugin.zsh"
+    for action_name in ${(k)parameters}; do
+      case $action_name in
+        DEV_*|REMOTE_HOSTS|T_*|_T_*) typeset -p "$action_name" 2>/dev/null ;;
+      esac
+    done
+    for action_name in ${(k)functions}; do
+      case $action_name in
+        _dev_*|_t_*|_term_*|_stat_*|tmux|ssh) functions "$action_name" ;;
+      esac
+    done
+    print -r -- "${(q)handler} \"\$1\""
+  } > "$callback"
 }
 
 # The Python list handler already resolved scope and discovered this snapshot.
@@ -1116,7 +1164,7 @@ _t() {
       elif [[ ${words[CURRENT]} == -* ]] || (( CURRENT > first + 1 )); then
         local -a flags=(-h --help)
         case $action in
-          open) flags+=(-w --wait --new --fg --cli -l --local --here -r --remote --host --codex --claude --force -y --yes) ;;
+          open) flags+=(-w --wait --new --days --last --fg --cli -l --local --here -r --remote --host --codex --claude --force -y --yes) ;;
           close) flags+=(-y --yes -r --remote -w --wait) ;;
           read) flags+=(-d --dump -n --tail) ;;
           view-plan) flags+=(-a --all) ;;

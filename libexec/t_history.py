@@ -59,6 +59,10 @@ class HistoryCancelled(HistoryError):
     """The user left a history selection without choosing work."""
 
 
+class ChooseLocalConversation(HistoryError):
+    """Several recently used conversations are available for this slot."""
+
+
 class WriterBusy(HistoryError):
     """An identified native writer can release the selected conversation."""
 
@@ -1609,18 +1613,29 @@ class HistoryCommand:
                     raise HistoryError(f'{host} metadata unavailable; last close cannot be verified') from error
                 print(f't resume: {host} unavailable; retained cached history', file=sys.stderr)
 
-    def open_local_slot(self, alias, slot, path):
+    def open_local_slot(self, alias, slot, path, *, choose=False):
         """Return the verified original conversation's attach receipt, or None for an unknown slot."""
         if alias not in self.cfg.repos or not re.fullmatch(r'[1-9][0-9]*', slot):
             raise HistoryError('invalid local slot')
         records = self.store.records()
+        identity = self.identity(alias)
+        if choose:
+            cutoff = time.time() - 30 * 86400
+            workspace = os.path.realpath(path)
+            eligible = {(row['sid'], row['agent']) for row in records
+                        if row['repo'] == identity and row.get('title')
+                        and row.get('updated', 0) >= cutoff and row.get('sources')
+                        and any(a.get('host') == 'local' and a.get('slot') == slot
+                                and os.path.realpath(a['workspace']) == workspace
+                                for a in row.get('associations', []))}
+            if len(eligible) > 1:
+                raise ChooseLocalConversation
         occupants = self.workspace_occupants(path, records)
         if not occupants:
             return None
         if len(occupants) != 1:
             raise HistoryError('local slot has conflicting conversation records; select one with t session resume')
         sid, agent = occupants.pop()
-        identity = self.identity(alias)
         rows = [row for row in records if (row['sid'], row['agent'], row['repo']) == (sid, agent, identity)]
         if len(rows) != 1:
             raise HistoryError('local slot repository identity changed; select the saved conversation again')

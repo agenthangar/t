@@ -2961,14 +2961,21 @@ _t_dev() {
 
   # A recorded local occupant can reopen from this machine alone. Only a
   # missing record falls through to the ordinary remote-slot lookup.
-  if [[ $slot == <-> && -z $no_tmux && -z $agent_over && -z $local_only &&
+  if [[ $slot == <-> && -z $no_tmux && -z $agent_over &&
+        ( -z $local_only || ${T_OPEN_CHOOSE_SAVED:-} == 1 ) &&
         -z ${T_OPEN_RECOVERY_ACTIVE:-} ]] && (( ! ${pos[(Ie)new]} )) &&
      _dev_worktree_enabled "$repo" && ! _dev_local_slot_live "$repo" "$slot"; then
     local saved_path saved_receipt saved_rc=0
     saved_path=$(_dev_worktree_path "$repo" "$slot") || return 1
     if [[ -d "$saved_path" ]]; then
       saved_receipt=$(T_RESUME_OWNER_RECEIPT=1 python3 "$T_HOME/bin/t" __open-local-slot "$repo" "$slot" "$saved_path") || saved_rc=$?
-      if (( saved_rc != 3 )); then
+      if (( saved_rc == 4 )); then
+        local -x T_REMOTE_QUERY_LOCAL=${T_REMOTE_QUERY_LOCAL:-0}
+        [[ -z $local_only ]] || T_REMOTE_QUERY_LOCAL=1
+        _T_OPEN_FAILED_REPO=
+        _T_UNIFIED_REQUEST=1 _t_resume "$repo" "$slot" --cli
+        return $?
+      elif (( saved_rc != 3 )); then
         _T_OPEN_FAILED_REPO=
         (( saved_rc == 0 )) || return $saved_rc
         local -a owner=("${(@ps:\t:)saved_receipt}")

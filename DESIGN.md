@@ -61,8 +61,9 @@ visible together.
 
 ## Picker design reference
 
-Use the running `t resume` and the [interactive HTML reference](ui/previews/picker.html)
-for the full picker layout. Generate the standalone reference from this checkout:
+Use the running `t open` for the session picker and the
+[interactive HTML reference](ui/previews/picker.html) for shared picker components.
+Generate the standalone reference from this checkout:
 
 ```sh
 python3 scripts/preview_picker.py --output /tmp/t-picker.html
@@ -73,6 +74,22 @@ matching resume fixture. The preview bundles public catalog metadata and synthet
 session, installation, and verification state. Native captures and the browser
 resume example use the same fixture and render their controls from the same
 Python functions. Keep scenario selection outside the terminal frame.
+
+For session-picker previews, generate refresh and host status, filter and sort
+summaries, the legend, and existing result shortcuts from the native picker
+renderers. Reuse their terminal-cell wrapping, color roles, and platform key
+labels. When a task references in-progress designs, verify the owning session
+and its latest revision. Use that revision for the affected controls and
+record which picker supplies the remaining layout. Before sharing, compare
+these sections with the referenced output at matching
+widths in normal and compact layouts. Exercise the proposed interactions
+separately, including the action shown for the focused row.
+
+The Resume table reads **STATUS, PRS, REPO, SLOT, AGENT, HOST, LAST TURN,
+TITLE**. HOST appears when the discovery scope includes remote rows. Preserve
+this order in grouped views and at narrow widths. Pan headings and rows
+together while STATUS stays fixed. An empty FILTER section shows its available
+controls without a placeholder value.
 
 Start with the query, count, and refresh row. Follow with the filter summary
 and editor, sort summary and shortcuts, legend, result shortcuts, column
@@ -175,11 +192,19 @@ command behavior tests and the full Linux coverage gate.
 Use [selective visual validation](docs/validation.md) to choose captures during
 iteration while retaining every project-required rendered check at delivery.
 
-Open picker actions include Ctrl-N for a fresh local session. Keep native key
-labels, `Tab ✓` spacing, and the filled Filters ON and Sort labels. Place
-result shortcuts below the filter and sort controls. Do not add a selectable fake session row for
-New. Show the status legend in the bottom footer where supported; older fzf
-keeps a compact header legend and short terminals prioritize rows and controls.
+### Shared open picker
+
+Keep the filter, sort and legend in a shaded panel with result shortcuts below
+it. The Return label follows focus and shows Open or Resume. With a query,
+Esc first clears the search. Right expands earlier
+conversations below a live owner, and Left collapses them. Search automatically
+expands matching groups.
+
+Tint the entire resting saved row blue at 30% opacity in previews. Terminals
+approximate the opacity by blending foreground and background colors. Keep a
+regular-weight Resume action at the end of the title. The legend uses the same
+swatch. Keep the focus pointer and mark gutter separate. Ctrl-N starts a fresh
+local session and does not occupy a result row.
 
 ### Recovery picker
 
