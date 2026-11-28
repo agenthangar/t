@@ -188,20 +188,20 @@ def test_rendered_action_and_title_follow_the_active_pane(appearance, server):
 
     tmux('select-pane', '-t', '%0', '-T', '⠋ Color terminal stages | colors-1')
     text = render()
-    assert text.index('colors-1') < text.index('Color terminal stages') < text.index('Mark priority')
+    assert text.index('colors-1') < text.index('Color terminal stages') < text.index('☆ priority')
     assert text.count('Color terminal stages') == 1
     assert not re.search(r'\d\d:\d\d', text)
     assert not re.search(r'\d\d-\w{3}-\d\d', text)
     assert all(item not in text for item in ('0:sleep', 'Shift-P', '⠋', '[colors-1]', '[ ★', '[ ☆'))
     appearance.set_option(tmux, '%0', appearance.PRIORITY, '1')
     compact = render(36)
-    assert '★ Priority' in compact and 'Col' in compact and '…' in compact
+    assert '★ priority' in compact and 'Col' in compact and '…' in compact
     tmux('select-pane', '-t', '%0', '-T', 'Revised | other')
     assert 'Revised | other' in render()
     tmux('new-window', '-d', '-n', 'shell', '-t', 'dev-colors-1:', 'sleep 20')
     assert '1:shell' in render()
     tmux('select-window', '-t', 'dev-colors-1:1')
-    assert 'Mark priority' not in render() and '1:shell' in render()
+    assert '☆ priority' not in render() and '1:shell' in render()
 
 
 def test_status_badge_respects_existing_mouse_binding(appearance, server):
@@ -235,19 +235,25 @@ def test_workflow_line_uses_resolved_models_and_active_palette(appearance, serve
         expression = expression.replace('#{theme}', theme).replace('#{client_width}', str(width))
         return tmux('display-message', '-p', '-t', '%0', expression).stdout
 
-    dark = render('dark', 80)
-    assert '#[fg=#eef2fa bg=#22423f bold underscore]Plan' in dark
-    assert '#[fg=#8ee2cd bg=#22423f bold]Astra' in dark
-    assert re.sub(r'#\[[^\]]*\]', '', dark).strip() == 'Plan Astra high   Build Sol high   Deliver Sol high'
-    light = render('light', 44)
-    assert '#[fg=#006458 bg=#d5eee7 bold]Astra' in light
-    assert re.sub(r'#\[[^\]]*\]', '', light).strip() == 'Plan Astra Build Sol Ship Sol'
-    appearance.paint_workflow(tmux, '%0', workflow, policy, 'codex', 'session', 'waiting')
-    waiting = render('dark', 44)
-    assert 'Waiting' in waiting and 'bg=#22423f' not in waiting
-    assert ' Wait ' in render('dark', 36)
+    def plain(theme, width):
+        return re.sub(r'#\[[^\]]*\]', '', render(theme, width)).strip()
+
+    wide = plain('dark', 120)
+    assert 'lead Sol 6.2' in wide and '› plan Astra 6.2' in wide
+    assert 'build Sol 6.2' in wide and 'ship Sol 6.2' in wide
+    assert wide.endswith('use one model')
+    compact = plain('light', 80)
+    assert 'lead Sol 6.2' in compact and '› plan Astra 6.2' in compact
+    assert '+1' in compact and 'build Sol 6.2' in compact
+    assert 'range=user|t-more' in render('light', 80)
+    policy['conversation'] = {'off': ['implementation']}
     appearance.paint_workflow(tmux, '%0', workflow, policy, 'codex', 'session', 'idle')
-    assert 'Waiting' not in render('dark', 44)
+    assert 'build off' in plain('dark', 120) and 'ship Sol 6.2' in plain('dark', 120)
+    policy['conversation']['single'] = True
+    appearance.paint_workflow(tmux, '%0', workflow, policy, 'codex', 'session', 'waiting')
+    single = plain('dark', 80)
+    assert 'lead Sol 6.2' in single and single.endswith('use stage models')
+    assert all(label not in single for label in ('plan', 'build', 'ship', '+1'))
 
 
 @pytest.mark.parametrize('status', ['off', 'on', '2', '3'])
@@ -315,3 +321,85 @@ def test_work_signal_records_task_state_for_verified_owner(appearance, server, t
             assert store.records()[0]['work_report']['state'] == status
     finally:
         store.close()
+
+
+def test_conversation_stage_controls_survive_resume_and_reject_stale_owner(appearance, server, tmp_path, monkeypatch):
+    socket, tmux = server
+    policy = appearance.helper('t_workflow')['defaults']()['workflows']['standard']
+    policy['implementation']['model'] = 'gpt-6.2-sol'
+    policy['model_stages'] = ['planning', 'implementation']
+    target = dict(sid='first', start='current', agent='codex', cwd=str(tmp_path))
+    recovery = {**appearance.helper('t_recovery'), 'current': lambda _: True}
+    workflow = appearance.helper('t_workflow')
+    monkeypatch.setenv('XDG_CACHE_HOME', str(tmp_path / 'cache'))
+    monkeypatch.setattr(appearance, 'verified_target', lambda *_: target)
+    monkeypatch.setattr(appearance, 'priority_path', lambda owner: tmp_path / owner['sid'] / 't-priority.log')
+    monkeypatch.setattr(appearance, 'workflow_for', lambda owner: (workflow, dict(policy, conversation=appearance.conversation_settings(owner))))
+    hook = appearance.helper('t_workflow_context')
+    def act(action):
+        appearance.setting(recovery, socket, '%0', 'first', 'current', action)
+    act(appearance.stage_range('implementation'))
+    act('t-model')
+    prefs = appearance.conversation_settings(target)
+    assert prefs == {'single': True, 'off': ['implementation']}
+    text = hook['stage_guidance'](vars(appearance), 'codex', 'first', str(tmp_path))
+    assert 'gpt-6.2-sol' in text and 'delivery' in text and 'implementation' not in text
+    assert hook['stage_guidance'](vars(appearance), 'codex', 'second', str(tmp_path)) == ''
+    act('t-pause')
+    assert 'paused' in hook['stage_guidance'](vars(appearance), 'codex', 'first', str(tmp_path))
+    act('t-pause')
+    act('t-model')
+    assert appearance.conversation_settings(target)['off'] == ['implementation']
+    act('t-stage-implementation')
+    assert appearance.conversation_settings(target)['off'] == []
+    target['sid'] = 'second'
+    with pytest.raises(ValueError, match='conversation changed'):
+        act('t-model')
+    assert appearance.conversation_settings(target) == {}
+
+
+def test_stage_menu_keyboard_can_disable_and_restore_same_model_stage(appearance, server, tmp_path):
+    import shlex
+    import sys
+    import time
+
+    socket, tmux = server
+    harness = tmp_path / 'menu.py'
+    harness.write_text("""
+import os, runpy, sys
+from pathlib import Path
+appearance = runpy.run_path(sys.argv[1])
+scope = appearance['stage_menu'].__globals__
+socket, folder = sys.argv[2:]
+os.environ['XDG_CACHE_HOME'] = folder
+target = dict(agent='codex', sid='test', start='current', cwd=folder)
+workflow = appearance['helper']('t_workflow')
+policy = workflow['defaults']()['workflows']['standard']
+policy.update(model_stages=['planning', 'implementation'])
+policy['implementation']['model'] = 'gpt-6.2-sol'
+scope['verified_target'] = lambda *_: target
+scope['priority_path'] = lambda *_: Path(folder) / 'test' / 'priority'
+scope['workflow_for'] = lambda owner: (workflow, dict(policy, conversation=scope['conversation_settings'](owner)))
+recovery = {**appearance['helper']('t_recovery'), 'current': lambda _: True}
+scope['stage_menu'](recovery, socket, '%0', 'test', 'current')
+""")
+    command = shlex.join([sys.executable, str(harness), appearance.__file__, socket, str(tmp_path)])
+    assert tmux('respawn-pane', '-k', '-t', '%0', command).returncode == 0
+    def wait_for(check):
+        end = time.monotonic() + 8
+        while time.monotonic() < end:
+            if check():
+                return
+            time.sleep(.05)
+        pytest.fail('Stage menu did not reach the expected state')
+    def screen():
+        return tmux('capture-pane', '-p', '-t', '%0').stdout
+    wait_for(lambda: 'Workflow stages' in screen())
+    prefs = tmp_path / 'test' / 't-stage-settings.json'
+    tmux('send-keys', '-t', '%0', 'Down', 'Enter')
+    wait_for(lambda: prefs.exists() and '"implementation"' in prefs.read_text())
+    wait_for(lambda: re.search(r'build[^\n]*off', screen()))
+    tmux('send-keys', '-t', '%0', 'Enter')
+    wait_for(lambda: '"implementation"' not in prefs.read_text())
+    assert 'ship' in screen()
+    tmux('send-keys', '-t', '%0', 'Escape')

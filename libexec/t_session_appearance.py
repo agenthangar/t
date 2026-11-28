@@ -1,6 +1,7 @@
 """Workflow colors for a verified managed tmux pane."""
 from contextlib import contextmanager
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import re
 import runpy
 import shlex
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 OPTIONS = ('window-style', 'window-active-style')
@@ -125,33 +127,39 @@ COMPACT_STATUS = '#{<:#{client_width},48}'
 STATUS_SESSION = f'#{{=12/…:{SHORT_SESSION}}}'
 EXTRA_LEFT = '#{?#{==:#{T:status-left},[#{session_name}] },,#{T;=/#{status-left-length}:status-left}}'
 PRIORITY_ON = '#{==:#{@t-appearance-priority},1}'
-PRIORITY_ACTION = (
+PRIORITY_STYLE = (
     '#{?#{@t-appearance-click},#[range=user|t-priority],#[norange]}'
     f'#{{?{PRIORITY_ON},{status_style("priority_on_ink", "priority_on", "bold")},'
     f'{status_style("priority_ink", "priority", "bold")}}}'
-    f' #{{?{PRIORITY_ON},★,☆}} #{{?{COMPACT_STATUS},Priority,#{{?{PRIORITY_ON},Clear priority,Mark priority}}}} '
-    '#[norange]'
+    f' #{{?{PRIORITY_ON},★,☆}} '
 )
+PREVIOUS_ACTION = PRIORITY_STYLE + f'#{{?{COMPACT_STATUS},Priority,#{{?{PRIORITY_ON},Clear priority,Mark priority}}}} #[norange]'
+PRIORITY_ACTION = PRIORITY_STYLE + 'priority #[norange]'
 ACTION_SPACE = f'#{{?{COMPACT_STATUS},15,21}}'
 EXTRA_SPACE = f'#{{e|+:#{{w:{EXTRA_LEFT}}},#{{w:{MANAGED_RIGHT}}}}}'
 OCCUPIED_SPACE = f'#{{e|+:#{{e|+:{ACTION_SPACE},{TAB_SPACE}}},#{{e|+:#{{w:{STATUS_SESSION}}},{EXTRA_SPACE}}}}}'
 MANAGED_TITLE_SPACE = f'#{{e|-:#{{client_width}},{OCCUPIED_SPACE}}}'
-MANAGED_LEADING = (
+PREVIOUS_LEADING = (
     status_style('session_ink', 'session', 'bold') + f' {STATUS_SESSION} '
     + status_style('ink', 'identity', 'bold')
     + f'#{{?#{{>:{MANAGED_TITLE_SPACE},0}}, #{{q/h:#{{=/{MANAGED_TITLE_SPACE}/…:{TITLE}}}}},}} '
     + EXTRA_LEFT
 )
-MANAGED_TRAILING = (
+TRAILING_STYLE = (
     '#[norange]' + status_style('muted', 'identity', 'nobold', fill=True)
-    + f'#{{?{MANAGED_RIGHT},{MANAGED_RIGHT} ,}}' + PRIORITY_ACTION
+    + f'#{{?{MANAGED_RIGHT},{MANAGED_RIGHT} ,}}'
 )
-STATUS_MODELS = (
+PREVIOUS_MODELS = (
     '#{?#{@t-appearance-command},#[align=left]'
     + status_style('ink', 'workflow', fill=True) + '#{E:@t-appearance-workflow},}'
 )
-STAGE_NAMES = {'planning': ('Plan', 'Plan'), 'implementation': ('Build', 'Build'),
-               'review': ('Review', 'Rev'), 'delivery': ('Deliver', 'Ship')}
+# Recognize the exact previous release's fragments when upgrading an existing session.
+PREVIOUS_TRAILING = TRAILING_STYLE + PREVIOUS_ACTION
+MANAGED_TRAILING = TRAILING_STYLE + PRIORITY_ACTION
+MANAGED_LEADING = PREVIOUS_LEADING.replace(status_style('session_ink', 'session', 'bold'),
+                                           '#[fg=#09232c bg=#9de6f5 bold]').replace(ACTION_SPACE, '14')
+STATUS_MODELS = '#{?#{@t-appearance-command},#[align=left]#{E:@t-appearance-workflow},}'
+STAGE_NAMES = {'planning': 'plan', 'implementation': 'build', 'review': 'review', 'delivery': 'ship'}
 
 
 def helper(name):
@@ -269,72 +277,133 @@ def workflow_for(target):
     workflow = helper('t_workflow')
     document, _ = workflow['load']()
     policy = workflow['resolve_context'](document, target['cwd'], target['agent'])['workflow']
+    policy['conversation'] = conversation_settings(target) if policy.get('enabled') else {}
     return workflow, policy
 
 
+def conversation_settings(target):
+    path = priority_path(target).with_name('t-stage-settings.json')
+    if path.parent.is_symlink():
+        raise ValueError('The conversation asset directory is unsafe.')
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as source:
+            return json.load(source)
+    except FileNotFoundError:
+        return {}
+
+
 def model_name(model):
-    """Use familiar family names for the configured Codex and Claude models."""
-    codex = re.fullmatch(r'gpt-[\d.]+-(astra|sol|terra)', model)
-    claude = re.match(r'claude-(opus|sonnet|haiku)(?:-|$)', model)
-    if codex or claude:
-        return (codex or claude)[1].title()
-    return re.sub(r'[^a-zA-Z0-9._/+-]', '-', model) or 'Default'
+    codex = re.fullmatch(r'gpt-([\d.]+)-(astra|sol|terra)', model)
+    if codex:
+        return codex[2].title() + ' ' + codex[1]
+    claude = re.fullmatch(r'claude-(opus|sonnet|haiku)(?:-(\d+)-(\d+))?(?:-\d{8})?', model)
+    if claude:
+        return claude[1].title() + (f' {claude[2]}.{claude[3]}' if claude[2] else '')
+    return re.sub(r'[^a-zA-Z0-9._/+-]', '-', model) or 'default'
 
 
-def workflow_status(workflow, policy, tool, section, active_stage):
-    waiting = section == 'session' and active_stage == 'waiting'
-    selected = active_stage if section == 'workflow' else None
-    rows = []
-    if policy.get('enabled') and policy.get('inference', {}).get('mode') != 'local-only':
-        main = workflow['main_session_settings'](policy, tool)
-        if workflow['model_stages'](policy):
-            keys = ['planning', 'implementation']
-            if not workflow['pr_review_skipped'](policy):
-                keys.append('review')
-            keys.append('delivery')
-            for key in keys:
-                settings = main if key == 'delivery' else workflow['stage_settings'](policy, key, tool)
-                rows.append((key, STAGE_NAMES[key], model_name(settings.get('model', '')), settings.get('effort', '')))
+def stage_rows(workflow, policy, tool):
+    if not policy.get('enabled') or policy.get('inference', {}).get('mode') == 'local-only':
+        return []
+    main = workflow['main_session_settings'](policy, tool)
+    lead = model_name(main.get('model', ''))
+    rows = [('lead', 'lead', lead)]
+    if not policy.get('stages_enabled', True):
+        return rows
+    for key, name in STAGE_NAMES.items():
+        if key == 'review' and workflow['pr_review_skipped'](policy):
+            continue
+        model = lead if key == 'delivery' else model_name(workflow['stage_settings'](policy, key, tool)['model'])
+        rows.append((key, name, model))
+    for key in policy.get('stage_backgrounds', {}).get('workflow', {}):
+        if key not in STAGE_NAMES and key != 'lead':
+            rows.append((key, key.lower().replace('-', ' '), 'manual'))
+    return rows
 
-    if selected and selected not in {row[0] for row in rows}:
-        label = re.sub(r'[^a-zA-Z0-9 _-]', '', selected).replace('-', ' ').title()
-        rows.append((selected, (label[:18], label[:8]), '', ''))
 
-    def render(compact):
-        parts, length = [], 1
-        gap = ' ' if compact else '   '
-        for key, names, model, effort in rows:
-            label = names[compact]
-            model_limit = (5 if len(rows) >= 4 else 6) if compact else 16
-            if model and len(model) > model_limit:
-                model = model[:model_limit - 1] + '…'
-            effort = (' ' + effort) if effort and not compact else ''
-            marked = key == selected
-            bg = 'active' if marked else 'workflow'
-            emphasis = 'bold underscore' if marked else 'nobold nounderscore'
-            part = status_style('ink', bg, emphasis) + label
-            if model:
-                part += ' ' + status_style('model', bg, 'bold') + model
-            if effort:
-                part += status_style('muted', bg, 'nobold') + effort
-            parts.append(part + status_style('ink', 'workflow', 'nobold nounderscore'))
-            length += len(label) + (len(model) + 1 if model else 0) + len(effort) + len(gap)
-        suffix = ''
-        if waiting:
-            suffix = '#[align=right]' + status_style('ink', 'workflow', 'bold')
-            suffix += f'#{{?#{{>=:#{{client_width}},{length + 9}}}, Waiting , Wait }}'
-            length += 9
-        return (' ' + gap.join(parts) if parts else '') + suffix, length
+def stage_range(key):
+    # tmux truncates user range names to 15 bytes. Keep the full stage ID in
+    # preferences and resolve this short mouse token against the current policy.
+    return 't-s-' + hashlib.blake2s(key.encode(), digest_size=5).hexdigest()
 
-    wide, width = render(False)
-    compact, _ = render(True)
-    return f'#{{?#{{<:#{{client_width}},{max(64, width)}}},{compact},{wide}}}'
+
+def blend(top, base, opacity):
+    return '#' + ''.join(f'{round(int(top[i:i+2],16)*opacity + int(base[i:i+2],16)*(1-opacity)):02x}'
+                         for i in (1, 3, 5))
 
 
 def paint_workflow(tmux, pane, workflow, policy, tool, section, stage):
-    rendered = workflow_status(workflow, policy, tool, section, stage)
-    if get(tmux, pane, WORKFLOW_STATUS) != rendered:
-        set_option(tmux, pane, WORKFLOW_STATUS, rendered)
+    rows = stage_rows(workflow, policy, tool)
+    if not rows:
+        if get(tmux, pane, WORKFLOW_STATUS):
+            set_option(tmux, pane, WORKFLOW_STATUS, '')
+        return
+    prefs = policy.get('conversation', {})
+    single, paused, off = prefs.get('single', False), prefs.get('paused', False), prefs.get('off', [])
+    stage_bg = workflow['stage_background'](policy, section, stage,
+                                            'priority' if get(tmux, pane, PRIORITY) == '1' else 'standard')
+    base_colors = [stage_bg if stage_bg != 'default' else default for default in ('#f8fafc', '#151c27')]
+    def color(day, night, opacity=.84):
+        colors = []
+        for base in base_colors:
+            r, g, b = (int(base[i:i+2], 16) for i in (1, 3, 5))
+            top = day if .299*r + .587*g + .114*b >= 144 else night
+            colors.append(blend(top, base, opacity))
+        return f'#{{?{LIGHT_THEME},{colors[0]},{colors[1]}}}'
+    bg = color('#e1e7ee', '#0f141c', .22 * .84)
+    ink = color('#33425a', '#d1dced')
+    normal = f'#[fg={ink} bg={bg} nobold nounderscore norange]'
+    prefix = f'#[fill={bg}]' + normal
+    def model_color(model, active=False):
+        if active:
+            return color('#006458', '#9df0d7')
+        if model.startswith('Astra'):
+            return color('#584580', '#d9cdff')
+        return color('#265576', '#a7d9f4')
+    lead = rows[0][2]
+    entries = [] if single else rows[1:]
+    mode = 'use stage models' if single else 'use one model'
+    mode_label = f'#{{?{COMPACT_STATUS},{mode.removeprefix("use ")},{mode}}}'
+    action = ('#[align=right range=user|t-model underscore] ' + mode_label + ' ' + normal) if len(rows) > 1 else ''
+    lead_part = f'lead #[fg={model_color(lead)}]{lead}' + normal
+    if entries:
+        lead_part += f'#{{?{COMPACT_STATUS},, │}}'
+    parts = []
+    for key, label, model in entries:
+        value = 'off' if key in off or paused else model
+        active = value != 'off' and section == 'workflow' and stage == key
+        marker = '› ' if active else ''
+        part = (f'#[range=user|{stage_range(key)} ' + ('bold ' if active else '') + 'underscore]'
+                + marker + label + f'#[nounderscore fg={model_color(model, active) if value != "off" else ink}] '
+                + value + normal)
+        parts.append((part, len(marker + label + ' ' + value)))
+    # Pack whole stages around the active one. Only store each distinct layout
+    # once; nested formats stay small even with long model IDs and custom stages.
+    active = next((i for i, row in enumerate(entries) if row[0] == stage), 0)
+    order = sorted(range(len(entries)), key=lambda i: abs(i - active))
+    widths = {}
+    for count in range(len(entries) + 1):
+        chosen = sorted(order[:count])
+        remaining = len(entries) - count
+        overflow = f'+{remaining}' if remaining else ''
+        width = sum(parts[i][1] + 2 for i in chosen) + (len(overflow) + 2 if overflow else 0)
+        value = lead_part + ''.join('  ' + parts[i][0] for i in chosen)
+        if overflow:
+            value += '  #[range=user|t-more underscore]' + overflow + normal
+        widths[width] = value + action
+    indent = f'#{{?{COMPACT_STATUS}, ,#{{s/./ /:{STATUS_SESSION}}}   }}'
+    fixed = len('lead ' + lead) + (2 if entries else 0) + (len(mode)+2 if action else 0)
+    available = f'#{{e|-:#{{e|-:#{{client_width}},#{{w:{indent}}}}},#{{?{COMPACT_STATUS},{fixed - (4 if action else 0) - (2 if entries else 0)},{fixed}}}}}'
+    result = ''
+    for index, (width, value) in enumerate(sorted(widths.items())):
+        option = '@t-appearance-layout-' + str(index)
+        if get(tmux, pane, option) != value:
+            set_option(tmux, pane, option, value)
+        variant = '#{E:' + option + '}'
+        result = f'#{{?#{{e|>=:{available},{width}}},{variant},{result}}}' if result else variant
+    layout = prefix + indent + result
+    if get(tmux, pane, WORKFLOW_STATUS) != layout:
+        set_option(tmux, pane, WORKFLOW_STATUS, layout)
 
 
 def stage_for(tmux, pane, target):
@@ -378,6 +447,7 @@ def change_priority(tmux, pane, target, path, enabled=None, preview=None):
     save_priority(path, enabled)
     try:
         apply_current(tmux, pane, enabled, section, stage, workflow, policy, preview)
+        paint_workflow(tmux, pane, workflow, policy, target.get('agent', 'codex'), section, stage)
     except ValueError:
         save_priority(path, current)
         raise
@@ -435,6 +505,9 @@ def signal(recovery, socket, pane, sid, owner_start, event, section='workflow', 
         value = dict(sid=sid, owner_start=owner_start)
         if event == 'enter':
             stages = {'planning', 'implementation', 'review', 'delivery', *policy.get('stage_backgrounds', {}).get('workflow', {})}
+            prefs = policy.get('conversation', {})
+            if prefs.get('paused') or stage in prefs.get('off', []):
+                raise ValueError('This conversation stage is disabled.')
             if section != 'workflow' or stage not in stages:
                 raise ValueError('Unknown workflow stage.')
         elif event == 'waiting':
@@ -484,6 +557,9 @@ def refresh(recovery, socket, pane, sid=None, agent_pid=None):
         tmux = lambda *args: recovery['tmux'](socket, *args)
         section, stage = stage_for(tmux, pane, target)
         workflow, policy = workflow_for(target)
+        for option, action in (('@t-appearance-setting', 'setting'), ('@t-appearance-menu', 'stages')):
+            set_option(tmux, pane, option, shlex.join([sys.executable, str(Path(__file__).resolve()),
+                                                       action, socket, pane, target['sid'], target['start']]))
         apply_current(tmux, pane, priority(priority_path(target)), section, stage, workflow, policy)
         paint_workflow(tmux, pane, workflow, policy, target.get('agent', 'codex'), section, stage)
 
@@ -511,13 +587,14 @@ def install_status_badge(tmux, session, pane):
                     '-t', target, option).stdout.rstrip('\n')
 
     count, template, second = map(current, ('status', primary, secondary))
-    if count != 'on' and not (count == '2' and second == STATUS_MODELS):
+    owned_second = second in (STATUS_MODELS, PREVIOUS_MODELS)
+    if count != 'on' and not (count == '2' and owned_second):
         return
     # User-defined second lines take precedence over the managed two-row layout.
-    if second and second != STATUS_MODELS and (current(secondary, False) or not second.startswith('#[align=left]#{R:')):
+    if second and not owned_second and (current(secondary, False) or not second.startswith('#[align=left]#{R:')):
         return
-    updated = template
-    if PRIORITY_ACTION not in template:
+    updated = template.replace(PREVIOUS_LEADING, MANAGED_LEADING, 1).replace(PREVIOUS_TRAILING, MANAGED_TRAILING, 1)
+    if PRIORITY_ACTION not in updated:
         old_trailing = f'#{{?#{{@t-appearance-command}},{MANAGED_RIGHT},{STATUS_RIGHT}}}'
         updated = updated.replace(CLOCK_RIGHT_CONTENT, RIGHT_CONTENT).replace(OLD_RIGHT_CONTENT, RIGHT_CONTENT)
         updated = updated.replace(old_trailing, STATUS_TRAILING, 1)
@@ -555,8 +632,15 @@ def install_status_badge(tmux, session, pane):
     clickable = False
     if not existing.stdout.strip() or STATUS_NOTE in tmux('list-keys', '-N', '-T', 'root', STATUS_KEY).stdout:
         selected = f'#{{&&:#{{==:#{{mouse_status_range}},{STATUS_RANGE}}},#{{!=:#{{{TOGGLE}}},}}}}'
+        show = "run-shell -b 'tmux -S #{q:socket_path} display-popup -E -B -c #{q:client_name} -w 72% -h 65% #{q:@t-appearance-menu}'"
+        setting = ('#{&&:#{@t-appearance-setting},#{||:#{m:t-s-*,#{mouse_status_range}},'
+                   '#{==:t-model,#{mouse_status_range}}}}')
+        mutate = "run-shell -b '#{@t-appearance-setting} #{q:mouse_status_range}'"
         clickable = tmux('bind-key', '-N', STATUS_NOTE, '-T', 'root', STATUS_KEY, 'if-shell', '-F', selected,
-                         "run-shell -b 'sh -c #{q:@t-appearance-toggle}'").returncode == 0
+                         "run-shell -b 'sh -c #{q:@t-appearance-toggle}'", 'if-shell -F '
+                         + shlex.quote('#{&&:#{@t-appearance-menu},#{==:t-more,#{mouse_status_range}}}') + ' '
+                         + shlex.quote(show) + ' ' + shlex.quote('if-shell -F ' + shlex.quote(setting)
+                                                                + ' ' + shlex.quote(mutate))).returncode == 0
     if clickable or get(tmux, pane, CLICK):
         set_option(tmux, pane, CLICK, '1' if clickable else None)
 
@@ -577,6 +661,7 @@ def install(recovery, socket, session):
     if (ROOT / '.git').is_file() and not Path(row['cwd']).resolve().is_relative_to(ROOT):
         return
     pane = row['pane']
+    helper('t_local_status')['install'](socket, '=' + session + ':', migrate_only=True)
     tmux = lambda *args: recovery['tmux'](socket, *args)
     # run-shell expands formats. display-popup's shell command alone does not.
     show = ('tmux -S #{q:socket_path} display-popup -E -B -c #{q:client_name} -w 72% -h 65% '
@@ -597,6 +682,83 @@ def install(recovery, socket, session):
     tmux('run-shell', '-b', shlex.join([*callback[:2], 'refresh', socket, pane]))
 
 
+def setting(recovery, socket, pane, sid, start, action):
+    with locked_pane(recovery, socket, pane):
+        target = verified_target(recovery, socket, pane)
+        if not target or (sid, start) != (target['sid'], target['start']):
+            raise ValueError('The conversation changed. Reopen the stage controls.')
+        workflow, policy = workflow_for(target)
+        rows = stage_rows(workflow, policy, target['agent'])[1:]
+        if action.startswith('t-s-'):
+            matches = [key for key, _, _ in rows if stage_range(key) == action]
+            if len(matches) != 1:
+                raise ValueError('The stage list changed. Reopen the controls.')
+            action = 't-stage-' + matches[0]
+        path = priority_path(target).with_name('t-stage-settings.json')
+        prefs = policy['conversation'].copy()
+        if action in ('t-model', 't-pause'):
+            key = 'single' if action == 't-model' else 'paused'
+            prefs[key] = not prefs.get(key)
+        elif action.startswith('t-stage-') and action[8:] in {row[0] for row in rows} and not prefs.get('paused'):
+            off = set(prefs.get('off', []))
+            off.symmetric_difference_update([action[8:]])
+            prefs['off'] = sorted(off)
+        else:
+            raise ValueError('This stage control is unavailable.')
+        if not recovery['current'](target):
+            raise ValueError('The conversation changed. Reopen the stage controls.')
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as out:
+            tmp = Path(out.name)
+            try:
+                json.dump(prefs, out)
+                out.flush()
+                os.fsync(out.fileno())
+                os.replace(tmp, path)
+            finally:
+                tmp.unlink(missing_ok=True)
+        policy['conversation'] = prefs
+        tmux = lambda *args: recovery['tmux'](socket, *args)
+        section, stage = stage_for(tmux, pane, target)
+        if section == 'workflow' and (prefs.get('paused') or stage in prefs.get('off', [])):
+            section, stage = 'session', 'idle'
+            set_option(tmux, pane, STAGE, json.dumps(dict(sid=sid, owner_start=start, section=section, stage=stage)))
+        apply_current(tmux, pane, priority(priority_path(target)), section, stage, workflow, policy)
+        paint_workflow(tmux, pane, workflow, policy, target['agent'], section, stage)
+
+
+def stage_menu(recovery, socket, pane, sid, start):
+    target = verified_target(recovery, socket, pane)
+    if not target or (sid, start) != (target['sid'], target['start']):
+        raise ValueError('The conversation changed. Reopen the stage controls.')
+    ui = runpy.run_path(str(ROOT / 'bin' / 't'))['_RailUI']()
+    focus = 0
+    ui.raw()
+    try:
+        while True:
+            workflow, policy = workflow_for(target)
+            prefs = policy['conversation']
+            stages = stage_rows(workflow, policy, target['agent'])
+            choices, values = [], {}
+            for key, label, model in stages[1:]:
+                action = 't-stage-' + key
+                choices.append((action, label))
+                values[action] = ('off' if key in prefs.get('off', []) else
+                                  stages[0][2] if prefs.get('single') and model != 'manual' else model)
+            disabled = {key: 'Paused' for key, _ in choices} if prefs.get('paused') else {}
+            choices += [('t-model', 'use stage models' if prefs.get('single') else 'use one model'),
+                        ('t-pause', 'Resume workflow' if prefs.get('paused') else 'Pause workflow'),
+                        ('back', 'Back to session')]
+            picked = ui.pick('Workflow stages', choices, default=focus, values=values, disabled=disabled,
+                             notice='Changes apply to this conversation on resume.')
+            if not picked or picked == 'back':
+                return
+            focus = next(i for i, row in enumerate(choices) if row[0] == picked)
+            setting(recovery, socket, pane, sid, start, picked)
+    finally:
+        ui.restore()
+
+
 def popup(recovery, socket, pane):
     target = verified_target(recovery, socket, pane)
     if not target:
@@ -608,6 +770,7 @@ def popup(recovery, socket, pane):
     workflow, policy = workflow_for(target)
     cli = runpy.run_path(str(ROOT / 'bin' / 't'))
     stages = {('session', 'idle'): 'No active stage', ('session', 'waiting'): 'Waiting on you'}
+    prefs = policy.get('conversation', {})
     workflow_stages = dict(cli['_workflow_palette_stages'](workflow, policy))
     stages.update({('workflow', key): workflow_stages.pop(key, title)
                    for key, title in [('planning', 'Plan'), ('implementation', 'Build'),
@@ -618,14 +781,19 @@ def popup(recovery, socket, pane):
             workflow_stages.setdefault(key, key.replace('-', ' ').title())
     stages.update({('workflow', key): title for key, title in workflow_stages.items()
                    if key != 'review' or not workflow['pr_review_skipped'](policy)})
+    stages = {key: title for key, title in stages.items() if key[0] == 'session' or
+              (not prefs.get('paused') and key[1] not in prefs.get('off', []))}
     ui = cli['_RailUI']()
     ui.raw()
     try:
         choice = ui.pick('Session appearance', [('priority', 'Clear priority' if enabled else 'Mark as priority'),
-                         ('stage', 'Active stage ›'), ('back', 'Back to session')],
+                         ('stage', 'Active stage ›'), ('stages', 'Workflow stages ›'), ('back', 'Back to session')],
                          values={'priority': 'On' if enabled else 'Off', 'stage': stages.get((section, stage), stage)})
         if choice in (None, 'back'):
             return
+        if choice == 'stages':
+            ui.restore()
+            return stage_menu(recovery, socket, pane, target['sid'], target['start'])
         if choice == 'stage':
             picked = ui.pick('Active stage', list(stages.items()), default=list(stages).index((section, stage))
                              if (section, stage) in stages else 0)
@@ -655,7 +823,7 @@ def popup(recovery, socket, pane):
 if __name__ == '__main__':
     action, socket, *args = sys.argv[1:]
     actions = {'install': install, 'refresh': refresh, 'refresh-registered': refresh_registered,
-               'popup': popup, 'toggle': toggle_priority, 'signal': signal}
+               'popup': popup, 'toggle': toggle_priority, 'signal': signal, 'stages': stage_menu, 'setting': setting}
     if action in actions:
         recovery = helper('t_recovery')
         if action == 'refresh-registered' and socket == 'default':
@@ -667,5 +835,5 @@ if __name__ == '__main__':
                 if action == 'signal':
                     print(str(exc), file=sys.stderr)
                     sys.exit(1)
-                if action in ('popup', 'toggle'):
+                if action in ('popup', 'toggle', 'stages', 'setting'):
                     recovery['tmux'](socket, 'display-message', '-t', args[0], 't: ' + str(exc))

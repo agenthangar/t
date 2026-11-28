@@ -103,6 +103,7 @@ class Activity:
             self.identity = owner() if identity is None else identity
         except (OSError, ValueError, subprocess.SubprocessError):
             self.identity = None
+        self.local = helper('t_local_status') if self.identity and self.identity.get('socket') else None
         self.stop = threading.Event()
         self.thread = None
         self.cache_warning = False
@@ -121,10 +122,28 @@ class Activity:
                     os.chmod(temporary, 0o600)
                     json.dump(self.data, stream)
                 os.replace(temporary, path)
+                if self.local:
+                    self.publish_status()
             except OSError as exc:
                 if not self.cache_warning:
                     print(f't watch: activity display unavailable: {exc}', file=sys.stderr)
                     self.cache_warning = True
+
+    def publish_status(self):
+        items = [item for item in records(self.data['session_id'])
+                 if all(item.get(key) == self.data.get(key) for key in ('socket', 'pane', 'pane_pid'))]
+        visible = [item for item in items if item.get('active') or item.get('state') == 'stale']
+        ready = [item for item in items if item.get('state') == 'result ready']
+        first = visible[0] if visible else max(ready, key=lambda item: item['updated'], default=None)
+        if first:
+            self.local['publish'](self.data['socket'], self.data['pane'], {
+                '@t-watch-pid': self.data['pane_pid'], '@t-watch-sid': self.data['session_id'],
+                '@t-watch-until': int(first['updated']) + TTL,
+                '@t-watch-label': (' ' + first['state'].capitalize() + ' ' + label(items) + ' ') if visible else ' Result ready ',
+                '@t-watch-expired': (' stale ' + first['id'] + ' ') if visible else '',
+            })
+        else:
+            self.local['publish'](self.data['socket'], self.data['pane'], {'@t-watch-sid': ''})
 
     def finish(self, result=None):
         self.stop.set()

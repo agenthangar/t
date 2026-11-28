@@ -137,7 +137,9 @@ def test_install_preserves_custom_status_and_is_idempotent(status, tmp_path, mon
         return SimpleNamespace(returncode=0, stdout=values[args[-1]])
     monkeypatch.setattr(m, 'tmux', tmux)
     m.install('/private/socket', '$1', tmp_path)
-    assert stock_left not in values['status-left'] and 'pane_id' in values['status-left']
+    assert stock_left not in values['status-left'] and status.NATIVE_LEFT in values['status-left']
+    assert values['status-interval'] == '15'
+    assert '#(' not in values['status-left'] + values['status-right']
     assert values['status-right'].endswith('my clock') and values['status-right-length'] == '90'
     installed = dict(values)
     m.install('/private/socket', '$1', tmp_path)
@@ -228,3 +230,85 @@ def test_http_stream_activity_and_failures(status, tmp_path):
         assert not activity.active
     finally:
         upstream.shutdown(); upstream.server_close()
+
+
+def test_migrated_idle_redraws_launch_no_renderer_on_eleven_attached_sessions(status, tmp_path):
+    import pty
+    import shutil
+    import shlex
+    import tempfile
+
+    if not shutil.which('tmux'):
+        pytest.skip('tmux unavailable')
+    counter = tmp_path / 'calls'
+    renderer = tmp_path / 't_local_status.py'
+    renderer.write_text('echo render >> ' + shlex.quote(str(counter)) + '\n')
+    clients = []
+    with tempfile.TemporaryDirectory(dir='/tmp', prefix='t-idle-') as directory:
+        socket = directory + '/socket'
+        base = ['tmux', '-f', '/dev/null', '-S', socket]
+        def tmux(*args):
+            return subprocess.check_output([*base, *args], text=True).rstrip('\n')
+        try:
+            for index in range(11):
+                session = 'status-' + str(index)
+                tmux('new-session', '-d', '-s', session, 'sleep 60')
+                tmux('set-option', '-t', session, 'status-interval', '1')
+                for side in ('left', 'right'):
+                    fragment = '#(' + shlex.join(['/bin/sh', str(renderer), 'render', side,
+                                                   str(tmp_path), socket, '#{pane_id}']) + ')'
+                    tmux('set-option', '-t', session, 'status-' + side, fragment + ' custom')
+                master, slave = pty.openpty()
+                try:
+                    proc = subprocess.Popen([*base, 'attach-session', '-t', session], stdin=slave, stdout=slave,
+                                            stderr=slave, env={**os.environ, 'TERM': 'xterm-256color'},
+                                            start_new_session=True)
+                    clients.append((proc, master))
+                finally:
+                    os.close(slave)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and (not counter.exists() or
+                    tmux('list-sessions', '-F', '#{session_attached}').splitlines() != ['1'] * 11):
+                time.sleep(.05)
+            assert counter.exists()
+            assert tmux('list-sessions', '-F', '#{session_attached}').splitlines() == ['1'] * 11
+            for index in range(11):
+                session = 'status-' + str(index)
+                status.install(socket, session, migrate_only=True)
+                for side in ('left', 'right'):
+                    fmt = tmux('show-options', '-v', '-t', session, 'status-' + side)
+                    assert '#(' not in fmt and fmt.endswith(' custom')
+            time.sleep(.2)
+            before = counter.read_bytes()
+            time.sleep(2.2)
+            assert counter.read_bytes() == before
+        finally:
+            subprocess.run([*base, 'kill-server'], capture_output=True)
+            for proc, master in clients:
+                os.close(master)
+                proc.wait(timeout=5)
+
+
+def test_producer_cache_expires_and_rejects_reused_panes(status, tmp_path):
+    import shutil
+    import tempfile
+    if not shutil.which('tmux'):
+        pytest.skip('tmux unavailable')
+    with tempfile.TemporaryDirectory(dir='/tmp') as folder:
+        socket = folder + '/socket'
+        tmux = lambda *args: status.tmux(socket, *args).stdout.strip()
+        try:
+            assert not tmux('-f', '/dev/null', 'new-session', '-d', 'sleep 20')
+            pid = tmux('display-message', '-p', '-t', '%0', '#{pane_pid}')
+            data = {'@t-local-pid': pid, '@t-local-wide': 'wide model', '@t-local-short': 'working',
+                    '@t-local-until': int(time.time()) + status.TTL}
+            status.publish(socket, '%0', data)
+            def render():
+                return tmux('display-message', '-p', '-t', '%0', status.NATIVE_RIGHT)
+            assert 'working' in render()
+            status.publish(socket, '%0', {'@t-local-until': int(time.time()) - 1})
+            assert render() == ''
+            status.publish(socket, '%0', dict(data, **{'@t-local-pid': 'wrong-owner'}))
+            assert render() == ''
+        finally:
+            tmux('kill-server')
