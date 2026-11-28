@@ -502,7 +502,7 @@ def render(directory, profile, action, width, columns='', facet=None, identity=(
         if enabled and mask:
             def included(row):
                 fields = row.split('\t')
-                return (fields[6] != '-' if mask == 1 else fields[6] == '-' if mask == 2
+                return (fields[6] == '-' if mask == 1 else fields[6] != '-' if mask == 2
                         else len(fields) > 18 and fields[17] == 'attached')
             rows = [row for row in rows if included(row)]
     elif not enabled:

@@ -14448,7 +14448,7 @@ SELECTION
   Bare t open browses all repos on local and registered remote hosts,
   even from a worktree. --local limits browsing to this machine.
   t open <repo> scopes the list. Ctrl-F clears filters, Ctrl-X resets them,
-  and Ctrl-T cycles all, live, saved and open sessions. Ctrl-D hides merged PRs.
+  and Ctrl-T cycles Resume only, Open only, Already open, and back to both. Ctrl-D hides merged PRs.
   Ctrl-G/O/R matches the focused row's agent, host or repo. Repeat to clear.
   Ctrl-S pauses sorting. Ctrl-Y cycles last turn, last closed, repository, agent, host and session.
   LAST TURN shows user turn time. Sort: last turn ↓ means newest first; unknown times sort last.
@@ -14807,7 +14807,7 @@ PICKER CONTROLS
   matches. Esc clears search before canceling. Wheel over the table to pan.
   Ctrl-U refreshes. Ctrl-B resumes the last verified close.
   Ctrl-K confirms close for the focused live session. Ctrl-N starts fresh.
-  Ctrl-F clears filters, Ctrl-X resets them, and Ctrl-T cycles session states.
+  Ctrl-F clears filters, Ctrl-X resets them, and Ctrl-T cycles Resume only, Open only, Already open, and back to both.
   Ctrl-D toggles hiding merged PRs. Ctrl-G/O/R filters by agent, host or repo.
   Ctrl-S pauses sorting. Ctrl-Y cycles sort choices. Last turn is the default.
 

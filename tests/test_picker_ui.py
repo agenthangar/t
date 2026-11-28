@@ -521,7 +521,8 @@ def test_public_resume_ctrl_u_refreshes_actual_discovery_without_launching(picke
     wait('Refreshing local', focused='First Task')
     keys.release_collector()
     stable_ids = '--id-nth' in subprocess.check_output(['fzf', '--help'], text=True)
-    screen = wait('3/3 (1)' if stable_ids else '3/3 (0)', focused='First Task' if stable_ids else None, timeout=15)
+    screen = wait('New Task', ordered=('3/3 (1)' if stable_ids else '3/3 (0)', 'New Task'),
+                  focused='First Task' if stable_ids else None, timeout=15)
     assert 'New Task' in screen
     assert '> Task' in screen and '✓ local' in screen
     keys('Escape')
@@ -585,10 +586,11 @@ def test_resume_backfill_updates_open_picker_with_query_focus_and_marks(picker):
     wait('> k', focused='Second Task', timeout=20)
     keys('Tab')
     wait('2/2 (1)', focused='First Task', timeout=15)
+    wait('2/2 (1)', row_pattern=r'▸[^\S\n]+\?[^\S\n]+repo .*First Task')
     keys.hold_collector()
     keys.backfill_saved_work()
     keys.release_collector()
-    screen = wait('2/2 (1)', row_pattern=r'✓[^\S\n]+repo .*First Task', focused='First Task', timeout=30)
+    screen = wait('2/2 (1)', row_pattern=r'▸[^\S\n]+repo .*First Task', focused='First Task', timeout=30)
     assert '> k' in screen
     keys('Escape')
     wait('Esc cancel', absent=('> k',))
@@ -1451,7 +1453,15 @@ def test_unified_picker_matches_approved_mockup(picker):
     keys.resize(120, 36)
     wait('Fix token refresh', focused='Fix token refresh')
     keys('C-t')
-    wait('Live', absent=('Polish empty states',))
+    wait('Ctrl-T Resume only', ordered=('Ctrl-T Resume only', 'Rotate signing keys'),
+         absent=('Fix token refresh', 'Measure upload latency'))
+    keys('C-t')
+    wait('Ctrl-T Open only', ordered=('Fix token refresh', 'Measure upload latency'),
+         absent=('Polish empty states', 'Rotate signing keys'))
+    keys('C-t')
+    wait('Ctrl-T Already open', focused='Fix token refresh', absent=('Measure upload latency',))
+    keys('C-t')
+    wait('Ctrl-T Open + Resume', ordered=('Fix token refresh', 'Polish empty states'))
     assert finish('C-n', status=3) == []
 
 

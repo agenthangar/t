@@ -1123,8 +1123,8 @@ search expands matching history. Saved work without a live owner has its own
 row. Esc clears the query before canceling. Enter opens the focused live owner
 or resumes the focused saved conversation. Tab marks action targets.
 
-Filter, sort and legend share a shaded panel. Ctrl-T cycles All, Live, Saved
-and Open. Ctrl-G/O/R filters to the focused row's agent, host or repository.
+Filter, sort and legend share a shaded panel. Ctrl-T cycles from Open + Resume to Resume only, Open only,
+Already open, then back to both. Open only includes every live session. Ctrl-G/O/R filters to the focused row's agent, host or repository.
 Repeating a facet shortcut clears it. Ctrl-D hides explicitly merged PRs.
 Ctrl-F clears filters and Ctrl-X resets them. Ctrl-S pauses sorting and
 Ctrl-Y cycles Last turn, Last closed, Repository, Agent, Host and Session.

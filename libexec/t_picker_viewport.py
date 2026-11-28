@@ -288,6 +288,17 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
         reader = threading.Thread(target=drain, args=(stopped,))
         reader.start()
         try:
+            if operation == 'query-focus':
+                # A search reload already belongs to fzf's action loop. Injecting
+                # a synthetic key here can lose its acknowledgement during reload.
+                position = int((directory / 'open-position').read_text())
+                if position > 1:
+                    os.environ['FZF_PORT'] = (directory / 'pan-port').read_text().strip()
+                    picker = Picker(1)
+                    state = picker.request()
+                    if state['query'] == (directory / 'pan-query').read_text() and state['position'] == 0:
+                        picker.request(f'pos({position})')
+                return
             if not synchronize(check_rows=operation != 'escape'): return
             count = len((directory / 'all').read_text().splitlines())
             os.environ['FZF_PORT'] = (directory / 'pan-port').read_text().strip()
@@ -352,7 +363,7 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
         except (OSError, ValueError, KeyError, TimeoutError):
             # A disappearing picker is normal on cancellation. Never accept a
             # substitute identity or launch anything from a failed repaint.
-            if process.poll() is None:
+            if operation != 'query-focus' and process.poll() is None:
                 try: os.killpg(process.pid, signal.SIGTERM)
                 except ProcessLookupError: pass
         finally:

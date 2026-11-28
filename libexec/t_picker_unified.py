@@ -108,13 +108,17 @@ def controls(rows, width, compact, color, mask, filters, enabled, merged, sort, 
     def heading(label):
         return paint(label, 'heading') if color else label
 
-    facets = [('Ctrl-T State', ('', 'Live', 'Saved', 'Open')[mask]), ('Ctrl-G Agent', filters.get('agent')),
+    action = 'Ctrl-T ' + ('Open + Resume', 'Resume only', 'Open only', 'Already open')[mask]
+    facets = [('Ctrl-G Agent', filters.get('agent')),
               ('Ctrl-O Host', filters.get('host')), ('Ctrl-R Repository', filters.get('repo')),
               ('Ctrl-D PR', 'Hide merged' if merged else '')]
     labels = [f'{key}: {value}' if value else key for key, value in facets]
     active = [label for (_, value), label in zip(facets, labels) if value and enabled]
     filters_rows = ([heading('FILTER')] if not compact else [])
-    filters_rows += keys(labels, active) if expanded else keys(active + ['Alt-F Edit filters'])
+    visible = labels if expanded else active + ['Alt-F Edit filters']
+    if enabled and mask:
+        active = [action, *active]
+    filters_rows += keys([action, *visible], active)
     choices = dict(turn='Last turn ↓', closed='Last closed ↓', repo='Repository ↑',
                    agent='Agent ↑', host='Host ↑', session='Session ↑')
     sort_header = [heading('SORT')] if not compact else []
