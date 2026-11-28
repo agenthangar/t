@@ -26,7 +26,7 @@ UNSUPPORTED = {
 QUERIES = frozenset({
     'system usage list', 'system recovery status', 'system recovery agent',
     'eval config list', 'eval benchmarks list', 'eval runs list',
-    'session list', 'repo list', 'repo locate', 'issue list', 'issue status',
+    'session list', 'session recovery status', 'repo list', 'repo locate', 'issue list', 'issue status',
     'cursor list', 'hosts list', 'hosts show', 'workflow list', 'workflow context',
     'workflow instructions show', 'config show', 'config models list',
     'config models show', 'config models runtime status', 'config models runtime list', 'config models inference status', 'config models requests list',
@@ -38,7 +38,7 @@ ORCHESTRATED = frozenset({'session open', 'session resume', 'session move', 'ses
 INFER = frozenset({
     'session open', 'session resume', 'session history', 'session move',
     'session close', 'session restart', 'session read', 'session view-plan',
-    'session paste', 'session search', 'repo locate', 'issue list', 'issue status',
+    'session search', 'repo locate', 'issue list', 'issue status',
     'issue start', 'profile show', 'profile edit', 'profile init', 'policy check',
     'policy show', 'policy apply', 'runners runs start', 'workflow context',
 })

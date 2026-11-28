@@ -64,6 +64,11 @@ with the keyboard at normal and compact sizes.
 
 ## Explicit discovery wait and last closed resume
 
+Saved work status can fill in while the resume picker is open. Background
+backfill uses structured records on each upgraded host. Keep the query, filters,
+sort, focus and marks when work status changes. History without verified
+evidence keeps the unknown marker.
+
 `t session resume [REPO [SLOT]] --last [--wait]` resumes the unique most
 recently verified t close in scope, across all saved history regardless of age.
 `--all` widens scope. Missing, tied, invalidated or incomplete close evidence
@@ -72,18 +77,32 @@ explicit `--days` cannot be combined with `--last`. Existing `--cli`, `--fg`
 and `--host` destinations retain exact source and live ownership checks.
 
 `-w` (`--wait`) is available on session open, close, resume, move, list and slot history,
-including compatibility and remote routes. When the requested discovery scope has
-no eligible results and refresh is pending, the same wait turns on automatically,
-including static lists, redirected output and history JSON. Available scoped results
-and settled empty/failure results return immediately. Explicit `-w` also observes
-a pending refresh when results exist. Every wait is bounded to 30 seconds. Timeout retains the
-final available snapshot for manual selection, with its incomplete notice; direct
-`--last` refuses it. Live rows and saved candidates use the same post-wait
-snapshot. Ctrl-C returns 130 and leaves the background refresh running. Redirected
-waits have no spinner or prompt. Timeout never enters another waiting rail.
-Lists remain static and explicit targets never become selection requests.
+including compatibility and remote routes. An explicit wait starts or joins one
+refresh for the selected hosts and observes it through completion or failure.
+The unified picker displays the local tmux inventory while saved history is indexing.
+Each collector and transport operation has its own timeout. A healthy explicit
+refresh can take longer than 30 seconds. An ordinary command with an empty
+scope waits up to 30 seconds for initial results. Ctrl-C cancels observation
+with status 130. A delayed spinner identifies foreground discovery in a
+terminal. Redirected lists print once.
+
+Session list, open, close, move and resume accept an optional positional repository
+or `--repo REPO`. The default is the current registered repository, or all
+repositories outside a checkout. `--all` widens repository scope. `--source`
+selects `local`, `remote`, `all` (default), or a registered host. Use
+`host:NAME` for a host named like a scope. A destination such as `--host` on
+move or resume selects where the work will run. An explicit force reset needs
+a slot. Scripted moves require an exact target, a destination and `--detach`.
+Live close retains confirmation. Each action verifies the selected owner again.
+
+Local numbered sessions show available verified title, model and last turn
+on first display. Ctrl-U refreshes the active picker in place. Continuing
+owners retain their selections when details change. A replacement owner
+requires a new selection.
 
 ## Session-open recovery
+
+If the session picker fails to start, report a picker failure and stop the open.
 
 Remote-inclusive browsing fails before discovery when the OS denies outbound
 networking or neither IP family has a usable route. Report the error on stderr
@@ -539,6 +558,8 @@ inventory is never accepted as proof that a workspace has no live owner.
 Try `t open --codex --new` from a registered repository. The isolated
 `python3 scripts/preview_session_start.py` demonstrates history contention without
 starting an agent, touching personal settings or opening a desktop window.
+
+The Test runners hub offers a registered-host picker across enabled workflows. Host verification precedes staging, and Review and Save publishes the change. The active runs list is a static read-only table with JSON support.
 
 The config hub groups Session defaults, Agents, Workflows, Runners, MCP servers, Repositories &
 worktrees, Remote hosts, Sleep & connectivity, and Finish. Keep agent settings and local worker/model
@@ -1145,9 +1166,9 @@ open. In the picker, an in-flight refresh updates results as hosts finish.
 Ctrl-U starts a refresh in the picker header and adopts results as hosts finish.
 The picker keeps watching a running collector through its deadline. Search,
 navigation and selection stay available while it runs. The picker
-keeps the query, filters and sort. With mark tracking, it keeps marks for rows
-that remain available. Ctrl-R filters by repository in the resume picker and
-refreshes plain slot history.
+keeps the query, filters and sort. With mark tracking, it keeps marks for surviving owners. Ctrl-R filters by repository. A plain slot
+uses the resume picker across all ages and associated workspaces. The separate
+`t session history` command retains pagination.
 
 When a saved selection needs transfer, local and cross-host resumes reconcile the latest durable
 source workspace association under conversation and workspace claims. It verifies repository,
@@ -1291,7 +1312,8 @@ with `done` and editable prompts with `cooked_input`.
 
 ## Session information and history
 
-Session discovery uses one RAM-serving cache API for CLI and MCP. Inventory has
+Session discovery uses one managed cache agent per user and one API for the CLI,
+session pickers, MCP and the native session list. Worktrees use the installed agent. Inventory has
 a 24-hour reconciliation interval; expiry never clears successful snapshots.
 Activity and membership changes update incrementally. The daemon observes recently
 used hosts in the background and retains records across failures. Cold discovery
@@ -1357,7 +1379,7 @@ An empty current-session inventory returns 0. Remote workers suppress nested
 automatic update prompts.
 
 `session move` and its `move` alias use the shared multi-selection picker of current
-local CLI owners; `-r`/`--remote` adds registered remote sources. `remote move` is
+local and registered remote CLI owners. `--source` selects the source hosts. `remote move` is
 a compatibility route with remote sources included. Selection always opens without
 an exact target, including inside an agent. Tab marks sessions; Enter accepts
 marks or the focused row. Include attached and detached owners and exclude
@@ -1391,22 +1413,20 @@ is downloaded and verified. A different live conversation in the historical
 slot does not hide saved work: interactive resume offers a new workspace when its original cannot be reused. Exact live IDs attach
 to their existing owner. Local paths and remote aliases need not match.
 A plain explicit slot (`t session resume api 2`, including `t resume api 2`
-and the inferred-repository `t resume 2`) opens the internal saved-conversation picker.
-It uses the shared paginated multi-picker over retained conversation identities,
-including all recorded slot associations. Even one result requires selection;
-cancellation returns 130 without launching. Empty history never creates a session.
-Without a terminal it lists history without launching. Tab marks conversations on the current page; Enter accepts marks or focus.
-Search, page changes, and refresh clear marks. Extra selections open in tabs before
-the first attaches. A resume failure exits nonzero without reopening the picker;
-batches stop and report any conversations already resumed.
+and the inferred-repository `t resume 2`) opens the shared filtered resume picker
+with every recorded association for that slot. Even a single row requires
+selection. Tab marks rows, Enter accepts them, and Ctrl-U refreshes in place.
+Escape returns 130. With redirected input or output, a plain slot lists history.
+The numbered retry command printed by an interrupted move continues the recorded
+transfer before entering discovery.
 Saved launches bind attachment to the verified tmux session and pane. They wait up to 15 seconds for the exact conversation identity
 before attaching or reporting readiness. This covers Codex registering a resumed
 conversation in a new worktree. A changed or exited owner still fails immediately;
 an identity timeout keeps the launched session and prints `t open api 2` with its
 actual destination for inspection.
-The filtered resume batch also stops at the first failed or cancelled selection.
-Its final summary names the conversation, reason, retry command, ready-session
-attach commands, and number not attempted. No automatic attachment hides errors.
+The filtered resume picker launches independent selections in parallel. If a
+worker fails or cancels, the command reports the failed selection and verified
+ready owners before returning. Successful sessions can be attached individually.
 Retained local transcripts use the same guarded destination allocator as remote
 history. Historical slot numbers are provenance, not reserved destinations:
 multiple conversations from one slot get independent safe destinations, and
@@ -1746,14 +1766,16 @@ attachment retains its terminal. This extends the existing read-only detail mode
 
 Run `python3 scripts/lint_progress.py` alongside CLI lint. CI requires every
 Python subprocess, network request, and sleep site to use `_spinner` or have a
-reviewed reason in `ui/progress-contract.json`. Interactive tools own their
-terminal, streamed installers provide their own output, and background/protocol
-workers remain quiet. The inventory also protects shared shell scanner and
-resume progress seams. Add coverage when introducing another slow shell phase.
+reviewed reason in `ui/progress-contract.json`. The inventory also protects
+foreground collection phases and shared shell scanners. Start one timer for
+the complete quiet phase so a batch of individually fast probes still shows
+progress. Check terminal eligibility before shell command substitution.
 
-For example, `t issue list`, `t session resume`, and `t system update --check`
-show a delayed wheel during quiet discovery in a terminal; their redirected
-output stays clean. Spinners clear before results, errors, or selection.
+For example, `t issue list --all`, `t mcp list`, and `t session resume` display
+the shared stderr spinner after 250 ms of quiet collection. Clear it before
+showing results, errors, warnings, or picker controls. Fast queries, redirected
+output, and JSON stay free of spinner frames and clear-line sequences.
+Interactive tools, streamed output, and background workers own their feedback.
 
 Interactive bare `t` optionally displays cached installed-tool advisories when
 `T_VULNERABILITY_CHECK=1`, then schedules a detached refresh. This informational
@@ -1919,18 +1941,21 @@ queue wait, owned model unloading and cloud-return recovery from main.
 
 ## Background agents
 
-`t config` groups **Finished session cleanup** and **Automatic recovery** under
-**Background agents**. Both rows show installation and live state for this host.
+`t config` groups **Finished session cleanup**, **Automatic recovery** and **Session cache** under
+**Background agents**. The rows show installation and live state for this host.
 The cleanup interval is 15 minutes by default. Enter whole minutes from 1 to 1,439
 or use **Use default**. Review and save applies the setting to future closures.
 
 `t agent background status [TARGET]` prints a static installation, runtime,
 effective login startup, and check interval table. Recovery shows `continuous`.
 Narrow terminals stack the values. Status never prompts or changes service state.
-On macOS, installation and lifecycle controls accept `cleanup`, `recovery`, or
+On macOS, installation and lifecycle controls accept `cache`, `cleanup`, `recovery`, or
 `all` as explicit targets:
 
 ```sh
+t agent background status cache
+t agent background stop cache
+t agent background start cache
 t agent background install cleanup
 t agent background install recovery --reinstall
 t agent background start cleanup
@@ -1942,6 +1967,14 @@ The login column checks the owned LaunchAgent, launch target, and OS disable
 override. Start and stop apply to the current login. Stop retains registration,
 settings and pending state. Reinstall repairs the selected registration and
 preserves a deliberate stop. The services are optional and belong to the current user.
+
+### Session cache
+
+Open **Session cache** to see its PID, bytes written in the past minute and login
+state. Select **Start**, **Stop** or **Restart**. The macOS installation registers
+one current-user login agent. A stopped service stays stopped for the current
+login when a view opens. On hosts without launchd, use
+`t agent background start cache` to start the process explicitly.
 
 ### Automatic recovery
 

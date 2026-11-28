@@ -133,6 +133,7 @@ def test_update_reports_app_failure_and_skips_dev(t_mod, monkeypatch):
 
 @pytest.fixture
 def guided_wizard(t_mod, monkeypatch):
+    monkeypatch.setattr(t_mod, "_rnnr_module", lambda: {"published_cask": lambda: False})
     monkeypatch.setattr(t_mod, "_install_probe", lambda: {
         agent: {"version": "1.0", "logged_in": True} for agent in t_mod.INSTALL_AGENTS})
     monkeypatch.setattr(t_mod, "_install_relink", lambda: 0)
@@ -553,6 +554,7 @@ def test_nightr_install_review_cancel_uses_real_rail(apps, t_mod, monkeypatch, w
 
 @pytest.mark.parametrize('machine', [False, True])
 def test_nightr_status_public_route_is_static(apps, t_mod, monkeypatch, capsys, machine):
+    monkeypatch.setattr(apps["sys"], "platform", "darwin")
     patch(apps, monkeypatch, installed=lambda: '0.1.0',
           package=lambda *_: pytest.fail('status must not acquire packages'))
     monkeypatch.setattr(t_mod, '_nightr_module', lambda: apps)

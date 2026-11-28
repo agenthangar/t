@@ -21,6 +21,50 @@ def view():
             'loading': False}
 
 
+def test_unified_browse_projects_live_inventory_without_foreground_hydration(adapter, monkeypatch):
+    monkeypatch.setenv('T_PICKER_UNIFIED', '1')
+    cfg = SimpleNamespace(repos={'api': '/work'}, hosts={})
+    data = view()
+    data['hosts'][0].update(live_revision=1, refreshing=True)
+    data['hosts'][0]['value'].pop('resume')
+    calls = []
+    def request(operation, payload):
+        assert operation == 'discover'
+        calls.append(payload)
+        return data
+    monkeypatch.setattr(adapter, 'request', request)
+    monkeypatch.setattr(adapter, 'wait_for_refresh', lambda *a, **kw: pytest.fail('blocked on history'))
+    usable = lambda snapshot: adapter.resume_usable(snapshot, ['api'], include_live=True, local_roots=['/work'])
+    result, _ = adapter.bounded_snapshot(cfg, explicit=False, usable=usable)
+    assert result is data
+    assert calls[0]['live'] == 'browse' and calls[0]['fields'] == ['rows', 'resume']
+
+
+def test_worktree_uses_legacy_discovery_only_for_a_pre_managed_install(adapter, monkeypatch, tmp_path):
+    root = tmp_path / 'primary'
+    linked = tmp_path / 'linked'
+    (linked / 'libexec').mkdir(parents=True)
+    (linked / '.git').touch()
+    (linked / 'libexec/t_dev.py').write_text(f'from pathlib import Path\ndef canonical(root): return Path({str(root)!r})')
+    (root / 'libexec').mkdir(parents=True)
+    (root / 'bin').mkdir()
+    (root / 'bin/t').touch()
+    (tmp_path / 'bin').mkdir()
+    (tmp_path / 'bin/t').symlink_to(root / 'bin/t')
+    worker = root / 'libexec/t_session_cache.py'
+    worker.write_text('_LIVE = {}\ndef request(*args): return {"legacy": True}')
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('T_PICKER_UNIFIED', '1')
+    monkeypatch.setattr(adapter, 'ROOT', linked)
+    stopped = dict(unavailable=True, message='Session cache is stopped.')
+    monkeypatch.setattr(adapter, 'request', lambda *args: stopped)
+    cfg = SimpleNamespace(hosts={})
+    assert adapter.discover(cfg) == {'legacy': True}
+    worker.write_text('_client_context = True')
+    adapter._installed_discovery_request.cache_clear()
+    assert adapter.discover(cfg) is stopped
+
+
 def test_config_and_requested_fields_pass_through_single_api(adapter, monkeypatch):
     calls = []
     monkeypatch.setattr(adapter, 'request', lambda op, payload: calls.append((op, payload)))

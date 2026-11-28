@@ -93,7 +93,8 @@ def project(directory, rows, columns, width, fixed=0, title=None):
         if not (directory / 'pan-manual').exists():
             offset = max(0, min(start, start + length - size)) if size - start < min(16, length) else 0
     offset = min(max(0, offset), max(0, widest - size))
-    path.write_text(str(offset))
+    if not path.exists() or path.read_text() != str(offset):
+        path.write_text(str(offset))
     left, right = ('<' if offset else ' '), ('>' if offset + size < widest else ' ')
     def cell(text):
         prefix, body = fixed_prefix(text, fixed)

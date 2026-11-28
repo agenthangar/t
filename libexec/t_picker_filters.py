@@ -1,5 +1,6 @@
 """Render and filter a private picker snapshot without session actions."""
 from datetime import datetime
+import time
 import json
 import os
 from pathlib import Path
@@ -59,7 +60,7 @@ def metadata(source, profile, *, unified=False):
             repo = slot.partition(':')[0] if ':' in slot else slot.rpartition('-')[0] or slot
             result[(host, slot, state)] = dict(agent=fields[7] if len(fields) > 7 else 'claude',
                 interface='desktop' if state == 'app' else 'cli', host=host, repo=repo, session=slot)
-            if profile in ('list', 'open'):
+            if profile in ('list', 'open', 'move'):
                 result[(host, slot, state)].update(session=slot, turn=fields[9] if len(fields) > 9 else '-')
             if profile == 'open':
                 result[(host, slot, state)].update(
@@ -143,6 +144,8 @@ def pack(parts, width, separator=' · '):
 
 
 def state_label(profile, mask):
+    if profile == 'move':
+        return 'all current CLI sessions' if mask else 'unattached CLI sessions'
     if profile == 'open':
         return {0: 'unattached', 1: 'all attachment states', 2: 'attached'}[mask]
     if profile == 'resume':
@@ -378,6 +381,15 @@ def pick_value(directory, name, records, current):
     return (values[int(result.stdout.split('\t', 1)[0])],)
 
 
+def write_changed(path, text):
+    try:
+        if path.read_text() == text:
+            return
+    except FileNotFoundError:
+        pass
+    path.write_text(text)
+
+
 def render(directory, profile, action, width, columns='', facet=None, identity=()):
     directory = Path(directory)
     if profile == 'recovery':
@@ -396,9 +408,9 @@ def render(directory, profile, action, width, columns='', facet=None, identity=(
     mask = int(mask_file.read_text().strip() or 0) if mask_file.exists() else 0
     default_sort = 'closed' if profile == 'resume' and not unified and any(r.get('closed', '-') != '-' for r in records.values()) else 'turn'
     sort_file = directory / 'sort'
-    sort = sort_file.read_text().strip() if sort_file.exists() else (default_sort if profile in ('resume', 'list', 'open') else 'session')
+    sort = sort_file.read_text().strip() if sort_file.exists() else (default_sort if profile in ('resume', 'list', 'open', 'move') else 'session')
     sort_enabled_file = directory / 'sort-enabled'
-    sort_enabled = sort_enabled_file.read_text() == '1' if sort_enabled_file.exists() else profile in ('resume', 'list', 'open')
+    sort_enabled = sort_enabled_file.read_text() == '1' if sort_enabled_file.exists() else profile in ('resume', 'list', 'open', 'move')
     enabled_file = directory / 'filters-enabled'
     enabled = enabled_file.read_text() == '1' if enabled_file.exists() else True
     merged_file = directory / 'hide-merged'
@@ -415,7 +427,7 @@ def render(directory, profile, action, width, columns='', facet=None, identity=(
     elif action == 'toggle-sort':
         sort_enabled = not sort_enabled
     elif action == 'next-sort':
-        modes = [name for name in (SAVED_SORTS if profile == 'resume' else RESUME_SORTS) if profile in ('resume', 'list', 'open') or name != 'turn']
+        modes = [name for name in (SAVED_SORTS if profile == 'resume' else RESUME_SORTS) if profile in ('resume', 'list', 'open', 'move') or name != 'turn']
         if unified:
             modes.remove('turn')
             modes.insert(0, 'turn')
@@ -476,7 +488,7 @@ def render(directory, profile, action, width, columns='', facet=None, identity=(
     elif action == 'search' and (unified or os.environ.get('T_PICKER_PAN') == '1'):
         if unified and (not query_file.exists() or query_file.read_text() != (facet or '')):
             (directory / 'open-search-folds').unlink(missing_ok=True)
-        query_file.write_text(facet or '')
+        write_changed(query_file, facet or '')
     elif unified and action in ('focus', 'expand', 'collapse'):
         if facet:
             focus_file.write_text(json.dumps(unified_picker.identity(facet)))
@@ -510,17 +522,17 @@ def render(directory, profile, action, width, columns='', facet=None, identity=(
             sort = default_sort
         if sort_enabled:
             selected = sort_resume(selected, records, sort, unified=unified)
-        merged_file.write_text('1' if hide_merged else '0')
+        write_changed(merged_file, '1' if hide_merged else '0')
     if profile not in ('resume', 'list') and sort_enabled:
         selected = sort_resume(selected, records, sort)
-    sort_file.write_text(sort)
-    sort_enabled_file.write_text('1' if sort_enabled else '0')
+    write_changed(sort_file, sort)
+    write_changed(sort_enabled_file, '1' if sort_enabled else '0')
     total = len(snapshot)
     hidden = total - len(selected)
     attached_results = profile == 'resume' and any(
         (len(fields) > 18 and fields[17] == 'attached') if unified else (len(fields) > 6 and fields[6] != '-')
         for row in selected if (fields := row.split('\t')))
-    (directory / 'hidden-count').write_text(str(hidden))
+    write_changed(directory / 'hidden-count', str(hidden))
     unified_context = None
     title_start = title_width = 0
     if unified or os.environ.get('T_PICKER_PAN') == '1':
@@ -545,16 +557,17 @@ def render(directory, profile, action, width, columns='', facet=None, identity=(
         selected = mark_resume('\n'.join(selected), records, unified=unified).splitlines()
         if unified and os.environ.get('T_PICKER_COLOR') == '1':
             selected = unified_picker.shade_rows(selected, max(width, RESUME_STATUS_WIDTH + title_start + title_width))
-    (directory / 'current').write_text(''.join(row + '\n' for row in selected))
+    if os.environ.get('T_PICKER_PAN') != '1':
+        write_changed((directory / 'current'), ''.join(row + '\n' for row in selected))
     status = []
     notice = directory / 'discovery-notice'
     color = os.environ.get('T_PICKER_COLOR') == '1'
     health = directory / 'discovery-status'
     freshness = json.loads(health.read_text()) if health.exists() and health.stat().st_size else None
-    refresh = bool(os.environ.get('T_PICKER_REFRESH_CALLBACK'))
-    if profile == 'resume' and (freshness is not None or refresh):
+    refresh = bool(os.environ.get('T_PICKER_REFRESH_CALLBACK') or os.environ.get('T_OPEN_OBSERVE'))
+    if profile in ('resume', 'open', 'kill', 'move') and (freshness is not None or refresh or os.environ.get('T_OPEN_OBSERVE')):
         status = resume_health(freshness or {}, width, color, refresh)
-    elif notice.exists() and notice.read_text().strip():
+    if notice.exists() and notice.read_text().strip():
         status.append(clip_columns(notice.read_text().strip(), width))
     if profile == 'resume':
         if freshness is not None:
@@ -589,14 +602,14 @@ def render(directory, profile, action, width, columns='', facet=None, identity=(
                                     fixed=RESUME_STATUS_WIDTH,
                                     title=(title_start, title_width) if unified else None)
         columns = ' ' * pad + columns
-        (directory / 'current').write_text(''.join(row + '\n' for row in selected))
+        write_changed((directory / 'current'), ''.join(row + '\n' for row in selected))
     legend = ''
     if profile == 'open':
         legend = '● attached · ○ unattached · ✓ context · ↻ work in progress'
         if not selected:
             status.append('No matching sessions' + (' · Ctrl-N new' if os.environ.get('T_PICKER_NEW_SESSION') == '1' else ''))
         if os.environ.get('T_PICKER_NATIVE_FOOTER') == '1' and int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24') > 14:
-            (directory / 'footer').write_text('\n'.join(pack(legend.split(' · '), width)) + '\n')
+            write_changed((directory / 'footer'), '\n'.join(pack(legend.split(' · '), width)) + '\n')
             legend = ''
         elif int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24') <= 14:
             legend = ''
@@ -606,12 +619,12 @@ def render(directory, profile, action, width, columns='', facet=None, identity=(
                       (directory / 'info-command').exists() and (directory / 'info-command').read_text() == '1',
                       attached_results, legend, unified_context)
     prefix = '\n'.join(status) + '\n' if status and profile == 'list' else ''
-    (directory / 'current-header').write_text(prefix + controls)
-    enabled_file.write_text('1' if enabled else '0')
-    mask_file.write_text(str(mask))
-    state_file.write_text(json.dumps(filters))
+    write_changed((directory / 'current-header'), prefix + controls)
+    write_changed(enabled_file, '1' if enabled else '0')
+    write_changed(mask_file, str(mask))
+    write_changed(state_file, json.dumps(filters))
     if profile == 'resume':
-        expanded_file.write_text('1' if filters_expanded else '0')
+        write_changed(expanded_file, '1' if filters_expanded else '0')
 
 
 def resume_action_rows(width, compact, color, attached=False, platform=None):
@@ -695,14 +708,15 @@ def resume_health(health, width, color, refresh=False):
     pending = [host['host'] for host in hosts if host.get('status') == 'refreshing']
     warnings = []
     if health.get('unavailable'):
-        warnings.append('Discovery unavailable')
+        warnings.append(health.get('message') or 'Session cache unavailable. Open t config > Background agents > Session cache.')
     if health.get('cancelled'):
         warnings.append('Refresh cancelled')
     if health.get('failed'):
         warnings.append('Update failed')
     style = lambda text, role: paint(text, role) if color else text
     active = bool(pending or health.get('refreshing'))
-    title = ('Refreshing ' + (', '.join(pending) or 'sessions')) if active else timing
+    frame = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[int(time.monotonic() / .12) % 10]
+    title = (frame + ' Refreshing ' + (', '.join(pending) or 'sessions')) if active else timing
     if width <= 28 and not active:
         title = title.removeprefix('Last refresh ')
     title_role = 'progress' if active else 'action'

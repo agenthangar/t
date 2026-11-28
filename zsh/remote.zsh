@@ -795,6 +795,27 @@ EOS
 # <age-seconds> is how long ago it was written, huge when there is no file.
 # Factored out of the render loop because it is a POLICY, not a mechanism: the
 # whole cost/staleness trade-off of the PR tag lives here and nowhere else.
+_pr_cache_load() {
+  [[ ${_PR_CACHE_LOADED:-} == 1 ]] && return ${_PR_CACHE_UNAVAILABLE:-0}
+  typeset -gA _PR_CACHE_TEXT _PR_CACHE_TIME
+  typeset -g _PR_CACHE_LOADED=1 _PR_CACHE_UNAVAILABLE=0
+  local dump
+  dump=$(python3 "$T_HOME/libexec/t_cache_file.py" dump "${XDG_CACHE_HOME:-$HOME/.cache}/claude-sessions/pr/") || {
+    _PR_CACHE_UNAVAILABLE=1
+    return 1
+  }
+  eval "$dump"
+}
+_pr_cache_read() { _pr_cache_load; print -rn -- "${_PR_CACHE_TEXT[$1]:-}"; }
+_pr_cache_exists() { _pr_cache_load; (( ${+_PR_CACHE_TEXT[$1]} )); }
+_pr_cache_mtime() { _pr_cache_load; print -r -- "${_PR_CACHE_TIME[$1]:-0}"; }
+_pr_cache_write() {
+  _pr_cache_load || return 1
+  python3 "$T_HOME/libexec/t_cache_file.py" write "$1" "$2" || return
+  _PR_CACHE_TEXT[$1]=$2
+  _PR_CACHE_TIME[$1]=$EPOCHSECONDS
+}
+
 _pr_state_stale() {
   local st=$1; local -i age=$2
   # Preserve the terminal-state cache policy for bare state readers.
@@ -820,8 +841,8 @@ _pr_preview_refresh() {
   for num in "$@"; do
     (( ${#heads} < 12 )) || break
     f="$prdir/${slug//\//#}#$num"
-    [[ -f $f.badge ]] || continue
-    badge_info=$(<"$f.badge")
+    _pr_cache_exists "$f.badge" || continue
+    badge_info=$(_pr_cache_read "$f.badge")
     parts=(${=badge_info})
     [[ ${parts[1]:-} =~ '^[a-fA-F0-9]{40}([a-fA-F0-9]{24})?$' ]] || continue
     heads[$num]=$parts[1]
@@ -851,8 +872,7 @@ _pr_preview_refresh() {
   for num in ${(k)heads}; do
     f="$prdir/${slug//\//#}#$num.preview"
     result="${heads[$num]} ${statuses[$num]:-?}"
-    tmp="$f.$$.$RANDOM.tmp"
-    print -rn -- "$result" > "$tmp" 2>/dev/null && mv -f "$tmp" "$f" 2>/dev/null
+    _pr_cache_write "$f" "$result"
   done
 }
 
@@ -868,9 +888,10 @@ _pr_preview_refresh() {
 # references many ancient PRs cannot fork-bomb gh.
 _pr_state_refresh() {
   (( $# )) || return 0
+  _pr_cache_load || return 0
   command -v gh >/dev/null 2>&1 || return 1
   local prdir="${XDG_CACHE_HOME:-$HOME/.cache}/claude-sessions/pr"
-  mkdir -p "$prdir" 2>/dev/null || return 1
+
   # Every declaration is hoisted out of the loops below: an assignmentless
   # `local x` re-run on an already-local x does not redeclare, it PRINTS
   # `x=value` (the _ok=claw junk-output bug documented on _t_resume).
@@ -904,9 +925,10 @@ _pr_state_refresh() {
       f="$prdir/${slug//\//#}#$num"
       # A MERGED entry is terminal only once its .head sidecar exists — entries
       # cached before the sidecar was introduced get it filled in once.
-      if [[ -f $f ]]; then
-        st=$(<$f)
-        [[ $st == CLOSED || ( $st == MERGED && -f $f.head ) ]] && continue
+      if _pr_cache_exists "$f"; then
+        st=$(_pr_cache_read "$f")
+        [[ $st == CLOSED ]] && continue
+        [[ $st == MERGED ]] && _pr_cache_exists "$f.head" && continue
       fi
       st=${got[$num]:-}; hd=${head[$num]:-}
       draft=${drafts[$num]:-}; mergeable=${conflicts[$num]:-}
@@ -923,8 +945,7 @@ _pr_state_refresh() {
       # check. A sidecar rather than a second field, so every reader of the state
       # file (the bin/t and tfind Python twins) keeps reading a bare state.
       if [[ $st == MERGED && -n $hd && $hd != (-|null) ]]; then
-        tmp="$f.head.$$.$RANDOM.tmp"
-        print -rn -- "$hd" > "$tmp" 2>/dev/null && mv -f "$tmp" "$f.head" 2>/dev/null
+        _pr_cache_write "$f.head" "$hd"
       elif [[ $st == OPEN ]]; then
         label=OPEN
         if [[ $mergeable == CONFLICTING ]]; then
@@ -932,26 +953,24 @@ _pr_state_refresh() {
         elif [[ $draft == true ]]; then
           label=DRAFT
         fi
-        tmp="$f.badge.$$.$RANDOM.tmp"
-        print -rn -- "${hd:--} $label" > "$tmp" 2>/dev/null && mv -f "$tmp" "$f.badge" 2>/dev/null
+        _pr_cache_write "$f.badge" "${hd:--} $label"
       fi
       # '?' records a lookup that FAILED, so _pr_state_stale can tell "never
       # asked" from "asked and could not tell".
-      tmp="$f.$$.$RANDOM.tmp"
-      print -rn -- "${st:-?}" > "$tmp" 2>/dev/null && mv -f "$tmp" "$f" 2>/dev/null
+      _pr_cache_write "$f" "${st:-?}"
     done
     if [[ ${_PR_WITH_BADGES:-} == 1 ]]; then
       requested=()
       refs=(${=want[$slug]})
       for num in ${(u)refs}; do
         f="$prdir/${slug//\//#}#$num"
-        [[ -f $f && $(<"$f") == OPEN ]] && requested+=("$num")
+        [[ $(_pr_cache_read "$f") == OPEN ]] && requested+=("$num")
       done
       (( ${#requested} )) && _pr_preview_refresh "$prdir" "$slug" "${requested[@]}"
     fi
     # Also rate-limit refreshes for a live slot whose last-mentioned PR is already
     # merged: later PRs can complete its work without appearing in its transcript.
-    touch "$prdir/${slug//\//#}.checked" 2>/dev/null
+    _pr_cache_write "$prdir/${slug//\//#}.checked" ""
   done
 }
 
@@ -998,17 +1017,17 @@ _pr_state_tag() {
   local prcf="$prdir/$prkey" prraw= prst= prlab= prmt checked metadata hd
   local -a parts
   local -i wip=0 refresh=0 have_badge=0 have_preview=0
-  if [[ -f $prcf ]]; then
-    prraw=$(<$prcf)
+  if _pr_cache_exists "$prcf"; then
+    prraw=$(_pr_cache_read "$prcf")
     [[ $prraw == MERGED || $prraw == CLOSED || $prraw == OPEN ]] && prst=$prraw
   fi
   prlab=${prst:+${(L)prst}}
   REPLY_PR_STATE=${prst:-UNKNOWN}
   REPLY_PR_BADGE=$REPLY_PR_STATE
-  if [[ ${_PR_WITH_BADGES:-} == 1 && $prst == OPEN && -f $prcf.badge ]]; then
-    checked=$(zstat +mtime "$prcf.badge" 2>/dev/null || echo 0)
+  if [[ ${_PR_WITH_BADGES:-} == 1 && $prst == OPEN ]] && _pr_cache_exists "$prcf.badge"; then
+    checked=$(_pr_cache_mtime "$prcf.badge")
     if ! _pr_state_stale OPEN $(( EPOCHSECONDS - checked )); then
-      metadata=$(<"$prcf.badge")
+      metadata=$(_pr_cache_read "$prcf.badge")
       parts=(${=metadata})
       if [[ ${parts[2]:-} == (OPEN|DRAFT|CONFLICT) ]]; then
         REPLY_PR_BADGE=$parts[2]
@@ -1016,10 +1035,10 @@ _pr_state_tag() {
         hd=${parts[1]:-}
         if [[ ! $hd =~ '^[a-fA-F0-9]{40}([a-fA-F0-9]{24})?$' ]]; then
           have_preview=1
-        elif [[ -f $prcf.preview ]]; then
-          checked=$(zstat +mtime "$prcf.preview" 2>/dev/null || echo 0)
+        elif _pr_cache_exists "$prcf.preview"; then
+          checked=$(_pr_cache_mtime "$prcf.preview")
           if ! _pr_state_stale OPEN $(( EPOCHSECONDS - checked )); then
-            metadata=$(<"$prcf.preview")
+            metadata=$(_pr_cache_read "$prcf.preview")
             parts=(${=metadata})
             if [[ ${parts[1]:-} == "$hd" && ${parts[2]:-} == (0|1|'?') ]]; then
               have_preview=1
@@ -1036,15 +1055,15 @@ _pr_state_tag() {
     wip=1
   fi
   if [[ -z ${_PR_SPAWNED[$prkey]:-} ]]; then
-    prmt=$(zstat +mtime "$prcf" 2>/dev/null || echo 0)
+    prmt=$(_pr_cache_mtime "$prcf")
     # a MERGED entry without its head sidecar predates it: fetch it once
     if _pr_state_stale "$prraw" $(( prmt ? EPOCHSECONDS - prmt : 999999999 )) ||
-       { [[ $prraw == MERGED && ! -f $prcf.head ]] && command -v gh >/dev/null 2>&1; }; then
+       { [[ $prraw == MERGED ]] && ! _pr_cache_exists "$prcf.head" && command -v gh >/dev/null 2>&1; }; then
       refresh=1
     elif [[ ${_PR_WITH_BADGES:-} == 1 && $prst == OPEN ]] && (( ! have_badge || ! have_preview )); then
       refresh=1
     elif (( wip )); then
-      checked=$(zstat +mtime "$prdir/${prkey%#*}.checked" 2>/dev/null || echo 0)
+      checked=$(_pr_cache_mtime "$prdir/${prkey%#*}.checked")
       _pr_state_stale OPEN $(( checked ? EPOCHSECONDS - checked : 999999999 )) && refresh=1
     fi
     if (( refresh )); then
@@ -1067,15 +1086,18 @@ _pr_work_continued() {
   [[ -e $wt/.git ]] || return 1
   dirty=$(git -C "$wt" status --porcelain 2>/dev/null) || return 1
   [[ -n $dirty ]] && return 0
-  [[ -f $hf ]] && head=$(<$hf)
+  head=$(_pr_cache_read "$hf")
   [[ -n $head ]] || return 1
   cur=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || return 1
   [[ $cur == $head ]] && return 1
   # The batched refresh already saves every merged head in this repo. A later PR
   # may have landed the slot's tip even though its transcript still names an old PR.
-  for f in "${hf%#*}"\#*.head(N); do
-    [[ -f ${f%.head} ]] || continue
-    [[ $(<"${f%.head}") == MERGED && $(<"$f") == $cur ]] && return 1
+  _pr_cache_load
+  for f in ${(k)_PR_CACHE_TEXT}; do
+    [[ $f == "${hf%#*}#"* ]] || continue
+    [[ $f == *.head ]] || continue
+    _pr_cache_exists "${f%.head}" || continue
+    [[ $(_pr_cache_read "${f%.head}") == MERGED && $(_pr_cache_read "$f") == $cur ]] && return 1
   done
   origin_base=$(_dev_origin_base "$wt")
   main=$(git -C "$wt" rev-parse --verify "refs/remotes/$origin_base" 2>/dev/null)
@@ -1104,6 +1126,7 @@ _pr_work_continued() {
 #   gh finished.
 _pr_state_flush() {
   (( ${#_PR_STALE} )) || return 0
+  _pr_cache_load || return 0
   _pr_state_refresh "${(@)_PR_STALE}" >/dev/null 2>&1 </dev/null &!
   _PR_STALE=()
 }
@@ -1257,7 +1280,7 @@ _t_remote_open_local() {
 # Canonical move always browses when no exact target is given. The released
 # beam shortcut retains its implicit-current behavior in _t_beam.
 _t_session_move() {
-  local arg host= receive= from_host= here= pick= remote= exact= fg= detach= all=
+  local arg host= receive= from_host= here= pick= remote=1 exact= fg= detach= all=
   local -a args=("$@") pos
   while (( $# )); do
     arg=$1; shift
@@ -1286,6 +1309,26 @@ _t_session_move() {
   (( $#pos <= 2 )) || { print -u2 't session move: expected [repo] [slot]'; return 2; }
   [[ -z $fg || -z $detach ]] || { print -u2 't session move: --fg and --detach are mutually exclusive'; return 2; }
   [[ -z $all || $#pos == 0 ]] || { print -u2 't session move: --all cannot be combined with a repository or slot'; return 2; }
+  if [[ -n $T_SESSION_SOURCE ]]; then
+    local allowed_source=${T_SESSION_SOURCE#host:}
+    if [[ $T_SESSION_SOURCE == local && -n $here ]]; then
+      print -u2 't session move: --here requires a remote source'; return 2
+    fi
+    if [[ -n $from_host && $T_SESSION_SOURCE != all && $from_host != $allowed_source &&
+          ! ( $T_SESSION_SOURCE == remote && $from_host != local ) ]]; then
+      print -u2 't session move: source host is outside --source scope'; return 2
+    fi
+    if [[ $T_SESSION_SOURCE == local ]]; then
+      remote=
+    elif [[ $T_SESSION_SOURCE != (all|remote) && -z $from_host ]]; then
+      # A named source constrains candidate discovery, without selecting a destination.
+      args+=(--from "$allowed_source")
+      local T_MOVE_SOURCE_ONLY=1
+      local T_MOVE_REMOTE=1
+      _t_remote move "${args[@]}"
+      return $?
+    fi
+  fi
   if [[ $from_host == local && -z $here ]]; then
     local T_MOVE_REMOTE=0
     _t_remote move "${args[@]}"
@@ -1339,7 +1382,7 @@ _t_remote() {
     return $?
   fi
   local host= source= sid= all= pick= remote=${T_MOVE_REMOTE:-1} repo= slot= arg rows row scope= scope_rel= wt_rel= cwd_rel= selected= source_target= target=
-  local -a pos flags fields candidates format_args chosen move_args selections displays excluded completed_rows unattempted
+  local -a pos flags fields candidates format_args chosen move_args selections excluded completed_rows unattempted
   local -A seen scoped_source_rows
   local scoped_rows scoped_rc scoped_row scope_verified
   local -a scoped_fields
@@ -1475,6 +1518,7 @@ _t_remote() {
 
     return
   fi
+  [[ $T_SESSION_SOURCE != local ]] || source=local
   [[ -n $source || $remote == 1 ]] || source=local
   # Explicit source + exact target uses the existing guarded source resolver.
   if [[ -n $source && -z $pick && ( -n $sid || -n $slot ) ]]; then
@@ -1543,24 +1587,17 @@ _t_remote() {
       [[ -t 0 ]] && command -v fzf >/dev/null 2>&1 || { print -u2 't session move: session selection requires a terminal and fzf; name --from and a repo and slot or --session ID'; return 1; }
       [[ -n $repo ]] && format_args+=(--repo)
       [[ $source != local ]] && format_args+=(--remote)
-      rows=$(print -rl -- "${candidates[@]}" | python3 "$T_HOME/bin/t" __session-picker-rows --compact "${format_args[@]}") || return 1
-      displays=("${(@f)rows}")
-      local snapshot_index
-      for (( snapshot_index=1; snapshot_index <= $#displays; snapshot_index++ )); do
-        displays[$snapshot_index]+=$'\t'$snapshot_index
-      done
-      rows=${(F)displays}
-      local heading='Current local sessions'
-      [[ $source != local ]] && heading='Current local and remote CLI sessions'
-      selected=$(print -r -- "$rows" | _t_fzf_multi move "$heading" --delimiter=$'\t' --with-nth=5,4 --no-hscroll --prompt='move> ') || return $?
+      rows=$(print -rl -- "${candidates[@]}" | T_PICKER_OWNER_IDS=1 python3 "$T_HOME/bin/t" __session-picker-rows --compact "${format_args[@]}") || return 1
+      local heading='Current CLI sessions'
+      selected=$(T_SESSION_SOURCE="${source:-${T_SESSION_SOURCE:-all}}" T_OPEN_OBSERVE=all T_OPEN_REPO="$repo" T_OPEN_REMOTE=1 \
+        T_PICKER_SOURCE_ROWS="${(F)candidates}" T_PICKER_COLUMNS="$heading" T_PICKER_SESSION_FILTERS=move \
+        _t_fzf_filtered "$rows" "$rows" move all '' '' --with-nth=5,4 --prompt='move> ') || return $?
       [[ -n $selected ]] || return 130
-      # Match the complete rendered record, not a potentially reused slot label.
-      # Indexing preserves distinct IDs even when host and display labels agree.
       local display i key
       for display in "${(@f)selected}"; do
-        i=${display##*$'\t'}
-        [[ $i == <-> ]] && (( i >= 1 && i <= $#displays )) && [[ $display == "$displays[$i]" ]] || return 1
-        row=$candidates[$i]
+        fields=("${(@ps:\t:)display}")
+        row=$(print -rn -- "$fields[8]" | python3 -c 'import base64,sys; print(base64.b64decode(sys.stdin.buffer.read()).decode())') || return 1
+        [[ -n $row ]] || { print -u2 't session move: selected session changed or closed; select it again'; return 1; }
         chosen=("${(@ps:\t:)row}")
         key="${REMOTE_HOSTS[$chosen[1]]:-$chosen[1]}"$'\t'"$chosen[2]"$'\t'"$chosen[3]"$'\t'"$chosen[4]"$'\t'"$chosen[8]"
         [[ -n ${seen[$key]:-} ]] || { selections+=("$row"); seen[$key]=1; }

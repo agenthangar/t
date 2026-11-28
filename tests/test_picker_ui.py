@@ -92,6 +92,8 @@ def picker(t_mod):
                    XDG_STATE_HOME=directory, TMPDIR=directory, TMUX='', SHELL='/bin/sh',
                    TERM='xterm-256color', T_HOME=str(ROOT), FZF_DEFAULT_OPTS='', FZF_DEFAULT_OPTS_FILE='/dev/null')
 
+        cache_processes = []
+
         def tmux(*args, check=True):
             return subprocess.run(['tmux', '-S', socket, *args], env=env, text=True,
                                   capture_output=True, check=check)
@@ -105,7 +107,7 @@ def picker(t_mod):
                      timestamp=f'2026-11-{number + 10}T10:00:00Z',
                      message=dict(role='user', content=title))) + '\n')
 
-        def start(empty=False, width=90, height=26, mode='open', shell='/bin/sh', *, hostile_opts=False, profile='filtered', monochrome=False, auth_warning=False, close_rc=0, slow_update=False, discovery_notice=False, warm_resume=False, new_session=False):
+        def start(empty=False, width=90, height=26, mode='open', shell='/bin/sh', *, hostile_opts=False, profile='filtered', monochrome=False, auth_warning=False, close_rc=0, slow_update=False, discovery_notice=False, warm_resume=False, warm_history=False, new_session=False):
             env['T_HOME'] = str(ROOT)
             env.pop('T_PICKER_NEW_SESSION', None)
             env.pop('T_PICKER_UNIFIED', None)
@@ -206,7 +208,7 @@ def picker(t_mod):
                 picker_cmd = '_t_fzf_multi open "Saved sessions" --delimiter="$(printf "\\t")" --with-nth=-1 --prompt="multi > " < "$HOME/default"'
             prefix = f'. {shlex.quote(str(ROOT / "ui/fzf.sh"))}\n'
             redirect = ' > "$HOME/selected"'
-            if profile in ('public-resume-refresh', 'public-resume-last'):
+            if profile in ('public-resume-refresh', 'public-resume-last', 'public-cold-open'):
                 shell = 'zsh -f'
                 env.update(T_NO_UPDATE_CHECK='1', T_NO_AUTORELOAD='1', XDG_RUNTIME_DIR=directory,
                            T_LOCAL_RC=str(root / 'local.zsh'), CLAUDE_CONFIG_DIR=str(root / '.claude'),
@@ -219,9 +221,14 @@ def picker(t_mod):
                 if not empty:
                     saved_resume_row(1, 'First Task')
                     saved_resume_row(2, 'Second Task')
-                if profile == 'public-resume-refresh':
-                    # Pause only the shared cache's local collector. The picker
-                    # and its read-only zsh renderer still execute real code.
+                if profile == 'public-cold-open':
+                    (root / 'hold-collector').touch()
+                    tmux('-f', '/dev/null', 'new-session', '-d', '-s', 'dev-repo-8',
+                         '-c', str(root / 'repo'), 'sleep 120')
+                if profile in ('public-resume-refresh', 'public-cold-open'):
+                    # These saved-history scenarios have no live agent rows.
+                    # Pause that collector seam while the production catalog,
+                    # discovery cache and terminal renderer remain active.
                     stub = root / 'zsh'
                     stub.write_text('''#!/bin/sh
 case "$*" in
@@ -229,9 +236,8 @@ case "$*" in
     if [ -f "$HOME/hold-collector" ]; then
       while [ -f "$HOME/hold-collector" ]; do sleep .05; done
     fi
-    if [ "$#" -eq 2 ] && [ "$1" = -lic ]; then
-      exec /bin/zsh "$1" 'export PATH="$HOME:$PATH"; '"$2"
-    fi
+    # These history fixtures have no live agent owners.
+    exit 0
     ;;
 esac
 exec /bin/zsh "$@"
@@ -246,27 +252,45 @@ esac
 """)
                     ps.chmod(0o700)
                     env['PATH'] = directory + os.pathsep + env['PATH']
-                if warm_resume:
+                worker = subprocess.Popen(
+                    [sys.executable, str(ROOT / 'libexec/t_session_cache.py'), 'serve'],
+                    env=env, cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                cache_processes.append(worker)
+                probe = ('import runpy,sys; m=runpy.run_path(sys.argv[1]); '
+                         'sys.exit(bool(m["request"]("status").get("unavailable")))')
+                deadline = time.monotonic() + 10
+                while subprocess.run([sys.executable, '-c', probe, str(ROOT / 'libexec/t_session_cache.py')],
+                                     env=env, cwd=root).returncode:
+                    assert worker.poll() is None
+                    assert time.monotonic() < deadline
+                    time.sleep(.05)
+                if warm_resume or warm_history:
+                    # Discovery namespaces include the tmux socket. Warm the
+                    # same server that will display the picker, then reuse its
+                    # pane so a deliberately blocked refresh has retained data.
+                    tmux('-f', '/dev/null', 'new-session', '-d', '-x', str(width), '-y', str(height), 'sleep 120')
+                    seed_env = {**env, 'TMUX': socket + ',0,0'}
                     command = [str(ROOT / 'bin/t'), '__resume-candidates', '--all']
-                    deadline = time.monotonic() + 25
+                    deadline = time.monotonic() + (60 if warm_history else 30)
                     while True:
-                        seed = subprocess.run(command, env=env, capture_output=True, text=True, timeout=20, cwd=root)
+                        seed = subprocess.run(command, env=seed_env, capture_output=True, text=True,
+                                              timeout=max(.1, deadline - time.monotonic()), cwd=root)
                         if 'Second Task' in seed.stdout:
                             break
                         assert time.monotonic() < deadline, seed.stderr
                         time.sleep(.1)
-                    (root / 'hold-collector').touch()
-                    saved_resume_row(3, 'New Task')
-                    cache = ('import runpy, sys; runpy.run_path(sys.argv[1])'
-                             '["request"]("event", {"targets": ["local"]})')
-                    subprocess.run([sys.executable, '-c', cache, str(ROOT / 'libexec/t_session_cache.py')],
-                                   env=env, check=True, cwd=root)
+                    if warm_resume:
+                        (root / 'hold-collector').touch()
+                        saved_resume_row(3, 'New Task')
+                        cache = ('import runpy, sys; runpy.run_path(sys.argv[1])'
+                                 '["request"]("event", {"targets": ["local"]})')
+                        subprocess.run([sys.executable, '-c', cache, str(ROOT / 'libexec/t_session_cache.py')],
+                                       env=seed_env, check=True, cwd=root)
                 prefix = (f'source {shlex.quote(str(ROOT / "t.plugin.zsh"))}\n'
-                          'unset TMUX\n'
                           'cd "$HOME"\n'
                           '_t_resume_history_launch() { print -r -- "LAUNCHED $*" >> "$HOME/selected"; return 99; }\n'
                           ': > "$HOME/selected"\n')
-                picker_cmd = 't session resume repo --days all'
+                picker_cmd = 't open repo --local' if profile == 'public-cold-open' else 't session resume repo --days all'
                 redirect = ''
                 if profile == 'public-resume-last':
                     from test_resume_last import candidate
@@ -315,13 +339,18 @@ _t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
                               'public-unified-resume': 't session resume api',
                               'public-unified-all': 't session open api --local --days all'}[profile]
                 redirect = ''
-            if profile in ('public-open', 'public-open-cli', 'public-open-all', 'public-open-kill', 'public-kill'):
+            if profile in ('public-open', 'public-open-cli', 'public-open-all', 'public-open-kill',
+                           'public-open-wait', 'public-kill'):
                 from test_open_picker import ROWS
                 shell = 'zsh -f'
                 env.update(T_NO_UPDATE_CHECK='1', T_NO_AUTORELOAD='1',
                            T_LOCAL_RC=str(root / 'local.zsh'))
+                if profile != 'public-open-wait':
+                    # Keep the injected shell inventory in-process. A separate
+                    # discovery worker cannot see the synthetic scanner below.
+                    env['T_DISCOVERY_COLLECTOR'] = '1'
                 raw = ROWS.replace(r'\tapp\tnone', r'\tapp\tactive') if empty else ROWS
-                if profile in ('public-open-cli', 'public-open-kill'):
+                if profile in ('public-open-cli', 'public-open-kill', 'public-open-wait'):
                     raw = raw.replace(r'\tapp\tnone', r'\tdetached\tnone')
                 prefix = (f'source {shlex.quote(str(ROOT / "t.plugin.zsh"))}\n'
                           'unset TMUX\n'
@@ -339,6 +368,15 @@ _t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
                                '  print -n "Older results" > "$3"\n'
                                '  _dev_session_rows --details | awk \'NF {print "local\\t" $0}\'\n'
                                '}\n')
+                if profile == 'public-open-wait':
+                    env['PATH'] = str(ROOT / 'bin') + os.pathsep + env['PATH']
+                    prefix += ('_t_discovery_rows() {\n'
+                               '  [[ $T_DISCOVERY_EXPLICIT_WAIT == 1 && $1 == --open && $2 == --notice-file ]] || return 99\n'
+                               '  print -n "Cached sessions; peer refresh failed" > "$3"\n'
+                               '  _dev_session_rows --details | awk \'NF {print "local\\t" $0}\'\n'
+                               '}\n'
+                               '_dev_open_window() { print -r -- "WINDOW $1" >> "$HOME/selected"; }\n')
+                    picker_cmd = 't open -w'
                 if profile == 'public-open-kill':
                     prefix += ('functions[_rows_before_kill]=$functions[_dev_session_rows]\n'
                                '_dev_session_rows() {\n'
@@ -358,10 +396,15 @@ _t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
                       'stty -g > "$HOME/terminal-after"\n'
                       'printf done > "$HOME/done"\n')
             (root / 'run.sh').write_text(script)
-            tmux('-f', '/dev/null', 'new-session', '-d', '-x', str(width), '-y', str(height),
-                 shell + ' ' + shlex.quote(str(root / 'run.sh')))
+            command = shell + ' ' + shlex.quote(str(root / 'run.sh'))
+            if warm_resume or warm_history:
+                tmux('respawn-pane', '-k', command)
+            else:
+                tmux('-f', '/dev/null', 'new-session', '-d', '-x', str(width), '-y', str(height), command)
 
-        def wait(text, absent=(), ordered=(), focused=None, columns=None, timeout=5):
+        def wait(text, absent=(), ordered=(), focused=None, columns=None, timeout=None):
+            if timeout is None:
+                timeout = 30 if cache_processes else 12
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
                 screen = tmux('capture-pane', '-p', check=False).stdout
@@ -405,9 +448,28 @@ _t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
         keys.saved_resume_row = saved_resume_row
         keys.hold_collector = lambda: (root / 'hold-collector').touch()
         keys.release_collector = lambda: (root / 'hold-collector').unlink(missing_ok=True)
+        def backfill_saved_work():
+            path, = (root / '.claude/projects').glob('*/sid1.jsonl')
+            evidence = [
+                dict(type='assistant', uuid='plan', message=dict(content=[
+                    dict(type='tool_use', id='todo', name='TodoWrite',
+                         input=dict(todos=[dict(content='First Task', status='completed')]))])),
+                dict(type='user', parentUuid='plan', message=dict(content=[
+                    dict(type='tool_result', tool_use_id='todo', content='Todos have been modified successfully.')])),
+            ]
+            with path.open('a') as stream:
+                for row in evidence:
+                    stream.write(json.dumps(dict(row, sessionId='sid1', timestamp='2026-09-01T12:00:00Z')) + '\n')
+            launch = ('import runpy, sys; runpy.run_path(sys.argv[1])["queue"](sys.argv[2], sys.argv[3])')
+            subprocess.run([sys.executable, '-c', launch, str(ROOT / 'libexec/t_data_migrations.py'), str(ROOT),
+                            env['T_LOCAL_RC']], env={**env, 'TMUX': socket + ',0,0'}, check=True, cwd=root)
+        keys.backfill_saved_work = backfill_saved_work
         yield start, wait, keys, finish
         keys.release_collector()
         tmux('kill-server', check=False)
+        for worker in cache_processes:
+            worker.terminate()
+            worker.wait(timeout=10)
 
 
 @pytest.mark.fzf_compat
@@ -429,7 +491,8 @@ def test_public_resume_ctrl_b_resumes_exact_last_closed(picker, query):
 def test_public_resume_ctrl_u_refreshes_actual_discovery_without_launching(picker):
     start, wait, keys, finish = picker
     start(profile='public-resume-refresh', mode='resume', width=105, height=24)
-    screen = wait('Second Task', focused='Second Task', timeout=15)
+    screen = wait('Second Task', absent=['Refreshing local'], focused='Second Task',
+                  ordered=['Last refresh', 'REPO', 'Second Task'])
     assert 'Ctrl-U refresh' in screen and 'REPO' in screen and 'Last refresh' in screen
     refresh_line = next(line for line in screen.splitlines() if 'Last refresh' in line)
     assert 'Ctrl-U refresh now' in refresh_line
@@ -446,8 +509,8 @@ def test_public_resume_ctrl_u_refreshes_actual_discovery_without_launching(picke
     keys('-l', 'Task')
     keys('Tab')
     wait('(1)', focused='First Task')
-    keys.saved_resume_row(3, 'New Task')
     keys.hold_collector()
+    keys.saved_resume_row(3, 'New Task')
     keys('C-u')
     screen = wait('Refreshing local', absent=['Skip waiting'], focused='First Task')
     assert '> Task' in screen and '(1)' in screen
@@ -466,15 +529,27 @@ def test_public_resume_ctrl_u_refreshes_actual_discovery_without_launching(picke
 
 
 @pytest.mark.fzf_compat
+def test_cold_open_shows_live_slot_while_history_index_is_blocked(picker):
+    start, wait, keys, finish = picker
+    start(profile='public-cold-open', width=115, height=28)
+    screen = wait('1/1', focused='repo', timeout=8)
+    assert re.search(r'repo\s+8\s', screen)
+    assert 'First Task' not in screen
+    keys.release_collector()
+    wait('First Task', timeout=30)
+    assert finish('Escape', status=130) == []
+
+
+@pytest.mark.fzf_compat
 def test_empty_public_resume_can_refresh_in_a_short_terminal(picker):
     start, wait, keys, finish = picker
     start(profile='public-resume-refresh', mode='resume', empty=True, width=32, height=12)
     screen = wait('No matching conversations')
-    assert 'Ctrl-U' in screen and 'Ctrl-B ↶' in screen
+    assert 'Ctrl-U' in screen and 'Ctrl-B last closed' in screen
     keys.saved_resume_row(1, 'First Task')
     keys('C-u')
     screen = wait('1/1 (0)', absent=['No matching conversations'])
-    assert '▸' in screen and 'REPO' in screen
+    assert '▸' in screen and 'TITLE' in screen
     assert finish('Escape', status=130) == []
 
 
@@ -497,6 +572,24 @@ def test_resume_adopts_warm_background_discovery_without_a_keypress(picker):
     assert 'New Task' in screen and '✓ local' in screen and '> Task' in screen
     keys('Escape')
     wait('Esc cancel', absent=('> Task',))
+    assert finish('Escape', status=130) == []
+
+
+@pytest.mark.fzf_compat
+def test_resume_backfill_updates_open_picker_with_query_focus_and_marks(picker):
+    start, wait, keys, finish = picker
+    start(profile='public-resume-refresh', mode='resume', width=105, height=44, warm_history=True)
+    wait('Second Task', absent=['Refreshing local'], focused='Second Task', timeout=45)
+    keys('-l', 'k')
+    wait('> k', focused='Second Task', timeout=20)
+    keys('Tab')
+    wait('2/2 (1)', focused='First Task', timeout=15)
+    keys.hold_collector()
+    keys.backfill_saved_work()
+    keys.release_collector()
+    screen = wait('✓   -    repo', ordered=('2/2 (1)', '✓   -    repo'), focused='First Task', timeout=30)
+    assert '> k' in screen and '2/2 (1)' in screen
+    assert any('✓   -    repo' in line and 'First Task' in line for line in screen.splitlines())
     assert finish('Escape', status=130) == []
 
 
@@ -1106,6 +1199,27 @@ def test_open_enter_accepts_multiple_exact_marked_rows(picker):
 
 
 @pytest.mark.fzf_compat
+@pytest.mark.parametrize('selection', ['focused', 'marked', 'batch'])
+def test_public_open_wait_selects_from_partial_discovery(picker, selection):
+    start, wait, keys, finish = picker
+    start(profile='public-open-wait', width=100)
+    wait('peer refresh failed', focused='local/api-4')
+    if selection == 'focused':
+        keys('Down')
+        wait('2/2 (0)', focused='local/web-6')
+        assert finish() == ['web 6 --local']
+    elif selection == 'marked':
+        keys('Tab')
+        wait('2/2 (1)', focused='local/web-6')
+        assert finish() == ['api 4 --local']
+    else:
+        keys('Tab', 'Tab')
+        wait('2/2 (2)')
+        assert sorted(finish()) == ['WINDOW t open api 4 --cli --local',
+                                    'WINDOW t open web 6 --cli --local']
+
+
+@pytest.mark.fzf_compat
 @pytest.mark.parametrize('width,height', [(80, 24), (71, 37), (44, 20), (32, 12)])
 @pytest.mark.parametrize('monochrome', [False, True])
 def test_resume_table_wheel_pans_header_and_rows_preserving_focus_marks(picker, width, height, monochrome):
@@ -1137,7 +1251,7 @@ def test_resume_table_wheel_pans_header_and_rows_preserving_focus_marks(picker, 
     for _ in range(10): wheel(64)
     wait('[OPEN]', focused='[OPEN]')
     keys('-l', 'end-of-title')
-    screen = wait('1/1 (')
+    wait('1/1 ' if width <= 32 else '1/1 (')
     # The match is in the hidden right-hand part of the canonical row.
     wait('[OPEN]', focused='[OPEN]')
     selected = finish()

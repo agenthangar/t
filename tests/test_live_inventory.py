@@ -17,6 +17,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture
+def isolate_discovery_artifacts():
+    """This integration module exercises the real agent in a private cache."""
+
+@pytest.fixture
 def servers(tmp_path, monkeypatch):
     tmux = shutil.which('tmux')
     if not tmux:
@@ -51,17 +55,21 @@ def servers(tmp_path, monkeypatch):
             result = command(tmux, '-S', str(path), '-f', '/dev/null', 'new-session',
                              '-d', '-s', f'dev-api-{n}', '-c', str(home), 'sleep 120')
             assert result.returncode == 0, result.stderr
+        cache = runpy.run_path(str(ROOT/'libexec/t_session_cache.py'))
+        service = subprocess.Popen([sys.executable, str(ROOT/'libexec/t_session_cache.py'), 'serve'],
+                                   env=cache['_service_env']())
         try:
+            deadline = time.monotonic() + 5
+            while cache['request']('status').get('unavailable'):
+                assert service.poll() is None and time.monotonic() < deadline
+                time.sleep(.02)
             yield default, alternate, create, command, broken
         finally:
+            service.terminate()
+            service.wait(timeout=5)
             for path in (alternate, default):
                 command(tmux, '-S', str(path), 'kill-server')
-            cache = runpy.run_path(str(ROOT/'libexec/t_session_cache.py'))
-            for root in directory.glob('t-sessions-*'):
-                try:
-                    cache['_existing_status'](root, [], time.monotonic()+1)
-                except OSError:
-                    pass
+            shutil.rmtree(cache['_runtime'](), ignore_errors=True)
 
 
 def test_public_wait_isolates_servers_and_retries_failed_scan(servers):
@@ -118,19 +126,23 @@ def test_open_picker_adds_live_slot_with_query_focus_and_mark(servers):
     shell = f'source {shlex.quote(str(ROOT/"t.plugin.zsh"))}; t open --local -w'
     command('tmux', '-S', str(default), 'new-session', '-d', '-x', '110', '-y', '32',
             '-s', 'picker', 'zsh -f -c ' + shlex.quote(shell))
+    stream_path = Path(os.environ['XDG_CACHE_HOME']).parent / 'picker-stream'
+    command('tmux', '-S', str(default), 'pipe-pane', '-t', 'picker:', 'cat > ' + shlex.quote(str(stream_path)))
     def frame():
         return command('tmux', '-S', str(default), 'capture-pane', '-p', '-t', 'picker:').stdout
-    def wait_for(predicate):
-        deadline = time.monotonic() + 10
+    def wait_for(predicate, timeout=10):
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             screen = frame()
             if predicate(screen):
                 return screen
             time.sleep(.05)
-        pytest.fail(frame())
+        history = command('tmux', '-S', str(default), 'capture-pane', '-p', '-S', '-100', '-t', 'picker:').stdout
+        trace = stream_path.read_text(errors='replace') if stream_path.exists() else ''
+        pytest.fail(frame() + '\nTerminal history\n' + history + '\nTerminal trace\n' + trace[-6000:])
     def row(screen, n):
         return next((line for line in screen.splitlines() if re.search(r'api-' + str(n) + r'\s', line)), '')
-    wait_for(lambda screen: row(screen, 1) and row(screen, 2))
+    wait_for(lambda screen: row(screen, 1) and row(screen, 2), timeout=25)
     command('tmux', '-S', str(default), 'send-keys', '-t', 'picker:', 'a', 'p', 'i', 'Tab')
     before = wait_for(lambda screen: any('✓' in row(screen, n) for n in (1, 2)))
     marked = next(n for n in (1, 2) if '✓' in row(before, n))
@@ -139,6 +151,10 @@ def test_open_picker_adds_live_slot_with_query_focus_and_mark(servers):
     # Use the same asynchronous notification as a completed resume worker.
     runpy.run_path(str(ROOT/'libexec/t_live_inventory.py'))['notify_ready']()
     wait_for(lambda screen: row(screen, 3) and '✓' in row(screen, marked)
+             and '▸' in row(screen, focused) and '> api' in screen)
+    create(default, 4)
+    command('tmux', '-S', str(default), 'send-keys', '-t', 'picker:', 'C-u')
+    wait_for(lambda screen: row(screen, 4) and '✓' in row(screen, marked)
              and '▸' in row(screen, focused) and '> api' in screen)
     command('tmux', '-S', str(default), 'send-keys', '-t', 'picker:', 'Escape')
 
@@ -171,7 +187,7 @@ def test_late_inventory_cannot_restore_a_closed_session(monkeypatch):
         if len(reports) == 2:
             completed.set()
     inventory = live['Inventory'](report)
-    monkeypatch.setitem(inventory._run.__globals__, 'scan', scan)
+    monkeypatch.setattr(inventory, 'scan', scan)
     inventory.request(explicit=True)
     assert entered.wait(3)
     inventory.close('repo-1')
@@ -215,7 +231,7 @@ def test_wait_joins_scan_while_its_report_is_publishing(monkeypatch):
         writing.set()
         release.wait(3)
     inventory = live['Inventory'](report)
-    monkeypatch.setitem(inventory._run.__globals__, 'scan', lambda: ('/socket', {}))
+    monkeypatch.setattr(inventory, 'scan', lambda: ('/socket', {}))
     first = inventory.request(explicit=True)
     try:
         assert writing.wait(3)
@@ -231,7 +247,7 @@ def test_empty_open_picker_receives_the_first_slot(servers):
                      '-x', '100', '-y', '26', '-s', 'empty-picker', 'zsh -f -c ' + shlex.quote(shell))
     assert result.returncode == 0, result.stderr
     def wait_for(text):
-        deadline = time.monotonic() + 7
+        deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             screen = command('tmux', '-S', str(default), 'capture-pane', '-p', '-t', 'empty-picker:').stdout
             if text in screen:
@@ -243,3 +259,11 @@ def test_empty_open_picker_receives_the_first_slot(servers):
     runpy.run_path(str(ROOT/'libexec/t_live_inventory.py'))['notify_ready']()
     wait_for('api-1')
     command('tmux', '-S', str(default), 'send-keys', '-t', 'empty-picker:', 'Escape')
+
+
+def test_reused_stamp_does_not_restore_replaced_terminal_details():
+    inventory = runpy.run_path(str(ROOT / 'libexec/t_live_inventory.py'))['Inventory'](lambda _: None)
+    inventory.slots = {'api-7': dict(cwd='/repo', terminal='3/$2', stamp='old', state='detached', agent='codex')}
+    host = {'value': {'rows': 'old\t/repo\tapi-7\tdetached\tactive\tPrevious work\tcodex'}}
+    inventory.project(host, {'api-7': '3/$1'})
+    assert host['value']['rows'].split('\t')[:6] == ['-', '/repo', 'api-7', 'detached', 'unknown', '-']

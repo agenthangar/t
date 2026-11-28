@@ -1052,7 +1052,7 @@ class HistoryCommand:
             return self.repository_proofs[identity]
         path = self.store.directory / 'repository-proofs.json'
         try:
-            saved = json.loads(path.read_text())
+            saved = _CACHE_REQUEST('artifact', {'key': str(path)}).get('value') or {}
             if not isinstance(saved, dict):
                 saved = {}
         except (OSError, ValueError):
@@ -1079,7 +1079,7 @@ class HistoryCommand:
                 if valid(candidate):
                     proof = candidate
                     saved[identity] = proof
-                    private_write(path, saved)
+                    _CACHE_REQUEST('artifact', {'key': str(path), 'value': saved})
             except (ValueError, TypeError, AttributeError):
                 pass
         self.repository_proofs[identity] = proof
@@ -1374,7 +1374,7 @@ class HistoryCommand:
             identity = self.canonical_identity(row['repo'])
             if row.get('sources') and (REPO_IDENTITY.fullmatch(identity) or self.repository_alias(identity)):
                 self.catalog_repositories.setdefault(identity, dict(repo=identity, alias=identity, path='', host='cached'))
-        private_write(self.store.directory / 'repository-catalog.json', self.catalog_repositories)
+        _CACHE_REQUEST('artifact', {'key': str(self.store.directory / 'repository-catalog.json'), 'value': self.catalog_repositories})
         return self.catalog_repositories
 
     def worktree_enabled(self, alias=None):
@@ -1746,6 +1746,9 @@ class HistoryCommand:
     def pr_states(self, rows, refresh=False):
         refs = {(p['repo'], p['number']) for row in rows for p in row['prs']}
         pending, cached = {}, {}
+        helper = runpy.run_path(str(Path(__file__).with_name('t_cache_file.py')))
+        pr_directory = Path(os.environ.get('XDG_CACHE_HOME', str(Path.home() / '.cache'))) / 'claude-sessions/pr'
+        pr_files = helper['files'](str(pr_directory) + os.sep)
         for repo, number in refs:
             key = f'{repo}#{number}'
             found = self.store.db.execute('select checked,record from prs where key=?', (key,)).fetchone()
@@ -1754,13 +1757,11 @@ class HistoryCommand:
             # Resume's ordinary transcript rows use this shared legacy cache.
             # Reuse newer cached evidence for swept/remote history as well.
             legacy = Path(os.environ.get('XDG_CACHE_HOME', str(Path.home() / '.cache'))) / 'claude-sessions/pr' / (repo.replace('/', '#') + '#' + str(number))
-            try:
-                if not found or legacy.stat().st_mtime > found[0]:
-                    state = legacy.read_text().strip()
-                    if state in ('MERGED', 'OPEN', 'CLOSED'):
-                        cached[(repo, number)] = dict(state=state)
-            except OSError:
-                pass
+            evidence = pr_files.get(str(legacy), {})
+            if not found or evidence.get('checked', 0) > found[0]:
+                state = evidence.get('text', '').strip()
+                if state in ('MERGED', 'OPEN', 'CLOSED'):
+                    cached[(repo, number)] = dict(state=state)
             if refresh:
                 pending.setdefault(repo, []).append(number)
         for repo, numbers in pending.items():
@@ -2554,8 +2555,8 @@ class HistoryCommand:
             print('t resume: Session discovery is unavailable; saved conversations have not been checked.', file=sys.stderr)
             return 1
         owners = []
-        if not cached:
-            with self.api.get("_spinner", lambda *a, **kw: nullcontext())("Loading conversation history", machine=args.json):
+        with _spinner('Loading conversation history', machine=args.json):
+            if not cached:
                 self.discover(alias)
                 if args.refresh:
                     self.refresh(alias)
@@ -2563,16 +2564,18 @@ class HistoryCommand:
                     owners = self.owners()
                 except HistoryError:
                     owners = []
-        rows = self.records(alias, slot, owners)
+            rows = self.records(alias, slot, owners)
         tty = sys.stdin.isatty() and sys.stdout.isatty()
         if not slot and tty and not args.json:
             slot = self.choose_slot(rows, alias)
             if slot is None:
                 return 130
-            rows = self.records(alias, slot, owners)
+            with _spinner('Loading conversation history'):
+                rows = self.records(alias, slot, owners)
         if not cached:
-            self.branch_prs(rows, refresh=args.refresh)
-            self.pr_states(rows, refresh=args.refresh)
+            with _spinner('Checking conversation pull requests', machine=args.json):
+                self.branch_prs(rows, refresh=args.refresh)
+                self.pr_states(rows, refresh=args.refresh)
         for row in rows:
             row['display'] = history_display(row, alias)
         selected, total = page_rows(rows, '', args.limit, args.page)
@@ -2599,10 +2602,11 @@ class HistoryCommand:
                     self.api['_session_discovery']()['event'](['local', *self.cfg.hosts.values()])
                     self.api['_session_discovery']()['discover'](self.cfg)
                     continue
-                self.refresh(alias)
-                rows = self.records(alias, slot, owners)
-                self.branch_prs(rows, refresh=True)
-                self.pr_states(rows, refresh=True)
+                with _spinner('Refreshing conversation history'):
+                    self.refresh(alias)
+                    rows = self.records(alias, slot, owners)
+                    self.branch_prs(rows, refresh=True)
+                    self.pr_states(rows, refresh=True)
                 continue
             if not row:
                 return 130

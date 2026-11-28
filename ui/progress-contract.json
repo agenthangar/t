@@ -1,9 +1,31 @@
 {
-  "description": "Quiet blocking operations use _spinner; reviewed terminal, protocol, and background exceptions remain explicit. New blocking sites fail CI until classified. Shell progress is enforced at shared scanner and resume seams.",
+  "description": "Quiet blocking operations and foreground collection phases use _spinner. Terminal, protocol, and background exceptions remain explicit. Shell progress is enforced at shared scanner and resume seams.",
+  "phases": [
+    ["bin/t", "_config_mcp", "api['inventory']"],
+    ["bin/t", "_workflow_mcp_menu.inspect", "api['inventory']"],
+    ["bin/t", "_config_background", "background['status']"],
+    ["bin/t", "_cmd_workflow_runs", "helper['list_jobs']"],
+    ["bin/t", "cmd_mcp", "_mcp_policy()['inventory']"],
+    ["bin/t", "cmd_mcp", "helper['status']"],
+    ["bin/t", "_install_probe", "_run"],
+    ["bin/t", "cmd_login", "_login_probe"],
+    ["libexec/t_background.py", "command", "status"],
+    ["libexec/t_eval_cli.py", "select_run", "m['list_runs']"],
+    ["libexec/t_eval_cli.py", "command", "m['list_runs']"],
+    ["libexec/t_history.py", "HistoryCommand.execute", "self.records"],
+    ["libexec/t_ideate.py", "list_ideas", "root.glob"],
+    ["libexec/t_issue.py", "IssueCommand.list_issues", "self.issues"],
+    ["libexec/t_recovery_picker.py", "command", "refresh"],
+    ["libexec/t_session_discovery.py", "bounded_snapshot", "discover"]
+  ],
   "exceptions": {
+    "libexec/t_rnnr.py:install:subprocess.run": {
+      "kind": "passthrough",
+      "reason": "Homebrew inherits the terminal for its cask download, installation progress and authentication prompts."
+    },
     "libexec/t_background.py:run:subprocess.run": {
       "kind": "protocol",
-      "reason": "Bounded launchd probes back both the static status command and the settings snapshot. Only the public command owns progress."
+      "reason": "Bounded launchd probes back background operations. Foreground status, settings, and management callers own progress before rendering."
     },
     "libexec/t_ideate.py:launch:subprocess.run": {
       "kind": "passthrough",
@@ -221,6 +243,10 @@
       "kind": "background",
       "reason": "Spawns the detached recovery watcher without waiting."
     },
+    "libexec/t_data_migrations.py:queue:subprocess.Popen": {
+      "kind": "background",
+      "reason": "Successful setup starts the detached migration worker without waiting for history or cache publication."
+    },
     "libexec/t_recovery.py:_cursor_restart:time.sleep": {
       "kind": "protocol",
       "reason": "Recovery control request; diagnostics belong to the recovery UI."
@@ -335,11 +361,11 @@
     },
     "libexec/t_mcp_policy.py:_native_entries:subprocess.run": {
       "kind": "phase",
-      "reason": "Bounded local Codex configuration listing only; read-only inventory stays static, and a launch-policy cache miss already runs inside session preparation. It never connects MCP transports."
+      "reason": "The public list and configuration menus cover the full inventory under one spinner. A launch-policy cache miss runs inside session preparation. The probe never connects MCP transports."
     },
     "libexec/t_mcp_setup.py:status:subprocess.run": {
       "kind": "protocol",
-      "reason": "Read-only client configuration inspection supports JSON status and inline UI; bounded to ten seconds and never starts servers."
+      "reason": "The foreground status caller owns progress. Configuration inspection is bounded to ten seconds and never starts servers."
     },
     "libexec/t_history.py:HistoryCommand.resume_many:subprocess.call": {
       "kind": "passthrough",
@@ -585,17 +611,13 @@
       "kind": "background",
       "reason": "Interactive downloads run beneath the cancellable Model test progress page; output is suppressed to preserve its rendering."
     },
-    "libexec/t_session_cache.py:_start_candidate:subprocess.Popen": {
-      "kind": "protocol",
-      "reason": "Private socket service startup is bounded to four seconds; callers preserve JSON or row protocols and report cache freshness after the response."
-    },
-    "libexec/t_session_cache.py:request:time.sleep": {
-      "kind": "protocol",
-      "reason": "Private socket service startup is bounded to four seconds; callers preserve JSON or row protocols and report cache freshness after the response."
-    },
-    "libexec/t_session_cache.py:_collect:subprocess.run": {
+    "libexec/t_session_cache.py:_Workers.run:subprocess.Popen": {
       "kind": "background",
-      "reason": "Detached discovery service workers have no terminal. Cached callers return immediately with freshness while bounded scans and startup arbitration run in the background."
+      "reason": "The managed agent owns its collector process groups. Foreground clients render progress while awaiting the socket response."
+    },
+    "libexec/t_cache_file.py:main:subprocess.run": {
+      "kind": "background",
+      "reason": "A detached PR metadata refresh reads GitHub with captured output and publishes the result to the managed cache."
     },
     "libexec/t_session_cache.py:_serve:time.sleep": {
       "kind": "background",
@@ -817,6 +839,10 @@
       "kind": "background",
       "reason": "The worker watches for refresh requests and observes bounded discovery without writing to the picker's terminal."
     },
+    "bin/t:_resume_restore_marks:time.sleep": {
+      "kind": "background",
+      "reason": "The picker observer waits within the listener deadline for legacy fzf to publish its replacement rows before restoring marks."
+    },
     "libexec/t_session_models.py:run:subprocess.call": {
       "kind": "passthrough",
       "reason": "After reviewed same-worktree handoff and verified source shutdown, the native Claude CLI owns the interactive terminal and renders its own progress."
@@ -840,25 +866,42 @@
     "libexec/t_terminal_close.py:attached:time.sleep": {
       "kind": "background",
       "reason": "Private attachment hooks wait at most two seconds for a scoped pending observer migration to publish its live fingerprint. They have no foreground terminal; verification must not paint over the attached agent."
+    },
+    "libexec/t_picker_close.py:completed_rows:subprocess.run": {
+      "kind": "background",
+      "reason": "The active picker owns terminal feedback while its observer checks close eligibility."
     }
   },
   "shell": [
     {
       "file": "zsh/sessions.zsh",
       "required": [
+        "_t_with_progress \"Reading session details\" python3 \"$T_HOME/bin/t\" __cache-rows",
         "_t_with_progress 'Checking local sessions' _dev_session_rows_impl",
         "_t_with_progress 'Checking sessions and remote hosts' _dev_rows_all_impl",
         "_t_with_progress 'Waiting for the previous agent to exit' _t_wait_for_exit_impl",
-        "_t_with_progress 'Waiting for the agent to accept input' _t_paste_wait_ready",
         "_t_wait_for_exit \"$pid\""
       ]
     },
     {
       "file": "zsh/resume.zsh",
       "required": [
+        "_t_with_progress \"Reading session details\" _t_resume_history_candidates",
         "_t_with_progress \"Finding saved conversations\" _codex_candidate_snapshot",
         "_t_with_progress \"Loading conversation metadata\" _transcript_meta_batch",
         "_t_with_progress \"Finding saved conversations across hosts\" _t_resume_history_candidates"
+      ]
+    },
+    {
+      "file": "bin/cursor-beam",
+      "required": [
+        "with spinner(\"Reading Cursor chats\"):"
+      ]
+    },
+    {
+      "file": "zsh/shim.zsh",
+      "required": [
+        "_t_with_progress 'Reading worktree branches' _t_cd_worktree_rows"
       ]
     },
     {

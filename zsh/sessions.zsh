@@ -26,11 +26,13 @@ _t_with_progress() {
     unfunction zshexit 2>/dev/null || :
     unfunction TRAPEXIT 2>/dev/null || :
     trap - EXIT
-    trap 'exit 0' TERM INT HUP
+    local painted=0
+    trap '(( painted )) && printf "\r\033[2K" >&2; exit 0' TERM INT HUP
     command sleep 0.25
     local frame=1 width=$(( ${COLUMNS:-80} - 7 ))
     local -a frames=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
     while true; do
+      painted=1
       printf '\r\033[2K  %s %.*s' "$frames[$frame]" "$width" "$label" >&2
       (( frame = frame % 10 + 1 ))
       command sleep 0.12
@@ -40,7 +42,6 @@ _t_with_progress() {
   { "$@" 2>"$spin_err" } always {
     kill "$spin_pid" 2>/dev/null
     wait "$spin_pid" 2>/dev/null
-    printf '\r\033[2K' >&2
     cat "$spin_err" >&2
     rm -f "$spin_err"
   }
@@ -56,153 +57,6 @@ _t_wait_for_exit() {
 _t_wait_for_exit_impl() {
   local pid=$1 n=0
   while kill -0 "$pid" 2>/dev/null && (( n++ < 100 )); do sleep 0.05; done
-}
-
-_t_paste_wait_ready() {
-  local session=$1 waited=0
-  while (( waited < 30 )); do
-    _tpaste_claude_ready "$session" && break
-    sleep 1
-    (( waited++ ))
-  done
-  sleep 1
-}
-
-# the session's pane, else return 1. tpaste polls this after launching a fresh
-# session so it knows when the path can be delivered.
-_tpaste_claude_ready() {
-  local session="$1"
-  # The session bootstraps with `git …; claude`. While the git dance runs the
-  # pane's foreground command is git/zsh; once Claude (a Node CLI) takes over it
-  # becomes node. That process hand-off is a more robust readiness signal than
-  # matching Claude's TUI text, which changes between versions. To gate on the
-  # actual prompt instead, swap in a `tmux capture-pane -p` string match.
-  local cmd
-  cmd=$(tmux display-message -p -t "=$session:" '#{pane_current_command}' 2>/dev/null)
-  [[ $cmd == node ]] && return 0
-  _dev_agent_is_proc "$cmd" && return 0
-  return 1
-}
-
-# _t_paste [-n] [-p] [repo] [slot] — the `t paste` verb: paste an iCloud Drive screenshot/doc
-# path into a dev tmux session. Covers images (png/jpg/jpeg/heic) and docs (pdf/txt/md/csv/
-# docx) in the iCloud Drive root, newest first; fzf-picks when there is a TTY + fzf, else (or
-# with -n) falls back to the newest file. -p/--pick is a back-compat no-op (the picker is the
-# default). User-facing help lives in bin/t (`t paste -h`) — the shim routes -h there, so this
-# helper takes none of its own.
-_t_paste() {
-  local _T_PROGRESS=0
-  [[ -t 1 && -t 2 ]] && _T_PROGRESS=1
-  # The picker is the default; -n/--newest forces the no-prompt fast path.
-  # -p/--pick is kept as a no-op so old muscle memory/scripts still work.
-  local newest=0 arg
-  local -a _pos
-  for arg in "$@"; do
-    case "$arg" in
-      -n|--newest) newest=1 ;;
-      -p|--pick)   ;;
-      *)           _pos+=("$arg") ;;
-    esac
-  done
-  local repo="${_pos[1]}"
-  local slot="${_pos[2]}"
-  # Repo-aware: `t paste 4` ≡ `t paste <cwd-repo> 4`; bare `t paste` targets the
-  # $PWD repo's next free slot (see _t_infer_repo).
-  if [[ "$repo" == <-> && -z "$slot" ]]; then slot=$repo; repo=$(_t_infer_repo "$slot"); fi
-  [[ -z "$repo" ]] && repo=$(_t_infer_repo)
-  local _repo_selector _repo_selector_rc
-  _repo_selector=$(_dev_resolve_repo "$repo"); _repo_selector_rc=$?
-  (( _repo_selector_rc == 2 )) && return 2
-  (( _repo_selector_rc == 0 )) && repo=$_repo_selector
-  if [[ -z "$repo" ]]; then
-    echo "Usage: tpaste [-n] [repo] [slot]   (no repo: the one \$PWD is in; repo: one of ${(k)DEV_REPOS:-(none configured — see ${T_LOCAL_RC})})"
-    return 1
-  fi
-
-  local icloud="$HOME/Library/Mobile Documents/com~apple~CloudDocs"
-  # verify iCloud Drive is accessible
-  if [[ ! -d "$icloud" ]]; then
-    echo "iCloud Drive not found at: $icloud"
-    return 1
-  fi
-  # collect pasteable files in the iCloud Drive root: images + docs, one flat
-  # set, newest-by-mtime wins. (Screenshots used to be a priority tier, but that
-  # made a just-exported PDF unreachable whenever any screenshot existed — the
-  # newest file IS the one you just saved, so the tiering bought nothing.)
-  # (N) is the nullglob qualifier: unmatched globs expand to nothing instead of
-  # raising zsh's "no matches found" error. Collect into an array first so an
-  # empty result never makes `ls` fall back to listing the current directory.
-  # extended_glob is needed for the parenthesized alternation in the filename
-  # pattern; local_options restores the caller's setopts on return. The leading
-  # (#i) makes the whole pattern case-INSENSITIVE — iPhone screenshots save as
-  # *.PNG (uppercase), and zsh globbing is case-sensitive even on macOS's
-  # case-insensitive filesystem, so a bare *.png silently skipped them.
-  setopt local_options extended_glob
-  local src
-  local -a files
-  files=("$icloud"/(#i)*.(png|jpg|jpeg|heic|pdf|txt|md|csv|docx)(N))
-
-  if (( ${#files} == 0 )); then
-    echo "No images or docs found in iCloud Drive ($icloud)"
-    return 1
-  fi
-
-  # Picker by default: open fzf whenever we have a TTY + fzf, unless -n forced
-  # the fast path. No TTY/fzf (or -n) falls back to the newest file by mtime.
-  if (( ! newest )) && [[ -t 0 && -t 1 ]] && command -v fzf >/dev/null 2>&1; then
-    # ls -t sorts newest-first; show just the basename but return the full path
-    src=$(ls -t "${files[@]}" | _t_fzf_single paste 'Recent files' --prompt='tpaste> ' \
-          --delimiter=/ --with-nth=-1) || { local picker_rc=$?; (( picker_rc == 130 )) && echo "Cancelled."; return $picker_rc; }
-  else
-    src=$(ls -t "${files[@]}" | head -1)
-  fi
-
-  echo "Using: $src"
-
-  # find session
-  # repo→path map: see the global DEV_REPOS (defined near the cd shortcuts)
-
-  if [[ -z "${DEV_REPOS[$repo]}" ]]; then
-    echo "Unknown repo: $repo. Use one of: ${(k)DEV_REPOS:-(none configured — see ${T_LOCAL_RC})}"
-    return 1
-  fi
-
-  # no slot → the next FRESH slot (_dev_slot_fresh: no session, no worktree on disk, no
-  # lingering unmerged branch — the same rule `t open` uses), so the default is always
-  # a genuinely fresh session, never a dead slot's parked work. Unbounded like `t open
-  # --new`: slot numbers grow past 20 in practice, and a cap here read as "all in use".
-  if [[ -z "$slot" ]]; then
-    local n=1
-    while ! _dev_slot_fresh "$repo" "$n"; do (( n++ )); done
-    slot=$n
-  fi
-
-  local session="dev-${repo}-${slot}"
-
-  # existing session → Claude is already live, so paste straight in (no attach)
-  if tmux has-session -t "=$session:" 2>/dev/null; then
-    tmux send-keys -t "=$session:" "$src"
-    echo "Pasted path into $session — press Enter in that session to send to Claude."
-    return
-  fi
-
-  # new session → bootstrap Claude, wait for it to come up, queue the path, attach
-  local _pdir="${DEV_REPOS[$repo]}" _pskip=
-  if _dev_worktree_enabled "$repo"; then
-    local _pwt; _pwt="$(_dev_worktree_create "$repo" "$slot")"
-    if [[ -n $_pwt ]]; then _pdir="$_pwt"; _pskip=1
-    else _dev_worktree_refuse "$repo" "$slot"; return 1; fi
-  fi
-  echo "Starting $session for the file…"
-  _dev_new_session "$session" "$_pdir" "$(_dev_branch_for "$repo")" "$_pskip" || return 1
-
-  # wait (up to ~30s) for Claude's process to take over the pane; if the
-  # readiness check never matches this degrades to a plain 30s wait
-  _t_with_progress 'Waiting for the agent to accept input' _t_paste_wait_ready "$session"
-
-  tmux send-keys -t "=$session:" "$src"
-  echo "Queued path in $session — attaching; press Enter to send to Claude."
-  tmux attach-session -t "=$session:"
 }
 
 # ─── one-shot process/pane snapshot (the scan fast path) ─────────────────────────
@@ -222,7 +76,10 @@ _t_paste() {
 typeset -gA _DEV_PS_COMM _DEV_PS_PPID _DEV_PS_KIDS _DEV_PANE_PIDS _DEV_SESS_PID _DEV_PS_APP
 typeset -g _DEV_PS_AT=0
 _dev_ps_snapshot() {
-  (( ${#_DEV_PS_COMM} )) && (( EPOCHREALTIME - _DEV_PS_AT < 3 )) && return 0
+  if (( ${#_DEV_PS_COMM} )); then
+    [[ ${T_DISCOVERY_LIGHTWEIGHT:-0} == 1 ]] && return 0
+    (( EPOCHREALTIME - _DEV_PS_AT < 3 )) && return 0
+  fi
   _DEV_PS_COMM=(); _DEV_PS_PPID=(); _DEV_PS_KIDS=(); _DEV_PANE_PIDS=(); _DEV_SESS_PID=(); _DEV_PS_APP=()
   local pid ppid comm sname
   # comm can contain spaces (an .app bundle path), so it takes the rest of the line
@@ -412,7 +269,7 @@ _dev_pid_tree_claude_pid() {
 #   that host's codex indexes it.
 _transcript_meta_batch() {
   (( $# )) || return 0
-  python3 - "$(_codex_db)" "$@" <<'PY'
+  T_CACHE_SOURCE="$T_HOME" python3 - "$(_codex_db)" "$@" <<'PY'
 import hashlib, json, os, re, sqlite3, sys
 
 CACHE = os.path.join(os.environ.get('XDG_CACHE_HOME') or os.path.expanduser('~/.cache'),
@@ -422,24 +279,18 @@ SOFT = (ValueError, AttributeError, TypeError, KeyError)
 VERSION = 2  # Rescan old caches: arbitrary tool-output links were treated as PRs.
 
 
+import runpy
+from pathlib import Path
+_cache = runpy.run_path(str(Path(os.environ['T_CACHE_SOURCE']) / 'libexec/t_session_cache.py'))['request']
+
+
 def load(key):
-    try:
-        with open(os.path.join(CACHE, key)) as fh:
-            st = json.load(fh)
-        return st if isinstance(st, dict) else None
-    except (OSError, ValueError):
-        return None
+    value = _cache('artifact', {'key': os.path.join(CACHE, key)}).get('value')
+    return value if isinstance(value, dict) else None
 
 
 def save(key, st):
-    try:
-        os.makedirs(CACHE, exist_ok=True)
-        tmp = os.path.join(CACHE, '%s.%d.tmp' % (key, os.getpid()))
-        with open(tmp, 'w') as fh:
-            json.dump(st, fh)
-        os.replace(tmp, os.path.join(CACHE, key))
-    except OSError:
-        pass
+    _cache('artifact', {'key': os.path.join(CACHE, key), 'value': st})
 
 
 def codex_names(db, paths):
@@ -1141,13 +992,13 @@ _dev_cwd_repo_dir() {
 }
 
 # _t_infer_repo [slot] — the repo ALIAS implied by $PWD, for the repo-aware verb
-# defaults (`t paste 4` in ~/code/financial-forecast → that repo's slot 4; bare
+# defaults (a numeric slot in the current repo; bare
 # `t open` → the repo you're standing in). _dev_cwd_repo_dir gives the DIR, but
 # slot verbs target session NAMES (dev-<alias>-<slot>) and several aliases can key
 # one dir (dot-* and dotfiles-* both root at ~/code/dotfiles) — so a LIVE dev-*
 # session rooted in this repo dir wins and the alias is read off the actual
 # session name: the exact <slot>'s session when one is given, else the dir's
-# first live session (so a bare `t open`/`t paste` joins the alias already in
+# first live session (so a bare `t open` joins the alias already in
 # use here instead of minting a sibling slot under a second alias). No live
 # session → the DEV_REPOS key for the dir: the key matching its basename, else
 # the shortest (the customary shorthand). Prints nothing / rc 1 outside any
@@ -1292,7 +1143,7 @@ _dev_session_rows_scoped() {
 # Browsing boundary only. Ownership scanners below always remain live.
 _t_discovery_rows() {
   if [[ ${T_DISCOVERY_COLLECTOR:-} != 1 ]]; then
-    python3 "$T_HOME/bin/t" __cache-rows "$@"
+    _t_with_progress "Reading session details" python3 "$T_HOME/bin/t" __cache-rows "$@"
   elif [[ ${(M)@:#--local} != '' ]]; then
     local rows; rows=$(_dev_session_rows --details) || return $?
     if [[ ${(M)@:#--unprefixed} != '' ]]; then print -r -- "$rows"
@@ -1336,6 +1187,17 @@ _dev_ownership_rows_impl() {
   _dev_ps_snapshot
   while IFS='|' read -r s state dir; do
     [[ $s == dev-* && $state == (attached|detached) && $dir == /* ]] || continue
+    if [[ ${T_DISCOVERY_LIGHTWEIGHT:-0} == 1 ]]; then
+      local root matched=1
+      [[ -z ${T_DISCOVERY_SCOPE_SLOT:-} || $s == *-${T_DISCOVERY_SCOPE_SLOT} ]] || continue
+      if [[ -n ${T_DISCOVERY_SCOPE_ROOTS:-} ]]; then
+        matched=0
+        for root in "${(@f)T_DISCOVERY_SCOPE_ROOTS}"; do
+          [[ $dir == "$root" || $dir == "$root"/* ]] && matched=1
+        done
+      fi
+      (( matched )) || continue
+    fi
     pid=$(_dev_session_claude_pid "$s")
     _DEV_SESS_PID[$s]=${pid:--}
     agent=$(_dev_agent_of_session "$s")
@@ -1361,13 +1223,18 @@ _dev_ownership_rows_impl() {
     fi
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${sid:--}" "$dir" "${s#dev-}" "$state" unknown - "$agent"
   done
-  _dev_fg_rows --ownership-handles
+  [[ ${T_DISCOVERY_LIGHTWEIGHT:-0} == 1 ]] || _dev_fg_rows --ownership-handles
 }
 
 _dev_session_rows_impl() {
   if [[ ${1:-} == --ownership ]]; then _dev_ownership_rows_impl; return $?; fi
   # Rich display rows opt into a trailing model field. Ownership consumers keep
   # the established seven-field contract and its authoritative targeting ids.
+  if [[ ${1:-} == --lightweight ]]; then
+    local T_DISCOVERY_LIGHTWEIGHT=1
+    _dev_session_rows_cli --transcripts | python3 "$T_HOME/libexec/t_session_details.py" --lightweight
+    return
+  fi
   if [[ ${1:-} == --details ]]; then
     _dev_session_rows --transcripts | python3 "$T_HOME/libexec/t_session_details.py"
     return
@@ -1398,6 +1265,17 @@ _dev_session_rows_cli() {
     done
   fi
   local s short sid psid dir state context summary agent i mr mrest REPLY
+  local -A lightweight_sids lightweight_agents
+  if [[ ${T_DISCOVERY_LIGHTWEIGHT:-0} == 1 ]]; then
+    local owner
+    local -a identity
+    for owner in "${(@f)$(_dev_ownership_rows_impl)}"; do
+      identity=("${(@ps:\t:)owner}")
+      (( $#identity >= 7 )) || continue
+      lightweight_sids[dev-$identity[3]]=$identity[1]
+      lightweight_agents[dev-$identity[3]]=$identity[7]
+    done
+  fi
   _dev_ps_snapshot
   # tmux replaces literal tabs in -F with `_` on macOS 3.7c. Keep the
   # variable-length path last so read retains any `|` in a worktree name.
@@ -1413,12 +1291,31 @@ _dev_session_rows_cli() {
   while IFS='|' read -r s state dir; do
     [[ $s == dev-* && $state == (attached|detached) && $dir == /* ]] || continue
     short="${s#dev-}"
+    if [[ ${T_DISCOVERY_LIGHTWEIGHT:-0} == 1 ]]; then
+      local root matched=1
+      [[ -z ${T_DISCOVERY_SCOPE_SLOT:-} || $short == *-${T_DISCOVERY_SCOPE_SLOT} ]] || continue
+      if [[ -n ${T_DISCOVERY_SCOPE_ROOTS:-} ]]; then
+        matched=0
+        for root in "${(@f)T_DISCOVERY_SCOPE_ROOTS}"; do
+          [[ $dir == "$root" || $dir == "$root"/* ]] && matched=1
+        done
+      fi
+      (( matched )) || continue
+    fi
     [[ -z ${holding_of[$s]:-} ]] || continue
-    agent=$(_dev_agent_of_session "$s")
+    if [[ ${T_DISCOVERY_LIGHTWEIGHT:-0} == 1 ]]; then
+      agent=${lightweight_agents[$s]:-claude}
+    else
+      agent=$(_dev_agent_of_session "$s")
+    fi
     # Authoritative id (current pane, registry, then cwd-validated stamp) —
     # not the raw CLAUDE_RESUME_ID stamp, which a reused slot can carry stale from a
     # prior (even cross-repo) occupant; this is the targeting id callers act on.
-    sid=$(_dev_session_sid "$s" "$dir")
+    if [[ ${T_DISCOVERY_LIGHTWEIGHT:-0} == 1 ]]; then
+      sid=${lightweight_sids[$s]:--}
+    else
+      sid=$(_dev_session_sid "$s" "$dir")
+    fi
     # `-` sentinel when the slot's conversation id is unknown: keeps every
     # field non-empty so a tab is never a *leading/consecutive* IFS-whitespace
     # delimiter that `read` would collapse, sliding the columns. It also keeps the
@@ -1427,7 +1324,7 @@ _dev_session_rows_cli() {
     tx=()
     if ! _dev_session_has_claude "$s"; then
       context=none
-    elif _dev_agent_at_welcome "$agent" "$s" "$dir"; then
+    elif { [[ ${T_DISCOVERY_LIGHTWEIGHT:-0} != 1 ]] || [[ $sid == - ]]; } && _dev_agent_at_welcome "$agent" "$s" "$dir"; then
       context=idle
     else
       context=active
@@ -1439,7 +1336,7 @@ _dev_session_rows_cli() {
       # transcript locator.)
       if [[ $agent == claude ]]; then
         [[ $sid != - ]] && tx=( "$HOME/.claude/projects/${dir//[^A-Za-z0-9]/-}/$sid".jsonl(N) )
-      else
+      elif [[ ${T_DISCOVERY_LIGHTWEIGHT:-0} != 1 ]]; then
         # A fallback title never upgrades the row's unknown targeting id.
         tx=( "$(_dev_agent_transcript codex "$sid" "$dir" 2>/dev/null || _codex_live_transcript "$dir" "$(_dev_session_claude_pid "$s")")" )
       fi
@@ -1466,6 +1363,8 @@ _dev_session_rows_cli() {
       *)
         if [[ ${rowtx[$i]} != - ]]; then
           summary=${title_of[${rowtx[$i]}]:-}
+        elif [[ ${T_DISCOVERY_LIGHTWEIGHT:-0} == 1 && $agent == codex ]]; then
+          summary=-
         else
           psid=$sid; [[ $psid == - ]] && psid=
           summary=$(_dev_session_summary "dev-$short" "$dir" "$psid")
@@ -1497,10 +1396,10 @@ _dev_session_rows_cli() {
     printf '\n'
   done
   # plus any FOREGROUND (non-tmux) claudes on this machine, same row format.
-  _dev_fg_rows
+  [[ ${T_DISCOVERY_LIGHTWEIGHT:-0} == 1 ]] || _dev_fg_rows
   # Dead last, and stdio-detached inside: stdout here IS the row stream (and is an
   # ssh pipe under `t ls -r`), so the refresh must not write a byte or hold it open.
-  _pr_state_flush
+  [[ ${T_DISCOVERY_LIGHTWEIGHT:-0} == 1 ]] || _pr_state_flush
 }
 
 # _dev_rows_all — fan _dev_session_rows out over THIS machine + every $REMOTE_HOSTS
@@ -1909,8 +1808,11 @@ _dev_kill_no_pending_work() {
   slug=${origin%.git}; slug=${slug#*github.com:}; slug=${slug#*github.com/}
   [[ $slug == */* && $slug != *:* ]] || return 1
   cache="${XDG_CACHE_HOME:-$HOME/.cache}/claude-sessions/pr"
-  for file in "$cache/${slug//\//#}"\#*.head(N); do
-    [[ -f ${file%.head} && $(<"${file%.head}") == MERGED && $(<"$file") == "$head" ]] && return 0
+  _pr_cache_load
+  for file in ${(k)_PR_CACHE_TEXT}; do
+    [[ $file == "$cache/${slug//\//#}#"* ]] || continue
+    [[ $file == *.head ]] || continue
+    [[ $(_pr_cache_read "${file%.head}") == MERGED && $(_pr_cache_read "$file") == "$head" ]] && return 0
   done
   return 1
 }
@@ -1953,6 +1855,20 @@ _dev_kill_safe_labels() {
 # its state, model, UI, and title columns; only the first three hidden fields are
 # used to route the selected row to the existing kill implementation.
 _dev_kill_pick() {
+  local _T_KILL_NOTICE_FILE=
+  if [[ ${T_DISCOVERY_COLLECTOR:-} != 1 ]]; then
+    _T_KILL_NOTICE_FILE=$(mktemp "${TMPDIR:-/tmp}/t-close-discovery.XXXXXX") || return 1
+  fi
+  {
+    _dev_kill_pick_impl "$@"
+  } always {
+    [[ -z $_T_KILL_NOTICE_FILE ]] || rm -f -- "$_T_KILL_NOTICE_FILE" "$_T_KILL_NOTICE_FILE.owners"
+  }
+}
+
+_dev_kill_pick_impl() {
+  local _T_PROGRESS=0
+  [[ -t 1 && -t 2 ]] && _T_PROGRESS=1
   setopt local_options pipe_fail
   local repo="$1" force="$2" remote_only="$3"
   local _repo_selector _repo_selector_rc
@@ -1962,11 +1878,12 @@ _dev_kill_pick() {
   local rows
   local -a cache_scope
   [[ -n $repo ]] && cache_scope+=(--repo "$repo")
+  [[ -z $_T_KILL_NOTICE_FILE ]] || cache_scope+=(--notice-file "$_T_KILL_NOTICE_FILE")
 
   if [[ -n $remote_only ]]; then
     rows=$(_t_discovery_rows --remote-only "${cache_scope[@]}" --details) || return $?
   else
-    rows=$(_t_discovery_rows "${cache_scope[@]}" --local --unprefixed --details | awk -F'\t' 'NF >= 7 {print "local\t" $0}') || return $?
+    rows=$(_t_discovery_rows "${cache_scope[@]}" --details) || return $?
   fi
   if [[ -n $remote_only ]]; then
     rows=$(print -r -- "$rows" | awk -F'\t' '$1 != "local"')
@@ -1986,9 +1903,9 @@ _dev_kill_pick() {
   [[ -n $rows ]] || { print -u2 -- "t kill: no sessions${repo:+ for '$repo'} found"; return 1; }
 
   local -a formatter=( python3 "$T_HOME/bin/t" __session-picker-rows --header )
-  [[ -n $remote_only ]] && formatter+=( --remote )
+  formatter+=( --remote )
   [[ -n $repo ]] && formatter+=( --repo )
-  local display; display=$(print -r -- "$rows" | "${formatter[@]}") || return 1
+  local display; display=$(print -r -- "$rows" | T_OPEN_OWNERS="${_T_KILL_NOTICE_FILE:+$_T_KILL_NOTICE_FILE.owners}" T_PICKER_OWNER_IDS=1 "${formatter[@]}") || return 1
   [[ -n $display ]] || return 1
   local columns=${display%%$'\n'*}
   display=${display#*$'\n'}
@@ -2003,7 +1920,7 @@ _dev_kill_pick() {
   done <<< "$rows"
   labels=$(print -r -- "$rows" | awk -F'\t' '$1 == "local" {print substr($0, index($0, "\t")+1)}' | _dev_kill_completed_labels)
   for label in "${(@f)labels}"; do completed[local/$label]=1; done
-  if [[ -n $remote_only ]]; then
+  if [[ -n $rows ]]; then
     for host in ${(k)REMOTE_HOSTS}; do
       [[ $'\n'$rows == *$'\n'$host$'\t'* ]] || continue
       target="${REMOTE_HOSTS[$host]}"
@@ -2034,10 +1951,10 @@ _dev_kill_pick() {
   fi
 
   local picked
-  picked=$(T_PICKER_SOURCE_ROWS="$rows" T_PICKER_COLUMNS="$columns" T_PICKER_SESSION_FILTERS=kill T_PICKER_WITH_ATTACHED="$with_attached" \
+  picked=$(T_OPEN_OBSERVE=all T_OPEN_REPO="$repo" T_OPEN_REMOTE=1 T_PICKER_SOURCE_ROWS="$rows" T_PICKER_COLUMNS="$columns" T_PICKER_SESSION_FILTERS=kill T_PICKER_WITH_ATTACHED="$with_attached" \
     T_PICKER_WITH_PENDING="$with_pending" _t_fzf_filtered "$safe_display" "$display" kill \
     'unattached · no pending work' "$(_dev_agent_legend)" '' \
-    --prompt="kill ${repo:+$repo }> " --preview='printf "%s\n" {4}') || return $?
+    --prompt="kill ${repo:+$repo }> " --with-nth=5,4 --preview='printf "%s\n" {4}') || return $?
   [[ -n $picked ]] || return 130
   _dev_kill_selected "$picked"
 }
@@ -2048,10 +1965,16 @@ _dev_kill_selected() {
   # Enter in the kill picker authorizes the complete selection. Keep all
   # ownership checks, but do not ask again for each local or remote target.
   local force=1 host label state line target rcmd
-  local rc=0 prepo slot action_rc observed
+  local rc=0 prepo slot action_rc observed expected_cwd expected_agent expected_sid raw_identity
   local -a fields
   for line in "${(@f)picked}"; do
     fields=("${(@ps:\t:)line}")
+    expected_cwd= expected_agent= expected_sid=${fields[7]:-}
+    [[ $expected_sid != - ]] || expected_sid=
+    if [[ -n ${fields[8]:-} ]]; then
+      raw_identity=$(print -rn -- "$fields[8]" | python3 -c 'import base64,sys; f=base64.b64decode(sys.stdin.buffer.read()).decode().split("\t"); print(f[2]+"\t"+f[7])') || return 1
+      expected_cwd=${raw_identity%%$'\t'*}; expected_agent=${raw_identity#*$'\t'}
+    fi
     host=${line%%$'\t'*}
     line=${line#*$'\t'}
     label=${line%%$'\t'*}
@@ -2076,6 +1999,19 @@ _dev_kill_selected() {
             continue
           fi
         fi
+        if [[ -n ${fields[7]:-} ]]; then
+          observed=$(_dev_session_sid "dev-$label")
+          if [[ $observed != "$expected_sid" ]]; then
+            print -u2 -- "t kill: $label changed. Refresh and select it again."
+            rc=1
+            continue
+          fi
+        fi
+        if [[ -n $expected_cwd && ( $(tmux display-message -p -t "=dev-${label}:" '#{session_path}') != "$expected_cwd" || $(_dev_agent_of_session "dev-$label") != "$expected_agent" ) ]]; then
+          print -u2 -- "t kill: $label changed. Refresh and select it again."
+          rc=1
+          continue
+        fi
         _dev_kill_local_selected "$prepo" "$slot" "$force" || action_rc=$?
       fi
       (( action_rc == 130 )) && return 130
@@ -2087,7 +2023,14 @@ _dev_kill_selected() {
         rcmd="REMOTE_HOSTS=(); _dev_kill_fg ${(q)label} 1"
       else
         prepo=${label%-*}; slot=${label##*-}
-        rcmd="REMOTE_HOSTS=(); _dev_kill ${(q)prepo} ${(q)slot} 1"
+        rcmd="REMOTE_HOSTS=(); "
+        if [[ -n ${fields[7]:-} ]]; then
+          rcmd+="[[ \$(_dev_session_sid ${(q):-dev-$label}) == ${(q)expected_sid} ]] || { print -u2 't kill: selected session changed'; exit 1; }; "
+        fi
+        if [[ -n $expected_cwd ]]; then
+          rcmd+="[[ \$(tmux display-message -p -t ${(q):-=dev-${label}:} '#{session_path}') == ${(q)expected_cwd} && \$(_dev_agent_of_session ${(q):-dev-$label}) == ${(q)expected_agent} ]] || { print -u2 't kill: selected session changed'; exit 1; }; "
+        fi
+        rcmd+="_dev_kill ${(q)prepo} ${(q)slot} 1"
       fi
       print -r -- "→ Killing $host:$label"
       _term_title "$host: kill $label"
@@ -2339,7 +2282,7 @@ _t_terminal_processes_clear() {
 # _dev_new_session <session> <dir> [branch] [skip_prepare] — create a detached tmux
 # session in <dir>, start logging, and launch Claude on <branch> (default $DEV_BRANCH).
 # Callers pass the repo's resolved branch (see _dev_branch_for) since the repo
-# alias isn't recoverable from <session> reliably. Shared by `dev` and `tpaste`
+# alias isn't recoverable from <session> reliably.
 # so the bootstrap (branch dance, geometry, logging) lives in one place; callers
 # attach (or not) and deliver input themselves afterwards.
 # skip_prepare (non-empty) suppresses the in-pane _dev_repo_prepare branch dance —
@@ -2968,7 +2911,7 @@ _t_dev() {
     local saved_path saved_receipt saved_rc=0
     saved_path=$(_dev_worktree_path "$repo" "$slot") || return 1
     if [[ -d "$saved_path" ]]; then
-      saved_receipt=$(T_RESUME_OWNER_RECEIPT=1 python3 "$T_HOME/bin/t" __open-local-slot "$repo" "$slot" "$saved_path") || saved_rc=$?
+      saved_receipt=$(T_RESUME_OWNER_RECEIPT=1 _t_with_progress 'Finding saved conversations' python3 "$T_HOME/bin/t" __open-local-slot "$repo" "$slot" "$saved_path") || saved_rc=$?
       if (( saved_rc == 4 )); then
         local -x T_REMOTE_QUERY_LOCAL=${T_REMOTE_QUERY_LOCAL:-0}
         [[ -z $local_only ]] || T_REMOTE_QUERY_LOCAL=1

@@ -37,7 +37,7 @@ REQUIRED = (
     ".t-install-version", ".t-release-version", "install.sh", "t.plugin.zsh",
     "local.zsh.example", "bin/t", "bin/claude-stamp-tmux", "bin/cursor-beam",
     "LICENSE", "README.md", "ui/fzf.sh",
-    "libexec/t_config_path.py", "libexec/t_session_cache.py", "libexec/t_live_inventory.py", "libexec/t_session_discovery.py", "libexec/t_session_details.py", "libexec/t_codex_ownership.py", "libexec/t_recovery.py",
+    "libexec/t_config_path.py", "libexec/t_session_cache.py", "libexec/t_cache_file.py", "libexec/t_live_inventory.py", "libexec/t_session_scope.py", "libexec/t_session_discovery.py", "libexec/t_session_details.py", "libexec/t_codex_ownership.py", "libexec/t_recovery.py",
     "libexec/t_resume_source.py", "libexec/t_local_worker.py", "libexec/t_local_setup.py", "libexec/t_local_models.py", "libexec/t_local_inference.py", "libexec/t_offline.py", "libexec/mlx-models.json", "libexec/local-models.json",
     "libexec/t_share.py", "libexec/t_share_sessions.py",
     "libexec/t_share_context.py", "libexec/t_share_flow.py", "libexec/t_share_launch.py", "libexec/t_share_ui.py",
@@ -87,6 +87,10 @@ def validate_tree(root, expected_version=None):
                  "bin/cursor-beam", "scripts/install-release.py"):
         if not os.access(root / name, os.X_OK):
             raise ValueError("release executable is not executable: " + name)
+    if b"'__data-migrate'" in (root / "bin/t").read_bytes():
+        worker = root / "libexec/t_data_migrations.py"
+        if worker.is_symlink() or not worker.is_file():
+            raise ValueError("release is missing a regular data migration worker")
     # A published pre-nosleep release remains installable. New payloads must
     # include the complete companion, never a dangling executable or adapter.
     if any((root / name).exists() or (root / name).is_symlink() for name in NOSLEEP_ASSETS):

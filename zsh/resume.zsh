@@ -272,7 +272,7 @@ _t_resume() {
     repo=$(python3 "$T_HOME/bin/t" __resume-alias "$_T_RESUME_REPO_IDENTITY") || return $?
     [[ -n ${DEV_REPOS[$repo]:-} ]] || identity_scope=$repo
   fi
-  # Repo-aware defaults (mirrors t plan/paste): lone numeric arg is a SLOT of the
+  # Repo-aware defaults (mirrors t plan): lone numeric arg is a SLOT of the
   # cwd repo; bare `t resume` infers the repo too — and OUTSIDE any DEV_REPOS dir
   # it widens to EVERY worktree repo instead of erroring (the `t ls` unscoped
   # convention: no repo context → show everything; the picker grows a repo
@@ -312,14 +312,16 @@ _t_resume() {
   local -a repos
   if [[ -n $all_mode ]]; then
     local -A _seen; local _k _dirA _canon
-    for _k in ${(ko)DEV_REPOS}; do
-      _dirA=${DEV_REPOS[$_k]:A}
-      [[ -n ${_seen[$_dirA]:-} ]] && continue
-      _seen[$_dirA]=1
-      _canon=$(_dev_repo_of_dir "${DEV_REPOS[$_k]}") || continue
-      _canon=${_canon%%$'\t'*}
-      _dev_worktree_enabled "$_canon" && repos+=("$_canon")
-    done
+    if [[ ${T_DISCOVERY_COLLECTOR:-} == 1 ]]; then
+      for _k in ${(ko)DEV_REPOS}; do
+        _dirA=${DEV_REPOS[$_k]:A}
+        [[ -n ${_seen[$_dirA]:-} ]] && continue
+        _seen[$_dirA]=1
+        _canon=$(_dev_repo_of_dir "${DEV_REPOS[$_k]}") || continue
+        _canon=${_canon%%$'\t'*}
+        _dev_worktree_enabled "$_canon" && repos+=("$_canon")
+      done
+    fi
 
   elif [[ -n $identity_scope ]]; then
     # A forwarded exact identity can browse retained history before this host
@@ -368,7 +370,7 @@ _t_resume() {
         : > "$T_RESUME_NOTICE_FILE"
       fi
       # The shared wait owns stderr and terminal input.
-      history_rows=$(T_RESUME_DIAGNOSTICS_FILE="$auth_file" _t_resume_history_candidates "${(@)history_scope}") || history_rc=$?
+      history_rows=$(T_RESUME_DIAGNOSTICS_FILE="$auth_file" _t_with_progress "Reading session details" _t_resume_history_candidates "${(@)history_scope}") || history_rc=$?
       if [[ -n $T_RESUME_STATUS_FILE ]]; then
         discovery_notice=$(<"$T_RESUME_NOTICE_FILE")
         discovery_status=$(<"$T_RESUME_STATUS_FILE")
@@ -496,14 +498,19 @@ _t_resume() {
   local _p _mr _mrest
   local n wt sid busy rhost _rdir _rbase _rhost _rn _ralias _rsum _rag _rst _ok _stale stale_path agent _ag
   local txf title ep org orgf hf skipped=0 hidden_live=0
-  local opf opep REPLY legacy_pr
+  local opep REPLY legacy_pr
   local _rwtr=${DEV_WORKTREE_ROOT:-}
   # The two picker signals shared with _claude_session_rows/tfind (see the
   # t-session-start notes): opened/ = the last-opened stamps (recency =
   # max(transcript, stamp), ↻ on stamp-newer rows); the PR tag is _pr_state_tag,
   # which owns the pr/ cache (cache-only reads — NEVER a blocking gh call) and
   # collects stale refs into _PR_STALE for the one batched _pr_state_flush below.
-  local opdir="${XDG_CACHE_HOME:-$HOME/.cache}/claude-sessions/opened"
+  local -A _OPENED_CACHE
+  local opened_dump
+  if [[ ${T_DISCOVERY_COLLECTOR:-} == 1 ]]; then
+    opened_dump=$(python3 "$T_HOME/libexec/t_cache_file.py" opened-dump unused)
+    eval "$opened_dump"
+  fi
   local -A _PR_SPAWNED
   local _PR_WITH_BADGES=0
   [[ ( -t 0 && -t 1 ) || -n ${_T_RESUME_PICKER_SNAPSHOT:-} ]] && _PR_WITH_BADGES=1
@@ -629,11 +636,8 @@ _t_resume() {
           # writes nothing to the .jsonl, so without the stamp a just-reopened
           # conversation sorts — and --days-gates — as days old. Stamp newer →
           # the row is dated by the stamp and marked ↻.
-          opf="$opdir/$(_dev_transcript_sid "$txf")"
-          if [[ -f $opf ]]; then
-            opep=$(zstat +mtime "$opf" 2>/dev/null || echo 0)
-            (( opep > ep )) && ep=$opep
-          fi
+          opep=${_OPENED_CACHE[$sid]:-0}
+          (( opep > ep )) && ep=$opep
           if (( cutoff && ep < cutoff )); then
             (( skipped++ )); continue        # outside the --days window
           fi
@@ -795,7 +799,9 @@ _t_resume() {
   # automatic choice or noninteractive listing. Mtime remains the --days gate.
   cands=("${(@)cands#*$'\t'}")
   if (( $#cands )); then
-    cands=("${(@f)$(print -rl -- "${(@)cands}" | T_RESUME_OWNER_ROWS="$live_all" T_RESUME_CACHED=$([[ ${T_DISCOVERY_COLLECTOR:-} == 1 ]] && print 0 || print 1) python3 "$T_HOME/libexec/t_picker_filters.py" --resume-turns)}")
+    local turn_rows
+    turn_rows=$(print -rl -- "${(@)cands}" | T_RESUME_OWNER_ROWS="$live_all" T_RESUME_CACHED=$([[ ${T_DISCOVERY_COLLECTOR:-} == 1 ]] && print 0 || print 1) python3 "$T_HOME/libexec/t_picker_filters.py" --resume-turns) || return $?
+    cands=("${(@f)turn_rows}")
   fi
 
   if (( ! $#cands )) && [[ $T_PICKER_UNIFIED != 1 && -z ${_T_RESUME_PICKER_SNAPSHOT:-} ]] &&
@@ -950,7 +956,7 @@ _t_resume() {
   cells+=('LAST TURN' TITLE)
   columns=$(printf "$row_format" "${cells[@]}")
 
-  local legend; legend=$(_dev_agent_legend)
+  local legend owner_label; legend=$(_dev_agent_legend)
   i=1
   for c in "${(@)cands}"; do
     f=("${(@ps:\t:)c}")
@@ -974,12 +980,12 @@ _t_resume() {
     (( ow )) && cells+=("${host_cells[$i]:-local}")
     cells+=("$f[5]" "$f[6]")
     if [[ $T_PICKER_UNIFIED == 1 ]]; then
-      local owner_label
       if [[ $f[7] == fg:* ]]; then owner_label=$f[8]
       else owner_label="${${f[8]:#-}:-$f[1]}-$f[2]"; fi
       cands[$i]+=$'\t'"${live_owner_state[$f[7]/$owner_label]:--}"$'\t'"${resume_hosts[$f[1]/$agent/$f[3]/$f[4]]:--}"
     fi
-    cands[$i]+=$'\t'"$(printf "$row_format" "${cells[@]}")"
+    printf -v pr_display "$row_format" "${cells[@]}"
+    cands[$i]+=$'\t'"$pr_display"
     (( i++ ))
   done
   # The picker marks the latest verified closure in its full snapshot.
@@ -1143,7 +1149,7 @@ _t_resume() {
     local mp_first_repo= mp_first_slot= mp_first_session= mp_cwd mp_session mp_loc mp_pair mp_agent mp_rc
     local mp_live_first= mp_live_cmd= mp_live_alias= mp_live_repo= mp_live_slot= mp_live_loc=
     local -a mp_rest mp_live mp_live_fields mp_ready
-    local mp_index=0 mp_remaining mp_identity mp_retry
+    local mp_index=0 mp_remaining mp_identity mp_retry mp_failure_identity= mp_failure_retry= mp_failure_reason=
     for pick in "${(@)picks}"; do
       f=("${(@ps:\t:)pick}")
       repo=$f[1]; slot=$f[2]; sid=$f[3]; wt=$f[4]; mp_loc="${f[7]:-}"; mp_agent="${f[10]:-claude}"
@@ -1176,15 +1182,26 @@ _t_resume() {
       fi
       batch_rc=$(<"$batch_dir/$mp_index.status")
       if (( batch_rc )); then
-        mp_failed=1
-        print -u2 -r -- "$repo $slot  $(tail -n 1 "$batch_dir/$mp_index.err")"
+        if [[ -z $mp_failure_identity ]] || (( batch_rc == 130 && mp_failed != 130 )); then
+          mp_failure_identity=$mp_identity
+          mp_failure_retry=$mp_retry
+          mp_failure_reason=$(tail -n 1 "$batch_dir/$mp_index.err")
+          [[ -n $mp_failure_reason ]] || mp_failure_reason="resume worker exited with status $batch_rc"
+          mp_failed=$batch_rc
+        fi
+        (( batch_rc == 130 )) && mp_failed=130
+        print -u2 -r -- "$repo $slot  $(<"$batch_dir/$mp_index.err")"
         continue
       fi
+      [[ ! -s "$batch_dir/$mp_index.err" ]] || cat "$batch_dir/$mp_index.err" >&2
       mp_session=$(<"$batch_dir/$mp_index.out")
       if [[ $f[8] == history && -z $on_host ]]; then
         mp_owner=("${(@ps:\t:)mp_session}")
         if (( $#mp_owner != 3 )); then
-          mp_failed=1
+          if [[ -z $mp_failure_identity ]]; then
+            mp_failure_identity=$mp_identity; mp_failure_retry=$mp_retry
+            mp_failure_reason='Incomplete terminal receipt'; mp_failed=1
+          fi
           print -u2 -- "$repo $slot  Incomplete terminal receipt"
           continue
         fi
@@ -1193,7 +1210,13 @@ _t_resume() {
         mp_exact[$repo/$slot]="${mp_session#dev-}"$'\t'"$sid"$'\t'"$mp_owner[2]"$'\t'"$mp_agent"$'\t'"$mp_owner[3]"
         mp_attach[$repo/$slot]="source ${(q)T_HOME}/t.plugin.zsh; _t_history_attach ${(q)${mp_session#dev-}} ${(q)sid} ${(q)mp_owner[2]} ${(q)mp_agent} ${(q)mp_owner[3]}"
         mp_ready+=("t session open ${(q)repo} ${(q)slot} --cli --local")
-        _t_resume_history_registered "$repo" || { mp_failed=1; continue; }
+        if ! _t_resume_history_registered "$repo"; then
+          if [[ -z $mp_failure_identity ]]; then
+            mp_failure_identity=$mp_identity; mp_failure_retry=$mp_retry
+            mp_failure_reason='repository registration unavailable after launch'; mp_failed=1
+          fi
+          continue
+        fi
         if [[ -z $mp_first_repo ]]; then
           mp_first_repo=$repo; mp_first_slot=$slot
         else
@@ -1225,7 +1248,10 @@ _t_resume() {
       fi
     done
     rm -rf -- "$batch_dir"
-    (( ! mp_failed )) || print -u2 -- 'Some sessions could not resume. Ready sessions will open.'
+    if (( mp_failed )); then
+      _t_resume_batch_stop "$mp_failed" "$mp_failure_identity" "$mp_failure_retry" "$mp_failure_reason" 0 "${mp_ready[@]}"
+      return "$mp_failed"
+    fi
     # A live mark gets the same attachment path as a single pick. When no dead
     # mark revived, attach the first live row here; otherwise give each live
     # owner a tab alongside the extra revived rows.
@@ -1514,13 +1540,18 @@ _t_find() {
 _claude_sessions_semantic() {
   command -v fzf     >/dev/null 2>&1 || { echo "fzf not installed (brew install fzf)" >&2; return 1; }
   command -v python3 >/dev/null 2>&1 || { echo "python3 not found" >&2; return 1; }
-  local projects="$HOME/.claude/projects"
+  local projects="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"
   [[ -d $projects ]] || { echo "No Claude sessions at $projects" >&2; return 1; }
   local query="$1"
   echo "↻ Asking Sonnet which session matches \"$query\"…  (-k to skip)" >&2
 
-  python3 - "$projects" "$query" <<'PY' | _t_fzf_single resume 'Claude sessions' --delimiter=$'\t' --with-nth=3 --no-hscroll \
+  python3 "$T_HOME/libexec/t_session_cache.py" provider semantic "$query" | _t_fzf_single resume 'Claude sessions' --delimiter=$'\t' --with-nth=3 --no-hscroll \
         --prompt="resume claude (sonnet: $query) > "
+}
+
+_claude_semantic_rows() {
+  local projects="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" query="$1"
+  T_CACHE_SOURCE="$T_HOME" python3 - "$projects" "$query" <<'PY'
 import json, os, sys, glob, datetime, subprocess, re, time
 root, query = sys.argv[1], sys.argv[2]
 STOP = {'of','the','a','an','to','on','in','for','and','is','it','with','at'}
@@ -1531,36 +1562,39 @@ cache_root = os.path.join(os.environ.get('XDG_CACHE_HOME')
                           or os.path.expanduser('~/.cache'), 'claude-sessions')
 opened_dir = os.path.join(cache_root, 'opened')
 def _opened(sid):
-    try: return os.path.getmtime(os.path.join(opened_dir, sid))
-    except OSError: return 0
+    return opened_evidence.get(sid, {}).get('checked', 0)
 # PR indicator — the compact twin of _claude_session_rows' (see its comments for
 # the policy: cache-only reads, detached gh refresh, terminal states forever).
 pr_dir = os.path.join(cache_root, 'pr')
+import runpy
+from pathlib import Path
+cache_source = os.environ.get('T_CACHE_SOURCE') or os.environ.get('T_HOME')
+cache_file = runpy.run_path(str(Path(cache_source) / 'libexec/t_cache_file.py'))
+opened_evidence = cache_file['request']('display-evidence', {'kind': 'opened', 'all': True}).get('values', {})
+
 pr_re = re.compile(r'github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)')
 stale = []
 def pr_state(ref):
     st, fresh = '', False
     try:
         fp = os.path.join(pr_dir, '#'.join(ref))
-        st = open(fp).read().strip()
-        fresh = time.time() - os.path.getmtime(fp) < 300
+        evidence = cache_file['record'](fp)
+        st = evidence.get('text', '').strip()
+        fresh = time.time() - evidence.get('checked', 0) < 300
     except OSError: pass
     if st not in ('MERGED', 'CLOSED') and not fresh:
         stale.append(ref)
     return st if st in ('MERGED', 'CLOSED', 'OPEN') else ''
 def pr_refresh():
-    if stale:
-        try: os.makedirs(pr_dir, exist_ok=True)
-        except OSError: return
+    if cache_file['request']('status').get('unavailable'):
+        return
     for owner, repo, num in stale[:8]:
         fp = os.path.join(pr_dir, f'{owner}#{repo}#{num}')
-        cmd = (f'st=$(gh pr view "https://github.com/{owner}/{repo}/pull/{num}"'
-               f' --json state --jq .state 2>/dev/null) || st="?"; '
-               f'printf %s "$st" > "{fp}.$$.tmp" && mv "{fp}.$$.tmp" "{fp}"')
         try:
-            subprocess.Popen(['/bin/sh', '-c', cmd], stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             start_new_session=True)
+            subprocess.Popen([sys.executable, str(Path(cache_source) / 'libexec/t_cache_file.py'),
+                              'refresh', f'https://github.com/{owner}/{repo}/pull/{num}', fp],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
         except OSError:
             break
 
@@ -1691,10 +1725,14 @@ PY
 # recently than written (the t-session-start opened/ stamp), and " · #N <state>"
 # tags a session whose transcript mentions a PR (cache-only state; see below).
 _claude_session_rows() {
+  if [[ ${T_DISCOVERY_COLLECTOR:-} != 1 ]]; then
+    python3 "$T_HOME/libexec/t_session_cache.py" provider keyword "${1:-}" "${2:-}"
+    return
+  fi
   # Diagnostics go to stderr: this function's stdout is captured by the caller's
   # $(...), so a stdout error would be swallowed silently instead of shown.
   command -v python3 >/dev/null 2>&1 || { echo "python3 not found" >&2; return 1; }
-  local projects="$HOME/.claude/projects"
+  local projects="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"
   [[ -d $projects ]] || { echo "No Claude sessions at $projects" >&2; return 1; }
   local filter="${1:-}" query="${2:-}"
   # Worktree-aware scoping: a per-session worktree's recorded cwd lives under
@@ -1727,8 +1765,7 @@ cache_root = os.path.join(os.environ.get('XDG_CACHE_HOME')
                           or os.path.expanduser('~/.cache'), 'claude-sessions')
 opened_dir = os.path.join(cache_root, 'opened')
 def _opened(sid):
-    try: return os.path.getmtime(os.path.join(opened_dir, sid))
-    except OSError: return 0
+    return opened_evidence.get(sid, {}).get('checked', 0)
 # PR-in-session indicator: the LAST github.com …/pull/N URL in the transcript (a
 # `gh pr create` lands its URL in the tool output; last mention ≈ the PR the
 # session ended up on) tags the row " · #N <state>". State comes ONLY from the
@@ -1738,33 +1775,38 @@ def _opened(sid):
 # OPEN and lookup failures ('?') recheck after 5 min. Sibling of opened/ — the
 # pid-registry prune globs plain files only, so subdirs are never swept.
 pr_dir = os.path.join(cache_root, 'pr')
+import runpy
+from pathlib import Path
+cache_source = os.environ.get('T_CACHE_SOURCE') or os.environ.get('T_HOME')
+cache_file = runpy.run_path(str(Path(cache_source) / 'libexec/t_cache_file.py'))
+opened_evidence = cache_file['request']('display-evidence', {'kind': 'opened', 'all': True}).get('values', {})
+
 pr_re = re.compile(r'github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)')
 stale = []
 def pr_state(ref):
     st, fresh = '', False
     try:
         fp = os.path.join(pr_dir, '#'.join(ref))
-        st = open(fp).read().strip()
-        fresh = time.time() - os.path.getmtime(fp) < 300
+        evidence = cache_file['record'](fp)
+        st = evidence.get('text', '').strip()
+        fresh = time.time() - evidence.get('checked', 0) < 300
     except OSError: pass
     if st not in ('MERGED', 'CLOSED') and not fresh:
         stale.append(ref)
     return st if st in ('MERGED', 'CLOSED', 'OPEN') else ''
-def pr_refresh():                     # fire-and-forget; bounded so a first scan
-    if stale:
-        try: os.makedirs(pr_dir, exist_ok=True)
-        except OSError: return
-    for owner, repo, num in stale[:8]:  # over many PRs can't fork-bomb gh
+def pr_refresh():
+    if cache_file['request']('status').get('unavailable'):
+        return
+    for owner, repo, num in stale[:8]:
         fp = os.path.join(pr_dir, f'{owner}#{repo}#{num}')
-        cmd = (f'st=$(gh pr view "https://github.com/{owner}/{repo}/pull/{num}"'
-               f' --json state --jq .state 2>/dev/null) || st="?"; '
-               f'printf %s "$st" > "{fp}.$$.tmp" && mv "{fp}.$$.tmp" "{fp}"')
         try:
-            subprocess.Popen(['/bin/sh', '-c', cmd], stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             start_new_session=True)
+            subprocess.Popen([sys.executable, str(Path(cache_source) / 'libexec/t_cache_file.py'),
+                              'refresh', f'https://github.com/{owner}/{repo}/pull/{num}', fp],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
         except OSError:
             break
+
 def _in_scope(cwd):
     if not filt:
         return True

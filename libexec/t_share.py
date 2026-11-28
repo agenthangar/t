@@ -127,7 +127,11 @@ def make_envelope(source, target, summary, attachments):
 
 
 def local_targets():
-    return runpy.run_path(str(Path(__file__).with_name('t_share_sessions.py')))['targets']()
+    cache = runpy.run_path(str(Path(__file__).with_name('t_session_cache.py')))
+    result = cache['request']('provider', {'name': 'share'})
+    if result.get('unavailable'):
+        raise ShareError(result['message'])
+    return result['targets']
 
 
 def local_resolve(value):
@@ -422,7 +426,12 @@ def run(cfg, args, api=None):
                 request['recipient'] = address(getattr(args, 'recipient', None) or local_self())
             if action == 'read':
                 request.update(message_id=args.message_id, attachment=getattr(args, 'attachment', None))
-            result = request_at(route, request, store)
+            if action == 'read':
+                result = request_at(route, request, store)
+            else:
+                label = 'Finding share targets' if action == 'targets' else 'Reading the share inbox'
+                with _spinner(label, machine=getattr(args, 'json', False)):
+                    result = request_at(route, request, store)
             if action == 'targets':
                 result = [dict(identity(row), host=host or 'local') for row in result]
         else:
