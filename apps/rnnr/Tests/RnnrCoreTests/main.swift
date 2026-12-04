@@ -30,6 +30,16 @@ do {
     try check(loaded.detached[1].hostLabel == "mini", "Remote host label")
     try check(loaded.detached[1].agent == nil, "Remote agent metadata is optional")
     try check(loaded.status == nil, "Healthy snapshot has no warning")
+    let display = try snapshot(json(["sessions": [raw.merging([
+        "in_progress": true, "pr": ["number": 52, "state": "open", "url": "https://github.com/example/repo/pull/52"],
+        "activity_epoch": 1000,
+    ]) { _, value in value }], "freshness": ["hosts": [["host": "mini", "observed": 900, "error_kind": "transport"]]]]))
+    try check(display.detached[0].inProgress, "Shared progress metadata is preserved")
+    try check(display.detached[0].pullRequests.first?.url?.host == "github.com", "Verified pull request links are preserved")
+    try check(display.cacheObservedAt == Date(timeIntervalSince1970: 900), "Cache timestamp comes from observation")
+    try check(display.unavailableHosts == ["mini"], "Unavailable hosts remain inspectable")
+    let malicious = try snapshot(json(["sessions": [raw.merging(["pr": ["number": 52, "state": "open", "url": "https://github.com/example/repo/pull/53"]]) { _, value in value }]]))
+    try check(malicious.detached[0].pullRequests.first?.url == nil, "Mismatched pull request links are disabled")
     let missing = try snapshot("{\"sessions\":[{\"live\":true,\"state\":\"detached\"}]}")
     try check(missing.detached.count == 1 && !missing.detached[0].canTarget, "Missing identity remains visible but untargetable")
     try check(missing.detached[0].title == "Untitled session", "Missing title fallback")

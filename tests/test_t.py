@@ -1863,8 +1863,16 @@ def test_tool_list_live_idle_and_remote(t_mod, tmp_path, monkeypatch):
     out = t_mod._tool_list(cfg, ctx, {"all_hosts": True})
     assert out["remote"] == [{"host": "mini", "sid": "", "repo": "ff", "slot": "ff-3",
                               "cwd": "/wt/financial-forecast/3", "live": True, "state": "detached",
-                              "context": "idle", "title": "(idle)"}]
+                              "context": "idle", "title": "(idle)", "agent": "claude", "in_progress": False, "pr": None}]
     assert out["hosts"] == []
+    monkeypatch.setattr(t_mod, "zsh_capture", lambda snippet, stdin=None:
+                        "local\tff170000\t/wt/financial-forecast/17\tff-17\tattached\tactive\tledger · #52 merged, still in progress\tcodex\n"
+                        "mini\t-\t/wt/financial-forecast/3\tff-3\tdetached\tidle\tchange · #53 open\tcodex\n")
+    display = t_mod._tool_list(cfg, ctx, {"all_hosts": True})
+    assert display["sessions"][1]["in_progress"] is True
+    assert display["remote"][0]["agent"] == "codex"
+    assert display["remote"][0]["pr"] == {"number": 53, "state": "open"}
+    assert display["remote"][0]["title"] == "change · #53 open"
 
 
 def test_tool_detail_assembles_everything(t_mod, tmp_path, monkeypatch):
