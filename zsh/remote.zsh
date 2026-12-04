@@ -95,6 +95,28 @@ _term_title() {
   local title=$1
   title=${title//[[:cntrl:]]/}
   printf '\e]0;%s\a' "${title[1,160]}"
+  # Terminal.app may use the window title as just one component of the tab
+  # title. Set the dedicated tab title after the window title.
+  if [[ ${TERM_PROGRAM:-} == Apple_Terminal && -z ${TMUX:-} ]]; then
+    printf '\e]1;%s\a' "${title[1,160]}"
+  fi
+}
+
+# Label the outer Terminal.app tab during tmux attach. Forward the verified
+# server and target arguments as supplied by the caller.
+_t_attach_tmux() {
+  local session=$1
+  shift
+  if [[ ${TERM_PROGRAM:-} != Apple_Terminal || -n ${TMUX:-} || -n ${SSH_CONNECTION:-} ]]; then
+    tmux "$@"
+    return
+  fi
+  _term_title "${session#dev-}"
+  {
+    tmux "$@"
+  } always {
+    _term_title ''
+  }
 }
 
 # _term_reset_mouse — disable every terminal mouse-tracking + bracketed-paste mode.
