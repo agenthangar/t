@@ -878,8 +878,7 @@ def test_resume_merged_key_preserves_query_and_removes_hidden_marks(picker, widt
     wait('2/2 (1)')
     keys('-l', 'e')  # Both titles match; the query must survive each reload.
     keys('C-d')
-    screen = wait('1/1 (0)', focused='[OPEN]')
-    assert '[MERGED]' not in screen
+    screen = wait('1/1 (0)', absent=('[MERGED]',), focused='[OPEN]')
     assert 'resume > e' in screen
     keys('C-a')
     wait('2/2 (0)')
@@ -888,7 +887,7 @@ def test_resume_merged_key_preserves_query_and_removes_hidden_marks(picker, widt
     keys('C-d')
     wait('2/2 (0)')
     keys('C-d')
-    wait('1/1 (0)', focused='[OPEN]')
+    wait('1/1 (0)', absent=('[MERGED]',), focused='[OPEN]')
     selected = finish()
     assert len(selected[0].split('\t')) >= 3, selected
     assert selected[0].split('\t')[2] == 'sid2'
