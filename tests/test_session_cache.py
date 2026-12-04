@@ -508,6 +508,27 @@ def test_private_legacy_import(cache, tmp_path, monkeypatch):
     assert result[str(root / 'index/good')] == {'v': 1}
 
 
+def test_legacy_migration_keeps_only_bounded_pr_and_repository_evidence(cache, tmp_path):
+    pr = tmp_path / 'cache/claude-sessions/pr'
+    pr.mkdir(parents=True)
+    proof = pr / 'owner#repo#42'
+    proof.write_text('MERGED\n')
+    (pr / 'in-progress.tmp').write_text('OPEN\n')
+    (pr / 'oversize').write_text('x' * 8193)
+    (pr / 'link').symlink_to(proof)
+    (pr / 'directory').mkdir()
+    history = tmp_path / 'state/t/history/v1'
+    history.mkdir(parents=True)
+    repository = history / 'repository-proofs.json'
+    repository.write_text('{"version":1}')
+    (history / 'repository-catalog.json').write_text('{')
+
+    assert cache._legacy_artifacts() == {
+        'display-file:' + str(proof): {'text': 'MERGED\n', 'checked': proof.stat().st_mtime},
+        str(repository): {'version': 1},
+    }
+
+
 def test_actual_service_persists_restarts_and_serves_without_collector(tmp_path, monkeypatch):
     """Real IPC/process/disk boundary, with a synthetic collector and no user state."""
     import runpy

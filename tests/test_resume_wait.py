@@ -225,6 +225,31 @@ def test_resume_discovery_notice_survives_auth_and_filter_changes(filters, tmp_p
         assert 'Older or incomplete results' in header
 
 
+def test_resume_health_keeps_per_host_failures_and_work_revisions_separate(adapter):
+    snapshot = {'wait_unavailable': True, 'message': 'Stopped', 'hosts': [
+        {'host': 'local', 'checked': 10, 'observed': 11, 'work_revision': 3},
+        {'host': 'busy', 'refreshing': True},
+        {'host': 'slow', 'error': 'Probe timed out'},
+        {'host': 'offline', 'error': 'Connection closed', 'error_kind': 'transport'},
+        {'host': 'auth', 'error': 'Permission denied', 'error_kind': 'authentication',
+         'resume_pr_auth_failed': True},
+        {'host': 'failure', 'error': 'Collector crashed'},
+        {'host': 'cold'},
+        {'host': 'saved', 'checked': 4, 'stale': True},
+    ]}
+    health = adapter.resume_health(snapshot)
+    assert {host['host']: host['status'] for host in health['hosts']} == {
+        'local': 'current', 'busy': 'refreshing', 'slow': 'timed out',
+        'offline': 'unreachable', 'auth': 'SSH auth failed', 'failure': 'refresh failed',
+        'cold': 'not checked', 'saved': 'retained',
+    }
+    assert health['hosts'][0] == {'host': 'local', 'status': 'current', 'checked': 10, 'observed': 11}
+    assert health['auth_hosts'] == ['auth'] and health['work_revisions'] == {'local': 3}
+    assert health['unavailable'] and health['message'] == 'Stopped'
+    timed_out = adapter.resume_health({'wait_timed_out': True, 'hosts': [snapshot['hosts'][1]]})
+    assert timed_out['hosts'][0]['status'] == 'timed out'
+
+
 @pytest.mark.parametrize('outcome', ['unavailable', 'timeout', 'complete', 'slow'])
 def test_manual_picker_refresh_uses_inline_updates(t_mod, monkeypatch, tmp_path, outcome, adapter):
     (tmp_path / 'discovery-status').write_text(json.dumps(dict(hosts=[dict(host='local', status='current')])))
@@ -324,3 +349,138 @@ def test_queued_observer_does_not_overwrite_a_superseding_manual_refresh(t_mod, 
     assert t_mod._resume_picker_adopt(tmp_path) == 0
     assert status.read_text() == 'new manual state'
     assert source.read_text() == 'new manual rows'
+
+
+def test_legacy_picker_restores_mark_and_focus_after_metadata_reorder(t_mod, tmp_path, monkeypatch):
+    saved = 'api\t1\tsid1\tOld title'
+    second = 'api\t2\tsid2\tOther task'
+    updated = 'api\t1\tsid1\tNew title'
+    source = tmp_path / 'source'
+    source.write_text(saved + '\n' + second + '\n')
+    (tmp_path / 'all').write_text(source.read_text())
+    (tmp_path / 'discovery-status').write_text('{}')
+    before = dict(query='task', selected=[dict(text=saved)], position=1,
+                  matches=[dict(text=saved), dict(text=second)])
+    after = dict(query='task', reading=False, totalCount=2,
+                 matches=[dict(text=second), dict(text=updated)])
+    responses = iter([before, after])
+    actions = []
+
+    def request(command=None):
+        if command is None:
+            return next(responses)
+        actions.append(command)
+        if command.startswith('execute-silent('):
+            t_mod._resume_picker_adopt(tmp_path)
+            (tmp_path / 'observed/ready').touch()
+        if 'reload-sync' in command:
+            (tmp_path / 'current').write_text(source.read_text())
+            (tmp_path / 'observed/reloaded').touch()
+
+    def rebuild(snapshot):
+        rows = second + '\n' + updated + '\n'
+        (snapshot / 'source').write_text(rows)
+        (snapshot / 'all').write_text(rows)
+
+    monkeypatch.setenv('T_PICKER_CLEAR_MARKS', 'clear-selection+')
+    monkeypatch.syspath_prepend(str(REPO_ROOT / 'libexec'))
+    t_mod._resume_picker_update(tmp_path, SimpleNamespace(request=request), {'hosts': []}, rebuild)
+    assert 'reload-sync' in actions[1]
+    assert actions[-1] == 'pos(2)+select+pos(1)'
+    assert source.read_text() == second + '\n' + updated + '\n'
+    assert not (tmp_path / 'observed').exists()
+
+
+@pytest.mark.parametrize('result', ['built', 'missing-output', 'timeout'])
+def test_picker_stage_requires_a_complete_rebuilt_snapshot(t_mod, tmp_path, monkeypatch, result):
+    raw = '\t'.join(['local', 'sid', '/repo', 'api-1', 'detached', 'active', 'Task', 'codex', 'extra'])
+    view = {'hosts': []}
+    cache = {'rows': lambda _: raw + '\n', 'candidates': lambda *_: ['saved row']}
+
+    def run(args, **options):
+        assert args[:2] == ['zsh', '-lic'] and "'repo with spaces'" in args[2]
+        assert options['start_new_session'] and options['timeout'] == 5
+        assert not any(key.startswith('COV_CORE_') for key in options['env'])
+        if result == 'timeout':
+            raise t_mod.subprocess.TimeoutExpired(args, options['timeout'])
+        if result == 'built':
+            for name in ('source', 'rows-0', 'columns'):
+                (tmp_path / name).write_text('rendered\n')
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setenv('COV_CORE_SOURCE', 'private coverage')
+    monkeypatch.setattr(t_mod.subprocess, 'run', run)
+    args = (tmp_path, cache, view, ['api'], '1', ['repo with spaces'])
+    if result == 'built':
+        t_mod._resume_picker_stage(*args)
+        assert (tmp_path / 'all').read_text() == (tmp_path / 'rows-1').read_text() == 'rendered\n'
+    else:
+        error = t_mod.subprocess.TimeoutExpired if result == 'timeout' else ValueError
+        with pytest.raises(error):
+            t_mod._resume_picker_stage(*args)
+        assert not (tmp_path / 'all').exists()
+    assert (tmp_path / 'history').read_text() == 'saved row\n'
+    assert (tmp_path / 'live').read_text() == raw.removesuffix('\textra') + '\n'
+
+
+@pytest.mark.parametrize('choice', ['skip', None])
+def test_discovery_wait_restores_terminal_on_skip_and_cancel(t_mod, monkeypatch, choice):
+    events = []
+    refresh = lambda: None
+
+    def pick(title, choices, **options):
+        assert title == 'Refreshing sessions' and choices == [('skip', 'Skip waiting')]
+        assert options['refresh'] is refresh and options['back_label'] == 'cancel'
+        events.append('pick')
+        return choice
+
+    ui = SimpleNamespace(raw=lambda: events.append('raw'), pick=pick,
+                         restore=lambda: events.append('restore'))
+    monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
+    if choice is None:
+        with pytest.raises(KeyboardInterrupt):
+            t_mod._resume_discovery_wait(refresh)
+    else:
+        assert t_mod._resume_discovery_wait(refresh) == 'skip'
+    assert events == ['raw', 'pick', 'restore']
+
+
+def test_settled_picker_accepts_work_revision_without_rebuilding_other_columns(t_mod, tmp_path, monkeypatch):
+    status_path = tmp_path / 'discovery-status'
+    status = {'hosts': [{'host': 'local', 'status': 'current'}], 'work_revisions': {'local': 1}}
+    status_path.write_text(json.dumps(status))
+    enabled = tmp_path / 'refresh-enabled'
+    enabled.touch()
+    displayed = ['api', 's'] + ['sid'] + ['-'] * 6 + ['codex'] + ['-'] * 8
+    displayed[15] = 'unfinished'
+    source = tmp_path / 'source'
+    source.write_text('\t'.join(displayed) + '\n')
+    evidence = ['-'] * 15
+    evidence[1], evidence[3], evidence[8], evidence[14] = 'api', 'sid', 'codex', 'complete'
+    calls = []
+
+    def discover(_, **options):
+        calls.append(options['fields'])
+        assert options['observe']
+        return {'work_revisions': {'local': 2}}
+
+    def update(directory, _, current, stage, *, preserve_marks):
+        assert directory == tmp_path and current == status and preserve_marks
+        stage(tmp_path)
+        enabled.unlink()
+
+    monkeypatch.setitem(sys.modules, 't_picker_close', SimpleNamespace(Picker=lambda _: None))
+    monkeypatch.setattr(t_mod.signal, 'signal', lambda *_: None)
+    monkeypatch.setattr(t_mod.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(t_mod, 'Config', lambda: None)
+    monkeypatch.setattr(t_mod, '_resume_picker_update', update)
+    monkeypatch.setattr(t_mod, '_session_discovery', lambda: {
+        'request': lambda *_args, **_options: None,
+        'discover': discover,
+        'resume_work_revisions': lambda view: view['work_revisions'],
+        'candidates': lambda *_: ['\t'.join(evidence)],
+    })
+    assert t_mod._resume_picker_observe(tmp_path, ['api'], None, []) == 0
+    assert calls == [[], ['resume', 'catalog']]
+    displayed[15] = 'complete'
+    assert source.read_text() == '\t'.join(displayed) + '\n'

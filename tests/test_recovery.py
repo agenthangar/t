@@ -703,20 +703,35 @@ def test_start_and_singleton(recovery, target, monkeypatch):
         assert recovery.watch(target["socket"]) == 0
 
 
-def test_watcher_reexecs_after_source_update(recovery, target, monkeypatch):
+@pytest.mark.parametrize('published', [True, False])
+def test_watcher_reexecs_after_source_update(recovery, target, monkeypatch, published):
     versions = iter([(1,), None, (1,), (2,), (2,)])
     monkeypatch.setattr(recovery, "source_version", lambda: next(versions))
     monkeypatch.setattr(recovery.Watcher, "poll", lambda self: True)
     monkeypatch.setattr(recovery.time, "sleep", lambda t: None)
+    restored_token = 'original-watcher'
+    publication = []
+
+    def publish(path, component, socket, *, token):
+        assert path == recovery.cache(socket) / 'watch.runtime.json'
+        assert (component, socket) == ('recoverywatcher', target['socket'])
+        publication.append(token)
+        if not published:
+            raise ValueError('process proof unavailable')
+        return {'token': token}
+
+    monkeypatch.setattr(recovery.runpy, 'run_path', lambda _:
+                        {'publish': publish, 'complete_migration': lambda *args: False})
     calls = []
     def reexec(binary, argv):
         calls.append((binary, argv))
         raise SystemExit(0)
     monkeypatch.setattr(recovery.os, "execv", reexec)
     with pytest.raises(SystemExit):
-        recovery.watch(target["socket"])
-    assert calls == [(recovery.sys.executable,
-                      [recovery.sys.executable, str(Path(recovery.__file__)), "watch", target["socket"]])]
+        recovery.watch(target['socket'], restored_token)
+    assert publication == [restored_token]
+    args = ['watch-resume', target['socket'], restored_token] if published else ['watch', target['socket']]
+    assert calls == [(recovery.sys.executable, [recovery.sys.executable, str(Path(recovery.__file__)), *args])]
     with (recovery.cache(target["socket"]) / "watch.lock").open("w") as lock:
         recovery.fcntl.flock(lock, recovery.fcntl.LOCK_EX | recovery.fcntl.LOCK_NB)
 
