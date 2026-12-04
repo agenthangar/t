@@ -28,7 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             button.image = foxImage()
             button.image?.size = NSSize(width: 19, height: 19)
             if button.image == nil { button.title = "r" }
-            button.toolTip = "rnnr — Running sessions"
+            button.toolTip = "rnnr running sessions"
             button.setAccessibilityLabel("rnnr running sessions")
             button.target = self
             button.action = #selector(togglePopover)
@@ -108,9 +108,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         }
         if !popover.isShown {
             let screenHeight = anchor.screen?.visibleFrame.height ?? 600
-            let height = min(560, max(220, screenHeight - 24))
+            let height = min(688, max(220, screenHeight - 24))
             popover.contentViewController = NSHostingController(rootView: SessionPopover(model: model, height: height))
-            popover.contentSize = NSSize(width: 286, height: height)
+            popover.contentSize = NSSize(width: 392, height: height)
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             guard popover.isShown else {
                 showFallbackPanel()
@@ -126,8 +126,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private func showFallbackPanel() {
         let area = (item?.button?.window?.screen ?? NSScreen.main)?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 800, height: 600)
-        let height = min(560, max(220, area.height - 48))
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 286, height: height),
+        let height = min(688, max(220, area.height - 48))
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 392, height: height),
                             styleMask: [.titled, .closable, .utilityWindow],
                             backing: .buffered, defer: false)
         panel.title = "rnnr"
