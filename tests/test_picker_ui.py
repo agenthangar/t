@@ -210,7 +210,7 @@ exec /bin/zsh "$@"
                     stub.chmod(0o700)
                     env['PATH'] = directory + os.pathsep + env['PATH']
                 worker = subprocess.Popen(
-                    [sys.executable, str(ROOT / 'libexec/t_session_cache.py'), 'serve'],
+                    [sys.executable, str(ROOT / 'libexec/t_session_cache.py'), 'serve-managed'],
                     env=env, cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 cache_processes.append(worker)
                 probe = ('import runpy,sys; m=runpy.run_path(sys.argv[1]); '

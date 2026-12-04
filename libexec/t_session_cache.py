@@ -7,6 +7,7 @@ Collectors run outside the request loop and cannot publish across an invalidatio
 from collections import deque
 from concurrent.futures import Future
 import copy
+import ctypes
 import fcntl
 import hashlib
 import itertools
@@ -259,6 +260,134 @@ def _existing_status(root, revision, deadline):
         if not isinstance(value, dict):
             raise ValueError("invalid discovery status response")
         return value
+
+
+class _WriterUnverified(ValueError):
+    """A live candidate lacks the proof needed for scoped retirement."""
+
+
+def _writer_environment(pid):
+    """Retain only cache location inputs from the candidate's native environment."""
+    if sys.platform == 'linux':
+        entries = (Path('/proc') / str(pid) / 'environ').read_bytes().split(b'\0')
+    elif sys.platform == 'darwin':
+        libc = ctypes.CDLL(None, use_errno=True)
+        size = ctypes.c_size_t(1024 * 1024)
+        buffer = ctypes.create_string_buffer(size.value)
+        mib = (ctypes.c_int * 3)(1, 49, int(pid))
+        if libc.sysctl(mib, 3, buffer, ctypes.byref(size), None, 0):
+            raise _WriterUnverified('legacy writer environment could not be verified')
+        raw = buffer.raw[:size.value]
+        argc = ctypes.c_int.from_buffer_copy(raw[:4]).value
+        _, marker, tail = raw[4:].partition(b'\0')
+        entries = tail.lstrip(b'\0').split(b'\0')
+        if not marker or argc < 1 or len(entries) < argc:
+            raise _WriterUnverified('legacy writer environment could not be verified')
+        entries = entries[argc:]
+    else:
+        raise _WriterUnverified('legacy writer inspection is unavailable on this host')
+    values = {}
+    for entry in entries:
+        key, separator, value = entry.partition(b'=')
+        if separator and key in (b'HOME', b'XDG_CACHE_HOME'):
+            if key in values:
+                raise _WriterUnverified('legacy writer cache location is ambiguous')
+            values[key] = os.fsdecode(value)
+    return values
+
+
+def _writer_socket(pid, script):
+    """Match one enrolled process to its own same-user discovery store and socket."""
+    helper = runpy.run_path(str(SOURCE / 'libexec/t_terminal_close.py'))
+    inspect = helper['process_detail']
+    try:
+        owner = inspect(int(pid), timeout=3)
+        args = owner['argv']
+        if (len(args) != 3 or args[1:] != [script, 'serve']
+                or not re.fullmatch(r'(?:python[0-9.]*|Python)', Path(owner['executable']).name)):
+            raise _WriterUnverified('legacy writer process identity changed')
+        env = _writer_environment(pid)
+        home = env.get(b'HOME', '')
+        if not home or not os.path.isabs(home):
+            raise _WriterUnverified('legacy writer home could not be verified')
+        if os.path.realpath(home) != os.path.realpath(Path.home()):
+            return None  # A disposable HOME belongs to its own independent service.
+        cache = env.get(b'XDG_CACHE_HOME') or str(Path(home) / '.cache')
+        if not os.path.isabs(cache):
+            cache = str(Path(owner['cwd']) / cache)
+        database = str((Path(cache) / 't/discovery/cache.sqlite3').resolve())
+        if sys.platform == 'linux':
+            paths = []
+            for fd in (Path('/proc') / pid / 'fd').iterdir():
+                try:
+                    paths.append(os.readlink(fd))
+                except FileNotFoundError:
+                    continue
+            if database not in paths:
+                return None
+            inodes = {path[8:-1] for path in paths if path.startswith('socket:[')}
+            names = [fields[7] for line in Path('/proc/net/unix').read_text().splitlines()
+                     if len(fields := line.split(None, 7)) == 8 and fields[6] in inodes]
+        else:
+            listing = subprocess.run(['lsof', '-n', '-p', pid, '-Fn'], capture_output=True,
+                                     text=True, timeout=3, check=True)
+            names = [line[1:] for line in listing.stdout.splitlines() if line.startswith('n')]
+            if database not in names:
+                return None
+        addresses = {Path(name) for name in names if os.path.isabs(name)
+                     and Path(name).name == 'service.sock' and re.fullmatch(
+                         rf't-sessions-{os.getuid()}-[0-9a-f]{{16}}', Path(name).parent.name)}
+        if len(addresses) != 1:
+            raise _WriterUnverified('legacy writer socket could not be verified')
+        current = inspect(int(pid), timeout=3)
+        if current['birth'] != owner['birth'] or current['argv'] != args:
+            raise _WriterUnverified('legacy writer process changed during inspection')
+        return addresses.pop()
+    except _WriterUnverified:
+        raise
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        raise _WriterUnverified('legacy writer process proof is incomplete') from None
+
+
+def retire_enrolled_writers(sources):
+    """Worktrees can run under different config and tmux namespaces from update."""
+    scripts = {str(Path(source) / 'libexec/t_session_cache.py') for source in sources}
+    if not scripts:
+        return []
+    processes = subprocess.run(['ps', '-ww', '-U', str(os.getuid()), '-o', 'pid=,command='],
+                               capture_output=True, text=True, timeout=3, check=True)
+    results = []
+    for line in processes.stdout.splitlines():
+        match = re.fullmatch(r'\s*(\d+)\s+(?:/\S*/)?(?:python[0-9.]*|Python) (/.+)/libexec/t_session_cache\.py serve', line)
+        if not match:
+            continue
+        pid, source = match.groups()
+        if str(Path(source) / 'libexec/t_session_cache.py') not in scripts:
+            continue
+        try:
+            address = _writer_socket(pid, str(Path(source) / 'libexec/t_session_cache.py'))
+            if address is None:
+                continue
+            bound = _socket_identity(address)
+            if bound is None:
+                raise ValueError('legacy writer endpoint disappeared')
+            reply = _existing_status(address.parent, [], time.monotonic() + .5)
+            if not reply or reply.get('error') != 'session cache service version changed; restarting':
+                raise ValueError('legacy writer did not acknowledge retirement')
+            deadline = time.monotonic() + 5
+            while _socket_identity(address) == bound and time.monotonic() < deadline:
+                time.sleep(.04)
+            if _socket_identity(address) == bound:
+                raise ValueError('legacy writer did not release its endpoint')
+            results.append(dict(status='updated', reason='retired legacy cache writer', target=source))
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            try:
+                os.kill(int(pid), 0)
+            except ProcessLookupError:
+                continue
+            results.append(dict(status='deferred' if isinstance(error, _WriterUnverified) else 'failed',
+                                reason=str(error), target=source))
+    return results
 
 
 def retire_obsolete(previous_sources=(), report=False):
@@ -1677,8 +1806,10 @@ def _serve():
 
 
 if __name__ == '__main__':
-    if sys.argv[1:] in (['serve'], ['serve-managed']):
+    if sys.argv[1:] == ['serve-managed']:
         _serve()
+    elif sys.argv[1:] == ['serve']:
+        sys.exit('Session cache startup is managed by t agent background.')
     elif sys.argv[1:2] == ['provider']:
         result = request('provider', {'name': sys.argv[2], 'args': sys.argv[3:]})
         if result.get('unavailable'):

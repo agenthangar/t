@@ -847,6 +847,30 @@
       "kind": "passthrough",
       "reason": "After reviewed same-worktree handoff and verified source shutdown, the native Claude CLI owns the interactive terminal and renders its own progress."
     },
+    "libexec/t_cache_rollout.py:_git:subprocess.run": {
+      "kind": "protocol",
+      "reason": "Update reads the registered worktree and committed helper under its runtime refresh spinner."
+    },
+    "libexec/t_cache_session_restart.py:_observe:subprocess.run": {
+      "kind": "protocol",
+      "reason": "Update verifies a single live pane and its owner under its runtime refresh spinner."
+    },
+    "libexec/t_cache_session_restart.py:_invoke:subprocess.Popen": {
+      "kind": "protocol",
+      "reason": "Update waits for the verified conversation to reopen under its runtime refresh spinner."
+    },
+    "libexec/t_session_cache.py:_writer_socket:subprocess.run": {
+      "kind": "protocol",
+      "reason": "Update checks the files held by a legacy writer under its runtime refresh spinner."
+    },
+    "libexec/t_session_cache.py:retire_enrolled_writers:subprocess.run": {
+      "kind": "protocol",
+      "reason": "Update enumerates legacy cache processes under its runtime refresh spinner."
+    },
+    "libexec/t_session_cache.py:retire_enrolled_writers:time.sleep": {
+      "kind": "protocol",
+      "reason": "Update waits for the verified legacy listener to release its socket under its runtime refresh spinner."
+    },
     "libexec/t_runtime.py:command:subprocess.run": {
       "kind": "protocol",
       "reason": "Private runtime reconciliation performs deadline-bounded tmux and native owner probes under the update spinner; machine acknowledgement output must remain clean."

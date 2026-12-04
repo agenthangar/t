@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Try session cache management or list rendering with disposable sample data."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import os
+import io
 from pathlib import Path
 import runpy
 import subprocess
@@ -73,15 +74,91 @@ def manage():
     return 0
 
 
+
+def update_preview(temporary, conflict=False):
+    """Render real updater receipts over a disposable two-update scenario."""
+    api = runpy.run_path(str(ROOT / 'bin/t'), run_name='preview')
+    source = Path(temporary) / 'installed'
+    source.mkdir()
+    (source / '.t-release-version').write_text('preview')
+    worktree = str(Path(temporary) / 'worktrees/api-7')
+    first = [
+        dict(component='cacheclient', target=worktree, status='updated'),
+        dict(component='discoverydaemon', target='7300', status='updated'),
+        dict(component='sessionrestart', target='sample:$7', session='dev-api-7', status='updated'),
+    ]
+    repeated = [dict(row, status='current') for row in first]
+    if conflict:
+        deferred = dict(component='cacheclient', target='sample/api-8', status='deferred',
+                        reason='cache helper has local edits',
+                        next_action='review the cache helper and retry t update')
+        first.append(deferred)
+        repeated.append(deferred)
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
+
+    class Output(io.StringIO):
+        def isatty(self):
+            return interactive
+
+    def result(rows, label):
+        output = Output()
+        def reconcile(*args, **kwargs):
+            api['_t_runtime_report'](dict(results=rows))
+            return int(any(row['status'] == 'failed' for row in rows))
+        def external_disabled(*args, **kwargs):
+            raise OSError('External commands are disabled in this preview')
+        with (patch.dict(api['_t_update_result'].__globals__, {
+                '_t_reconcile_runtime': reconcile, '_t_refs_refresh': lambda source: None,
+                '_t_source_root': lambda: str(source)}),
+              patch.object(subprocess, 'Popen', external_disabled),
+              redirect_stdout(output), redirect_stderr(output)):
+            code = api['_t_update_result'](argparse.Namespace(), label, str(source))
+        return [*output.getvalue().splitlines(), f'Exit status {code}']
+
+    screens = [
+        ('First update', result(first, 'updated') + [
+            '', 'Sample api-7 uses the installed cache.',
+            'Legacy server 7300 exited. One managed cache remains.',
+            'Its conversation, pane and worktree are preserved.']),
+        ('Repeated update', result(repeated, 'up to date') + [
+            '', 'Sample api-7 keeps its replacement owner.']),
+    ]
+    if not interactive:
+        print('Simulated t system update with disposable sample state.')
+        for label, lines in screens:
+            print(label)
+            print('\n'.join(lines))
+        return 0
+    ui = api['_RailUI']()
+    ui.intro('t system update', 'Sample state. All update actions are simulated.')
+    ui.raw()
+    try:
+        for index, (label, lines) in enumerate(screens):
+            action = ui.page(label, ['      ' + line for line in lines], {'enter', 'esc', 'q'},
+                             keys='enter repeat update / esc close' if index == 0 else 'enter / esc close')
+            if action != 'enter':
+                break
+    finally:
+        ui.restore()
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--manage', action='store_true', help='try the Session cache controls in t config')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--manage', action='store_true', help='try the Session cache controls in t config')
+    mode.add_argument('--update', action='store_true', help='simulate initial and repeated t system update reports')
+    parser.add_argument('--conflict', action='store_true', help='include a conflicting cache helper in --update')
     parser.add_argument('--scenario', choices=('warm', 'expired', 'offline', 'cold'), default='warm')
     parser.add_argument('--wait', action='store_true', help='preview explicit bounded refresh observation')
     args = parser.parse_args()
+    if args.conflict and not args.update:
+        parser.error('--conflict requires --update')
     with sandbox() as temporary:
         if args.manage:
             return manage()
+        if args.update:
+            return update_preview(temporary, args.conflict)
         cache = runpy.run_path(str(ROOT / 'libexec/t_session_cache.py'))
         api = runpy.run_path(str(ROOT / 'bin/t'), run_name='preview')
         cfg = api['Config']()

@@ -142,7 +142,9 @@ def fixture(root, source, agent, programs):
         raise ValueError(f'Benchmark cache namespace already exists: {cache_dir}')
     with ExitStack() as cleanup:
         cleanup.callback(shutil.rmtree, cache_dir, ignore_errors=True)
-        service = subprocess.Popen([sys.executable, cache, 'serve'], env=env, cwd=repo,
+        # Each side of the comparison runs the launcher from its own commit.
+        verb = 'serve-managed' if "'serve-managed'" in cache.read_text() else 'serve'
+        service = subprocess.Popen([sys.executable, cache, verb], env=env, cwd=repo,
                                    stdin=subprocess.DEVNULL, start_new_session=True)
         cleanup.callback(stop, service)
         wait_for(lambda: (cache_dir / 'service.sock').is_socket(), bool, 'Session cache socket was unavailable')

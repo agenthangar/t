@@ -161,7 +161,9 @@ int main(int argc, char **argv) {
                     if label == 'ownership':
                         # An empty cache daemon serves metadata artifacts only; no
                         # discovery request is made, so it starts no collectors.
-                        daemon = subprocess.Popen([sys.executable, str(root / 'libexec/t_session_cache.py'), 'serve'],
+                        helper = root / 'libexec/t_session_cache.py'
+                        verb = 'serve-managed' if "'serve-managed'" in helper.read_text() else 'serve'
+                        daemon = subprocess.Popen([sys.executable, str(helper), verb],
                             env=env, cwd=base, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     code = 'source ' + shlex.quote(str(root / 't.plugin.zsh')) + '; ' + scanner
                     values = []

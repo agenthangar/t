@@ -4127,6 +4127,7 @@
         "tests/test_update.py::test_update_result_displays_revision_of_result_source",
         "tests/test_update.py::test_runtime_report_dims_deferred_inventory_details",
         "tests/test_runtime.py::test_real_noop_update_repairs_hooks_without_agent_or_job_signals",
+        "tests/test_runtime.py::test_update_enrolls_before_retirement_and_reopens_only_migrated_clients",
         "tests/test_runtime.py::test_discovery_skips_refused_default_socket_but_reports_failed_live_inventory",
         "tests/test_runtime.py::test_ambiguous_socket_probe_retains_scoped_diagnostic",
         "tests/test_runtime.py::test_disappearing_socket_alias_falls_back_to_surviving_name",
@@ -4148,7 +4149,7 @@
             "tests/test_update.py::test_update_local_switches_packaged_install_to_updated_main",
             "tests/test_data_migrations.py::test_upgrade_worker_election_and_completion"
           ],
-          "notes": "Successful setup and already-current upgrades queue pending local data migrations. Batches commit independently of the update.",
+          "notes": "Successful setup and already-current upgrades queue pending local data migrations. Checkout updates also migrate legacy cache helpers and resume verified affected conversations in place.",
           "layout": "inherit"
         },
         "check": {

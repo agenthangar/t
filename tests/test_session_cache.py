@@ -846,7 +846,7 @@ def test_socket_loss_requires_explicit_restart_and_retains_snapshot(tmp_path, mo
     assert module.request('status')['unavailable']
     children = []
     def start():
-        process = subprocess.Popen([sys.executable, module.__file__, 'serve'], env=module._service_env())
+        process = subprocess.Popen([sys.executable, module.__file__, 'serve-managed'], env=module._service_env())
         children.append(process)
         deadline = time.monotonic() + 5
         while True:
@@ -1032,3 +1032,19 @@ def test_migration_receipt_reads_coalesce_across_contexts(cache, monkeypatch):
         server.migration_receipts[server.memory.migration_root] = (time.monotonic() - 2, 42)
         server.observe_migrations(server.memory)
         assert reads == [server.memory.migration_root] * 2
+
+
+def test_legacy_serve_cannot_restart_stopped_managed_cache(tmp_path, monkeypatch):
+    """Old in-memory clients may still spawn their helper with the old verb."""
+    for key in ('HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'CODEX_HOME'):
+        monkeypatch.setenv(key, str(tmp_path / key))
+    module = load_script(REPO_ROOT / 'libexec/t_session_cache.py', 'cache_old_start_process_test')
+    assert module.request('status')['unavailable']
+    for _ in range(3):
+        result = subprocess.run([module.sys.executable, module.__file__, 'serve'],
+                                env=module._service_env(), capture_output=True, text=True, timeout=5)
+        assert result.returncode != 0
+        assert 't agent background' in result.stderr
+    assert module.request('discover')['unavailable']
+    assert not module._runtime().exists()
+    assert not module._database().exists()
