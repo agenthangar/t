@@ -13,6 +13,27 @@ class Terminal(io.StringIO):
         return True
 
 
+@pytest.fixture(autouse=True)
+def clear_terminal_program(monkeypatch):
+    monkeypatch.delenv('TERM_PROGRAM', raising=False)
+
+
+@pytest.mark.parametrize('inside_tmux', [False, True])
+def test_python_apple_terminal_tab_title_and_cleanup(t_mod, monkeypatch, inside_tmux):
+    terminal = Terminal()
+    monkeypatch.setattr(t_mod.sys, 'stdout', terminal)
+    monkeypatch.setenv('TERM', 'xterm-256color')
+    monkeypatch.setenv('TERM_PROGRAM', 'Apple_Terminal')
+    monkeypatch.setenv('TMUX', 'fixture' if inside_tmux else '')
+    monkeypatch.setattr(t_mod, '_main', lambda argv: 17)
+    assert t_mod.main(['help']) == 17
+    sequences = [seq for seq in terminal.getvalue().split('\x07') if seq]
+    expected = ['\x1b]0;t help', '\x1b]0;']
+    if not inside_tmux:
+        expected = ['\x1b]0;t help', '\x1b]1;t help', '\x1b]0;', '\x1b]1;']
+    assert sequences == expected
+
+
 def test_title_emitter_sanitizes_and_bounds(t_mod, monkeypatch):
     terminal = Terminal()
     monkeypatch.setattr(t_mod.sys, 'stdout', terminal)
@@ -110,6 +131,27 @@ _term_title $'safe\\e\\a\\n'
     assert '\x1b]0;t session cd\x07' in text
     assert f'rc=19 cwd={zsh.home}' in text
     assert '\x1b]0;safe\x07' in text
+
+
+def test_apple_terminal_titles_verified_session_arrival_and_return(zsh):
+    # Multi-open launches this worker directly in a new Terminal window.
+    result = zsh(r'''
+tmux() {
+  case $3 in
+    display-message) print -r -- '123/$31 codex' ;;
+    attach-session) print -r -- "ATTACH ${(j:|:)@}"; return 17 ;;
+    *) return 1 ;;
+  esac
+}
+_dev_workflow_attach() { :; }
+_t_terminal_close_install() { :; }
+_t_open_existing api-2 '123/$31' '/tmp/fixture socket'
+print "rc=$?"
+''', _tty=True, TERM='xterm-256color', TERM_PROGRAM='Apple_Terminal')
+    text = result.stdout + result.stderr
+    assert '\x1b]0;api-2\x07\x1b]1;api-2\x07ATTACH ' in text
+    assert 'ATTACH -S|/tmp/fixture socket|attach-session|-t|$31:' in text
+    assert '\x1b]0;\x07\x1b]1;\x07rc=17' in text
 
 
 @pytest.mark.parametrize('args', ['session list --json', '__resume-candidates', '_app-workspace', 'read --dump', 'config workflow instructions show', 'workflow instructions show'])

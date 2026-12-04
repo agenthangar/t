@@ -1220,7 +1220,8 @@ _t_resume() {
         mp_owner=("${(@ps:\t:)mp_exact[$mp_first_repo/$mp_first_slot]}")
         _t_history_attach "${mp_owner[@]}"
       else
-        tmux attach-session -t "=dev-${mp_first_repo}-${mp_first_slot}:"
+        _t_attach_tmux "dev-${mp_first_repo}-${mp_first_slot}" \
+          attach-session -t "=dev-${mp_first_repo}-${mp_first_slot}:"
       fi
     else
       mp_live_cmd=${mp_attach[$mp_first_repo/$mp_first_slot]:-"t open ${(q)mp_first_repo} ${(q)mp_first_slot} --cli --local"}
@@ -1350,7 +1351,7 @@ _t_resume() {
   if [[ ${T_MCP_DETACHED:-0} == 1 ]]; then
     _t_session_attach "$session" "$agent" fresh
   elif [[ -z $TMUX && -t 0 && -t 1 ]]; then
-    tmux attach-session -t "=$session:"
+    _t_attach_tmux "$session" attach-session -t "=$session:"
   else
     echo "Attach with: t session open $repo $slot"
   fi

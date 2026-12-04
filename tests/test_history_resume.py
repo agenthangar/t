@@ -181,7 +181,10 @@ def test_shell_attach_success_uses_exact_target_and_switches_existing_client(his
     log = tmp_path / 'calls'
     expected = "'$7:%11'" if pinned else ''
     script = f'''
+autoload -Uz add-zsh-hook
 source {ROOT}/zsh/sessions.zsh
+source {ROOT}/zsh/remote.zsh
+_dev_workflow_attach() {{ :; }}
 _dev_session_claude_pid() {{ print 123; }}
 _dev_session_sid() {{ print selected; }}
 _dev_agent_of_session() {{ print codex; }}
