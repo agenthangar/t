@@ -2621,7 +2621,7 @@ _t_history_attach() {
   _dev_workflow_attach "$agent"
   _t_terminal_close_install "dev-$1"
   if [[ -n $TMUX ]]; then tmux switch-client -t "$target"
-  else tmux attach-session -t "$target"; fi
+  else _t_attach_tmux "dev-$1" attach-session -t "$target"; fi
 }
 
 # t issue holds the repository allocation lock across prepare + launch. These
@@ -3168,7 +3168,7 @@ _t_session_attach() {
     fi
     print -r -- "Available: $1 (detached control; existing viewers unchanged)"
   else
-    tmux attach-session -t "$target"
+    _t_attach_tmux "$1" attach-session -t "$target"
   fi
 }
 

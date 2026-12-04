@@ -1277,6 +1277,8 @@ def _set_term_title(text):
             and sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb"):
         text = "".join(char for char in str(text) if char.isprintable())[:160]
         sys.stdout.write(f"\033]0;{text}\007")
+        if os.environ.get("TERM_PROGRAM") == "Apple_Terminal" and not os.environ.get("TMUX"):
+            sys.stdout.write(f"\033]1;{text}\007")
         sys.stdout.flush()
 
 

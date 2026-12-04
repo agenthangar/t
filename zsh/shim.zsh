@@ -775,7 +775,7 @@ _t_open_existing() {
   _dev_workflow_attach "${actual#* }"
   _t_terminal_close_install "dev-$label"
   if [[ -n $TMUX ]]; then tmux -S "$socket" switch-client -t "$target"
-  else tmux -S "$socket" attach-session -t "$target"; fi
+  else _t_attach_tmux "dev-$label" -S "$socket" attach-session -t "$target"; fi
 }
 
 # Multi-selections each get a new window; a single selection uses this terminal.
