@@ -1823,7 +1823,9 @@ to this name. `claude-stamp-tmux` remains a compatibility alias for existing cus
 commands; unrelated hooks and hook approval records are preserved.
 
 Registering the Codex hook does not approve it. In the Codex CLI, use `/hooks`
-to review and trust `t-session-start --agent codex`. New or changed hooks are
+to review the SessionStart, UserPromptSubmit and Stop hooks. The turn hooks
+redraw the statusline and pane when you submit a prompt and when Codex stops.
+New or changed hooks are
 skipped until approved, so session tracking can be incomplete. Setup, install,
 and `t system diagnose` provide this guidance and preserve approval records.
 

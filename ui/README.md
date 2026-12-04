@@ -1692,8 +1692,9 @@ picker, app launch, or hook trust mutation. Installation repeats the guidance
 for existing registrations; `t system diagnose` stays read-only.
 The agent integration helper is `t-session-start`; `claude-stamp-tmux` remains
 an equivalent compatibility entry point. Installation migrates standard legacy
-hook commands while preserving custom commands and options. This is an external
-SessionStart hook, not a new public `t` command or interactive mode.
+hook commands while preserving custom commands and options. The companion Codex
+UserPromptSubmit and Stop hooks redraw attached clients at turn boundaries.
+Stage reports supply recorded reasoning effort and the active stage's model.
 
 ## Changes since the v0.4.2 visual baseline
 
