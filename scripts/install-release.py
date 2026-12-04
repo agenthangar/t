@@ -91,6 +91,12 @@ def validate_tree(root, expected_version=None):
         worker = root / "libexec/t_data_migrations.py"
         if worker.is_symlink() or not worker.is_file():
             raise ValueError("release is missing a regular data migration worker")
+    runtime = root / "libexec/t_runtime.py"
+    if runtime.is_file() and b"'t_cache_rollout.py'" in runtime.read_bytes():
+        for helper in ("t_cache_rollout.py", "t_cache_session_restart.py"):
+            path = runtime.with_name(helper)
+            if not path.is_file() or path.is_symlink():
+                raise ValueError("release is missing a regular cache migration helper: " + helper)
     # A published pre-nosleep release remains installable. New payloads must
     # include the complete companion, never a dangling executable or adapter.
     if any((root / name).exists() or (root / name).is_symlink() for name in NOSLEEP_ASSETS):

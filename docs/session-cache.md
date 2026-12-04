@@ -178,6 +178,15 @@ single writer batches changes in transactions. Catalog members, index artifacts
 and health records can change independently. A successful read does not queue a
 checkpoint. SQLite retains compatible old snapshots for migration.
 
+`t system update` checks the installed checkout's worktrees. Packaged installs
+can also identify the t checkout through the local repository registry.
+An already-current update performs the same cleanup. It updates recognized legacy cache
+helpers in place, retires their old writers, and reopens verified live
+conversations in the same panes with the same IDs. Worktree branches and the
+Git index stay intact. The update reports conflicting edits or unverifiable
+session owners and retries outstanding work on the next run. The cache agent
+keeps its selected running or stopped state.
+
 All session discovery views and lifecycle publications call
 `request(operation, payload)` in `libexec/t_session_cache.py`. This covers
 session list, open, resume, move and close pickers, slot history, search, Cursor chat

@@ -42,6 +42,14 @@ def sandbox(tmp_path, monkeypatch):
     tmux_dir = tmp_path / "tmux"
     tmux_dir.mkdir()
     monkeypatch.setenv("TMUX_TMPDIR", str(tmux_dir))
+    # The canonical update inventories known tmux sockets. This release fixture
+    # has no servers and must never manage the developer's tmux instance.
+    commands = tmp_path / "test-bin"
+    commands.mkdir()
+    tmux = commands / "tmux"
+    tmux.write_text("#!/bin/sh\nexit 1\n")
+    tmux.chmod(0o755)
+    monkeypatch.setenv("PATH", str(commands) + os.pathsep + os.environ["PATH"])
     for name in ("T_LOCAL_RC", "T_INSTALL_DIR", "T_LINKS_ONLY", "T_LINK_DEV", "T_PERMISSIONS_DIR"):
         monkeypatch.delenv(name, raising=False)
     return home, tmp_path / "data/t"
@@ -280,6 +288,17 @@ def test_release_validator_requires_worker_for_migration_dispatcher(tmp_path):
         release.validate_tree(tmp_path)
     binary = tmp_path / "bin/t"
     binary.write_bytes(binary.read_bytes().replace(b"'__data-migrate'", b"'__legacy-private-command'"))
+    assert release.validate_tree(tmp_path) == "v1.2.3"
+
+
+@pytest.mark.parametrize("name", ["t_cache_rollout.py", "t_cache_session_restart.py"])
+def test_release_validator_requires_enrollment_helpers_only_for_current_runtime(tmp_path, name):
+    release.extract_verified(artifact()[0], tmp_path)
+    (tmp_path / "libexec" / name).unlink()
+    with pytest.raises(ValueError, match="cache migration helper"):
+        release.validate_tree(tmp_path)
+    runtime = tmp_path / "libexec/t_runtime.py"
+    runtime.write_bytes(runtime.read_bytes().replace(b"'t_cache_rollout.py'", b"'legacy'"))
     assert release.validate_tree(tmp_path) == "v1.2.3"
 
 

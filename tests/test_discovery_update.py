@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import socket
 import socketserver
+import subprocess
+import sys
 import threading
 import time
 
@@ -182,6 +184,50 @@ def test_retirement_with_no_helper_leaves_no_runtime_files(cache, installation, 
     monkeypatch.setattr(cache.socket, 'socket', lambda *a: pytest.fail('opened an absent helper'))
     cache.retire_obsolete()
     assert not any(root.exists() for root in roots)
+
+
+def test_update_retires_enrolled_writer_with_different_namespace_only_for_shared_database(cache, tmp_path):
+    source = tmp_path / 'old checkout'
+    script = source / 'libexec/t_session_cache.py'
+    script.parent.mkdir(parents=True)
+    database = cache._database()
+    database.parent.mkdir(parents=True)
+    script.write_text("""import json, os, socket
+from pathlib import Path
+address = Path(os.environ['TEST_ADDRESS'])
+with open(os.environ['TEST_DB'], 'ab'), socket.socket(socket.AF_UNIX) as server:
+    server.bind(str(address))
+    address.chmod(0o600)
+    server.listen()
+    connection, _ = server.accept()
+    with connection:
+        assert json.loads(connection.recv(4096))['revision'] == []
+        connection.sendall(b'{"error":"session cache service version changed; restarting"}\\n')
+    address.unlink()
+""")
+    processes = []
+    try:
+        for index, db in enumerate((database, tmp_path / 'other.sqlite3')):
+            root = Path(cache._test_runtime.name) / f't-sessions-{os.getuid()}-{index:016x}'
+            root.mkdir(mode=0o700)
+            address = root / 'service.sock'
+            env = {k: v for k, v in os.environ.items() if not k.startswith('COV_CORE_')}
+            process = subprocess.Popen([sys.executable, str(script), 'serve'],
+                                       env=dict(env, TEST_DB=str(db), TEST_ADDRESS=str(address)))
+            processes.append(process)
+            deadline = time.monotonic() + 5
+            while not address.exists():
+                assert process.poll() is None and time.monotonic() < deadline
+                time.sleep(.02)
+        assert cache.retire_enrolled_writers([tmp_path / 'unrelated']) == []
+        assert cache.retire_enrolled_writers([source]) == [
+            dict(target=str(source), status='updated', reason='retired legacy cache writer')]
+        assert processes[0].wait(timeout=3) == 0 and processes[1].poll() is None
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.terminate()
+            process.wait(timeout=3)
 
 
 def test_installer_recognizes_only_related_package_sources(cache, installation, tmp_path, monkeypatch):
@@ -470,7 +516,7 @@ def test_explicit_brew_service_start_migrates_legacy_daemon(cache, tmp_path, mon
         if pruned:
             shutil.rmtree(old.parent)
         assert cache.request('status')['unavailable'] and old_thread.is_alive()
-        managed = subprocess.Popen([sys.executable, str(new / 'libexec/t_session_cache.py'), 'serve'],
+        managed = subprocess.Popen([sys.executable, str(new / 'libexec/t_session_cache.py'), 'serve-managed'],
                                    env=cache._service_env())
         deadline = time.monotonic() + 5
         while cache.request('status').get('unavailable'):
@@ -485,3 +531,56 @@ def test_explicit_brew_service_start_migrates_legacy_daemon(cache, tmp_path, mon
             managed.wait(timeout=5)
         for root in (old_root, cache._runtime()):
             shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.mark.parametrize('context', ['same-home-other-cache', 'other-home', 'unverified-home'])
+def test_enrolled_writer_retirement_uses_process_specific_cache(cache, tmp_path, context):
+    source = tmp_path / 'enrolled checkout'
+    script = source / 'libexec/t_session_cache.py'
+    script.parent.mkdir(parents=True)
+    script.write_text("""import json, os, socket
+from pathlib import Path
+address = Path(os.environ['TEST_ADDRESS'])
+with open(os.environ['TEST_DB'], 'ab'), socket.socket(socket.AF_UNIX) as server:
+    server.bind(str(address))
+    address.chmod(0o600)
+    server.listen()
+    connection, _ = server.accept()
+    with connection:
+        assert json.loads(connection.recv(4096))['revision'] == []
+        connection.sendall(b'{"error":"session cache service version changed; restarting"}\\n')
+    address.unlink()
+""")
+    other_cache = tmp_path / 'selected-cache'
+    database = other_cache / 't/discovery/cache.sqlite3'
+    database.parent.mkdir(parents=True)
+    root = Path(cache._test_runtime.name) / f't-sessions-{os.getuid()}-0123456789abcdef'
+    root.mkdir(mode=0o700)
+    address = root / 'service.sock'
+    env = {key: value for key, value in os.environ.items() if not key.startswith('COV_CORE_')}
+    env.update(XDG_CACHE_HOME=str(other_cache), TEST_DB=str(database), TEST_ADDRESS=str(address))
+    if context == 'other-home':
+        env['HOME'] = str(tmp_path / 'disposable-home')
+    elif context == 'unverified-home':
+        env.pop('HOME', None)
+    process = subprocess.Popen([sys.executable, str(script), 'serve'], env=env)
+    try:
+        deadline = time.monotonic() + 5
+        while not address.exists():
+            assert process.poll() is None and time.monotonic() < deadline
+            time.sleep(.02)
+        result = cache.retire_enrolled_writers([source])
+        if context == 'same-home-other-cache':
+            assert result == [dict(target=str(source), status='updated', reason='retired legacy cache writer')]
+            assert process.wait(timeout=3) == 0
+        elif context == 'other-home':
+            assert result == [] and process.poll() is None
+        else:
+            assert len(result) == 1 and result[0]['status'] == 'deferred'
+            assert result[0]['target'] == str(source)
+            assert 'home could not be verified' in result[0]['reason']
+            assert process.poll() is None
+    finally:
+        if process.poll() is None:
+            process.terminate()
+        process.wait(timeout=3)

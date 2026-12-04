@@ -112,7 +112,7 @@ def sandbox(tmp_path):
 @pytest.fixture
 def managed_cache(sandbox):
     home, env = sandbox
-    worker = subprocess.Popen([sys.executable, str(REPO_ROOT/'libexec/t_session_cache.py'), 'serve'],
+    worker = subprocess.Popen([sys.executable, str(REPO_ROOT/'libexec/t_session_cache.py'), 'serve-managed'],
                               env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     probe = ('import runpy,sys; m=runpy.run_path(sys.argv[1]); '
              'sys.exit(bool(m["request"]("status").get("unavailable")))')

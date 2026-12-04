@@ -62,6 +62,41 @@ def test_noop_retries_partial_adapters_and_receipts(runtime, monkeypatch):
     assert calls == [True, True]
 
 
+def test_update_enrolls_before_retirement_and_reopens_only_migrated_clients(runtime, monkeypatch):
+    calls = []
+    worktree, edited = '/repo/legacy', '/repo/edited'
+    rows = [dict(worktree=worktree, status='adopted', reason='', restart=True, migration_at=1),
+            dict(worktree=edited, status='deferred', reason='local edits', restart=False, migration_at=None)]
+
+    def enroll(source, registered):
+        assert registered == ('/repo',)
+        calls.append(('enroll', source))
+        return dict(results=rows)
+
+    def retire(sources):
+        calls.append(('retire', sources))
+        return [dict(status='updated', target=worktree, reason='retired legacy cache writer')]
+
+    def restart(records, context):
+        calls.append(('restart', records))
+        return [dict(component='sessionrestart', status='updated', session='dev-t-1',
+                     target='socket:$1', reason='reopened conversation')]
+
+    modules = {'t_cache_rollout.py': dict(migrate_worktrees=enroll),
+               't_session_cache.py': dict(retire_enrolled_writers=retire,
+                                          retire_obsolete=lambda *a, **kw: dict(status='current')),
+               't_cache_session_restart.py': dict(restart_enrolled=restart)}
+    monkeypatch.setattr(runtime, 'module', modules.__getitem__)
+    monkeypatch.setattr(runtime, 'ADAPTERS', (runtime.Discovery(),))
+    monkeypatch.setattr(runtime, 'socket_hints', lambda: [])
+    response = runtime.reconcile(registered_repos=('/repo',))
+    assert calls == [('enroll', runtime.ROOT), ('retire', [worktree]), ('restart', rows)]
+    assert {(r['component'], r['status']) for r in response['results']} == {
+        ('discoverydaemon', 'current'), ('discoverydaemon', 'updated'), ('cacheclient', 'updated'),
+        ('cacheclient', 'deferred'), ('sessionrestart', 'updated')}
+    assert runtime.read(runtime.private_root() / 'last-reconcile.json') == response
+
+
 def test_content_fingerprint_and_development_pin(runtime, source, monkeypatch):
     before = runtime.fingerprint('terminalobserver')
     with (source / 'libexec/t_terminal_close.py').open('a') as stream: stream.write('\n# changed without a version bump\n')
