@@ -1388,6 +1388,53 @@ def test_config_nosleep_opens_shared_editor_only_with_clean_hub(t_mod, config_cl
         assert calls[0] == ['/fixture/companion-cli', 'config']
 
 
+@pytest.mark.parametrize('outcome', [0, 1, OSError('service unavailable')])
+def test_session_cache_settings_recheck_service_after_actions(t_mod, outcome):
+    actions = iter(['install', 'restart', 'stop', 'back'])
+    states = iter([
+        ('Not installed', 'Stopped', 'No'),
+        ('Installed', 'Running', 'Yes'),
+        ('Installed', 'Running', 'Yes'),
+        ('Installed', 'Stopped', 'Yes'),
+    ])
+    calls, notices = [], []
+    cooked = False
+
+    def pick(label, rows, *, context):
+        assert label == 'Session cache'
+        action = next(actions)
+        assert action in dict(rows)
+        assert ('Updated recently' in context) == (action in {'restart', 'stop'})
+        assert not cooked
+        return action
+
+    def terminal(mode):
+        nonlocal cooked
+        assert mode != cooked
+        cooked = mode
+
+    def command(action, service, machine, wait):
+        assert cooked
+        calls.append((action, service, machine, wait))
+        if action == 'restart':
+            if isinstance(outcome, OSError):
+                raise outcome
+            return outcome
+        return 0
+
+    ui = SimpleNamespace(pick=pick, restore=lambda: terminal(True), raw=lambda: terminal(False),
+                         done=lambda *args: notices.append(args))
+    background = dict(status=lambda service: next(states), cache_details=lambda: 'Updated recently',
+                      command=command)
+
+    t_mod._config_session_cache(ui, background)
+
+    assert calls == [(action, 'cache', False, 0) for action in ('install', 'restart', 'stop')]
+    assert notices == ([] if not outcome else [
+        ('Session cache', str(outcome) if isinstance(outcome, OSError) else 'Service action failed'),
+    ])
+
+
 class ContinuationMenu(InterruptMenu):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

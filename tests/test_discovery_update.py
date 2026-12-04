@@ -1,4 +1,5 @@
 """Update reconciliation talks only to the intended existing private listeners."""
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -89,7 +90,12 @@ def test_update_retires_both_legacy_namespace_forms(cache, installation, tmp_pat
     current_server, current_thread = listener(cache, current, cache._revision())
     old_server, old_thread = listener(cache, obsolete, cache._revision())
     try:
-        cache.retire_obsolete()
+        report = cache.retire_obsolete(report=True)
+        assert report['status'] == 'updated'
+        assert report['results'] == [
+            dict(status='updated', reason='obsolete listener retirement'),
+            dict(status='updated', reason='obsolete listener retirement'),
+        ]
         old_thread.join(2)
         assert not old_thread.is_alive()
         current_thread.join(2)
@@ -182,8 +188,36 @@ def test_retirement_stalled_listener_is_bounded(cache, installation):
 def test_retirement_with_no_helper_leaves_no_runtime_files(cache, installation, monkeypatch):
     roots = [cache._identity_runtime(identity) for identity in cache._retirement_identities(installation)]
     monkeypatch.setattr(cache.socket, 'socket', lambda *a: pytest.fail('opened an absent helper'))
-    cache.retire_obsolete()
+    assert cache.retire_obsolete(report=True) == dict(status='current', reason='', results=[])
     assert not any(root.exists() for root in roots)
+
+
+@pytest.mark.parametrize('case', ['valid', 'denied', 'incomplete', 'no-process', 'duplicate'])
+def test_darwin_writer_reads_only_unambiguous_cache_locations(cache, monkeypatch, case):
+    argc = 2 if case != 'no-process' else 0
+    payload = bytes(ctypes.c_int(argc))
+    if case != 'incomplete':
+        payload += (b'/usr/bin/python3\0\0python3\0/old/cache.py\0'
+                    b'HOME=/fixture/home\0XDG_CACHE_HOME=cache\0UNRELATED=private-fixture\0')
+    if case == 'duplicate':
+        payload += b'HOME=/fixture/other\0'
+
+    def sysctl(mib, count, output, size, data, length):
+        assert list(mib) == [1, 49, 321] and count == 3
+        assert data is None and length == 0
+        if case == 'denied':
+            return -1
+        ctypes.memmove(output, payload, len(payload))
+        ctypes.cast(size, ctypes.POINTER(ctypes.c_size_t)).contents.value = len(payload)
+        return 0
+
+    monkeypatch.setattr(cache.sys, 'platform', 'darwin')
+    monkeypatch.setattr(cache.ctypes, 'CDLL', lambda *args, **kwargs: type('Kernel', (), {'sysctl': staticmethod(sysctl)})())
+    if case == 'valid':
+        assert cache._writer_environment(321) == {b'HOME': '/fixture/home', b'XDG_CACHE_HOME': 'cache'}
+    else:
+        with pytest.raises(cache._WriterUnverified, match='ambiguous' if case == 'duplicate' else 'verified'):
+            cache._writer_environment(321)
 
 
 def test_update_retires_enrolled_writer_with_different_namespace_only_for_shared_database(cache, tmp_path):

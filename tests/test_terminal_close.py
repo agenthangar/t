@@ -39,6 +39,40 @@ def test_real_terminal_loss_differs_from_detach(close):
         os.close(slave)
 
 
+@pytest.mark.parametrize('registers', [True, False])
+def test_darwin_terminal_observes_only_its_terminal_and_client(close, monkeypatch, registers):
+    events, calls = [], []
+
+    def control(changes, maximum, timeout):
+        assert timeout == 0
+        if changes is None:
+            assert maximum == 2
+            return events
+        assert maximum == 0
+        calls.extend(changes)
+        if not registers:
+            raise OSError('client exited before registration')
+
+    queue = SimpleNamespace(control=control, close=lambda: calls.append('closed'))
+    kernel = SimpleNamespace(kqueue=lambda: queue, kevent=lambda ident, **options: (ident, options),
+                             KQ_EV_ADD=1, KQ_EV_ONESHOT=2, KQ_FILTER_VNODE=3,
+                             KQ_FILTER_PROC=4, KQ_NOTE_REVOKE=8, KQ_NOTE_EXIT=16)
+    monkeypatch.setattr(close, 'select', kernel)
+    if registers:
+        terminal = close.DarwinTerminal(11, '123')
+        monkeypatch.setattr(close, 'hung_up', lambda fd: fd == 11)
+        events.extend([SimpleNamespace(filter=3, fflags=8),
+                       SimpleNamespace(filter=4, fflags=close.NOTE_EXITSTATUS, data=signal.SIGHUP)])
+        terminal.observe()
+        assert terminal.revoked and terminal.status == -signal.SIGHUP
+        terminal.close()
+    else:
+        with pytest.raises(OSError, match='exited before registration'):
+            close.DarwinTerminal(11, '123')
+    assert calls == [(11, {'filter': 3, 'flags': 3, 'fflags': 8}),
+                     (123, {'filter': 4, 'flags': 3, 'fflags': 16 | close.NOTE_EXITSTATUS}), 'closed']
+
+
 @pytest.mark.parametrize('agent,screen,cursor,expected', [
     ('codex', 'OpenAI Codex\n› \n\n\x1b[2m? for shortcuts\x1b[0m\n', '1', True),
     ('claude', 'Welcome back\n❯ \n\x1b[2m─────\x1b[0m\n', '1', True),
@@ -449,6 +483,71 @@ def test_watcher_missing_callback_never_cleans_up(close, monkeypatch, tmp_path, 
     finally:
         if not lost:
             os.close(master)
+
+
+@pytest.mark.parametrize('restart', ['exec-failed', 'valid-checkpoint', 'changed-descriptor'])
+def test_watcher_reload_keeps_the_original_terminal_and_lock(close, monkeypatch, tmp_path, restart):
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path))
+    monkeypatch.setattr(close, 'DARWIN', False)
+    master, slave = pty.openpty()
+    tty = os.ttyname(slave)
+    lock = os.open(tmp_path / 'lock', os.O_CREAT | os.O_RDWR, 0o600)
+    socket, pid = '/fixture/socket', str(os.getpid())
+    base = str(close.event_path(socket, tty))
+    reload = Path(base + '.reload.json')
+    reload.write_text('{}')
+    close.notify_detached(socket, '$1', '%2', '321', tty)
+    saved = dict(socket=socket, tty=tty, client_pid=pid, terminal_fd='terminal',
+                 lock_fd='lock', token='original', gone_at=None, fingerprint='new')
+    publications, invocations, cleanups = [], [], []
+
+    def publish(path, role, selected_socket, **record):
+        assert role == 'terminalobserver' and selected_socket == socket
+        record['token'] = record['token'] or 'original'
+        publications.append(record)
+        path.write_text(json.dumps(record))
+        return record
+
+    def execv(executable, argv):
+        invocations.append(argv)
+        assert executable == sys.executable
+        assert os.get_inheritable(slave) and os.get_inheritable(lock)
+        raise OSError('replacement source unavailable')
+
+    helpers = dict(fd_identity={slave: 'terminal', lock: 'lock'}.__getitem__, publish=publish,
+                   read=lambda path: json.loads(path.read_text()), socket_aliases=lambda path: [path],
+                   validate_source=lambda source, role, fingerprint: fingerprint == 'new',
+                   replacement=lambda *args: dict(source='/fixture/update', fingerprint='new'),
+                   dispatcher=lambda: '/fixture/dispatch')
+    monkeypatch.setattr(close, 'runtime', lambda: helpers)
+    monkeypatch.setattr(close.os, 'execv', execv)
+    monkeypatch.setattr(close, 'attachment_stamp', lambda *args: pid + ':original')
+    monkeypatch.setattr(close, 'detached', lambda *args: cleanups.append(
+        (args[-2], os.get_inheritable(slave), os.get_inheritable(lock))) or 0)
+    checkpoint = None if restart == 'exec-failed' else json.dumps(
+        saved | ({'lock_fd': 'changed'} if restart == 'changed-descriptor' else {}))
+    try:
+        if restart == 'changed-descriptor':
+            with pytest.raises(ValueError, match='descriptor handoff changed'):
+                close.watch(socket, tty, pid, str(slave), str(lock), checkpoint)
+            assert not publications and not cleanups and reload.exists()
+        else:
+            assert close.watch(socket, tty, pid, str(slave), str(lock), checkpoint) == 0
+            assert not reload.exists()
+            assert publications[0]['token'] == 'original'
+            assert cleanups == [(slave, False, False)]
+            if restart == 'exec-failed':
+                assert invocations[0][1:5] == ['/fixture/dispatch', '/fixture/update',
+                                              'libexec/t_terminal_close.py', 'watch-resume']
+                assert invocations[0][-3:-1] == [str(slave), str(lock)]
+                assert json.loads(invocations[0][-1]) == saved
+            else:
+                assert not invocations
+    finally:
+        os.close(master)
+        if restart == 'changed-descriptor':
+            os.close(slave)
+            os.close(lock)
 
 
 @pytest.mark.parametrize('case,expected', [

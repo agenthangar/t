@@ -59,6 +59,7 @@ def test_redirected_login_output_is_inherited_without_hyperlinks(t_mod, monkeypa
 @pytest.mark.parametrize('answer,expected', [('fixture-code\n', 0), ('fail\n', 1), (None, 130)])
 def test_login_terminal_links_input_exit_and_interrupt(tmp_path, answer, expected, mode):
     env = cli_sandbox(tmp_path)
+    env.update({key: value for key, value in os.environ.items() if key.startswith('COV_CORE_')})
     if mode == 'sigterm' and answer is None: expected = 143
     if mode not in ('local', 'headless'): env['SSH_CONNECTION'] = 'fixture'
     if mode == 'hidden': env['HIDE_INPUT'] = '1'

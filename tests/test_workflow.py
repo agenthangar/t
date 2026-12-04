@@ -14,6 +14,41 @@ from test_config import Menu as ConfigMenu
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.mark.parametrize('leave', ['back', 'interrupt'])
+def test_session_color_menu_retains_edit_and_focus(t_mod, monkeypatch, leave):
+    original = {'color': '#203040'}
+    edited = {'color': '#344d6a'}
+    selections = []
+    def pick(title, rows, *, swatches, sections, default):
+        assert title == 'Session colors'
+        assert sections == {('idle', 'standard'): 'Standard', ('idle', 'priority'): 'Priority'}
+        key = ('waiting', 'priority')
+        selections.append(rows[default][0])
+        if len(selections) == 1:
+            assert swatches[key] == original['color']
+            return key
+        assert swatches[key] == edited['color']
+        if leave == 'interrupt':
+            raise KeyboardInterrupt
+        return 'back'
+
+    def edit(_, _helper, policy, section, stage, title, palette):
+        assert policy is original
+        assert (section, stage, title, palette) == ('session', 'waiting', 'Waiting on you', 'priority')
+        return edited
+
+    monkeypatch.setattr(t_mod, '_workflow_background_picker', edit)
+    helper = {'stage_background': lambda policy, *_: policy['color']}
+    ui = SimpleNamespace(pick=pick)
+    if leave == 'interrupt':
+        with pytest.raises(KeyboardInterrupt) as error:
+            t_mod._workflow_session_backgrounds(ui, helper, original)
+        assert error.value.workflow_policy is edited
+    else:
+        assert t_mod._workflow_session_backgrounds(ui, helper, original) is edited
+    assert selections == [('idle', 'standard'), ('waiting', 'priority')]
+
+
 class Menu(ConfigMenu):
     def pick(self, label, rows, default=0, **kwargs):
         if kwargs.get('multi'):

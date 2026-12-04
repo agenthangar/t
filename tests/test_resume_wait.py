@@ -391,6 +391,60 @@ def test_legacy_picker_restores_mark_and_focus_after_metadata_reorder(t_mod, tmp
     assert not (tmp_path / 'observed').exists()
 
 
+@pytest.mark.parametrize('result', ['built', 'missing-output', 'timeout'])
+def test_picker_stage_requires_a_complete_rebuilt_snapshot(t_mod, tmp_path, monkeypatch, result):
+    raw = '\t'.join(['local', 'sid', '/repo', 'api-1', 'detached', 'active', 'Task', 'codex', 'extra'])
+    view = {'hosts': []}
+    cache = {'rows': lambda _: raw + '\n', 'candidates': lambda *_: ['saved row']}
+
+    def run(args, **options):
+        assert args[:2] == ['zsh', '-lic'] and "'repo with spaces'" in args[2]
+        assert options['start_new_session'] and options['timeout'] == 5
+        assert not any(key.startswith('COV_CORE_') for key in options['env'])
+        if result == 'timeout':
+            raise t_mod.subprocess.TimeoutExpired(args, options['timeout'])
+        if result == 'built':
+            for name in ('source', 'rows-0', 'columns'):
+                (tmp_path / name).write_text('rendered\n')
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setenv('COV_CORE_SOURCE', 'private coverage')
+    monkeypatch.setattr(t_mod.subprocess, 'run', run)
+    args = (tmp_path, cache, view, ['api'], '1', ['repo with spaces'])
+    if result == 'built':
+        t_mod._resume_picker_stage(*args)
+        assert (tmp_path / 'all').read_text() == (tmp_path / 'rows-1').read_text() == 'rendered\n'
+    else:
+        error = t_mod.subprocess.TimeoutExpired if result == 'timeout' else ValueError
+        with pytest.raises(error):
+            t_mod._resume_picker_stage(*args)
+        assert not (tmp_path / 'all').exists()
+    assert (tmp_path / 'history').read_text() == 'saved row\n'
+    assert (tmp_path / 'live').read_text() == raw.removesuffix('\textra') + '\n'
+
+
+@pytest.mark.parametrize('choice', ['skip', None])
+def test_discovery_wait_restores_terminal_on_skip_and_cancel(t_mod, monkeypatch, choice):
+    events = []
+    refresh = lambda: None
+
+    def pick(title, choices, **options):
+        assert title == 'Refreshing sessions' and choices == [('skip', 'Skip waiting')]
+        assert options['refresh'] is refresh and options['back_label'] == 'cancel'
+        events.append('pick')
+        return choice
+
+    ui = SimpleNamespace(raw=lambda: events.append('raw'), pick=pick,
+                         restore=lambda: events.append('restore'))
+    monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
+    if choice is None:
+        with pytest.raises(KeyboardInterrupt):
+            t_mod._resume_discovery_wait(refresh)
+    else:
+        assert t_mod._resume_discovery_wait(refresh) == 'skip'
+    assert events == ['raw', 'pick', 'restore']
+
+
 def test_settled_picker_accepts_work_revision_without_rebuilding_other_columns(t_mod, tmp_path, monkeypatch):
     status_path = tmp_path / 'discovery-status'
     status = {'hosts': [{'host': 'local', 'status': 'current'}], 'work_revisions': {'local': 1}}
