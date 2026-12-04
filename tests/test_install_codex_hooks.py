@@ -66,7 +66,10 @@ def test_seeds_hooks_json_when_codex_home_exists(box):
     assert "Registered the SessionStart hook" in r.stdout
     assert_review_notice(r.stdout)
     data = hooks_of(home)
-    assert data == {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": HOOK_CMD}]}]}}
+    assert data == {"hooks": {
+        "SessionStart": [{"hooks": [{"type": "command", "command": HOOK_CMD}]}],
+        "UserPromptSubmit": [{"hooks": [{"type": "command", "command": HOOK_CMD + " --status-turn"}]}],
+    }}
 
 
 def test_quiet_update_only_reports_new_hook_setup(box):

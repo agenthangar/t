@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import runpy
 import shlex
+import sqlite3
 import sys
 import tempfile
 
@@ -219,18 +220,29 @@ def apply(tmux, pane, color):
         raise
 
 
-def verified_target(recovery, socket, pane):
+def verified_target(recovery, socket, pane, registered=None):
     row = next((row for row in recovery['panes'](socket) if row['pane'] == pane), None)
     if row and row['session'].startswith('dev-') and row.get('pane_dead') == '0':
         if (ROOT / '.git').is_file() and not Path(row['cwd']).resolve().is_relative_to(ROOT):
             return None
-        target = recovery['owner'](socket, row)
+        if registered and registered.get('owner_pid'):
+            # A native turn already carries the signed row's thread identity.
+            # Verify its process incarnation and pane instead of starting a login shell.
+            sid, start = registered['owner']
+            pid = registered['owner_pid']
+            identity = recovery['tmux'](socket, 'display-message', '-p', '-t', pane,
+                                        '#{DEV_AGENT}|#{CLAUDE_RESUME_ID}').stdout.strip()
+            if identity != 'codex|' + sid or recovery['process'](pid).get('start') != start:
+                return None
+            target = dict(row, sid=sid, start=start, pid=pid, agent='codex', socket=socket)
+        else:
+            target = recovery['owner'](socket, row)
         if target and target.get('pid') and recovery['descendant'](target['pid'], row['pane_pid']):
             return target
     return None
 
 
-def priority_path(target):
+def conversation_transcript(target):
     sid, agent, cwd = (target[key] for key in ('sid', 'agent', 'cwd'))
     if agent == 'codex':
         transcript = helper('t_lifecycle')['selected_rollout'](sid)
@@ -243,7 +255,12 @@ def priority_path(target):
         transcript = root / 'projects' / re.sub(r'[^A-Za-z0-9]', '-', cwd) / (sid + '.jsonl')
     if not transcript.is_file() or transcript.is_symlink():
         raise ValueError('The conversation history is unavailable.')
-    return transcript.parent / sid / 't-priority.log'
+    return transcript
+
+
+def priority_path(target):
+    transcript = conversation_transcript(target)
+    return transcript.parent / target['sid'] / 't-priority.log'
 
 
 def read_priority(fd):
@@ -284,12 +301,22 @@ def workflow_for(target):
     document, _ = workflow['load']()
     policy = workflow['resolve_context'](document, target['cwd'], target['agent'])['workflow']
     policy['row_owner'] = [target['sid'], target.get('start', '')]
-    policy['conversation'] = conversation_settings(target) if policy.get('enabled') else {}
+    policy['owner_pid'] = target.get('pid')
+    policy['conversation'] = {}
+    if policy.get('enabled'):
+        transcript = conversation_transcript(target)
+        policy['conversation'] = read_settings(transcript.parent / target['sid'] / 't-stage-settings.json')
+        if target.get('start'):
+            policy['observed_lead'] = helper('t_session_details')['turn_model'](
+                transcript, target['agent'], target['sid'])
     return workflow, policy
 
 
 def conversation_settings(target):
-    path = priority_path(target).with_name('t-stage-settings.json')
+    return read_settings(priority_path(target).with_name('t-stage-settings.json'))
+
+
+def read_settings(path):
     if path.parent.is_symlink():
         raise ValueError('The conversation asset directory is unsafe.')
     try:
@@ -349,9 +376,60 @@ def blend(top, base, opacity):
                          for i in (1, 3, 5))
 
 
+def observed_worker(parent, turn, stage):
+    if not turn:
+        return {}
+    home = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
+    read = helper('t_codex_store')['rows']
+    details = helper('t_session_details')
+    query = ('SELECT t.id, t.rollout_path FROM thread_spawn_edges e JOIN threads t '
+             'ON t.id=e.child_thread_id WHERE e.parent_thread_id=? AND t.agent_path=? '
+             'ORDER BY t.updated_at DESC LIMIT 8')
+    for db in sorted(home.glob('state_*.sqlite'), reverse=True):
+        try:
+            candidates = read(db, query, (parent, '/root/' + stage), initialize_sidecars=False)
+        except sqlite3.Error:
+            continue
+        for sid, filename in candidates:
+            if not filename:
+                continue
+            path = home / filename
+            try:
+                with path.open('rb') as stream:
+                    header = json.loads(stream.readline(1024 * 1024))
+                meta = header.get('payload', {}) if isinstance(header, dict) else {}
+                if not isinstance(header, dict) or header.get('type') != 'session_meta' or not isinstance(meta, dict) or meta.get('id') != sid:
+                    continue
+                spawn = details['_stage_spawn'](meta.get('source'))
+                if spawn.get('parent_thread_id') != parent or spawn.get('agent_path') != '/root/' + stage:
+                    continue
+                settings = details['turn_model'](path, 'codex', sid)
+                if settings.get('root_turn_id') == turn:
+                    return settings
+            except (OSError, ValueError):
+                continue
+    return {}
+
+
 def paint_workflow(tmux, pane, workflow, policy, tool, section, stage):
     rows = stage_rows(workflow, policy, tool)
-    state = dict(layout_version=2, owner=policy.get('row_owner'), rows=rows, prefs=policy.get('conversation', {}),
+    lead = policy.get('observed_lead')
+    if rows and lead is not None:
+        observed = model_label(lead) if lead.get('model') else 'unknown'
+        rows[0] = ('lead', 'lead', observed)
+        if section == 'workflow' and not policy.get('conversation', {}).get('single'):
+            for index, (key, label, planned) in enumerate(rows[1:], 1):
+                if key != stage or planned == 'manual':
+                    continue
+                separate = stage in workflow['model_stages'](policy)
+                if stage == 'implementation':
+                    separate = workflow['implementation_worker'](policy)
+                if separate:
+                    worker = observed_worker(policy['row_owner'][0], lead.get('turn_id'), stage) if tool == 'codex' else {}
+                    observed = model_label(worker) if worker.get('model') else 'unconfirmed'
+                rows[index] = (key, label, observed)
+    state = dict(layout_version=3, owner=policy.get('row_owner'), owner_pid=policy.get('owner_pid'),
+                 rows=rows, prefs=policy.get('conversation', {}),
                  section=section, stage=stage)
     if get(tmux, pane, ROW_STATE) != json.dumps(state):
         write_layout(tmux, pane, state, remember=True)
@@ -366,7 +444,7 @@ def write_layout(tmux, pane, state, remember=False):
     elif section == 'workflow' and stage not in prefs.get('off', []) and active_label:
         hint = 'active ' + active_label
     else:
-        hint = 'waiting' if (section, stage) == ('session', 'waiting') else ''
+        hint = {'waiting': 'waiting', 'lead': 'active lead'}.get(stage, '') if section == 'session' else ''
     options['@t-appearance-stage-label'] = hint
     if rows:
         options.update(layout_options(rows, prefs, section, stage))
@@ -404,7 +482,8 @@ def layout_options(rows, prefs, section, stage):
     mode = 'use stage models' if single else 'use one model'
     mode_label = f'#{{?{NARROW_STATUS},{mode.removeprefix("use ")},{mode}}}'
     action = ('#[align=right] #[range=user|t-model underscore]' + mode_label + normal + ' ') if len(rows) > 1 else ''
-    lead_style = active_model if single and not paused and section == 'workflow' else f'#[fg={model_color(lead)}]'
+    lead_active = (section, stage) == ('session', 'lead') or (single and section == 'workflow' and not paused)
+    lead_style = active_model if lead_active else f'#[fg={model_color(lead)}]'
     lead_part = f'lead {lead_style}{lead}' + normal
     parts = []
     for key, label, model in entries:
@@ -471,7 +550,8 @@ def paint_priority(tmux, pane, colors, enabled):
 
 
 def apply_current(tmux, pane, enabled, section, stage, workflow, policy, preview=None):
-    colors = {mode: workflow['stage_background'](policy, section, stage, mode)
+    palette_stage = 'idle' if (section, stage) == ('session', 'lead') else stage
+    colors = {mode: workflow['stage_background'](policy, section, palette_stage, mode)
               for mode in ('standard', 'priority')}
     if preview != (enabled, colors):
         paint_priority(tmux, pane, colors, enabled)
@@ -554,6 +634,8 @@ def signal(recovery, socket, pane, sid, owner_start, event, section='workflow', 
             section, stage = 'session', 'waiting'
         elif event == 'resume':
             section, stage = resume
+            if (section, stage) == ('session', 'idle'):
+                stage = 'lead'
             prefs = policy.get('conversation', {})
             if section == 'workflow' and (prefs.get('paused') or stage in prefs.get('off', [])):
                 section, stage = 'session', 'idle'
@@ -586,9 +668,9 @@ def reporting_instructions(tool, sid, pid):
     if not start:
         return ''
     prefix = shlex.join([sys.executable, str(Path(__file__).resolve()), 'signal', socket, pane, sid, start])
-    return (f'Session work status: run `{prefix} resume` when you start or resume a task, '
+    return (f'Session work status: run `{prefix} resume` at the start of each turn, including follow-ups, '
             f'`{prefix} waiting` when paused for the user, and `{prefix} complete` when the task is complete. '
-            f'When entering a workflow stage use `{prefix} enter workflow STAGE`. '
+            f'When entering a workflow stage use `{prefix} enter workflow STAGE`. Repeat the stage report once a delegated worker starts. '
             'Report completion only when the task itself is done.')
 
 
@@ -622,6 +704,35 @@ def refresh(recovery, socket, pane, sid=None, agent_pid=None):
         sync_controls(tmux, socket, pane, target)
         apply_current(tmux, pane, priority(priority_path(target)), section, stage, workflow, policy)
         paint_workflow(tmux, pane, workflow, policy, target.get('agent', 'codex'), section, stage)
+
+
+def native_turn():
+    """Codex supplies the new turn model before its rollout is necessarily written."""
+    socket = os.environ.get('TMUX', '').rsplit(',', 2)[0]
+    pane = os.environ.get('TMUX_PANE', '')
+    if not socket.startswith('/') or not re.fullmatch(r'%\d+', pane):
+        return
+    payload = json.load(sys.stdin)
+    if not isinstance(payload, dict) or payload.get('hook_event_name') != 'UserPromptSubmit':
+        return
+    sid, turn, model = (payload.get(key) for key in ('session_id', 'turn_id', 'model'))
+    if not all(isinstance(value, str) and value for value in (sid, turn, model)):
+        return
+    recovery = helper('t_recovery')
+    tmux = lambda *args: recovery['tmux'](socket, *args)
+    with locked_pane(recovery, socket, pane):
+        saved = load_option(tmux, pane, ROW_STATE)
+        if not saved.get('owner') or saved['owner'][0] != sid or payload.get('agent_id'):
+            return
+        target = verified_target(recovery, socket, pane, saved)
+        if not target or target['agent'] != 'codex' or saved['owner'] != [target['sid'], target['start']]:
+            return
+        workflow, policy = workflow_for(target)
+        recorded = policy.get('observed_lead', {})
+        if (recorded.get('turn_id'), recorded.get('model')) != (turn, model):
+            policy['observed_lead'] = dict(model=model, turn_id=turn)
+        section, stage = stage_for(tmux, pane, target)
+        paint_workflow(tmux, pane, workflow, policy, 'codex', section, stage)
 
 
 def refresh_registered(recovery, socket):
@@ -859,7 +970,8 @@ def popup(recovery, socket, pane):
     section, stage = stage_for(tmux, pane, target)
     workflow, policy = workflow_for(target)
     cli = runpy.run_path(str(ROOT / 'bin' / 't'))
-    stages = {('session', 'idle'): 'No active stage', ('session', 'waiting'): 'Waiting on you'}
+    stages = {('session', 'idle'): 'No active stage', ('session', 'waiting'): 'Waiting on you',
+              ('session', 'lead'): 'Active lead'}
     prefs = policy.get('conversation', {})
     workflow_stages = dict(cli['_workflow_palette_stages'](workflow, policy))
     stages.update({('workflow', key): workflow_stages.pop(key, title)

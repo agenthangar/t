@@ -148,6 +148,9 @@ Use the two-row managed tmux layout. The first row carries session identity,
 conversation title, and the lowercase priority control. Align the quieter second
 row with the title. Show the lead and versioned stage models, separate stage/model pairs with thin vertical
 dividers, highlight the active pair, and expose overflow through a clickable count.
+Show the recorded lead model and effort. The active stage shows the lead for work
+in the main conversation or the verified worker for delegated work. Use
+`unconfirmed` until the worker reports a model. Inactive stages show their settings.
 In workflow settings, show Standard and Priority swatches once next to the
 stage name. Preserve user bindings, custom status content, and pane style
 attributes. See the [workflow appearance contract](ui/README.md#workflow-settings-and-resets).

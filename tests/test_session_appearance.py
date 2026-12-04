@@ -1,8 +1,11 @@
 """Session colors use per-pane styles and transferable conversation state."""
+import io
+import json
 import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 
@@ -432,3 +435,74 @@ def test_ship_click_paints_before_owner_lookup_and_rolls_back(appearance, server
         appearance.setting(appearance.helper('t_recovery'), socket, '%0', 'thread', 'start',
                            appearance.stage_range('delivery'))
     assert widest() == before
+
+
+def test_native_turn_updates_model_before_rollout_and_rejects_other_owner(appearance, server, monkeypatch, tmp_path):
+    socket, tmux = server
+    target = dict(sid='owner', start='start', agent='codex')
+    workflow = appearance.helper('t_workflow')
+    policy = workflow['defaults']()['workflows']['standard']
+    policy.update(row_owner=['owner', 'start'], model_stages=['planning', 'implementation'],
+                  observed_lead=dict(model='gpt-6.2-sol', effort='high', turn_id='old'))
+    policy['implementation'].update(model='gpt-6.2-sol', effort='high')
+    monkeypatch.setattr(appearance, 'verified_target', lambda *_: target)
+    monkeypatch.setattr(appearance, 'workflow_for', lambda _: (workflow, dict(policy)))
+    monkeypatch.setenv('XDG_CACHE_HOME', str(tmp_path / 'cache'))
+    monkeypatch.setenv('TMUX', socket + ',0,0')
+    monkeypatch.setenv('TMUX_PANE', '%0')
+    appearance.set_option(tmux, '%0', appearance.STAGE, json.dumps(dict(
+        sid='owner', owner_start='start', section='workflow', stage='implementation')))
+    appearance.paint_workflow(tmux, '%0', workflow, policy, 'codex', 'workflow', 'implementation')
+
+    def submit(**values):
+        payload = dict(hook_event_name='UserPromptSubmit', session_id='owner', model='gpt-6.2-astra', turn_id='new')
+        monkeypatch.setattr(appearance.sys, 'stdin', io.StringIO(json.dumps({**payload, **values})))
+        appearance.native_turn()
+        return {key: model for key, _, model in appearance.load_option(tmux, '%0', appearance.ROW_STATE)['rows']}
+
+    assert submit(session_id='sibling')['lead'] == 'Sol 6.2 H'
+    assert submit(agent_id='child')['lead'] == 'Sol 6.2 H'
+    pending = submit()
+    assert pending['lead'] == pending['implementation'] == 'Astra 6.2'
+    assert pending['delivery'] == 'Sol 6.2 H'
+    policy['observed_lead'] = dict(model='gpt-6.2-astra', effort='xhigh', turn_id='new')
+    assert submit()['implementation'] == 'Astra 6.2 X'
+
+
+def test_stage_worker_requires_matching_parent_stage_and_turn(appearance, monkeypatch, tmp_path):
+    monkeypatch.setenv('CODEX_HOME', str(tmp_path))
+    rollout = tmp_path / 'worker.jsonl'
+    with sqlite3.connect(tmp_path / 'state_5.sqlite') as db:
+        db.execute('CREATE TABLE threads(id, rollout_path, agent_path, updated_at)')
+        db.execute('CREATE TABLE thread_spawn_edges(parent_thread_id, child_thread_id)')
+        db.execute('INSERT INTO threads VALUES(?,?,?,1)', ('child', str(rollout), '/root/planning'))
+        db.execute("INSERT INTO thread_spawn_edges VALUES('parent','child')")
+    def record(parent, turn):
+        spawn = dict(parent_thread_id=parent, agent_path='/root/planning')
+        meta = dict(id='child', source=dict(subagent=dict(thread_spawn=spawn)))
+        model = dict(root_turn_id=turn, model='gpt-6.2-astra', effort='high')
+        rollout.write_text(json.dumps(dict(type='session_meta', payload=meta)) + '\n' +
+                           json.dumps(dict(type='turn_context', payload=model)) + '\n')
+    for parent, turn in [('other', 'current'), ('parent', 'prior')]:
+        record(parent, turn)
+        assert appearance.observed_worker('parent', 'current', 'planning') == {}
+    record('parent', 'current')
+    assert appearance.observed_worker('parent', 'current', 'planning')['effort'] == 'high'
+    assert appearance.observed_worker('parent', 'current', 'review') == {}
+    with rollout.open('a') as f:
+        f.write(json.dumps(dict(type='event_msg', payload=dict(type='task_started'))) + '\n')
+    assert appearance.observed_worker('parent', 'current', 'planning') == {}
+
+
+def test_native_turn_fast_verification_rejects_reused_owner(appearance, server, tmp_path):
+    socket, tmux = server
+    row = dict(pane='%0', pane_pid='123', session='dev-colors-1', pane_dead='0', cwd=str(REPO_ROOT))
+    recovery = dict(panes=lambda _: [row], tmux=lambda _, *args: tmux(*args),
+                    process=lambda _: {'start': 'live'}, descendant=lambda pid, ancestor: (pid, ancestor) == ('456', '123'))
+    cached = dict(owner=['thread', 'live'], owner_pid='456')
+    tmux('set-environment', '-t', 'dev-colors-1', 'DEV_AGENT', 'codex')
+    tmux('set-environment', '-t', 'dev-colors-1', 'CLAUDE_RESUME_ID', 'thread')
+    assert appearance.verified_target(recovery, socket, '%0', cached)['sid'] == 'thread'
+    assert not appearance.verified_target(recovery, socket, '%0', dict(cached, owner=['thread', 'old']))
+    tmux('set-environment', '-t', 'dev-colors-1', 'CLAUDE_RESUME_ID', 'replacement')
+    assert not appearance.verified_target(recovery, socket, '%0', cached)

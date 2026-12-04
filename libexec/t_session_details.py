@@ -69,6 +69,43 @@ def session_cells(row, glyph, remote=False):
     return [*cells, row['slot'], row.get('summary') or '']
 
 
+def turn_model(path, agent, sid):
+    """Read model evidence for this conversation's newest recorded turn."""
+    try:
+        with open(path, 'rb') as stream:
+            for line in _reverse_lines(stream, limit=8 * 1024 * 1024):
+                if agent == 'codex' and b'"turn_context"' not in line and b'"task_started"' not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except (ValueError, UnicodeError):
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                kind = row.get('type')
+                if agent == 'codex':
+                    payload = row.get('payload')
+                    if not isinstance(payload, dict):
+                        continue
+                    if kind == 'event_msg' and payload.get('type') == 'task_started':
+                        break  # The new turn hasn't published its model yet.
+                    if kind == 'turn_context':
+                        return {key: payload[key] for key in ('model', 'effort', 'turn_id', 'root_turn_id')
+                                if isinstance(payload.get(key), str) and payload[key]}
+                elif row.get('sessionId') == sid and not row.get('isSidechain'):
+                    model = recorded_model(row)
+                    if model:
+                        return {'model': model}
+                    if kind == 'user' and isinstance(row.get('message'), dict):
+                        content = row['message'].get('content')
+                        if isinstance(content, str) or (isinstance(content, list) and any(
+                                isinstance(block, dict) and block.get('type') == 'text' for block in content)):
+                            break
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
 def transcript_model(path):
     """Last recorded model, bounded to the transcript tail; no configured guesses."""
     try:
@@ -96,18 +133,20 @@ def transcript_model(path):
     return '-'
 
 
-def _reverse_lines(fh):
+def _reverse_lines(fh, *, limit=None):
     """Read newest records first without loading an entire rollout into memory."""
     offset = fh.seek(0, 2)
+    start = max(0, offset - limit) if limit is not None else 0
     pending = b''
-    while offset:
-        size = min(offset, 64 * 1024)
+    while offset > start:
+        size = min(offset - start, 64 * 1024)
         offset -= size
         fh.seek(offset)
         lines = (fh.read(size) + pending).split(b'\n')
         pending = lines[0]
         yield from reversed(lines[1:])
-    yield pending
+    if start == 0:
+        yield pending
 
 
 def _turn_timestamp(value):
