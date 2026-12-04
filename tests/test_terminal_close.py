@@ -124,7 +124,7 @@ def _attach(base, env, socket, count=1):
     return master, process
 
 
-@pytest.mark.parametrize('case', ['empty', 'completed', 'draft', 'dirty', 'open-pr', 'busy', 'detach', 'detach-close', 'background', 'another-client',
+@pytest.mark.parametrize('case', ['empty', 'completed', 'owner-retry', 'draft', 'dirty', 'open-pr', 'busy', 'detach', 'detach-close', 'background', 'another-client',
     'completed-preview', 'busy-preview', 'draft-preview', 'dirty-preview', 'unmerged-preview', 'open-pr-preview', 'mixed-preview'])
 def test_public_terminal_closure(lifecycle, close, case):
     base, env = lifecycle
@@ -140,7 +140,7 @@ def test_public_terminal_closure(lifecycle, close, case):
             env['T_TEST_EXTRA_WORK'] = '1'
     screen = '\x1b[2J\x1b[HOpenAI Codex (v0.1)\r\n\r\n› ' + ('keep this draft' if case == 'draft' else '')
     env = {**env, 'T_TEST_AGENT_SCREEN': screen, 'T_TEST_AGENT_SECONDS': '180'}
-    if case in ('completed', 'busy'):
+    if case in ('completed', 'owner-retry', 'busy'):
         env['T_TEST_FRESH_SID'] = SID
     result = _shell(base, env, 't session open repo 1 --codex')
     assert result.returncode == 0, result.stderr
@@ -149,10 +149,10 @@ def test_public_terminal_closure(lifecycle, close, case):
     gh = base / 'bin/gh'
     gh.write_text('#!/bin/sh\nprintf \'%s\\n\' \'' + ('[{"number":1}]' if case == 'open-pr' else '[]') + "'\n")
     gh.chmod(0o755)
-    if case in ('completed', 'busy'):
+    if case in ('completed', 'owner-retry', 'busy'):
         path = base / 'rollout.jsonl'
         records = [{'type': 'event_msg', 'payload': {'type': 'task_started'}}]
-        if case == 'completed':
+        if case in ('completed', 'owner-retry'):
             records.append({'type': 'event_msg', 'payload': {'type': 'task_complete'}})
         path.write_text(''.join(json.dumps(record) + '\n' for record in records))
         cache = Path(env['XDG_CACHE_HOME']) / 'claude-sessions/rollouts'
@@ -174,6 +174,16 @@ def test_public_terminal_closure(lifecycle, close, case):
     socket = _run([str(base / 'bin/tmux'), 'display-message', '-p', '-t', '=dev-repo-1:', '#{socket_path}'], env=env, cwd=base).stdout.strip()
     hooks = _run([str(base / 'bin/tmux'), 'show-hooks', '-t', '=dev-repo-1:'], env=env, cwd=base)
     assert 't_terminal_close.py' in hooks.stdout
+    failed_lookup = base / 'first-owner-lookup'
+    if case == 'owner-retry':
+        # Fail precisely the first ownership probe, while the real PTY and
+        # tmux hooks exercise an immediate window loss on the next line.
+        shell = shutil.which('zsh')
+        shim = base / 'bin/zsh'
+        shim.write_text('#!/bin/sh\ncase "$*" in *_dev_session_claude_pid*)\n'
+                        '  if mkdir ' + shlex.quote(str(failed_lookup)) + ' 2>/dev/null; then exit 1; fi;;\nesac\n'
+                        'exec ' + shlex.quote(shell) + ' "$@"\n')
+        shim.chmod(0o755)
     master, process = _attach(base, env, socket)
     second = _attach(base, env, socket, 2) if case == 'another-client' else None
     try:
@@ -187,13 +197,20 @@ def test_public_terminal_closure(lifecycle, close, case):
                 # Leave the terminal alive until the detach observer has exited.
                 time.sleep(1)
         else:
+            if case == 'owner-retry':
+                _until(failed_lookup.exists)
             os.close(master)
             master = None
             process.wait(timeout=5)
         def alive():
             return _run([str(base / 'bin/tmux'), 'has-session', '-t', '=dev-repo-1:'], env=env, cwd=base).returncode == 0
-        if case in ('empty', 'completed'):
+        if case in ('empty', 'completed', 'owner-retry'):
             _until(lambda: not alive(), seconds=25)
+            # tmux removes the pane before the lifecycle writes its final
+            # receipt. Keep the sandbox alive until the observer has exited.
+            state = Path(env['XDG_STATE_HOME']) / 't/terminal-close'
+            _until(lambda: not list(state.glob('*.ready')) and
+                   not list(state.glob('*.runtime.json')), seconds=20)
             if preview_pid:
                 _until(lambda: preview_pid not in close.process_table() or
                        close.process_table()[preview_pid]['state'].startswith('Z'))
@@ -395,7 +412,8 @@ def test_watcher_uses_retained_fd_and_exact_event(close, monkeypatch, tmp_path, 
     lock = os.open(tmp_path / 'lock', os.O_CREAT | os.O_RDWR, 0o600)
     close.notify_detached('/socket', '$1', '%2', '123', tty)
     calls = []
-    monkeypatch.setattr(close, 'detached', lambda *args: calls.append((args, close.hung_up(args[-1]))) or 0)
+    monkeypatch.setattr(close, 'attachment_stamp', lambda *args: '123:original')
+    monkeypatch.setattr(close, 'detached', lambda *args: calls.append((args[:-1], close.hung_up(args[-2]))) or 0)
     if lost:
         os.close(master)
     try:
@@ -1049,3 +1067,89 @@ def test_delayed_terminal_cleanup(lifecycle, outcome):
     assert not ticket.exists()
     assert alive() == (outcome == 'refuses-term')
     assert (worktree / 'shipped.txt').read_text() == 'approved change'
+
+
+def test_transient_owner_lookup_runs_after_observer_starts(close, monkeypatch, tmp_path):
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path))
+    master, slave = pty.openpty()
+    tty = os.ttyname(slave)
+    started = []
+    attempts = []
+    helpers = close.runtime()
+
+    def adopt(*args):
+        assert started
+        attempts.append(args)
+        return len(attempts) == 2
+
+    helpers.update(canonical_socket=lambda value: value, socket_identity=lambda _: (1, 2),
+                   adopt_attachment=adopt)
+    monkeypatch.setattr(close, 'runtime', lambda: helpers)
+    monkeypatch.setattr(close, 'stamp_attachment', lambda *args: None)
+    monkeypatch.setattr(close, 'tmux', lambda *args: subprocess.CompletedProcess(args, 0, tty + '|123\n', ''))
+    monkeypatch.setattr(close.subprocess, 'Popen', lambda argv, **kwargs: started.append(argv))
+    base = close.event_path('/socket', tty)
+    old = Path(str(base) + '.event')
+    old.write_text('["$1", "%1", "555"]')
+    try:
+        assert close.attached('/socket', tty, '123') == 0
+        assert len(started) == 1 and len(attempts) == 2
+        archived, = base.parent.glob('*.orphan')
+        assert archived.read_text() == '["$1", "%1", "555"]'
+        assert not old.exists()
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+@pytest.mark.parametrize('outcome', ['retry', 'reopened', 'changed-server', 'replaced-pane', 'busy', 'concurrent'])
+def test_verified_loss_survives_dispatch_interruption(tmp_path, monkeypatch, outcome):
+    queue = load_script(REPO_ROOT / 'libexec/t_close_queue.py', 'verified_close_queue')
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path))
+    socket = '/tmux/socket'
+    stamp = '123:' + 'a' * 32
+    args = (socket, '$1', '%1', '222', stamp)
+    binding = dict(identity='$1', pane='%1', pane_pid='222')
+    helper = dict(socket_identity=lambda _: (1, 2), panes=lambda _: [binding],
+                  same_owner=lambda *args: True)
+    class Hooks:
+        def inspect(self, *args):
+            return {'status': 'current'}
+    helper['Hooks'] = Hooks
+    calls = []
+
+    def dispatch(*values, observed_ns):
+        assert values == args
+        calls.append(observed_ns)
+        if len(calls) == 1:
+            assert list((queue.base() / 'verified-loss').glob('*.json'))
+            raise InterruptedError()
+        return subprocess.CompletedProcess([], int(outcome == 'busy'), '', 'unfinished turn')
+
+    api = dict(runtime=lambda: helper, process_detail=lambda _: dict(birth=[123, 456]),
+               attachment_stamp=lambda *args: stamp,
+               attachment_matches=lambda *args: True, dispatch_close=dispatch, receipt=lambda *args: None)
+    monkeypatch.setattr(queue, 'terminal', lambda: api)
+    with pytest.raises(InterruptedError):
+        queue.verified_loss(*args, dict(terminal_revoked=True, client_exit=1))
+    path, = (queue.base() / 'verified-loss').glob('*.json')
+    record = json.loads(path.read_text())
+    os.utime(path, (1, 1))
+    if outcome == 'reopened':
+        api['attachment_stamp'] = lambda *args: '456:' + 'b' * 32
+    elif outcome == 'changed-server':
+        helper['socket_identity'] = lambda _: (3, 4)
+    elif outcome == 'replaced-pane':
+        api['process_detail'] = lambda _: dict(birth=[321, 654])
+    elif outcome == 'concurrent':
+        with path.open() as claimed:
+            fcntl.flock(claimed, fcntl.LOCK_EX)
+            assert queue.handle_loss(path) == 0
+            assert calls == [None] and path.exists()
+    import threading
+    queue.tick(threading.Event())
+    assert not path.exists()
+    if outcome in ('reopened', 'changed-server', 'replaced-pane'):
+        assert calls == [None]
+    else:
+        assert calls == [None, record['observed_ns']]
