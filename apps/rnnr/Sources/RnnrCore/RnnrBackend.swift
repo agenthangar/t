@@ -22,7 +22,10 @@ public struct SessionRow: Identifiable, Sendable {
 
     init(raw: WireRow, host: String, configured: Bool) {
         slot = visible(raw.slot ?? "Unknown session")
-        title = visible(raw.title.flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled session")
+        let originalTitle = visible(raw.title.flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled session")
+        title = raw.pr == nil ? originalTitle : originalTitle.replacingOccurrences(
+            of: " · #[1-9][0-9]*(?: (?:open|closed|merged|draft|conflict|\\?)(?:, still in progress)?)?$",
+            with: "", options: .regularExpression)
         self.host = visible(host)
         agent = raw.agent.map(visible)
         inProgress = raw.in_progress == true
