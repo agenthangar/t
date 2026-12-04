@@ -64,6 +64,8 @@ def arm(socket, session, pane, pane_pid, generation, agent, sid, pid, workspace,
             re.fullmatch(r'[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}', sid) and
             agent in ('codex', 'claude') and pid.isdecimal()):
         return
+    if os.environ.get('_T_VERIFIED_LOSS_NS'):
+        return  # Replayed losses cannot enroll a newer turn for shipping cleanup.
     api = terminal()
     ticket = dict(socket=socket, session=session, pane=pane, pane_pid=pane_pid, generation=generation,
                   agent=agent, sid=sid, pid=pid, workspace=workspace, transcript=transcript)
@@ -194,7 +196,110 @@ def read_ticket(path):
     return json.loads(data)
 
 
+def verified_loss(socket, session, pane, pane_pid, generation, evidence):
+    """Publish the original observer's proof before attempting any lifecycle effects."""
+    api = terminal()
+    incarnation = api['runtime']()['socket_identity'](socket)
+    if not incarnation or not re.fullmatch(r'[0-9]+:[0-9a-f]{32}', generation):
+        return 1
+    folder = base() / 'verified-loss'
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if folder.is_symlink():
+        raise ValueError('unsafe verified loss directory')
+    ticket = dict(socket=socket, socket_id=list(incarnation), session=session, pane=pane,
+                  pane_pid=pane_pid, generation=generation, observed_ns=time.time_ns(),
+                  evidence=evidence)
+    path = folder / (generation + '.json')
+    with tempfile.NamedTemporaryFile(dir=folder, mode='w', delete=False) as stream:
+        json.dump(ticket, stream)
+    try:
+        os.link(stream.name, path)
+    except FileExistsError:
+        pass
+    finally:
+        os.unlink(stream.name)
+    for delay in (0, .25, 1):
+        if delay:
+            time.sleep(delay)
+        try:
+            status = handle_loss(path, immediate=True, replay=bool(delay))
+        except FileNotFoundError:
+            if path.exists():
+                raise
+            return 0
+        if not status or not path.exists():
+            return status
+    return status
+
+
+def handle_loss(path, *, immediate=False, replay=True):
+    # The immutable record is also its claim lock. A crashing dispatcher leaves
+    # it available, and a second opener cannot dispatch an already unlinked file.
+    api = terminal()
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW)) as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 0
+        info = os.fstat(stream.fileno())
+        if not info.st_nlink or (not immediate and time.time() - info.st_mtime < 60):
+            return 0
+        ticket = json.load(stream)
+        socket, session, pane, pid, generation = (
+            ticket[key] for key in ('socket', 'session', 'pane', 'pane_pid', 'generation'))
+        observed = ticket['observed_ns']
+        helper = api['runtime']()
+        incarnation = helper['socket_identity'](socket)
+        if (time.time_ns() - observed >= DAY * 10**9 or
+                (incarnation and list(incarnation) != ticket['socket_id'])):
+            path.unlink()
+            return 0
+        os.utime(stream.fileno())
+        current_stamp = api['attachment_stamp'](socket, session)
+        if current_stamp and current_stamp != generation:
+            path.unlink()
+            return 0
+        if not incarnation:
+            return 1
+        if not api['attachment_matches'](socket, session, pane, pid, generation):
+            rows = api['tmux'](socket, 'list-panes', '-a', '-F',
+                               '#{session_id}|#{pane_id}|#{pane_pid}|#{session_attached}')
+            if not rows.returncode and '|'.join((session, pane, pid, '0')) not in rows.stdout.splitlines():
+                path.unlink()  # Closed, reattached, or replaced while dispatch was interrupted.
+                return 0
+            return 1
+        # Owner adoption can still be catching up. Never authorize a close
+        # through a pinned or customized hook or against an unverified owner.
+        binding = next((row for row in helper['panes'](socket)
+                        if (row['identity'], row['pane'], row['pane_pid']) == (session, pane, pid)), None)
+        if (not binding or helper['Hooks']().inspect({}, (socket, binding))['status'] != 'current'
+                or not helper['same_owner'](socket, binding, ROOT)):
+            return 1
+        result = api['dispatch_close'](socket, session, pane, pid, generation,
+                                       observed_ns=observed if replay else None)
+        reason = result.stderr[-2000:].strip() if result.returncode else 'session closed'
+        api['receipt'](socket, session, dict(ticket['evidence'], code=result.returncode,
+                       decision='preserve' if result.returncode else 'terminate',
+                       reason=reason or 'lifecycle refused cleanup'))
+        # A returned lifecycle verdict is definitive. Interruptions leave the
+        # claim available for reconciliation with the original attachment.
+        if result.returncode >= 0:
+            path.unlink()
+        return result.returncode
+
+
+def retry_verified(stopped=None):
+    for path in sorted((base() / 'verified-loss').glob('*.json')):
+        if (stopped and stopped.is_set()) or (base() / 'cleanup.stopped').exists():
+            return
+        try:
+            handle_loss(path)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+
+
 def tick(stopped):
+    retry_verified(stopped)
     for path in sorted(queue().glob('*.json')):
         if stopped.is_set() or (base() / 'cleanup.stopped').exists():
             break
@@ -208,21 +313,23 @@ def tick(stopped):
                 continue
             proof = prepare(ticket)
             if proof and not stopped.is_set():
-                # Consume before any lifecycle effects so a crash never repeats a stop.
-                path.unlink()
+                # Keep the original ticket until dispatch records its outcome.
                 api = terminal()
                 result = api['dispatch_close'](ticket['socket'], ticket['session'], ticket['pane'],
                                                ticket['pane_pid'], ticket['generation'], json.dumps(proof))
                 api['receipt'](ticket['socket'], ticket['session'],
                                dict(delayed=True, decision='preserve' if result.returncode else 'terminate',
                                     code=result.returncode, reason=result.stderr[-2000:].strip()))
+                if result.returncode >= 0:
+                    path.unlink(missing_ok=True)
             else:
                 ticket['due'] = now + ticket['interval']
                 terminal()['atomic_write'](path, json.dumps(ticket))
         except (Cancelled, FileNotFoundError, ProcessLookupError):
             path.unlink(missing_ok=True)
-        except (OSError, ValueError, KeyError, TypeError, SyntaxError):
-            # Unknown private evidence cannot authorize a stop.
+        except OSError:
+            continue  # A temporary I/O failure leaves the original claim intact.
+        except (ValueError, KeyError, TypeError, SyntaxError):
             path.unlink(missing_ok=True)
 
 
