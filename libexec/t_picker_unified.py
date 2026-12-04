@@ -76,18 +76,19 @@ def project_history(rows, matches, directory, query, action='current', focused=(
     return result, focus
 
 
-def title_rows(rows, columns, color, width, snapshot):
-    title_start = columns.rfind('TITLE')
-    if title_start < 0:
-        title_start = 0
+def title_rows(rows, columns, color, width, manual_pan):
+    title_start = display_width(columns[:max(0, columns.rfind('TITLE'))])
     titles = [branch + fields[5] for fields, branch, _, _ in rows]
     actions = [('▾' if expanded else '▸') + f' {count} more' if count else
                'Resume' if fields[6] == '-' else '' for fields, _, count, expanded in rows]
-    width_source = [row.split('\t') for row in snapshot]
-    title_width = max([5] + [display_width(fields[5]) + (5 if fields[6] == '-' else 0)
-                            for fields in width_source])
-    action_width = max(6, len(f'▸ {len(snapshot)} more'))
-    title_width = min(title_width, max(8, width - action_width - 4))
+    title_width = max([5] + [display_width(title) for title in titles])
+    action_width = max((display_width(action) for action in actions), default=0)
+    suffix_width = action_width + 2 if action_width else 0
+    if not manual_pan:
+        available = width - suffix_width
+        # Show a readable title on narrow screens by scrolling earlier columns.
+        minimum = min(16, max(1, available))
+        title_width = min(title_width, max(minimum, available - title_start))
     output = []
     for (fields, _, _, _), title, action in zip(rows, titles, actions):
         title = clip_columns(title, title_width)
@@ -98,7 +99,7 @@ def title_rows(rows, columns, color, width, snapshot):
         fields = list(fields)
         fields[-1] = fields[-1][:-len(fields[5])] + title + suffix if fields[5] else fields[-1] + title + suffix
         output.append('\t'.join(fields))
-    return output, title_start, title_width + 2 + action_width
+    return output, title_start, title_width + suffix_width
 
 
 def controls(rows, width, compact, color, mask, filters, enabled, merged, sort, sorting, expanded):

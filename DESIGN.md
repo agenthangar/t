@@ -202,9 +202,11 @@ expands matching groups.
 
 Tint the entire resting saved row blue at 30% opacity in previews. Terminals
 approximate the opacity by blending foreground and background colors. Keep a
-regular-weight Resume action at the end of the title. The legend uses the same
-swatch. Keep the focus pointer and mark gutter separate. Ctrl-N starts a fresh
-local session and does not occupy a result row.
+regular-weight Resume action at the end of the title. Reserve space for Resume
+and the history count before shortening titles. Manual horizontal scrolling
+reveals the full title. Live rows show a work mark only for known activity.
+The legend uses the same swatch. Keep the focus pointer and mark gutter separate.
+Ctrl-N starts a fresh local session and does not occupy a result row.
 
 ### Recovery picker
 

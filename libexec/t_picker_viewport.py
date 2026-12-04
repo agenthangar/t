@@ -91,7 +91,7 @@ def project(directory, rows, columns, width, fixed=0, title=None):
         start, length = title
         widest = max(widest, start + length)
         if not (directory / 'pan-manual').exists():
-            offset = max(0, min(start, start + length - size)) if size - start < min(16, length) else 0
+            offset = max(0, min(start, start + length - size))
     offset = min(max(0, offset), max(0, widest - size))
     if not path.exists() or path.read_text() != str(offset):
         path.write_text(str(offset))

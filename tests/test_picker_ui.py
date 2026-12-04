@@ -32,7 +32,7 @@ def unified_mockup_rows():
         host = 'local' if loc in ('-', 'here') else loc
         turn = f'2026-11-{day} 12:00'
         display = layout.format(pr, repo, slot, '>_', host, turn, title)
-        work = {'empty': 'complete', 'mini-api': 'unknown'}.get(sid, 'unfinished')
+        work = {'empty': 'complete', 'mini-api': 'unknown', 'navigation': 'unknown'}.get(sid, 'unfinished')
         fields = [repo, slot, sid, path, turn, title, loc, '-', origin, 'codex',
                   f'2026-11-{day}T12:00:00Z', '-', 'UNKNOWN', '-', '-', work, '-', state, display]
         result.append('\t'.join(fields))
@@ -1429,7 +1429,8 @@ def test_unified_picker_matches_approved_mockup(picker):
     assert 'Past' not in frame and 'attached' not in frame and 'no PR' not in frame, frame
     lines = frame.splitlines()
     heading = next(line for line in lines if 'STATUS' in line)
-    assert '?' in next(line for line in lines if 'Measure upload latency' in line), frame
+    assert '?' not in next(line for line in lines if 'Measure upload latency' in line), frame
+    assert '?' in next(line for line in lines if 'Restore keyboard navigation' in line), frame
     assert '?' not in next(line for line in lines if 'Polish empty states' in line), frame
     assert {line.index(title) for title in ('Fix token refresh', 'Restore keyboard navigation', 'Polish empty states')
             for line in lines if title in line} == {heading.index('TITLE')}, frame
@@ -1447,6 +1448,9 @@ def test_unified_picker_matches_approved_mockup(picker):
     assert 'clear search' in frame and 'Rotate signing keys' not in frame, frame
     keys('Escape')
     wait('2 more', absent=('Trace slow requests',))
+    keys.resize(95, 30)
+    frame = wait('▸ 2 more', columns=95)
+    assert any('Restore key' in line and 'Resume' in line for line in frame.splitlines()), frame
     keys.resize(44, 20)
     frame = wait('STATUS', focused='Fix toke', columns=44)
     assert '2 more' in frame, frame

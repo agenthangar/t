@@ -546,7 +546,8 @@ def render(directory, profile, action, width, columns='', facet=None, identity=(
             projected, position = unified_picker.project_history(selected, matches, directory, query, action, focused)
             pad = int(os.environ.get('T_PICKER_PAN_HEADER_PAD', '0'))
             selected, title_start, title_width = unified_picker.title_rows(projected, columns,
-                os.environ.get('T_PICKER_COLOR') == '1', width - RESUME_STATUS_WIDTH - pad - 1, snapshot)
+                os.environ.get('T_PICKER_COLOR') == '1', width - RESUME_STATUS_WIDTH - pad - 1,
+                manual_pan=(directory / 'pan-manual').exists())
             focus_row, branch, count, opened = projected[position - 1] if projected else ((), '', 0, False)
             direction = 'collapse' if branch or (count and opened) else 'expand' if count else ''
             unified_context = focus_row, query, direction
@@ -782,7 +783,11 @@ def mark_resume(source, records=None, *, unified=False):
         marks = ('●' if attached else ' ', '↶' if key == latest else ' ',
                  WORK_STATUS[record.get('work', 'unknown')][0], '↗' if record.get('preview') else ' ')
         if unified:
-            work = '↻' if record.get('preview') or record.get('work') == 'unfinished' else ' ' if record.get('work') == 'complete' else '?'
+            work = ' '
+            if record.get('preview') or record.get('work') == 'unfinished':
+                work = '↻'
+            elif fields[6] == '-' and record.get('work', 'unknown') == 'unknown':
+                work = '?'
             marks = marks[:2] + (work,)
         prefix = ' '.join(resume_mark(mark) if color and mark != ' ' else mark for mark in marks)
         display = fields[-1]

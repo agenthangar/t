@@ -7,6 +7,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'libexec'))
 import t_picker_viewport as viewport
+from t_picker_unified import title_rows
 
 
 def test_viewport_preserves_canonical_rows_and_clamps_boundaries(tmp_path):
@@ -27,6 +28,26 @@ def test_slice_keeps_wide_and_combining_cells_aligned():
     assert viewport.window('a界e\u0301z', 2, 3) == ' e\u0301z'
     assert viewport.plain(viewport.window('\x1b[31ma界z\x1b[m', 0, 2)) == 'a '
     assert viewport.search(['id\tCafé hidden NEEDLE'], 'cafe hidden needle')
+
+
+def test_unified_title_reserves_action_and_reveals_tail_when_panned(tmp_path):
+    prefix = 'repo'.ljust(30)
+    title = '界' * 20 + ' title ending'
+    fields = ['repo', '2', 'sid', '-', '-', title, '-', prefix + title]
+    rows = [(fields, '', 0, False)]
+    columns = prefix + 'TITLE'
+    for manual in (False, True):
+        if manual:
+            (tmp_path / 'pan-manual').touch()
+            (tmp_path / 'pan-offset').write_text('999')
+        rendered, start, block = title_rows(rows, columns, False, 42, manual)
+        display = rendered[0].rsplit('\t', 1)[1]
+        shown, _ = viewport.project(tmp_path, ['id\t' + ' ' * 8 + display], 'STATUS  ' + columns,
+                                    51, fixed=8, title=(start, block))
+        line = shown[0].rsplit('\t', 1)[1]
+        assert viewport.display_width(line) == 51
+        assert line.rstrip().endswith('Resume')
+        assert ('title ending' if manual else '…') in line
 
 
 @pytest.mark.parametrize('protocol', ['sgr', 'x10'])

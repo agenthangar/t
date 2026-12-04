@@ -1208,7 +1208,8 @@ Leave one blank row between refresh, filters, sort, legend, result shortcuts,
 and column headings. The first result follows the headings immediately. Reclaim
 these blank rows first on short screens. The legend follows the table order: Status, PRs, Agent.
 Status uses ● for open, ↶ for the last verified close, and ↻ for in progress.
-Show ? for unknown work or PR state and explain it on a separate legend line.
+Show ? for unknown saved work or PR state and explain it on a separate legend line.
+Leave the work cell blank for a live session without a work report.
 Completed work uses an empty work cell. A verified preview counts as in
 progress. Saved rows use a subdued blue fill with a regular-weight Resume
 label. Tab marks action targets in a separate gutter.
