@@ -56,8 +56,8 @@ def servers(tmp_path, monkeypatch):
                              '-d', '-s', f'dev-api-{n}', '-c', str(home), 'sleep 120')
             assert result.returncode == 0, result.stderr
         cache = runpy.run_path(str(ROOT/'libexec/t_session_cache.py'))
-        service = subprocess.Popen([sys.executable, str(ROOT/'libexec/t_session_cache.py'), 'serve-managed'],
-                                   env=cache['_service_env']())
+        # Measure the real checkout service in the fixture's isolated environment.
+        service = subprocess.Popen([sys.executable, str(ROOT/'libexec/t_session_cache.py'), 'serve-managed'])
         try:
             deadline = time.monotonic() + 5
             while cache['request']('status').get('unavailable'):

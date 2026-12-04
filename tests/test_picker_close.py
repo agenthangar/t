@@ -1,4 +1,7 @@
 """Focused close actions update cached views, not session discovery."""
+import base64
+from contextlib import nullcontext
+import json
 from pathlib import Path
 import subprocess
 from types import SimpleNamespace
@@ -137,7 +140,6 @@ def test_http_client_bound_loopback_and_wait(monkeypatch, close):
 
 
 def test_refresh_replaces_metadata_and_remembers_changed_owner(snapshot, monkeypatch, close):
-    import json
     old = 'local\tapi-2\tdetached\tOld title\tOld title\t17/$1'
     new = 'local\tapi-2\tdetached\tNew title\tNew title\t17/$1'
     source = 'local\tnew-id\t/path\tapi-2\tdetached\tactive\tNew title\tcodex'
@@ -154,6 +156,70 @@ def test_refresh_replaces_metadata_and_remembers_changed_owner(snapshot, monkeyp
     assert (snapshot / 'rows-0').read_text() == new + '\n'
     assert json.loads((snapshot / 'replaced').read_text()) == [['local', 'api-2']]
     assert (snapshot / 'action-query-locked').read_text() == 'New'
+
+
+@pytest.mark.parametrize('profile', ['open', 'kill'])
+def test_observer_refreshes_scoped_rows_and_preserves_owner_evidence(snapshot, monkeypatch, close, profile):
+    monkeypatch.setenv('T_PICKER_VIEWS', str(snapshot))
+    monkeypatch.setenv('T_PICKER_SESSION_FILTERS', profile)
+    monkeypatch.setenv('T_OPEN_REPO', 'api')
+    monkeypatch.delenv('T_OPEN_REMOTE', raising=False)
+    monkeypatch.setattr(close.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(close, 'render', lambda *_: None)
+    monkeypatch.setattr(close, 'refreshing_header', lambda *_: nullcontext())
+    cfg = SimpleNamespace(repos={'api': '/repos/api'}, worktree_root='/worktrees')
+    old = 'local\told-id\t/repos/api\tapi-2\tdetached\tactive\tOld title\tcodex\n'
+    new = old.replace('old-id', 'new-id').replace('Old title', 'New title')
+    (snapshot / 'source').write_text(old)
+    (snapshot / 'refresh-request').touch()
+    (snapshot / 'discovery-notice').write_text('Refresh pending')
+    health = {'hosts': [{'host': 'local', 'status': 'current'}]}
+    available = {'hosts': [{'host': 'local', 'live_revision': 4}]}
+    unavailable = {'unavailable': True, 'message': 'Cache stopped'}
+    views = iter([available, unavailable])
+    discoveries, requests, received = [], [], []
+
+    def discover(config, **options):
+        assert config is cfg
+        discoveries.append(options)
+        return next(views)
+
+    def hydrate(config, view, roots):
+        assert config is cfg and view is available
+        assert roots == ('/repos/api', '/worktrees/api')
+        return {'hosts': [{**view['hosts'][0], 'value': {'rows': new}, 'terminals': {'api-2': '17/$1'}}]}
+
+    def render_rows(rows, **options):
+        assert rows == new and options == dict(remote=True, scoped=True, compact=profile == 'open',
+                                               header=True, last_turn=True)
+        return ['SESSION  TITLE', 'local\tapi-2\tdetached\tNew title']
+
+    def request(actions):
+        requests.append(actions)
+        if 'append' in actions:
+            staged = snapshot / 'incoming.json'
+            received.append(json.loads(staged.read_text()))
+            (snapshot / 'source').write_text(new)
+            staged.unlink()
+
+    monkeypatch.setattr(close, 'Picker', lambda _: SimpleNamespace(request=request))
+    monkeypatch.setattr(close, 'completed_rows', lambda *_: [['local', 'api-2']])
+    cache = dict(discover=discover, hydrate_local=hydrate, resume_health=lambda _: health,
+                 requested_refresh=lambda *_args, **_options: lambda _: True,
+                 rows=lambda view, **_: view['hosts'][0]['value']['rows'])
+    close.observe_open(cfg, cache, lambda text, **_: text, render_rows)
+    assert [item['refresh'] for item in discoveries] == [True, False]
+    assert discoveries[0] == dict(local=True, fields=['rows', 'scopes', 'catalog'], refresh=True, live_wait=True)
+    assert len(received) == 1
+    assert received[0]['replaced'] == [['local', 'api-2']]
+    assert received[0]['source'] == [new.rstrip('\n')]
+    assert received[0]['completed'] == ([['local', 'api-2']] if profile == 'kill' else [])
+    display = received[0]['display'][0].split('\t')
+    assert display[-3:-1] == ['17/$1', 'new-id']
+    assert base64.b64decode(display[-1]).decode() == new.rstrip('\n')
+    assert requests[0] == requests[-1] == close.HEADER
+    assert not (snapshot / 'discovery-notice').read_text()
+    assert json.loads((snapshot / 'discovery-status').read_text()) == unavailable
 
 
 def test_completion_refresh_uses_each_source_host(close, monkeypatch):

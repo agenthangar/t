@@ -1,4 +1,5 @@
 """Terminal-loss cleanup without native desktop windows or real agent state."""
+import ctypes
 import json
 import fcntl
 import os
@@ -11,6 +12,7 @@ import signal
 import sys
 import subprocess
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -868,6 +870,53 @@ def test_linux_native_identity_socket_and_exit_probes(close, monkeypatch, tmp_pa
     assert not close.preview_listener(123, detail)
     (root / 'stat').unlink()
     assert not close.preview_running(123, '9876')
+
+
+@pytest.mark.parametrize('failure, message', [
+    (None, None),
+    ('arguments', 'unreadable native process arguments'),
+    ('empty', 'incomplete native process arguments'),
+    ('executable', 'unreadable process executable'),
+    ('birth', 'unreadable process birth'),
+    ('cwd', 'unreadable process cwd'),
+])
+def test_darwin_process_identity_checks_each_native_observation(close, monkeypatch, failure, message):
+    argv = ['python3', '-m', 'http.server', '/path with spaces']
+    raw = bytes(ctypes.c_int(0 if failure == 'empty' else len(argv)))
+    raw += b'\x00'.join([b'/usr/bin/python3', b'', *(arg.encode() for arg in argv),
+                          b'PYTHONPATH=/private/extension', b'PRIVATE_TOKEN=fixture']) + b'\x00'
+
+    def sysctl(mib, count, output, size, *_):
+        assert list(mib) == [1, 49, 123] and count == 3
+        ctypes.memmove(output, raw, len(raw))
+        size._obj.value = len(raw)
+        return int(failure == 'arguments')
+
+    def pidpath(pid, output, _size):
+        assert pid == 123
+        output.value = b'/usr/bin/python3'
+        return 0 if failure == 'executable' else len(output.value)
+
+    def pidinfo(pid, kind, _arg, output, size):
+        assert (pid, kind) == (123, 3)
+        output._obj.seconds = 10
+        output._obj.microseconds = 25
+        return 0 if failure == 'birth' else size
+
+    monkeypatch.setattr(close.sys, 'platform', 'darwin')
+    monkeypatch.setattr(close.ctypes, 'CDLL', lambda name, **_: (
+        SimpleNamespace(sysctl=sysctl) if name is None else
+        SimpleNamespace(proc_pidpath=pidpath, proc_pidinfo=pidinfo)))
+    monkeypatch.setattr(close, 'run', lambda argv, **_: subprocess.CompletedProcess(
+        argv, int(failure == 'cwd'), stdout='p123\nn/worktree with spaces\n'))
+
+    if message:
+        with pytest.raises(ValueError, match=message):
+            close.process_detail(123)
+    else:
+        assert close.process_detail(123) == {'argv': argv, 'executable': '/usr/bin/python3',
+                                          'cwd': '/worktree with spaces', 'birth': [10, 25],
+                                          'import_safe': False}
 
 
 def test_conversation_mark_ignores_its_own_registry_read_atime(close, monkeypatch, tmp_path):
