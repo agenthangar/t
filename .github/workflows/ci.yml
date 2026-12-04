@@ -6,6 +6,10 @@ on:
         description: Exact commit to validate
         type: string
         required: true
+      performance_baseline:
+        description: Stable release commit to compare with the candidate
+        type: string
+        default: ''
     outputs:
       sha:
         description: Commit that passed complete validation
@@ -375,10 +379,44 @@ jobs:
           path: artifacts/smoke/
           if-no-files-found: error
           retention-days: 14
+  performance:
+    name: t open performance
+    needs: scope
+    if: inputs.performance_baseline != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      attempt: ${{ steps.benchmark.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/test-runtime
+        with:
+          fzf: '0.74.5'
+      - name: Compare the candidate and stable release on the same runner
+        id: benchmark
+        env:
+          CANDIDATE_SHA: ${{ needs.scope.outputs.sha }}
+          BASELINE_SHA: ${{ inputs.performance_baseline }}
+        run: |
+          python3 scripts/benchmark_open.py --candidate "$CANDIDATE_SHA" --baseline "$BASELINE_SHA" \
+            --report artifacts/performance.json
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: open-performance
+          overwrite: true
+          path: artifacts/performance.json
+          if-no-files-found: warn
+          retention-days: 14
   ci:
     name: CI
     if: always()
-    needs: [scope, cli-contract, design-adherence, shell, pytest, smoke, fzf-legacy, coverage, reference, verify-shards, macos, playground, gitleaks, pip-audit, codeql]
+    needs: [scope, cli-contract, design-adherence, shell, pytest, smoke, fzf-legacy, coverage, reference, verify-shards, macos, playground, gitleaks, pip-audit, codeql, performance]
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ needs.scope.outputs.sha }}
@@ -392,6 +430,7 @@ jobs:
           EXPECT_FULL: ${{ needs.scope.outputs.full }}
           EXPECT_MACOS: ${{ github.event_name == 'workflow_dispatch' && inputs.run_macos }}
           EXPECT_REFERENCE: ${{ github.event_name == 'workflow_dispatch' && inputs.verify_shards }}
+          PERFORMANCE_BASELINE: ${{ inputs.performance_baseline }}
           TESTED_SHA: ${{ needs.scope.outputs.sha }}
         run: python3 scripts/ci_policy.py gate
       - uses: actions/upload-artifact@v4
