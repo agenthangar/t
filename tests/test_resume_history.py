@@ -7,7 +7,7 @@ import re
 
 import pytest
 
-from test_agent_seam import zsh  # noqa: F401
+from test_agent_seam import managed_pr_cache, zsh  # noqa: F401
 
 
 @pytest.mark.parametrize('verb', ['t resume', 't session resume'])
@@ -93,14 +93,13 @@ def test_local_transcripts_use_history_allocation_once_per_conversation(zsh, age
             path.write_text(json.dumps({'type': 'user', 'message': {'content': 'Saved work'}}) + '\n')
             os.utime(path, (1, 1))
             paths.append(str(path))
-    opened = zsh.home / '.cache/claude-sessions/opened'
-    opened.mkdir(parents=True)
     for sid in sids:
         # All conversations share their historical slot, even though current
         # local indexes also attribute copies to slot 57. Last-opened stamps
         # keep these old history records eligible within the default window.
         rows.append(history_row(sid, slot='21', updated=1).removesuffix('codex') + agent)
-        (opened / sid).touch()
+        published = zsh.cache_api('display-evidence', {'kind': 'opened', 'sid': sid, 'publish': True})
+        assert published == {'published': True}
     setup = shell_candidates(rows + rows) + (
         '_dev_agent_transcripts_for_cwd() { [[ $1 == codex ]] || return; '
         + ('print -rl -- ' + ' '.join(map(shlex.quote, paths)) if agent == 'codex' else ':') + '; }; '

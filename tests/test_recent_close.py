@@ -79,16 +79,18 @@ def test_close_to_discovery_and_exact_resume(history, monkeypatch, tmp_path, zsh
     protocol = list(discovery['_catalog_candidates']({'conversations': saved}, adapter, 'local'))
     view = {'hosts': [{'host': 'local', 'value': {'resume': protocol}}]}
     protocol = list(discovery['candidates'](view, ['api']))
-    assert len(protocol) == 3 and len(protocol[0].split('\t')) == 16
+    assert len(protocol) == 3 and all(len(row.split('\t')) == 17 for row in protocol)
     shell = ('_t_resume_history_candidates() { print -r -- ' + shlex.quote('\n'.join(protocol)) + '; }; '
              '_t_fzf_filtered() { print -u2 -- "$1"; print -r -- "${${(f)1}[1]}"; }; '
-             '_t_resume_history_launch() { print -u2 -- "EXACT $2 $3"; print dev-api-99; }; '
+             "_t_resume_history_launch() { print -u2 -- \"EXACT $2 $3\"; "
+             "printf 'dev-api-99\\t/work/api-99\\t$99:%%99\\n'; }; "
+             '_t_history_owner() { [[ $1 == api-99 && $2 == session-2 ]] && print -r -- "$6"; }; '
              '_t_resume api --days all')
     result = zsh(shell, _tty=True)
     assert result.returncode == 0, result.stdout
     assert 'EXACT session-2 claude' in result.stdout
     assert 'EXACT session-0' not in result.stdout
-    assert 'attach-session -t =dev-api-99:' in zsh.log.read_text()
+    assert 'attach-session -t %99' in zsh.log.read_text()
     # Old peer records remain accepted, with no fabricated closure timestamp.
     legacy = '\t'.join(protocol[0].split('\t')[:12])
     assert list(discovery['candidates']({'hosts': [{'host': 'mini', 'value': {'resume': [legacy]}}]}, ['api']))
@@ -117,13 +119,14 @@ def test_marker_survives_sort_and_filter(history, filters, tmp_path):
     assert 'session-2' in (tmp_path / 'current').read_text().splitlines()[0]
     header = (tmp_path / 'current-header').read_text()
     assert '↶ last closed' in header and '↻ work in progress' in header and '↗ preview' in header
-    assert '— no PR' in header
+    assert '- no PR' in header
     filters.render(tmp_path, 'resume', 'next-sort', 68, 'WORKING ON')
     assert (tmp_path / 'current-header').read_text().splitlines()[-1] == 'STATUS  WORKING ON'
     assert (tmp_path / 'sort').read_text() == 'turn'
     output = (tmp_path / 'current').read_text().splitlines()
     assert output[0].split('\t')[2] == 'session-0'
-    assert output[2].split('\t')[-1][1] == '↶'
+    assert output[2].split('\t')[2] == 'session-2'
+    assert '↶' in output[2].split('\t')[-1].split('api-3', 1)[0]
     filters.render(tmp_path, 'resume', 'match-agent', 68, identity=('api', '2', 'session-1'))
     assert '↶ ' not in (tmp_path / 'current').read_text()
     filters.render(tmp_path, 'resume', 'reset-filters', 68)

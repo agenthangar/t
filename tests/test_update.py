@@ -9,6 +9,8 @@ import shlex
 import signal
 import pytest
 
+from _install_helpers import _seed_worktree
+
 
 @pytest.fixture(autouse=True)
 def isolated_update_checks(t_mod, monkeypatch, tmp_path):
@@ -799,6 +801,7 @@ def test_doctor_reports_archive_release_without_checkout_probe(t_mod, tmp_path, 
     shell_helpers = t_mod._shell_setup_helpers()
     monkeypatch.setattr(t_mod, "_shell_setup_helpers", lambda: shell_helpers)
     root = _release_tree(tmp_path)
+    _seed_worktree(root)
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setattr(t_mod, "HOME", str(home))

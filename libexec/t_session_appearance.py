@@ -651,7 +651,8 @@ def install_status_badge(tmux, session, pane):
     if count != 'on' and not (count == '2' and owned_second):
         return
     # User-defined second lines take precedence over the managed two-row layout.
-    if second and not owned_second and (current(secondary, False) or not second.startswith('#[align=left]#{R:')):
+    default_second = second.startswith(('#[align=left]#{R:', '#[align=centre]#{P:#{?pane_active,'))
+    if second and not owned_second and (current(secondary, False) or not default_second):
         return
     updated = template.replace(EARLIER_LEADING, MANAGED_LEADING, 1).replace(PREVIOUS_LEADING, MANAGED_LEADING, 1).replace(PREVIOUS_TRAILING, MANAGED_TRAILING, 1)
     if PRIORITY_ACTION not in updated:
@@ -689,16 +690,22 @@ def install_status_badge(tmux, session, pane):
             written.append(option)
     # Use mouse-up so existing mouse-down handlers keep their window and session actions.
     existing = tmux('list-keys', '-T', 'root', STATUS_KEY)
-    clickable = False
+    # Older tmux versions can list a mouse binding but cannot look up its note.
+    action = "run-shell -b 'sh -c #{q:@t-appearance-toggle}'"
+    try:
+        own_action = action in shlex.split(existing.stdout)
+    except ValueError:
+        own_action = False
     note = tmux('list-keys', '-N', '-T', 'root', STATUS_KEY).stdout
-    if not existing.stdout.strip() or any(label in note for label in (OLD_STATUS_NOTE, STATUS_NOTE)):
+    clickable = False
+    if own_action or not existing.stdout.strip() or any(label in note for label in (OLD_STATUS_NOTE, STATUS_NOTE)):
         selected = f'#{{&&:#{{==:#{{mouse_status_range}},{STATUS_RANGE}}},#{{!=:#{{{TOGGLE}}},}}}}'
         show = "run-shell -b 'tmux -S #{q:socket_path} display-popup -E -B -c #{q:client_name} -w 72% -h 65% #{q:@t-appearance-menu}'"
         setting = ('#{&&:#{@t-appearance-setting},#{||:#{m:t-s-*,#{mouse_status_range}},'
                    '#{==:t-model,#{mouse_status_range}}}}')
         mutate = "run-shell -b '#{@t-appearance-setting} #{q:mouse_status_range}'"
         clickable = tmux('bind-key', '-N', STATUS_NOTE, '-T', 'root', STATUS_KEY, 'if-shell', '-F', selected,
-                         "run-shell -b 'sh -c #{q:@t-appearance-toggle}'", 'if-shell -F '
+                         action, 'if-shell -F '
                          + shlex.quote('#{&&:#{@t-appearance-menu},#{==:t-more,#{mouse_status_range}}}') + ' '
                          + shlex.quote(show) + ' ' + shlex.quote('if-shell -F ' + shlex.quote(setting)
                                                                 + ' ' + shlex.quote(mutate))).returncode == 0

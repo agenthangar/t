@@ -1010,7 +1010,7 @@ _t() {
     config) actions=(open show edit setup onboard local models) ;;
     profile) actions=(init edit show apply) ;;
     policy) actions=(check show apply) ;;
-    agent) actions=(login install status trust) ;;
+    agent) actions=(login install status trust background) ;;
     system) actions=(integrate update diagnose advisories usage apps recovery) ;;
   esac
   [[ $group == hosts && ( $action == delete || $action == rm ) ]] && action=remove
@@ -1029,6 +1029,17 @@ _t() {
   if [[ $group == mcp ]]; then
     if [[ $action == (list|ls|status) ]]; then _values 'flag' --json -h --help
     else _values 'flag' -h --help; fi
+    return
+  fi
+  if [[ $group == agent && $action == background ]]; then
+    if (( CURRENT == first )); then
+      _values 'background agent action' status install start stop restart
+    elif [[ ${words[CURRENT]} == -* ]]; then
+      if [[ ${words[first]} == install ]]; then _values 'flag' --reinstall -h --help
+      else _values 'flag' -h --help; fi
+    elif (( CURRENT == first + 1 )); then
+      _values 'background agent' cache cleanup recovery all
+    fi
     return
   fi
   if [[ $group == (session|system) && $action == recovery ]]; then

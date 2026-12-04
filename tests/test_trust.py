@@ -572,7 +572,11 @@ def test_links_only_trust_opt_out_and_stub_bin_t(box, tmp_path):
     (home / ".claude.json").write_text(json.dumps({"projects": {}}))
     r = _relink(co, home, T_NO_TRUST="1", T_NO_PERMISSIONS="1")
     assert r.returncode == 0 and json.loads((home / ".claude.json").read_text()) == {"projects": {}}
-    (co / "bin" / "t").write_text("#!/usr/bin/env python3\nclass Config:\n    repos = {}\nif __name__ == '__main__':\n    raise SystemExit(3)\n")   # an older checkout
+    (co / "bin" / "t").write_text(
+        "#!/usr/bin/env python3\nimport sys\nclass Config:\n    repos = {}\n"
+        "if __name__ == '__main__':\n"
+        "    raise SystemExit(0 if sys.argv[1] == '__runtime-reconcile' else 3)\n"
+    )
     r = _relink(co, home, T_NO_TRUST="1", T_NO_PERMISSIONS="1")
     assert r.returncode == 0, r.stderr
     assert json.loads((home / ".claude.json").read_text()) == {"projects": {}}
@@ -581,7 +585,8 @@ def test_links_only_trust_opt_out_and_stub_bin_t(box, tmp_path):
 def test_install_sh_runs_trust_in_the_links_only_path():
     text = (REPO_ROOT / "install.sh").read_text()
     call = text.index("trust --all -q")
-    assert text.index('if [[ "${T_AUTO_TRUST:-}" == 1') < call < text.index('if [[ -n "${T_LINKS_ONLY:-}" ]]; then')
+    assert text.index('if [[ "${T_AUTO_TRUST:-}" == 1') < call
+    assert call < text.index('if [[ -n "${T_LINKS_ONLY:-}" ]]; then', call)
 
 
 def test_codex_denial_is_reported_and_not_bypassed_by_worktree(t_mod, tmp_path):

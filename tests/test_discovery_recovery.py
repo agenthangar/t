@@ -37,6 +37,10 @@ def test_local_collector_reuses_unchanged_projection_and_removes_missing_source(
     monkeypatch.setattr(adapter.runpy, 'run_path', lambda path, *a, **k:
                         {'HistoryCommand': History} if str(path).endswith('/t_history.py') else original(path, *a, **k))
     def request(op, payload):
+        if op == 'display-evidence':
+            assert payload['kind'] == 'opened'
+            return {'values': {}}
+        assert op == 'artifact'
         if 'value' in payload:
             artifacts[payload['key']] = copy.deepcopy(payload['value'])
         return {'value': copy.deepcopy(artifacts.get(payload['key']))}

@@ -356,7 +356,8 @@ def test_dev_setup_never_installs_mcp_or_mutates_home(box, tmp_path):
     git('worktree', 'add', '-qb', 'dev/t-mcp', str(dev), cwd=checkout)
     (dev / 'libexec/t_mcp_setup.py').write_text("from pathlib import Path\nPath.home().joinpath('mcp-source').write_text('dev')\n")
     (checkout / 'libexec/t_mcp_setup.py').unlink()
-    result = run_install(dev, home, T_LINKS_ONLY='1', T_LINK_DEV='1', T_NO_MCP='')
+    result = run_install(dev, home, T_LINKS_ONLY='1', T_LINK_DEV='1', T_NO_MCP='',
+                         TMUX_TMPDIR=str(tmp_path / 'tmux'))
     assert result.returncode == 0, result.stderr
     assert not list(home.iterdir())
 

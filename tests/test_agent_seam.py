@@ -412,7 +412,8 @@ def zsh(tmp_path):
 
 @pytest.fixture(autouse=True)
 def managed_pr_cache(request):
-    if not request.node.name.startswith('test_zsh_pr_'):
+    if not request.node.name.startswith(('test_zsh_pr_', 'test_kill_safety_accepts_exact_cached_squash_merge_head',
+                                         'test_local_transcripts_use_history_allocation_once_per_conversation')):
         yield
         return
     zsh = request.getfixturevalue('zsh')
@@ -458,6 +459,7 @@ def managed_pr_cache(request):
             evidence = self.record()
             evidence['checked'] = time.time() - seconds
             api('artifact', {'key': 'display-file:' + str(self.path), 'value': evidence})
+    zsh.cache_api = api
     zsh.pr_cache = CachePath(zsh.home / '.cache/claude-sessions/pr')
     try:
         yield
@@ -602,7 +604,7 @@ def test_zsh_new_session_stamps_the_agent_and_launch_line(zsh):
     log = zsh.log.read_text().splitlines()
     assert "set-environment -t =dev-api-3 DEV_AGENT codex" in log
     assert not any("CLAUDE_RESUME_ID" in ln for ln in log)          # codex mints its own id
-    assert any(line.startswith("respawn-pane -t %1 env SHELL_SESSIONS_DISABLE=1 zsh -lic setopt no_monitor no_notify; codex --no-daemon") for line in log)
+    assert any(line.startswith("respawn-pane -t =dev-api-3: env SHELL_SESSIONS_DISABLE=1 zsh -lic setopt no_monitor no_notify; codex --no-daemon") for line in log)
     zsh.log.write_text("")
     r = zsh("_dev_new_session dev-api-4 $HOME/code/api dev/x 1 claude")
     log = zsh.log.read_text().splitlines()
@@ -828,7 +830,7 @@ def test_zsh_model_defaults_reach_new_tmux_sessions_and_not_resumes(zsh):
             "_dev_resume_session dev-api-5 $HOME/code/api thread-id codex")
     assert r.returncode == 0, r.stderr
     lines = zsh.log.read_text().splitlines()
-    assert any(line.startswith("respawn-pane -t %1 env SHELL_SESSIONS_DISABLE=1 zsh -lic setopt no_monitor no_notify; codex --model local/model -c model_reasoning_effort=ultra --no-daemon") for line in lines)
+    assert any(line.startswith("respawn-pane -t =dev-api-3: env SHELL_SESSIONS_DISABLE=1 zsh -lic setopt no_monitor no_notify; codex --model local/model -c model_reasoning_effort=ultra --no-daemon") for line in lines)
     assert any("claude --session-id " in line and line.split(" ; pipe-pane", 1)[0].endswith(" --model sonnet --effort max") for line in lines)
     assert any(line.startswith("respawn-pane -t %1 env SHELL_SESSIONS_DISABLE=1 zsh -lic setopt no_monitor no_notify; codex resume thread-id --no-daemon") for line in lines)
 
@@ -1882,10 +1884,16 @@ def test_kill_isolated_tmux_keeps_siblings_and_shared_daemon(zsh, tmp_path):
     daemon, helper, devserver, other_server = procs
     try:
         ps = tmp_path / "stubbin" / "ps"
-        ps.write_text('#!/bin/sh\nif [ "$1" = -A ]; then\ncat <<\'TABLE\'\n'
-                      f'{daemon.pid} 1 codex\n{helper.pid} {daemon.pid} node\n'
-                      f'{devserver.pid} 1 node\n{other_server.pid} 1 node\n'
-                      'TABLE\nfi\n')
+        ps.write_text(
+            '#!/bin/sh\n'
+            'if [ "$*" = "-A -o pid=,ppid=" ]; then\n'
+            f"printf '%s\\n' '{daemon.pid} 1' '{helper.pid} {daemon.pid}' "
+            f"'{devserver.pid} 1' '{other_server.pid} 1'\n"
+            'elif [ "$1" = -A ]; then\n'
+            "cat <<'TABLE'\n"
+            f'{daemon.pid} 1 codex\n{helper.pid} {daemon.pid} node\n'
+            f'{devserver.pid} 1 node\n{other_server.pid} 1 node\n'
+            'TABLE\nfi\n')
         for name, cwd in (("dev-api-3", wt), ("dev-api-13", neighbor), ("dev-web-8", neighbor)):
             r = run("-f", "/dev/null", "new-session", "-d", "-s", name, "-c", str(cwd), "sleep 300")
             assert r.returncode == 0, r.stderr
@@ -2455,12 +2463,12 @@ def test_zsh_resume_picker_shows_the_display_column_for_every_row(zsh, tmp_path)
     assert "rc=130" in r.stdout.splitlines(), r.stdout                    # Esc cancels without spawning work
     rows = log.read_text().splitlines()
     assert len(rows) == 3, rows                                # the subagent thread adds no row
-    assert rows[0].split()[:4] == ["—", "api", "3", ">_"] and "Indexed task title" in rows[0]
-    assert rows[1].split()[:4] == ["—", "api", "3", "*"] and rows[1].endswith("fix the login bug")
-    assert rows[2].split()[:5] == ["●", "?", "api", "4", "*"]
+    assert rows[0].split()[:5] == ["?", "-", "api", "3", ">_"] and "Indexed task title" in rows[0], rows
+    assert rows[1].split()[:5] == ["?", "-", "api", "3", "*"] and rows[1].endswith("fix the login bug"), rows
+    assert rows[2].split()[:6] == ["●", "?", "?", "api", "4", "*"], rows
     header = (tmp_path / "fzf.log.header").read_text()
     for control in ("0 hidden", "Saved + attached", "Edit filters", "Last turn",
-                    "Next sort", "Pause sort", "● attached", ">_ Codex", "* Claude"):
+                    "Next sort", "Pause sort", "Ctrl-B last closed"):
         assert control in header
     assert header.splitlines()[-1].split() == ["STATUS", "PRS", "REPO", "SLOT", "AGENT",
                                                "LAST", "TURN", "TITLE"]
@@ -2751,18 +2759,23 @@ def test_open_local_multi_picker(zsh, tmp_path, windows):
     """A batch opens all slots in windows, keeping aliases and local scope."""
     (zsh.home / "code/api").mkdir(parents=True)
     stub = tmp_path / "stubbin/fzf"
-    stub.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$FZF_LOG\"\ncat\n")
+    stub.write_text(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$FZF_LOG\"\n"
+        "for arg do\n"
+        "    if [ \"$arg\" = --print-query ]; then printf '\\n'; break; fi\n"
+        "done\ncat\n"
+    )
     stub.chmod(0o755)
     log = tmp_path / "fzf.args"
     snippet = r'''
       DEV_REPOS[alias]=$DEV_REPOS[api]
       _dev_session_rows() {
-        printf 'sid1\t%s\tapi-2\tdetached\tactive\tFirst task\tcodex\tmodel\t2026-11-07T16:00:00Z\n' "$HOME/code/api"
-        printf 'sid2\t%s\talias-4\tdetached\tactive\tSecond task\tclaude\tmodel\t2026-11-06T16:00:00Z\n' "$HOME/code/api"
+        printf 'sid1\t%s\tapi-2\tdetached\tactive\tFirst task\tcodex\tmodel\t2026-11-07T16:00:00Z\n' "$HOME/code/.worktrees/api/2"
+        printf 'sid2\t%s\talias-4\tdetached\tactive\tSecond task\tclaude\tmodel\t2026-11-06T16:00:00Z\n' "$HOME/code/.worktrees/api/4"
         printf 'sid3\t%s\tweb-3\tdetached\tactive\tOther repo\tcodex\n' "$HOME/code/web"
       }
       _dev_open_window() { print -r -- "WINDOW $*"; WINDOW_RESULT; }
-      _t_dev api
+      t session open api --local
       print -r -- "rc=$?"
     '''.replace("WINDOW_RESULT", "return 0" if windows else "return 1")
     result = zsh(snippet, _tty=True, FZF_LOG=str(log), FAKE_HAS_SESSION="1")
@@ -2776,7 +2789,8 @@ def test_open_local_multi_picker(zsh, tmp_path, windows):
     assert "new-session" not in calls and "dev-web-3" not in calls
     args = semantic_chrome(log.read_text())
     assert "--multi" in args and "space:put" in args
-    assert "Enter open/Esc · Tab✓ · Ctrl-K kill" in args
+    for action in ("Enter open/Esc", "Tab ✓", "Ctrl-K kill"):
+        assert action in args, args
     for control in ("Ctrl-F toggle", "Ctrl-X reset", "Ctrl-G agent"):
         assert control in args
     assert "Filters ON" in args and "unattached" in args

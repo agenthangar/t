@@ -17,6 +17,13 @@ class InspectMenu(Menu):
         return super().pick(label, rows, **kwargs)
 
 
+
+def stage_model_picks(stage):
+    if stage == 'implementation':
+        return [stage]
+    return [('palette_stage', 'workflow', stage), ('stage_model', stage)]
+
+
 @pytest.mark.parametrize('scope', ['named', 'repository'])
 @pytest.mark.parametrize('multiple_models', [False, True])
 def test_permission_editor_stages_each_tool_in_both_model_modes(workflow, t_mod, scope, multiple_models):
@@ -205,12 +212,13 @@ def test_pr_review_preference_stages_and_retains_selected_review_model(workflow,
     assert actual['behaviors']['pr_review'] == choice
     assert actual['review'] == initial['workflows']['standard']['review']
     assert 'review' in workflow.model_stages(actual)
-    assert 'review' in dict(ui.views[-1][1])
+    assert ('palette_stage', 'workflow', 'review') in dict(ui.views[-1][1])
     assert (ui.views[-1][2]['values']['review'] == 'Skipped before PR') is (choice == 'skip')
-    review_editor = InspectMenu(['review', None, 'back'])
+    review_editor = InspectMenu([*stage_model_picks('review'), None, 'back'])
     t_mod._workflow_policy_menu(review_editor, cfg, vars(workflow), **target)
-    assert review_editor.views[1][0] == 'Review'
-    assert review_editor.views[1][2]['values']['model'] == actual['review']['model']
+    assert ('stage_model', 'review') in dict(review_editor.views[1][1])
+    assert review_editor.views[2][0] == 'Review'
+    assert review_editor.views[2][2]['values']['model'] == actual['review']['model']
     before = copy.deepcopy(cfg._workflow_document)
     t_mod._workflow_policy_menu(Menu(['behaviors', 'pull_requests', 'pr_review', choice, 'back', 'back', 'back']),
                                cfg, vars(workflow), **target)
@@ -689,14 +697,16 @@ def test_each_stage_can_let_agent_choose_worker_effort(workflow, t_mod, stage):
     document['workflows']['standard']['model_stages'] = ['planning', 'implementation', 'review']
     document['workflows']['standard'][stage]['effort'] = 'high'
     cfg = SimpleNamespace(repos={}, _workflow_document=document)
-    ui = InspectMenu([stage, 'effort', 'auto', 'back'])
+    picks = stage_model_picks(stage)
+    effort_view = len(picks) + 1
+    ui = InspectMenu([*picks, 'effort', 'auto', 'back'])
     t_mod._workflow_policy_menu(ui, cfg, vars(workflow), name='standard')
     policy = cfg._workflow_document['workflows']['standard']
     assert policy[stage]['effort'] == 'auto'
-    choices = dict(ui.views[2][1])
+    choices = dict(ui.views[effort_view][1])
     assert choices['auto'] == 'Agent selects by task'
-    assert ui.views[2][2]['sections'] == {'auto': 'Automatic', 'minimal': 'Fixed effort'}
-    assert ui.views[2][1][ui.views[2][2]['default']][0] == 'high'
+    assert ui.views[effort_view][2]['sections'] == {'auto': 'Automatic', 'minimal': 'Fixed effort'}
+    assert ui.views[effort_view][1][ui.views[effort_view][2]['default']][0] == 'high'
     assert 'Automatic' not in choices and 'Fixed effort' not in choices
     assert 'one-level-lower' not in choices
     assert all('starts' not in label for label in choices.values())
@@ -716,26 +726,28 @@ def test_retired_effort_displays_as_automatic_without_rewriting(workflow, t_mod,
     initial = copy.deepcopy(document)
     cfg = SimpleNamespace(repos={'api': '/repo'}, _workflow_document=document)
     target = {'name': 'standard'} if scope == 'named' else {'repository': '/repo'}
-    ui = InspectMenu([stage, 'effort', picked, 'back'])
+    picks = stage_model_picks(stage)
+    effort_view = len(picks) + 1
+    ui = InspectMenu([*picks, 'effort', picked, 'back'])
     t_mod._workflow_policy_menu(ui, cfg, vars(workflow), **target)
     policy = (cfg._workflow_document['workflows']['standard'] if scope == 'named' else
               workflow.effective(cfg._workflow_document, '/repo'))
     assert policy[stage]['effort'] == 'one-level-lower'
-    choices = ui.views[2][1]
+    choices = ui.views[effort_view][1]
     assert choices[0] == ('auto', 'Agent selects by task')
     assert 'one-level-lower' not in dict(choices)
-    assert ui.views[2][2]['sections'] == {'auto': 'Automatic', 'minimal': 'Fixed effort'}
+    assert ui.views[effort_view][2]['sections'] == {'auto': 'Automatic', 'minimal': 'Fixed effort'}
     row = next(row for row in t_mod._workflow_model_rows(vars(workflow), policy) if row[0] == stage.title())
     assert row[2:] == ('Agent selects by task', 'Worker')
-    reopened = InspectMenu([stage, 'effort', None, 'back'])
+    reopened = InspectMenu([*picks, 'effort', None, 'back'])
     before = copy.deepcopy(cfg._workflow_document)
     t_mod._workflow_policy_menu(reopened, cfg, vars(workflow), **target)
-    picker = reopened.views[2]
+    picker = reopened.views[effort_view]
     assert picker[1][picker[2]['default']][0] == 'auto'
     assert cfg._workflow_document == before
     assert document == initial
     assert not workflow.config_path().exists()
-    t_mod._workflow_policy_menu(Menu([stage, 'effort', 'high', 'back']), cfg, vars(workflow), **target)
+    t_mod._workflow_policy_menu(Menu([*picks, 'effort', 'high', 'back']), cfg, vars(workflow), **target)
     edited = (cfg._workflow_document['workflows']['standard'] if scope == 'named' else
               workflow.effective(cfg._workflow_document, '/repo'))
     assert edited[stage]['effort'] == 'high'
@@ -775,7 +787,8 @@ def test_implementation_worker_and_main_session_display_separate_efforts(workflo
 def test_stage_checkboxes_select_independent_helpers(workflow, t_mod, scope, selected):
     cfg = SimpleNamespace(repos={'api': '/repo'}, _workflow_document=workflow.defaults())
     original = copy.deepcopy(cfg._workflow_document)
-    ui = InspectMenu(['stages_enabled', selected, 'back'])
+    ui = InspectMenu(['stages_enabled', selected, ('palette_stage', 'workflow', 'planning'),
+                      ('palette_stage', 'workflow', 'review'), 'back'])
     target = {'name': 'standard'} if scope == 'named' else {'repository': '/repo'}
     t_mod._workflow_policy_menu(ui, cfg, vars(workflow), **target)
     policy = (cfg._workflow_document['workflows']['standard'] if scope == 'named' else
@@ -791,8 +804,8 @@ def test_stage_checkboxes_select_independent_helpers(workflow, t_mod, scope, sel
     assert ('implementation' in rows) is ('implementation' in selected)
     assert ('main_model' in rows) is ('implementation' not in selected)
     assert ('main_effort' in rows) is ('implementation' not in selected)
-    assert ('planning' in rows) is ('planning' in selected)
-    assert ('review' in rows) is ('review' in selected)
+    assert (('stage_model', 'planning') in dict(ui.views[-2][1])) is ('planning' in selected)
+    assert (('stage_model', 'review') in rows) is ('review' in selected)
     assert values['stages_enabled'] == (', '.join(stage.title() for stage in selected) if selected else 'No · one model')
     for stage in ('planning', 'implementation', 'review'):
         assert policy[stage] == original['workflows']['standard'][stage]
@@ -893,7 +906,9 @@ def test_helpers_without_main_stage_edit_session_defaults(workflow, t_mod, scope
     assert actual['session_defaults'] == {'codex': {'model': 'session-main', 'effort': 'high'}}
     assert actual['implementation'] == policy['implementation']
     rows = dict(ui.views[0][1])
-    assert 'planning' in rows and 'review' in rows and 'implementation' not in rows
+    assert ('palette_stage', 'workflow', 'planning') in rows
+    assert ('palette_stage', 'workflow', 'review') in rows
+    assert 'implementation' not in rows
     assert 'main_model' in rows and 'main_effort' in rows
     assert workflow.model_stages(actual) == ['planning', 'review']
     assert cfg.models == {'codex': 'account-model'} and cfg.efforts == {'codex': 'low'}

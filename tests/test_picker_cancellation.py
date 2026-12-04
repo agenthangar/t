@@ -43,10 +43,15 @@ os.kill(os.getppid(), signal.SIG{signal})
     assert not list(temporary.iterdir())
 
 
-def test_explicit_remote_open_preserves_cancel_and_does_not_attach(zsh):
+def test_explicit_remote_open_preserves_cancel_and_does_not_attach(zsh, tmp_path):
+    fzf = tmp_path / 'stubbin/fzf'
+    fzf.write_text('#!/bin/sh\nexit 130\n')
+    fzf.chmod(0o755)
     result = zsh(r'''
-      _dev_remote_resolve() { return 130; }
-      _dev_open_picks() { print UNEXPECTED_ATTACH; }
+      _dev_rows_all() {
+        printf 'mini\tsid\t%s\tapi-3\tdetached\tactive\tTask\tcodex\n' "$HOME/code/api"
+      }
+      _t_open_selected() { print UNEXPECTED_ATTACH; }
       t session open api -r
     ''', _tty=True)
     assert result.returncode == 130, result.stdout

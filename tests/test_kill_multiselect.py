@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from test_agent_seam import zsh  # noqa: F401 - shared isolated shell fixture
+from test_agent_seam import managed_pr_cache, zsh  # noqa: F401 - shared isolated shell fixture
 
 
 def _git(cwd, *args):
@@ -59,8 +59,7 @@ def test_kill_safety_accepts_exact_cached_squash_merge_head(zsh):
     _git(repo, 'add', 'task.txt')
     _git(repo, 'commit', '-m', 'Finished work')
     head = _git(repo, 'rev-parse', 'HEAD')
-    cache = zsh.home / '.cache' / 'claude-sessions' / 'pr'
-    cache.mkdir(parents=True)
+    cache = zsh.pr_cache
     (cache / 'example#api#42').write_text('MERGED')
     (cache / 'example#api#42.head').write_text(head)
     assert zsh(f'_dev_kill_no_pending_work {repo}').returncode == 0

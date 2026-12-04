@@ -26,7 +26,7 @@ def test_issue_resume_skips_offline_host(zsh, mode):
       }
       _t_resume_history_launch() {
         _dev_resume_session dev-api-3 "$CWD" "$2" "$3" >&2 || return $?
-        print dev-api-3
+        printf 'dev-api-3\t%s\t$3:%%3\n' "$CWD"
       }
       _dev_remote_attach() { print -r -- "REMOTE $*"; }
       if [[ $MODE == standalone ]]; then
@@ -37,10 +37,11 @@ def test_issue_resume_skips_offline_host(zsh, mode):
     ''', MODE=mode, SID=SID, CWD=str(cwd))
     assert ('RESUMED' in result.stdout + result.stderr) == (mode == 'issue'), result.stdout + result.stderr
     assert (result.returncode == 0) == (mode == 'issue'), result.stdout + result.stderr
-    if mode == 'known_owner':
-        assert 'on online' in result.stderr
+    if mode in ('known_owner', 'moved_owner'):
+        slot = '3' if mode == 'known_owner' else '9'
+        assert any(line.split()[1:5] == ['api', slot, '>_', 'online']
+                   for line in result.stderr.splitlines()), result.stderr
         assert 'REMOTE online' not in result.stdout  # no implicit nonterminal attachment
-    if mode == 'moved_owner': assert 'on online' in result.stderr
     if mode == 'local_guard': assert 'LOCAL_GUARD' in result.stderr
     if mode == 'local_failure': assert 'local ownership check failed' in result.stderr
     assert 'offline unreachable' in result.stderr

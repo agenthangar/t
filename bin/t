@@ -14424,7 +14424,7 @@ EXAMPLES
 
     sp = sub.add_parser("open", help="open or reattach a session",
         usage="%(prog)s [repo] [slot] [flags]",
-        description="Browse sessions or attach to a verified owner. Browsing requires no arguments.",
+        description="Browse sessions or attach to a verified owner.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""EXAMPLES
   %(prog)s                     Browse sessions in the current scope

@@ -70,6 +70,8 @@ def main():
             docker('exec', name, 'chmod', '600', '/root/.ssh/authorized_keys')
         def shell(host, command):
             return docker('exec', peers[host], 'zsh', '-lic', 'set -e; ' + command, timeout=180)
+        for peer in peers:
+            shell(peer, 't agent background start cache')
         shell('first', 'mkdir -p /srv/git && git init -q --bare -b main /srv/git/repo.git && '
               'git clone -q first:/srv/git/repo.git /repo && cd /repo && '
               'echo initial > README && git add README && git commit -qm initial && git push -qu origin HEAD:main')

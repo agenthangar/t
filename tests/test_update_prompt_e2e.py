@@ -6,27 +6,21 @@ import os
 from pathlib import Path
 import pty
 import select
-import shutil
 import subprocess
 import sys
 import time
 
 
-ROOT = Path(__file__).resolve().parents[1]
+from _install_helpers import _seed_worktree
+from pty_helpers import start_terminal
 
 
 def test_release_prompt_updates_then_reexecs_original_argv(tmp_path):
     home = tmp_path / "home"
     (home / "bin").mkdir(parents=True)
     release = tmp_path / "releases" / "v1.2.3"
-    (release / "bin").mkdir(parents=True)
-    (release / "libexec").mkdir()
-    (release / "scripts").mkdir()
+    _seed_worktree(release)
     binary = release / "bin" / "t"
-    shutil.copy2(ROOT / "bin" / "t", binary)
-    shutil.copy2(ROOT / "libexec" / "t_updates.py", release / "libexec" / "t_updates.py")
-    for helper in ("t_dev.py", "t_progress.py", "t_session_details.py", "t_repos.py", "t_remote.py", "t_nightr.py", "nightr_install.py"):
-        shutil.copy2(ROOT / "libexec" / helper, release / "libexec" / helper)
     (release / ".t-release-version").write_text("v1.2.3\n")
     (release / ".t-install-version").write_text("1\n")
     live = home / "bin" / "t"
@@ -75,9 +69,7 @@ def test_release_prompt_updates_then_reexecs_original_argv(tmp_path):
     proc = None
     sent = False
     try:
-        proc = subprocess.Popen([sys.executable, str(binary), *argv],
-                                stdin=slave, stdout=slave, stderr=slave,
-                                env=env, cwd=home, start_new_session=True)
+        proc = start_terminal([sys.executable, str(binary), *argv], slave, env, home)
         os.close(slave)
         slave = -1
         deadline = time.monotonic() + 12

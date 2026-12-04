@@ -139,6 +139,8 @@ jobs:
     env:
       CI_TEST_SHA: ${{ needs.scope.outputs.sha }}
       T_REQUIRE_AWS_CONTRACT: '1'
+      T_COVERAGE_ROOT: ${{ github.workspace }}
+      COVERAGE_RCFILE: ${{ github.workspace }}/pyproject.toml
       COVERAGE_FILE: artifacts/.coverage.${{ matrix.shard }}
     steps:
       - uses: actions/checkout@v7
@@ -154,13 +156,17 @@ jobs:
             --ci-shard=${{ matrix.shard }} --ci-shards=4 \
             --ci-manifest=artifacts/manifest.json \
             --durations=30 --junitxml=artifacts/junit.xml \
-            --cov --cov-report= --cov-fail-under=0
+            --cov --cov-config "$COVERAGE_RCFILE" --cov-report= --cov-fail-under=0
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: shard-${{ matrix.shard }}
           overwrite: true
-          path: artifacts/
+          # Publish the consolidated coverage file after pytest exits. Detached
+          # processes can still write per-process coverage sidecars.
+          path: |
+            artifacts/
+            !artifacts/.coverage.*.*
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 14
@@ -225,6 +231,8 @@ jobs:
     env:
       CI_TEST_SHA: ${{ needs.scope.outputs.sha }}
       T_REQUIRE_AWS_CONTRACT: '1'
+      T_COVERAGE_ROOT: ${{ github.workspace }}
+      COVERAGE_RCFILE: ${{ github.workspace }}/pyproject.toml
       COVERAGE_FILE: artifacts/.coverage.reference
     steps:
       - uses: actions/checkout@v7
@@ -238,13 +246,17 @@ jobs:
           python -m pytest -p scripts.ci_shards \
             --ci-manifest=artifacts/manifest.json \
             --durations=30 --junitxml=artifacts/junit.xml \
-            --cov --cov-report= --cov-fail-under=0
+            --cov --cov-config "$COVERAGE_RCFILE" --cov-report= --cov-fail-under=0
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: reference
           overwrite: true
-          path: artifacts/
+          # Publish the consolidated coverage file after pytest exits. Detached
+          # processes can still write per-process coverage sidecars.
+          path: |
+            artifacts/
+            !artifacts/.coverage.*.*
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 14

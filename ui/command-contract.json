@@ -1774,6 +1774,23 @@
           ],
           "layout": "inherit",
           "notes": "Available scoped results display immediately. Empty pending discovery waits automatically for up to 30 seconds. Explicit --wait starts or joins one refresh and observes it through completion or failure. Ctrl-C returns 130. Redirected output stays static."
+        },
+        "bounded_wait_non_tty": {
+          "argv": [
+            "session",
+            "history",
+            "--wait"
+          ],
+          "patterns": [
+            "list"
+          ],
+          "read_only": true,
+          "terminal": false,
+          "tests": [
+            "tests/test_resume_last.py::test_bounded_wait_uses_settled_snapshot"
+          ],
+          "layout": "plain",
+          "notes": "An explicit wait on redirected output keeps the history view static."
         }
       },
       "display_schema": "history_information",
@@ -14182,7 +14199,10 @@
     "workflow inherit": "_cmd_workflow workflow_repo",
     "workflow instructions show": "_cmd_workflow workflow_repo",
     "workflow instructions edit": "_cmd_workflow workflow_repo",
-    "workflow context": "_cmd_workflow resolves explicit workflow_repo or current common Git directory"
+    "workflow context": "_cmd_workflow resolves explicit workflow_repo or current common Git directory",
+    "session recovery pause": "t_auto_recovery.command",
+    "session recovery resume": "t_auto_recovery.command",
+    "session recovery status": "t_auto_recovery.command"
   },
   "command_aliases": {
     "list_verbs": {

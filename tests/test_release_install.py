@@ -11,7 +11,7 @@ import tarfile
 
 import pytest
 
-from _install_helpers import ASSETS
+from _install_helpers import runtime_assets
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("t_release_installer", ROOT / "scripts/install-release.py")
@@ -35,8 +35,13 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.setenv("T_NO_CODEX_HOOKS", "1")
     monkeypatch.setenv("T_NO_PERMISSIONS", "1")
     monkeypatch.setenv("T_NO_TRUST", "1")
+    monkeypatch.setenv("XDG_DATA_HOME", str(home / ".local/share"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(home / ".local/state"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(home / ".cache"))
     monkeypatch.setenv("TMUX", "")
-    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path / "tmux"))
+    tmux_dir = tmp_path / "tmux"
+    tmux_dir.mkdir()
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmux_dir))
     # The canonical update inventories known tmux sockets. This release fixture
     # has no servers and must never manage the developer's tmux instance.
     commands = tmp_path / "test-bin"
@@ -52,10 +57,7 @@ def sandbox(tmp_path, monkeypatch):
 
 def artifact(version="v1.2.3", changed=None, extra=None):
     changed = changed or {}
-    files = {name: (ROOT / name).read_bytes() for name in (*release.REQUIRED, *release.NOSLEEP_ASSETS, *release.NOSLEEP_WIFI_ASSETS, *release.NOSLEEP_CREDENTIAL_ASSETS) if name != ".t-release-version"}
-    # Exercise the current standalone install surface alongside historical release minima.
-    for name in ASSETS:
-        files[name] = (ROOT / name).read_bytes()
+    files = {name: (ROOT / name).read_bytes() for name in runtime_assets()}
     files[".t-release-version"] = (version + "\n").encode()
     files.update(changed)
     stream = io.BytesIO()
@@ -185,10 +187,7 @@ def test_release_tree_beneath_unrelated_git_checkout_is_not_misidentified(sandbo
 def test_build_archive_is_deterministic_and_runtime_only(tmp_path):
     source = tmp_path / "source"
     source.mkdir()
-    files = set(builder.EXACT)
-    files.update(str(path.relative_to(ROOT)) for prefix in builder.PREFIXES
-                 for path in (ROOT / prefix).rglob("*") if path.is_file())
-    for name in files:
+    for name in runtime_assets():
         destination = source / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / name, destination)
