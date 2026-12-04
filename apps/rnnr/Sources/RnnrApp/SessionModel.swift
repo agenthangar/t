@@ -6,6 +6,16 @@ import RnnrCore
 final class SessionModel: ObservableObject {
     @Published private(set) var rows: [SessionRow] = []
     @Published private(set) var notice: String? = "Loading sessions…"
+    @Published private(set) var refreshing = false
+    @Published private(set) var unavailableHosts: [String] = []
+    @Published private(set) var cacheObservedAt: Date?
+    private var refreshFailed = false
+    var cacheLabel: String {
+        if refreshFailed { return hasSnapshot ? "Cached data. Refresh failed" : "Cache unavailable" }
+        guard let cacheObservedAt else { return hasSnapshot ? "Cached data" : "Reading cache…" }
+        let time = cacheObservedAt.formatted(date: .omitted, time: .shortened)
+        return "Cached \(time)"
+    }
     private var hasSnapshot = false
     private var visible = false
     private var refreshTask: Task<Void, Never>?
@@ -32,22 +42,35 @@ final class SessionModel: ObservableObject {
 
     func closed() { visible = false }
 
-    private func refresh() async {
+    func refreshNow() {
+        guard !refreshing else { return }
+        Task { await refresh(force: true) }
+    }
+
+    private func refresh(force: Bool = false) async {
+        guard !refreshing else { return }
+        refreshing = true
+        defer { refreshing = false }
         guard let source else {
+            refreshFailed = true
             notice = "Session discovery unavailable: the bundled runtime is missing. Reinstall rnnr."
             return
         }
         let executable = source.appendingPathComponent("bin/t")
         do {
             let snapshot = try await Task.detached(priority: .utility) {
-                try RnnrBackend.discover(executable: executable)
+                try RnnrBackend.discover(executable: executable, refresh: force)
             }.value
             if snapshot.discoveryAvailable {
                 rows = snapshot.detached
                 hasSnapshot = true
             }
+            unavailableHosts = snapshot.unavailableHosts
+            cacheObservedAt = snapshot.cacheObservedAt
+            refreshFailed = !snapshot.discoveryAvailable
             notice = snapshot.status
         } catch {
+            refreshFailed = true
             notice = hasSnapshot
                 ? "Showing last available sessions. Refresh failed: \(error.localizedDescription)"
                 : "Sessions unavailable: \(error.localizedDescription)"

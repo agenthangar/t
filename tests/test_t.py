@@ -1863,7 +1863,7 @@ def test_tool_list_live_idle_and_remote(t_mod, tmp_path, monkeypatch):
     out = t_mod._tool_list(cfg, ctx, {"all_hosts": True})
     assert out["remote"] == [{"host": "mini", "sid": "", "repo": "ff", "slot": "ff-3",
                               "cwd": "/wt/financial-forecast/3", "live": True, "state": "detached",
-                              "context": "idle", "title": "(idle)"}]
+                              "context": "idle", "title": "(idle)", "agent": "claude", "in_progress": False, "pr": None}]
     assert out["hosts"] == []
 
 

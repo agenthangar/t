@@ -11,6 +11,9 @@ public struct SessionRow: Identifiable, Sendable {
     public let title: String
     public let host: String
     public let agent: String?
+    public let inProgress: Bool
+    public let pullRequests: [SessionPullRequest]
+    public let lastTurn: Date?
     public var canTarget: Bool
     public var hostLabel: String { host == "local" ? "This Mac" : host }
     // Only the ownership guard needs these fields; never display or log them.
@@ -22,6 +25,9 @@ public struct SessionRow: Identifiable, Sendable {
         title = visible(raw.title.flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled session")
         self.host = visible(host)
         agent = raw.agent.map(visible)
+        inProgress = raw.in_progress == true
+        pullRequests = raw.pr.map { [$0] } ?? []
+        lastTurn = raw.activity_epoch.map(Date.init(timeIntervalSince1970:))
         cwd = raw.cwd ?? ""
         sid = raw.sid ?? ""
         let components = [host, raw.slot ?? "", sid, cwd]
@@ -43,6 +49,27 @@ private func numberedSlot(_ value: String) -> Bool {
     value.range(of: "^[A-Za-z0-9_][A-Za-z0-9_.-]*-[0-9]+$", options: .regularExpression) != nil
 }
 
+public struct SessionPullRequest: Decodable, Sendable, Identifiable {
+    public let number: Int
+    public let state: String
+    public let url: URL?
+    public var id: Int { number }
+    private enum CodingKeys: String, CodingKey { case number, state, url }
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        number = try values.decode(Int.self, forKey: .number)
+        state = visible(try values.decodeIfPresent(String.self, forKey: .state) ?? "unknown")
+        let candidate = try values.decodeIfPresent(String.self, forKey: .url)
+        if let candidate, let parsed = URL(string: candidate), parsed.scheme == "https",
+           parsed.host == "github.com", parsed.user == nil, parsed.password == nil,
+           parsed.port == nil, parsed.query == nil, parsed.fragment == nil,
+           parsed.path.range(of: "^/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/\(number)$", options: .regularExpression) != nil,
+           number > 0 {
+            url = parsed
+        } else { url = nil }
+    }
+}
+
 struct WireRow: Decodable {
     let slot: String?
     let title: String?
@@ -50,6 +77,9 @@ struct WireRow: Decodable {
     let agent: String?
     let cwd: String?
     let sid: String?
+    let in_progress: Bool?
+    let pr: SessionPullRequest?
+    let activity_epoch: Double?
     let live: Bool?
     let state: String?
 }
@@ -58,6 +88,8 @@ public struct SessionSnapshot: Decodable, Sendable {
     public let discoveryAvailable: Bool
     public var detached: [SessionRow]
     public var status: String?
+    public let cacheObservedAt: Date?
+    public let unavailableHosts: [String]
 
     private enum CodingKeys: String, CodingKey { case sessions, remote, hosts, freshness }
     private struct Freshness: Decodable {
@@ -67,6 +99,7 @@ public struct SessionSnapshot: Decodable, Sendable {
         var hosts: [Host]?
         struct Host: Decodable {
             var host: String?
+            var observed: Double?
             var stale: Bool?
             var refreshing: Bool?
             var error: String?
@@ -90,6 +123,9 @@ public struct SessionSnapshot: Decodable, Sendable {
             return seen.insert(row.id).inserted ? row : nil
         }
         let health = fresh?.hosts ?? []
+        cacheObservedAt = health.compactMap(\.observed).filter { $0 > 0 }.min().map(Date.init(timeIntervalSince1970:))
+        unavailableHosts = health.filter { !($0.error ?? "").isEmpty || !($0.error_kind ?? "").isEmpty }
+            .compactMap(\.host).map(visible)
         if fresh?.unavailable == true {
             status = "Session cache is unavailable. Open t config > Background agents > Session cache."
         } else if health.contains(where: { !($0.error ?? "").isEmpty || !($0.error_kind ?? "").isEmpty }) {
@@ -134,10 +170,11 @@ public enum BackendError: Error, LocalizedError {
 }
 
 public enum RnnrBackend {
-    public static func discover(executable: URL) throws -> SessionSnapshot {
+    public static func discover(executable: URL, refresh: Bool = false) throws -> SessionSnapshot {
         guard executable.isFileURL, executable.path.hasPrefix("/"), safe(executable.path) else {
             throw BackendError.discoveryFailed
         }
+        if refresh { _ = try run(executable: executable, arguments: ["session", "list", "--all", "--remote", "--wait"], timeout: 90) }
         let data = try run(executable: executable, arguments: ["mcp", "--call", "list_sessions", "{\"all_hosts\":true}"])
         do { return try JSONDecoder().decode(SessionSnapshot.self, from: data) }
         catch { throw BackendError.discoveryFailed }

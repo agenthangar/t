@@ -42,7 +42,8 @@ def build():
         (contents / "MacOS").mkdir(parents=True)
         (contents / "Resources").mkdir()
         shutil.copy2(binary_dir / "RnnrApp", contents / "MacOS" / "RnnrApp")
-        shutil.copy2(APP / "Resources" / "fox-31.png", contents / "Resources" / "fox-31.png")
+        for image in ("fox-31.png", "agent-codex.png", "agent-claude.png"):
+            shutil.copy2(APP / "Resources" / image, contents / "Resources" / image)
         shutil.copy2(APP / "terminal.zsh", contents / "Resources" / "terminal.zsh")
 
         add_backend(contents / "Resources", ROOT, version)
