@@ -421,8 +421,8 @@ def managed_pr_cache(request):
            'T_LOCAL_RC': str(zsh.home / '.zshrc.local'), 'PATH': os.environ['PATH'],
            'TMUX_TMPDIR': os.environ.get('TMUX_TMPDIR', '/tmp')}
     script = REPO_ROOT / 'libexec/t_session_cache.py'
-    process = subprocess.Popen([sys.executable, str(script), 'serve'], env=env,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    process = subprocess.Popen([sys.executable, str(script), 'serve-managed'], env=env,
+                               stdout=subprocess.DEVNULL)
     def api(operation, payload=None):
         code = ('import runpy,json,sys; m=runpy.run_path(sys.argv[1]); '
                 'print(json.dumps(m["request"](sys.argv[2],json.loads(sys.argv[3]))))')
