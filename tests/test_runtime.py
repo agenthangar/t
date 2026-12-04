@@ -311,7 +311,10 @@ def test_recovery_selfexec_ack_keeps_owner_token(runtime, source, tmp_path):
     try:
         _until(lambda: runtime.read(path).get('pid') == process.pid)
         before = runtime.read(path)
-        helper.write_text(text + '\n# recovery update\n')
+        # Change the runtime bundle without triggering the independent legacy
+        # file-change restart before the cooperative reload request is written.
+        with (source / 'libexec/t_runtime_dispatch.py').open('a') as stream:
+            stream.write('\n# recovery dispatcher update\n')
         expected = runtime.fingerprint('recoverywatcher')
         runtime.request_reload(path.with_name('watch.reload.json'), before, source, 'recoverywatcher')
         _until(lambda: runtime.read(path).get('fingerprint') == expected)
