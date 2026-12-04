@@ -260,8 +260,10 @@ def test_workflow_line_uses_resolved_models_and_active_palette(appearance, serve
     policy['conversation'] = {'off': ['implementation']}
     appearance.paint_workflow(tmux, '%0', workflow, policy, 'codex', 'session', 'idle')
     assert 'build off' in plain('dark', 120) and 'ship Sol 6.2' in plain('dark', 120)
-    policy['conversation']['single'] = True
+    policy['conversation'].update(single=True, paused=True)
     appearance.paint_workflow(tmux, '%0', workflow, policy, 'codex', 'session', 'waiting')
+    assert appearance.get(tmux, '%0', '@t-appearance-stage-label') == 'waiting'
+    assert 'bg=#57462c bold nounderscore]Sol 6.2 H' in render('dark', 80)
     single = plain('dark', 80)
     assert 'lead Sol 6.2' in single and single.endswith('use stage models')
     assert all(label not in single for label in ('plan', 'build', 'ship', '+1'))
@@ -332,6 +334,83 @@ def test_work_signal_records_task_state_for_verified_owner(appearance, server, t
             assert store.records()[0]['work_report']['state'] == status
     finally:
         store.close()
+
+
+@pytest.fixture
+def attached_client(server, tmp_path):
+    socket, tmux = server
+    env = {**os.environ, 'HOME': str(tmp_path)}
+    env.pop('TMUX', None)
+    with subprocess.Popen(['tmux', '-S', socket, '-C', 'attach-session', '-t', 'dev-colors-1'],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env) as client:
+        try:
+            assert any(line.startswith('%end ') for line in client.stdout)
+            name = tmux('list-clients', '-F', '#{client_name}').stdout.strip()
+            tmux('refresh-client', '-t', name, '-C', '140x35').check_returncode()
+            yield name
+        finally:
+            client.stdin.close()
+            client.terminate()
+
+
+@pytest.mark.parametrize('priority', [False, True])
+def test_stage_wait_complete_and_next_prompt_appearance(appearance, server, attached_client, tmp_path, monkeypatch, priority):
+    socket, tmux = server
+    target = dict(agent='codex', sid='thread', start='owner')
+    workflow = appearance.helper('t_workflow')
+    policy = workflow['defaults']()['workflows']['standard']
+    policy.update(row_owner=['thread', 'owner'], model_stages=[],
+                  observed_lead=dict(model='gpt-6.2-astra', effort='high'))
+    policy.setdefault('behaviors', {})['pr_review'] = 'review'
+    monkeypatch.setattr(appearance, 'workflow_for', lambda _: (workflow, dict(policy)))
+    monkeypatch.setattr(appearance, 'verified_target', lambda *_: target)
+    monkeypatch.setattr(appearance, 'priority_path', lambda _: tmp_path / 'priority')
+    monkeypatch.setenv('XDG_CACHE_HOME', str(tmp_path / 'cache'))
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path / 'state'))
+    monkeypatch.setenv('T_DISCOVERY_COLLECTOR', '1')
+    monkeypatch.setenv('TMUX', socket + ',0,0')
+    monkeypatch.setenv('TMUX_PANE', '%0')
+    appearance.save_priority(tmp_path / 'priority', priority)
+    appearance.set_option(tmux, '%0', appearance.COMMAND, 'managed')
+    appearance.install_status_badge(tmux, 'dev-colors-1', '%0')
+    recovery = {**appearance.helper('t_recovery'), 'current': lambda _: True}
+
+    def signal(event, *stage):
+        appearance.signal(recovery, socket, '%0', 'thread', 'owner', event, *stage)
+
+    def check(hint, role, background):
+        def render(row):
+            result = tmux('display-message', '-c', attached_client, '-p', '-t', '%0', f'#{{E:status-format[{row}]}}')
+            result.check_returncode()
+            return result.stdout
+        assert '│ ' + hint + ' ' in re.sub(r'#\[[^\]]*\]', '', render(0))
+        second_row = render(1)
+        assert re.search(r'\]' + role + r' #\[[^\]]*bg=#57462c bold nounderscore\]Astra 6\.2 H', second_row)
+        for option in appearance.OPTIONS:
+            style = tmux('show-options', '-Apqv', '-t', '%0', option).stdout.strip()
+            if background == 'default':
+                assert 'bg=' not in style or 'bg=default' in style
+            else:
+                assert 'bg=' + background in style
+
+    colors = {'planning': ('#17283b', '#344d6a'), 'implementation': ('#263146', '#464260'),
+              'review': ('#163233', '#2a5558'), 'delivery': ('#3b2733', '#613c53')}
+    for stage, (standard, marked) in colors.items():
+        signal('enter', 'workflow', stage)
+        role = appearance.STAGE_NAMES[stage]
+        check('active ' + role, role, marked if priority else standard)
+    wait_color = '#72532a' if priority else '#3b2d18'
+    signal('waiting')
+    check('waiting', 'lead', wait_color)
+    signal('resume')
+    check('active ship', 'ship', colors['delivery'][priority])
+    signal('complete')
+    check('waiting', 'lead', wait_color)
+    payload = dict(hook_event_name='UserPromptSubmit', session_id='thread', turn_id='next', model='gpt-6.2-astra')
+    policy['observed_lead']['turn_id'] = 'next'
+    monkeypatch.setattr(appearance.sys, 'stdin', io.StringIO(json.dumps(payload)))
+    appearance.native_turn()
+    check('active lead', 'lead', '#452563' if priority else 'default')
 
 
 def test_conversation_stage_controls_survive_resume_and_reject_stale_owner(appearance, server, tmp_path, monkeypatch):

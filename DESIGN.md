@@ -151,6 +151,8 @@ dividers, highlight the active pair, and expose overflow through a clickable cou
 Show the recorded lead model and effort. The active stage shows the lead for work
 in the main conversation or the verified worker for delegated work. Use
 `unconfirmed` until the worker reports a model. Inactive stages show their settings.
+While waiting for input, highlight the lead model and use the waiting pane color.
+A follow-up resumes an unfinished stage or starts with the lead after completion.
 In workflow settings, show Standard and Priority swatches once next to the
 stage name. Preserve user bindings, custom status content, and pane style
 attributes. See the [workflow appearance contract](ui/README.md#workflow-settings-and-resets).

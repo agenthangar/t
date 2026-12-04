@@ -428,7 +428,7 @@ def paint_workflow(tmux, pane, workflow, policy, tool, section, stage):
                     worker = observed_worker(policy['row_owner'][0], lead.get('turn_id'), stage) if tool == 'codex' else {}
                     observed = model_label(worker) if worker.get('model') else 'unconfirmed'
                 rows[index] = (key, label, observed)
-    state = dict(layout_version=3, owner=policy.get('row_owner'), owner_pid=policy.get('owner_pid'),
+    state = dict(layout_version=4, owner=policy.get('row_owner'), owner_pid=policy.get('owner_pid'),
                  rows=rows, prefs=policy.get('conversation', {}),
                  section=section, stage=stage)
     if get(tmux, pane, ROW_STATE) != json.dumps(state):
@@ -439,12 +439,14 @@ def write_layout(tmux, pane, state, remember=False):
     rows, prefs, section, stage = (state[key] for key in ('rows', 'prefs', 'section', 'stage'))
     options = {}
     active_label = next((label for key, label, _ in rows[1:] if key == stage), '')
-    if prefs.get('paused'):
+    if (section, stage) == ('session', 'waiting'):
+        hint = 'waiting'
+    elif prefs.get('paused'):
         hint = 'workflow paused'
     elif section == 'workflow' and stage not in prefs.get('off', []) and active_label:
         hint = 'active ' + active_label
     else:
-        hint = {'waiting': 'waiting', 'lead': 'active lead'}.get(stage, '') if section == 'session' else ''
+        hint = 'active lead' if (section, stage) == ('session', 'lead') else ''
     options['@t-appearance-stage-label'] = hint
     if rows:
         options.update(layout_options(rows, prefs, section, stage))
@@ -482,9 +484,10 @@ def layout_options(rows, prefs, section, stage):
     mode = 'use stage models' if single else 'use one model'
     mode_label = f'#{{?{NARROW_STATUS},{mode.removeprefix("use ")},{mode}}}'
     action = ('#[align=right] #[range=user|t-model underscore]' + mode_label + normal + ' ') if len(rows) > 1 else ''
-    lead_active = (section, stage) == ('session', 'lead') or (single and section == 'workflow' and not paused)
+    lead_active = (section == 'session' and stage in ('lead', 'waiting')) or (single and section == 'workflow' and not paused)
     lead_style = active_model if lead_active else f'#[fg={model_color(lead)}]'
-    lead_part = f'lead {lead_style}{lead}' + normal
+    lead_group = f'#[bg={active_bg} bold]' if lead_active else ''
+    lead_part = lead_group + f'lead {lead_style}{lead}' + normal
     parts = []
     for key, label, model in entries:
         value = 'off' if key in off or paused else model
@@ -608,6 +611,15 @@ def report_work(target, state):
         store.close()
 
 
+def resumed_stage(current, previous, prefs):
+    if current == ('session', 'waiting'):
+        current = tuple(previous.get('resume', ('session', 'lead')))
+    section, stage = current
+    if section == 'session' or prefs.get('paused') or stage in prefs.get('off', []):
+        return 'session', 'lead'
+    return current
+
+
 def signal(recovery, socket, pane, sid, owner_start, event, section='workflow', stage=''):
     """Accept an explicit progress report from the current pane owner."""
     with locked_pane(recovery, socket, pane):
@@ -620,7 +632,6 @@ def signal(recovery, socket, pane, sid, owner_start, event, section='workflow', 
         workflow, policy = workflow_for(target)
         current = stage_for(tmux, pane, target)
         previous = load_option(tmux, pane, STAGE)
-        resume = previous.get('resume', current) if current == ('session', 'waiting') else current
         value = dict(sid=sid, owner_start=owner_start)
         if event == 'enter':
             stages = {'planning', 'implementation', 'review', 'delivery', *policy.get('stage_backgrounds', {}).get('workflow', {})}
@@ -629,18 +640,13 @@ def signal(recovery, socket, pane, sid, owner_start, event, section='workflow', 
                 raise ValueError('This conversation stage is disabled.')
             if section != 'workflow' or stage not in stages:
                 raise ValueError('Unknown workflow stage.')
-        elif event == 'waiting':
-            value['resume'] = resume
-            section, stage = 'session', 'waiting'
         elif event == 'resume':
-            section, stage = resume
-            if (section, stage) == ('session', 'idle'):
-                stage = 'lead'
-            prefs = policy.get('conversation', {})
-            if section == 'workflow' and (prefs.get('paused') or stage in prefs.get('off', [])):
-                section, stage = 'session', 'idle'
+            section, stage = resumed_stage(current, previous, policy.get('conversation', {}))
         else:
-            section, stage = 'session', 'idle'
+            # Both handoffs wait for input. Only unfinished work resumes its stage.
+            value['resume'] = (resumed_stage(current, previous, policy.get('conversation', {}))
+                               if event == 'waiting' else ('session', 'lead'))
+            section, stage = 'session', 'waiting'
         if not recovery['current'](target):
             raise ValueError('The conversation changed before the report was saved.')
         sync_controls(tmux, socket, pane, target)
@@ -731,7 +737,12 @@ def native_turn():
         recorded = policy.get('observed_lead', {})
         if (recorded.get('turn_id'), recorded.get('model')) != (turn, model):
             policy['observed_lead'] = dict(model=model, turn_id=turn)
-        section, stage = stage_for(tmux, pane, target)
+        current = stage_for(tmux, pane, target)
+        section, stage = resumed_stage(current, load_option(tmux, pane, STAGE), policy.get('conversation', {}))
+        if (section, stage) != current:
+            apply_current(tmux, pane, priority(priority_path(target)), section, stage, workflow, policy)
+            set_option(tmux, pane, STAGE, json.dumps(dict(sid=sid, owner_start=target['start'],
+                                                         section=section, stage=stage)))
         paint_workflow(tmux, pane, workflow, policy, 'codex', section, stage)
 
 
