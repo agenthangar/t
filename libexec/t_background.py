@@ -218,9 +218,48 @@ def stop(agent):
     try:
         if loaded:
             ensure(run('bootout', domain() + '/' + label))
+        if agent == 'cache':
+            (state() / 'cache.restart').unlink(missing_ok=True)
     except (OSError, ValueError, subprocess.SubprocessError):
         marker.unlink(missing_ok=True)
         raise
+
+
+@_spinner('Stopping session cache')
+def _cache_wait_unloaded():
+    # The registration allows its existing writer sixty seconds to exit.
+    deadline = time.monotonic() + 65
+    while True:
+        runtime, loaded = launch_state('cache')
+        if runtime == 'Unverified':
+            raise ValueError('could not verify session cache shutdown')
+        if not loaded:
+            return
+        if time.monotonic() >= deadline:
+            raise ValueError('session cache is still stopping; retry t update')
+        time.sleep(.05)
+
+
+def _cache_matches(program, expected=None):
+    expected = expected or hashlib.sha256(Path(program[1]).read_bytes()).hexdigest()
+    job = run('print', domain() + '/' + CACHE_LABEL)
+    pid = re.search(r'^\s*pid = ([1-9][0-9]*)\s*$', job.stdout, re.M)
+    if not job.returncode and pid:
+        service = cache_request('service-status')
+        return service.get('pid') == int(pid[1]) and service.get('build') == expected
+    return False
+
+
+@_spinner('Starting session cache')
+def _cache_wait_ready(program):
+    expected = hashlib.sha256(Path(program[1]).read_bytes()).hexdigest()
+    deadline = time.monotonic() + 8
+    while True:
+        if _cache_matches(program, expected):
+            return
+        if time.monotonic() >= deadline:
+            raise ValueError('session cache replacement is not ready; retry t update')
+        time.sleep(.05)
 
 
 def install(agent, previous, reinstall):
@@ -230,6 +269,13 @@ def install(agent, previous, reinstall):
     if previous is not None and runtime == 'Unverified':
         raise ValueError('could not verify previous runtime state')
     launch = previous is None or loaded
+    if agent == 'cache':
+        stopped = (state() / 'cache.stopped').exists()
+        pending = state() / 'cache.restart'
+        launch = not stopped and (launch or pending.exists())
+        if launch:
+            descriptor = os.open(pending, os.O_NOFOLLOW | os.O_CREAT | os.O_WRONLY, 0o600)
+            os.close(descriptor)
     if agent == 'recovery':
         api = recovery()
         api['configure'](True, api['enabled'](), enroll_live=False, launch=launch)
@@ -238,21 +284,30 @@ def install(agent, previous, reinstall):
         env = {key: os.environ[key] for key in (
             'HOME', 'PATH', 'XDG_STATE_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME',
             'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'T_LOCAL_RC', 'TMPDIR') if key in os.environ}
+        program = cache_program() if agent == 'cache' else [sys.executable, str(ROOT / 'libexec/t_close_queue.py'), 'watch']
         atomic_plist(path, dict(Label=label, RunAtLoad=True, KeepAlive=True, ThrottleInterval=30,
-                               ProgramArguments=cache_program() if agent == 'cache' else
-                               [sys.executable, str(ROOT / 'libexec/t_close_queue.py'), 'watch'],
+                               ProgramArguments=program,
                                EnvironmentVariables=env, WorkingDirectory=str(Path.home()), ExitTimeOut=60))
         try:
             if loaded:
                 ensure(run('bootout', domain() + '/' + label))
+                if agent == 'cache':
+                    _cache_wait_unloaded()
             if launch:
-                start(agent)
+                if agent == 'cache':
+                    ensure(run('bootstrap', domain(), str(path)))
+                    _cache_wait_ready(program)
+                    pending.unlink(missing_ok=True)
+                else:
+                    start(agent)
+            elif agent == 'cache' and stopped:
+                pending.unlink(missing_ok=True)
         except (OSError, ValueError, subprocess.SubprocessError):
             if previous is None:
                 path.unlink(missing_ok=True)
             else:
                 atomic_plist(path, previous)
-                if loaded:
+                if loaded and agent != 'cache':
                     start(agent)
             raise
     return 'installed' if previous is None else 'reinstalled'
@@ -329,15 +384,20 @@ def upgrade_cache():
     if (sys.platform != 'darwin' or (ROOT / '.git').is_file() or
             Path.home().resolve() != Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()):
         return
-    worker = ROOT / 'libexec/t_session_cache.py'
     with claim():
         previous = read_service('cache')
+        program = cache_program()
+        pending = state() / 'cache.restart'
+        stopped = (state() / 'cache.stopped').exists()
         if previous is None:
             install('cache', None, False)
-        elif previous['ProgramArguments'] != cache_program() or (
-                launch_state('cache')[0] == 'Running' and
-                cache_request('service-status').get('build') != hashlib.sha256(worker.read_bytes()).hexdigest()):
+        elif previous['ProgramArguments'] != program:
             install('cache', previous, True)
+        elif not stopped and (launch_state('cache')[0] == 'Running' or pending.exists()):
+            if _cache_matches(program):
+                pending.unlink(missing_ok=True)
+            else:
+                install('cache', previous, True)
 
 
 def upgrade_cleanup():
