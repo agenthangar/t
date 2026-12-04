@@ -1545,8 +1545,7 @@ app.resume_with_repair.__globals__['_CACHE_REQUEST']=lambda *a,**k: {}
 try: print(app.resume_with_repair('sample',{'sid':'selected'},detached=True))
 except h['HistoryCancelled']: sys.exit(130)
 '''
-    env = {k: v for k, v in os.environ.items() if not k.startswith('COV_CORE_')}
-    env.update(T_RESUME_REPAIR='1', TERM='xterm-256color')
+    env = dict(os.environ, T_RESUME_REPAIR='1', TERM='xterm-256color')
     master, slave = pty.openpty()
     process = subprocess.Popen([sys.executable, '-c', source, str(ROOT)],
         stdin=slave, stdout=subprocess.PIPE, stderr=slave, env=env, cwd=tmp_path)
@@ -1709,6 +1708,63 @@ def test_startup_error_has_no_repair_prompt(app, history, monkeypatch):
     monkeypatch.setattr(history.runpy, 'run_path', lambda *_: pytest.fail('unexpected retry prompt'))
     with pytest.raises(history.HistoryError, match='Permission overrides'):
         app.resume_with_repair('repo', conversation())
+
+
+@pytest.mark.parametrize('offer', [None, ('verified-revision', '/private/selected-rollout.jsonl')])
+def test_batch_recovery_only_retries_the_verified_selected_conversation(app, history, monkeypatch, offer):
+    row = conversation(sid='selected')
+    calls = []
+
+    class UnresolvedWriter(ValueError):
+        fingerprint = ('lock', 'owner')
+
+    def resume(alias, selected, **options):
+        calls.append((alias, selected, options))
+        if len(calls) == 1:
+            raise history.UnknownWorkspaceWriter(UnresolvedWriter('previous writer still present'), '/worktrees/repo-3')
+        return 'dev-repo-4'
+
+    def fresh_offer(alias, selected, workspace):
+        assert alias == 'repo' and selected is row and workspace == '/worktrees/repo-3'
+        return offer
+
+    monkeypatch.setenv('T_RESUME_BATCH', '1')
+    monkeypatch.setattr(history, 'repair_terminal', lambda: pytest.fail('batch must never prompt'))
+    monkeypatch.setattr(app, 'resume', resume)
+    monkeypatch.setattr(app, 'fresh_resume_offer', fresh_offer)
+    if offer is None:
+        with pytest.raises(history.UnknownWorkspaceWriter, match='previous writer still present'):
+            app.resume_with_repair('repo', row, detached=True)
+        assert calls == [('repo', row, {'detached': True})]
+    else:
+        assert app.resume_with_repair('repo', row, detached=True) == 'dev-repo-4'
+        assert calls == [('repo', row, {'detached': True}), ('repo', row, {'detached': True, 'fresh': offer})]
+
+
+def test_fresh_resume_offer_requires_local_verified_revision_and_source(app, history, git_repo, monkeypatch):
+    revision = git_repo
+    workspace = Path(app.cfg.repos['repo'])
+    local = {'host': 'local', 'path': '/local/selected-rollout.jsonl'}
+    peer = {'host': 'peer', 'path': '/remote/selected-rollout.jsonl'}
+    association = {'host': 'local', 'workspace': str(workspace)}
+    row = conversation(sid='selected', sources=[peer, local])
+    validated = []
+
+    def source(selected, required):
+        assert not required and selected['sources'] == [local]
+        return Path(local['path'])
+
+    monkeypatch.setattr(app, 'revision', lambda _: (association, revision))
+    monkeypatch.setattr(app, 'source', source)
+    monkeypatch.setitem(history._LIFECYCLE, 'verify_fresh_resume_source',
+                        lambda sid, path, workspace: validated.append((sid, path, workspace)))
+    assert app.fresh_resume_offer('repo', row, str(workspace)) == (revision, Path(local['path']))
+    assert validated == [('selected', local['path'], str(workspace))]
+    assert app.fresh_resume_offer('repo', row, str(workspace / 'missing')) is None
+    assert app.fresh_resume_offer('repo', {**row, 'agent': 'claude'}, str(workspace)) is None
+    association['host'] = 'peer'
+    assert app.fresh_resume_offer('repo', row, str(workspace)) is None
+    assert len(validated) == 1
 
 
 def test_open_local_slot_honors_cached_remote_writer(app, history, store, git_repo, monkeypatch, t_mod):

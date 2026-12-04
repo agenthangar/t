@@ -62,8 +62,7 @@ def lifecycle(tmp_path):
                     shlex.quote(str(socket)) + " -f /dev/null \"$@\"\n")
     tmux.chmod(0o755)
     env = {key: value for key, value in os.environ.items()
-           if not key.startswith("COV_CORE_") and
-           key not in ("TMUX", "TMUX_PANE", "T_LOCAL_RC", "CLAUDE_RESUME_ID",
+           if key not in ("TMUX", "TMUX_PANE", "T_LOCAL_RC", "CLAUDE_RESUME_ID",
                        "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID")}
     env.update(HOME=str(home), ZDOTDIR=str(home), SHELL=shutil.which("zsh"),
                XDG_CONFIG_HOME=str(base / "config"),
