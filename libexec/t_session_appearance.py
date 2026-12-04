@@ -620,6 +620,15 @@ def resumed_stage(current, previous, prefs):
     return current
 
 
+def redraw_clients(tmux, pane):
+    window = tmux('display-message', '-p', '-t', pane, '#{window_id}').stdout.strip()
+    clients = tmux('list-clients', '-F', '#{window_id}|#{client_name}').stdout.splitlines()
+    for client in clients:
+        visible, separator, name = client.partition('|')
+        if separator and visible == window:
+            tmux('refresh-client', '-t', name)
+
+
 def signal(recovery, socket, pane, sid, owner_start, event, section='workflow', stage=''):
     """Accept an explicit progress report from the current pane owner."""
     with locked_pane(recovery, socket, pane):
@@ -650,11 +659,11 @@ def signal(recovery, socket, pane, sid, owner_start, event, section='workflow', 
         if not recovery['current'](target):
             raise ValueError('The conversation changed before the report was saved.')
         sync_controls(tmux, socket, pane, target)
-        report_work(target, 'complete' if event == 'complete' else 'unfinished')
         apply_current(tmux, pane, priority(priority_path(target)), section, stage, workflow, policy)
         set_option(tmux, pane, STAGE, json.dumps(dict(value, section=section, stage=stage)))
         paint_workflow(tmux, pane, workflow, policy, target['agent'], section, stage)
-        tmux('refresh-client', '-S')
+        redraw_clients(tmux, pane)
+        report_work(target, 'complete' if event == 'complete' else 'unfinished')
     refresh_work_reports()
 
 
@@ -719,7 +728,8 @@ def native_turn():
     if not socket.startswith('/') or not re.fullmatch(r'%\d+', pane):
         return
     payload = json.load(sys.stdin)
-    if not isinstance(payload, dict) or payload.get('hook_event_name') != 'UserPromptSubmit':
+    event = payload.get('hook_event_name') if isinstance(payload, dict) else None
+    if event not in ('UserPromptSubmit', 'Stop'):
         return
     sid, turn, model = (payload.get(key) for key in ('session_id', 'turn_id', 'model'))
     if not all(isinstance(value, str) and value for value in (sid, turn, model)):
@@ -733,17 +743,31 @@ def native_turn():
         target = verified_target(recovery, socket, pane, saved)
         if not target or target['agent'] != 'codex' or saved['owner'] != [target['sid'], target['start']]:
             return
+        identity = [sid, target['start'], turn]
+        turn_option = '@t-appearance-native-turn'
+        if event == 'Stop' and load_option(tmux, pane, turn_option) != identity:
+            return
         workflow, policy = workflow_for(target)
         recorded = policy.get('observed_lead', {})
         if (recorded.get('turn_id'), recorded.get('model')) != (turn, model):
             policy['observed_lead'] = dict(model=model, turn_id=turn)
         current = stage_for(tmux, pane, target)
-        section, stage = resumed_stage(current, load_option(tmux, pane, STAGE), policy.get('conversation', {}))
+        prior_stage = load_option(tmux, pane, STAGE)
+        resumed = resumed_stage(current, prior_stage, policy.get('conversation', {}))
+        if event == 'UserPromptSubmit':
+            section, stage = resumed
+            set_option(tmux, pane, turn_option, json.dumps(identity))
+        else:
+            section, stage = 'session', 'waiting'
+            set_option(tmux, pane, turn_option, None)
         if (section, stage) != current:
+            value = dict(sid=sid, owner_start=target['start'], section=section, stage=stage)
+            if event == 'Stop':
+                value['resume'] = resumed
             apply_current(tmux, pane, priority(priority_path(target)), section, stage, workflow, policy)
-            set_option(tmux, pane, STAGE, json.dumps(dict(sid=sid, owner_start=target['start'],
-                                                         section=section, stage=stage)))
+            set_option(tmux, pane, STAGE, json.dumps(value))
         paint_workflow(tmux, pane, workflow, policy, 'codex', section, stage)
+        redraw_clients(tmux, pane)
 
 
 def refresh_registered(recovery, socket):

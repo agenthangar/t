@@ -393,6 +393,7 @@ def test_stage_wait_complete_and_next_prompt_appearance(appearance, server, atta
             else:
                 assert 'bg=' + background in style
 
+    tmux('set-option', '-t', 'dev-colors-1', 'status-interval', '0').check_returncode()
     colors = {'planning': ('#17283b', '#344d6a'), 'implementation': ('#263146', '#464260'),
               'review': ('#163233', '#2a5558'), 'delivery': ('#3b2733', '#613c53')}
     for stage, (standard, marked) in colors.items():
@@ -411,6 +412,13 @@ def test_stage_wait_complete_and_next_prompt_appearance(appearance, server, atta
     monkeypatch.setattr(appearance.sys, 'stdin', io.StringIO(json.dumps(payload)))
     appearance.native_turn()
     check('active lead', 'lead', '#452563' if priority else 'default')
+    for stop_turn, expected in [('older', 'active lead'), ('next', 'waiting')]:
+        stop = dict(payload, turn_id=stop_turn, hook_event_name='Stop')
+        monkeypatch.setattr(appearance.sys, 'stdin', io.StringIO(json.dumps(stop)))
+        appearance.native_turn()
+        background = wait_color if expected == 'waiting' else ('#452563' if priority else 'default')
+        check(expected, 'lead', background)
+
 
 
 def test_conversation_stage_controls_survive_resume_and_reject_stale_owner(appearance, server, tmp_path, monkeypatch):

@@ -274,7 +274,7 @@ def review_notice(hook_command):
     print("Codex hook registered; if it needs review, approval is still required.")
     print("  Select the User config / SessionStart hook: " + hook_command)
     if hook_command == command:
-        print("  Review UserPromptSubmit for live statusline model updates.")
+        print("  Review UserPromptSubmit and Stop for live statusline updates.")
     print("  In the Codex CLI, use /hooks to review and trust the registered hooks.")
     print("  Until approved, the hook is skipped and session tracking can be incomplete.")
 
@@ -311,14 +311,15 @@ for group in groups:
 # Preserve independently managed hook commands and append to existing event groups.
 turn_command = command + " --status-turn"
 if registered in (None, command):
-    groups_turn = hooks.setdefault("UserPromptSubmit", [])
-    if isinstance(groups_turn, list) and not any(
-        isinstance(entry, dict) and entry.get("command") == turn_command
-        for group in groups_turn if isinstance(group, dict) and isinstance(group.get("hooks"), list)
-        for entry in group["hooks"]
-    ):
-        groups_turn.append({"hooks": [{"type": "command", "command": turn_command}]})
-        changed = True
+    for event in ("UserPromptSubmit", "Stop"):
+        groups_turn = hooks.setdefault(event, [])
+        if isinstance(groups_turn, list) and not any(
+            isinstance(entry, dict) and entry.get("command") == turn_command
+            for group in groups_turn if isinstance(group, dict) and isinstance(group.get("hooks"), list)
+            for entry in group["hooks"]
+        ):
+            groups_turn.append({"hooks": [{"type": "command", "command": turn_command}]})
+            changed = True
 if registered and not changed:
     if not os.environ.get("T_UPDATE_QUIET"):
         review_notice(registered)
