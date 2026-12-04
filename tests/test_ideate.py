@@ -35,6 +35,7 @@ def box(tmp_path):
     env['IDEA_FIXTURE_PATH'] = env['PATH']
     env['T_HOME'] = str(ROOT)
     env['GH_CONFIG_DIR'] = str(home / 'gh')
+    (home / '.zshenv').write_text('skip_global_compinit=1\n')
     (home / '.zshrc').write_text('export PATH="$IDEA_FIXTURE_PATH"\nsource "$T_HOME/t.plugin.zsh"\n')
     for name in ('GH_HOST', 'GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN',
                  'GITHUB_ENTERPRISE_TOKEN', 'TMUX_PANE', 'T_SETUP_SHIM'):

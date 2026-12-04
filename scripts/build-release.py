@@ -26,6 +26,12 @@ def git(*args, cwd):
     return subprocess.check_output(["git", *args], cwd=cwd)
 
 
+def runtime_file(path):
+    return ((path in EXACT or path.startswith(PREFIXES))
+            and "__pycache__" not in Path(path).parts
+            and not path.endswith((".pyc", ".pyo")))
+
+
 def build(version, repo, output):
     if not VERSION.fullmatch(version):
         raise ValueError("release version must be vX.Y.Z")
@@ -37,9 +43,7 @@ def build(version, repo, output):
         header, name = row.split(b"\t", 1)
         mode, kind, _ = header.split()
         path = name.decode("utf-8")
-        if path not in EXACT and not path.startswith(PREFIXES):
-            continue
-        if "__pycache__" in Path(path).parts or path.endswith((".pyc", ".pyo")):
+        if not runtime_file(path):
             continue
         if kind != b"blob" or mode not in (b"100644", b"100755"):
             raise ValueError("runtime tree includes a non-file: " + path)

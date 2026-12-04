@@ -218,7 +218,7 @@ def test_completion_exposes_groups_and_group_actions(tmp_path):
     assert lines[:3] == ["describe:nouns", "describe:actions", "describe:actions"]
     assert lines[3].startswith("values:")
     source = (ROOT / "zsh" / "shim.zsh").read_text()
-    assert "local -a nouns=(session move issue share remote repo cursor hosts agentcore workflow runners eval config mcp profile policy agent system login help)" in source
+    assert "local -a nouns=(session move issue share ideate idea remote repo cursor hosts agentcore workflow runners eval config mcp profile policy agent system login help)" in source
 
 
 @pytest.mark.skipif(not shutil.which("zsh"), reason="zsh is required")
@@ -499,7 +499,25 @@ def test_remote_host_first_completion_and_legacy_host_flag(tmp_path):
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == [
         'values:host:lab', 'values:repo:api', 'message:slot', 'values:repo:api',
-        'message:slot', 'values:host:lab', 'values:host or repository:lab,api', 'values:flag:-h,--help,--new',
+        'message:slot', 'values:host:lab', 'values:host or repository:lab,api', 'values:flag:-h,--help,--new,-w,--wait',
+    ]
+
+
+def test_background_agent_completion_matches_public_verbs(tmp_path):
+    result = shell(tmp_path, '''
+        _values() { print -r -- "${(j:,:)argv[2,-1]}"; }
+        local -a words
+        words=(t agent background '') CURRENT=4; _t
+        words=(t agent background restart '') CURRENT=5; _t
+        words=(t agent background install cleanup --) CURRENT=6; _t
+        words=(t agent background status --) CURRENT=5; _t
+    ''')
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        'status,install,start,stop,restart',
+        'cache,cleanup,recovery,all',
+        '--reinstall,-h,--help',
+        '-h,--help',
     ]
 
 

@@ -16,7 +16,8 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import load_script, REPO_ROOT
-from test_session_lifecycle import lifecycle, _shell, _run, _unindexed_writers  # noqa: F401
+from _install_helpers import managed_cache
+from test_session_lifecycle import lifecycle, _shell, _run, _unindexed_writers, _until  # noqa: F401
 
 
 @pytest.fixture
@@ -151,7 +152,8 @@ def test_force_rechecks_owner_before_reset(recovery, tmp_path, monkeypatch, fail
 def force_open(base, env, command):
     # Recovery performs several guarded login-shell calls, unlike a single open.
     # Keep a bounded deadline that also tolerates concurrent full test runs.
-    return _run(['zsh', '-lic', command], env=env, cwd=base, timeout=90)
+    with managed_cache(env):
+        return _run(['zsh', '-lic', command], env=env, cwd=base, timeout=90)
 
 
 def test_force_without_confirmation_does_not_touch_session(lifecycle):
@@ -168,6 +170,8 @@ def test_force_preserves_dirty_worktree_and_stops_only_selected_owner(lifecycle)
         '\nDEV_AGENT_DEFAULT=claude\nDEV_REPOS[alias]=$DEV_REPOS[repo]\n')
     first = _shell(base, env, 't session open repo 1 --claude')
     assert first.returncode == 0, first.stdout + first.stderr
+    log = base / 'agents.log'
+    _until(lambda: log.exists() and log.read_text().splitlines())
     worktree = base/'worktrees/repo/repo-1'
     (worktree/'draft.txt').write_text('keep this work\n')
     before = _run(['git', '-C', str(worktree), 'rev-parse', 'HEAD'], env=env, cwd=base).stdout

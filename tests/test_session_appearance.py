@@ -175,7 +175,8 @@ def test_status_badge_is_idempotent_and_preserves_status_controls(appearance, se
     appearance.install(recovery, socket, 'dev-colors-1')
     assert tmux('show-options', '-v', '-t', 'dev-colors-1:', option).stdout.rstrip('\n') == configured
     assert tmux('list-keys', '-T', 'root', 'MouseDown1Status').stdout == existing_mouse
-    assert appearance.STATUS_NOTE in tmux('list-keys', '-N', '-T', 'root', appearance.STATUS_KEY).stdout
+    assert appearance.TOGGLE in tmux('list-keys', '-T', 'root', appearance.STATUS_KEY).stdout
+    assert appearance.get(tmux, '%0', appearance.CLICK) == '1'
 
 
 def test_rendered_action_and_title_follow_the_active_pane(appearance, server):
@@ -212,7 +213,7 @@ def test_status_badge_respects_existing_mouse_binding(appearance, server):
     appearance.install(recovery, socket, 'dev-colors-1')
     assert not appearance.get(tmux, '%0', appearance.CLICK)
     assert appearance.get(tmux, '%0', appearance.SHORTCUT) == appearance.PRIORITY_LABEL
-    assert 'User mouse shortcut' in tmux('list-keys', '-N', '-T', 'root', appearance.STATUS_KEY).stdout
+    assert 'display-message user' in tmux('list-keys', '-T', 'root', appearance.STATUS_KEY).stdout
     assert appearance.PRIORITY_ACTION in tmux('show-options', '-v', '-t', 'dev-colors-1:', 'status-format[0]').stdout
 
 

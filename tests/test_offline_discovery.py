@@ -69,14 +69,15 @@ def test_network_recovery_is_rechecked_on_next_open(adapter, monkeypatch):
 def test_open_offline_protocol_returns_error_without_empty_inventory(t_mod, adapter, monkeypatch, capsys):
     network(monkeypatch, {socket.AF_INET: errno.EPERM, socket.AF_INET6: errno.EPERM})
     monkeypatch.setattr(adapter, 'request', lambda *a, **k: pytest.fail('discovery started while offline'))
-    monkeypatch.setattr(t_mod, 'Config', lambda: SimpleNamespace(hosts={'mini': 'mini.invalid'}))
+    monkeypatch.setattr(t_mod, 'Config', lambda: SimpleNamespace(hosts={'mini': 'mini.invalid'}, repos={}))
     monkeypatch.setattr(t_mod, '_session_discovery', lambda: vars(adapter))
     monkeypatch.setattr(t_mod.sys.stdin, 'isatty', lambda: True)
     monkeypatch.setattr(t_mod.sys.stderr, 'isatty', lambda: True)
     assert t_mod.main(['__cache-rows', '--open']) == 1
     output = capsys.readouterr()
     assert not output.out
-    assert 't open: network unavailable' in output.err
+    assert 'network unavailable' in output.err
+    assert 't open --local' in output.err
     assert 'Refreshing sessions' not in output.err
 
 

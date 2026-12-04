@@ -11,6 +11,8 @@ import tarfile
 
 import pytest
 
+from _install_helpers import runtime_assets
+
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("t_release_installer", ROOT / "scripts/install-release.py")
 release = importlib.util.module_from_spec(spec)
@@ -33,7 +35,13 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.setenv("T_NO_CODEX_HOOKS", "1")
     monkeypatch.setenv("T_NO_PERMISSIONS", "1")
     monkeypatch.setenv("T_NO_TRUST", "1")
+    monkeypatch.setenv("XDG_DATA_HOME", str(home / ".local/share"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(home / ".local/state"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(home / ".cache"))
     monkeypatch.setenv("TMUX", "")
+    tmux_dir = tmp_path / "tmux"
+    tmux_dir.mkdir()
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmux_dir))
     for name in ("T_LOCAL_RC", "T_INSTALL_DIR", "T_LINKS_ONLY", "T_LINK_DEV", "T_PERMISSIONS_DIR"):
         monkeypatch.delenv(name, raising=False)
     return home, tmp_path / "data/t"
@@ -41,11 +49,7 @@ def sandbox(tmp_path, monkeypatch):
 
 def artifact(version="v1.2.3", changed=None, extra=None):
     changed = changed or {}
-    files = {name: (ROOT / name).read_bytes() for name in (*release.REQUIRED, *release.NOSLEEP_ASSETS, *release.NOSLEEP_WIFI_ASSETS, *release.NOSLEEP_CREDENTIAL_ASSETS) if name != ".t-release-version"}
-    files["libexec/t_data_migrations.py"] = (ROOT / "libexec/t_data_migrations.py").read_bytes()
-    # Current installer integrations extend the backwards-compatible release minimum.
-    for name in ('libexec/t_workflow_install.py', 'libexec/t_workflow_context.py', 'libexec/t_watch.py', 'libexec/t_lifecycle.py', 'libexec/t_codex_store.py', 'libexec/t_codex_ownership.py', 'zsh/lifecycle.zsh', 'libexec/t_mcp_setup.py', 'libexec/t_runners.py', 'libexec/t_runner_job.py', 'share/runners/broker.yml', 'share/runners/sweeper.yml', 'libexec/t_dev.py', 'libexec/t_progress.py', 'bin/t-session-start', 'libexec/t_shell_setup.py', 'libexec/t_onboarding.py', 'libexec/t_discovery.py', 'libexec/t_toml.py', 'libexec/t_codex_socket.py', 'libexec/vendor/SHA256SUMS', 'libexec/vendor/tomli-LICENSE', 'libexec/vendor/tomli/__init__.py', 'libexec/vendor/tomli/_parser.py', 'libexec/vendor/tomli/_re.py', 'libexec/vendor/tomli/_types.py', 'libexec/vendor/tomli/py.typed', 'libexec/t_workflow.py', 'libexec/t_design_system.py', 'libexec/t_workflow_sync.py', 'libexec/t_issue.py', 'libexec/t_issue_policy.txt', 'libexec/t_resume_source.py', 'libexec/t_history.py', 'libexec/t_candidates.py', 'libexec/t_session_cache.py', 'libexec/t_session_discovery.py', 'libexec/t_session_details.py', 'libexec/t_picker_filters.py', 'libexec/t_picker_theme.py', 'libexec/t_repos.py', 'libexec/t_remote.py', 'libexec/t_nightr.py', 'libexec/nightr_install.py'):
-        files[name] = (ROOT / name).read_bytes()
+    files = {name: (ROOT / name).read_bytes() for name in runtime_assets()}
     files[".t-release-version"] = (version + "\n").encode()
     files.update(changed)
     stream = io.BytesIO()
@@ -175,10 +179,7 @@ def test_release_tree_beneath_unrelated_git_checkout_is_not_misidentified(sandbo
 def test_build_archive_is_deterministic_and_runtime_only(tmp_path):
     source = tmp_path / "source"
     source.mkdir()
-    files = set(builder.EXACT)
-    files.update(str(path.relative_to(ROOT)) for prefix in builder.PREFIXES
-                 for path in (ROOT / prefix).rglob("*") if path.is_file())
-    for name in files:
+    for name in runtime_assets():
         destination = source / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / name, destination)

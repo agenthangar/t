@@ -427,8 +427,8 @@ def test_config_main_menu_shows_repo_aliases(t_mod, config_cli, monkeypatch):
         assert label == "Local settings"
         assert kwargs["values"]["repos"] == "api, t"
         assert [key for key, _ in rows] == [
-            "tool", "trust", *t_mod.AGENTS, "local", "workflow", "runners",
-            "mcp", "repos", "worktrees", "hosts", "beam", "nosleep", "recovery", "edit", "cancel",
+            "tool", "trust", "background", *t_mod.AGENTS, "local", "workflow", "runners",
+            "mcp", "repos", "worktrees", "hosts", "beam", "nosleep", "edit", "cancel",
         ]
         assert kwargs["sections"] == {
             "tool": "Session defaults", t_mod.AGENTS[0]: "Agents", "workflow": "Workflows", "runners": "Runners",
@@ -437,7 +437,7 @@ def test_config_main_menu_shows_repo_aliases(t_mod, config_cli, monkeypatch):
         assert dict(rows)["workflow"] == "Workflows ›"
         assert kwargs['primary'][:2] == ('s', 'SAVE CHANGES')
         assert kwargs['shortcuts'] == {'s': 'save'}
-        collections = {*t_mod.AGENTS, "local", "workflow", "runners", "mcp", "repos", "worktrees", "hosts", "nosleep", "recovery"}
+        collections = {"background", *t_mod.AGENTS, "local", "workflow", "runners", "mcp", "repos", "worktrees", "hosts", "nosleep"}
         assert {key for key, text in rows if text.endswith(" ›")} == collections
         return "cancel"
     ui.pick = pick
@@ -518,7 +518,7 @@ def test_config_group_navigation_retains_focus(t_mod, config_cli, monkeypatch):
 def test_local_worker_entry_keeps_shared_manager(t_mod, config_cli, monkeypatch):
     from test_tui import make_ui
     cfg, local = config_cli
-    ui = make_ui(t_mod, ['j'] * (2 + len(t_mod.AGENTS)) + ['enter', 'q'], 100, 30)
+    ui = make_ui(t_mod, ['j'] * (3 + len(t_mod.AGENTS)) + ['enter', 'q'], 100, 30)
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     original = t_mod.runpy.run_path
     visited = []
@@ -1376,7 +1376,7 @@ def test_config_nosleep_opens_shared_editor_only_with_clean_hub(t_mod, config_cl
     ui = Menu(['trust', '1' if cfg.auto_trust != '1' else '0', 'nosleep', 'cancel', 'discard'] if dirty else ['nosleep', 'cancel'])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     calls = []
-    monkeypatch.setattr(t_mod, '_nightr_module', lambda: {'installed': lambda: '0.1.0', 'CLI': '/Applications/Nightr.app/Contents/MacOS/nightr-native'})
+    monkeypatch.setattr(t_mod, '_nightr_module', lambda: {'installed': lambda: '0.1.0', 'CLI': '/fixture/companion-cli'})
     def launch(argv):
         assert ui.restored
         calls.append(argv)
@@ -1385,7 +1385,7 @@ def test_config_nosleep_opens_shared_editor_only_with_clean_hub(t_mod, config_cl
     assert t_mod._config_wizard(cfg) is None
     assert len(calls) == (0 if dirty else 1)
     if calls:
-        assert calls[0] == ['/Applications/Nightr.app/Contents/MacOS/nightr-native', 'config']
+        assert calls[0] == ['/fixture/companion-cli', 'config']
 
 
 class ContinuationMenu(InterruptMenu):
@@ -1609,7 +1609,7 @@ def test_config_local_conflict_does_not_overwrite_or_open_worker(t_mod, local_co
 def test_config_local_continuation_uses_shared_narrow_viewport(t_mod, local_continuation, monkeypatch, width, height):
     from test_tui import make_ui
     cfg, local, opened, _, _ = local_continuation
-    ui = make_ui(t_mod, ['j', 'enter', 'k', 'enter'] + ['j'] * 3 + ['enter'] * 3 + ['q'], width, height)
+    ui = make_ui(t_mod, ['j', 'enter', 'k', 'enter'] + ['j'] * (2 + len(t_mod.AGENTS)) + ['enter'] * 3 + ['q'], width, height)
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     assert t_mod._config_wizard(cfg) is None
     assert len(opened) == 1 and 'T_AUTO_TRUST=1' in local.read_text()

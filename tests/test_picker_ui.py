@@ -210,7 +210,7 @@ exec /bin/zsh "$@"
                     stub.chmod(0o700)
                     env['PATH'] = directory + os.pathsep + env['PATH']
                 worker = subprocess.Popen(
-                    [sys.executable, str(ROOT / 'libexec/t_session_cache.py'), 'serve'],
+                    [sys.executable, str(ROOT / 'libexec/t_session_cache.py'), 'serve-managed'],
                     env=env, cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 cache_processes.append(worker)
                 probe = ('import runpy,sys; m=runpy.run_path(sys.argv[1]); '
@@ -322,7 +322,9 @@ exec /bin/zsh "$@"
             (root / 'run.sh').write_text(script)
             command = shell + ' ' + shlex.quote(str(root / 'run.sh'))
             if warm_resume or warm_history:
-                tmux('respawn-pane', '-k', command)
+                tmux('set-option', '-w', 'remain-on-exit', 'on')
+                tmux('respawn-pane', '-k', command, ';', 'pipe-pane', '-o',
+                     'cat >> ' + shlex.quote(str(root / 'picker-terminal.log')))
             else:
                 tmux('-f', '/dev/null', 'new-session', '-d', '-x', str(width), '-y', str(height), command)
 
@@ -347,8 +349,14 @@ exec /bin/zsh "$@"
                 if (text in screen and not any(value in screen for value in absent) and in_order and has_focus
                         and fits):
                     return screen
+                if (root / 'done').exists():
+                    break
                 time.sleep(.05)
-            pytest.fail(f'Picker never displayed {text!r}:\n{screen}')
+            status = root / 'status'
+            exit_code = status.read_text() if status.exists() else 'running'
+            terminal_log = root / 'picker-terminal.log'
+            output = terminal_log.read_bytes()[-4000:].decode(errors='replace') if terminal_log.exists() else ''
+            pytest.fail(f'Picker never displayed {text!r} (exit status {exit_code}):\n{screen}\n{output}')
 
         def finish(key='Enter', status=0):
             tmux('send-keys', key)

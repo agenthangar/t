@@ -514,7 +514,7 @@ def install_status_badge(tmux, session, pane):
     if count != 'on' and not (count == '2' and second == STATUS_MODELS):
         return
     # User-defined second lines take precedence over the managed two-row layout.
-    if second and second != STATUS_MODELS and (current(secondary, False) or not second.startswith('#[align=left]#{R:')):
+    if second and second != STATUS_MODELS and (current(secondary, False) or not second.startswith(('#[align=left]#{R:', '#[align=centre]#{P:#{?pane_active,'))):
         return
     updated = template
     if PRIORITY_ACTION not in template:
@@ -552,11 +552,17 @@ def install_status_badge(tmux, session, pane):
             written.append(option)
     # Use mouse-up so existing mouse-down handlers keep their window and session actions.
     existing = tmux('list-keys', '-T', 'root', STATUS_KEY)
-    clickable = False
+    # tmux 3.4 cannot look up notes for mouse keys. Preserve an installed click
+    # binding on subsequent refreshes by recognizing the exact command it runs.
+    action = "run-shell -b 'sh -c #{q:@t-appearance-toggle}'"
+    try:
+        clickable = action in shlex.split(existing.stdout)
+    except ValueError:
+        clickable = False
     if not existing.stdout.strip() or STATUS_NOTE in tmux('list-keys', '-N', '-T', 'root', STATUS_KEY).stdout:
         selected = f'#{{&&:#{{==:#{{mouse_status_range}},{STATUS_RANGE}}},#{{!=:#{{{TOGGLE}}},}}}}'
         clickable = tmux('bind-key', '-N', STATUS_NOTE, '-T', 'root', STATUS_KEY, 'if-shell', '-F', selected,
-                         "run-shell -b 'sh -c #{q:@t-appearance-toggle}'").returncode == 0
+                         action).returncode == 0
     if clickable or get(tmux, pane, CLICK):
         set_option(tmux, pane, CLICK, '1' if clickable else None)
 

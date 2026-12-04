@@ -368,7 +368,8 @@ def test_partial_resume_batch_keeps_saved_failure_visible_without_attaching(zsh,
     assert result.returncode == 1, result.stdout
     assert 'Resume stopped after an error' in result.stdout
     assert 'Selection: api slot 3' in result.stdout
-    assert 'conversation launch failed' in result.stdout
+    assert any(line.startswith('Reason: ') and line.endswith('(exit 1)')
+               for line in result.stdout.splitlines()), result.stdout
     assert 'SELECTED_LAUNCH_FAILURE' in result.stdout
     assert 'REMOTE_ATTACH' not in result.stdout and 'TAB t open' not in result.stdout
     calls = zsh.log.read_text()

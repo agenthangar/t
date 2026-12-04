@@ -1,6 +1,8 @@
 """The reviewed root share command has a clear send and read boundary."""
 
 import pytest
+
+from _install_helpers import managed_cache
 import json
 import os
 from pathlib import Path
@@ -149,17 +151,18 @@ def test_real_cli_shares_between_synthetic_conversations(tmp_path):
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)["result"]
 
-    targets = call("targets", "--json")
-    assert {row["address"] for row in targets} == {f"claude:{source}", f"codex:{target}"}
-    sent = call("--to", f"codex:{target}", "--from", f"claude:{source}",
-                "--file", str(summary), "--attach", str(history), "--json")
-    mid = sent["id"]
-    assert sent["status"] == "stored"
-    assert [row["id"] for row in call("inbox", "--for", f"codex:{target}", "--json")] == [mid]
-    assert call("read", mid, "--for", f"codex:{target}", "--json")["summary"] == summary.read_text()
-    assert call("read", mid, "--for", f"codex:{target}", "--attachment", "history.md",
-                "--json")["text"] == history.read_text()
-    assert call("--retry", mid, "--json")["id"] == mid
+    with managed_cache(env):
+        targets = call("targets", "--json")
+        assert {row["address"] for row in targets} == {f"claude:{source}", f"codex:{target}"}
+        sent = call("--to", f"codex:{target}", "--from", f"claude:{source}",
+                    "--file", str(summary), "--attach", str(history), "--json")
+        mid = sent["id"]
+        assert sent["status"] == "stored"
+        assert [row["id"] for row in call("inbox", "--for", f"codex:{target}", "--json")] == [mid]
+        assert call("read", mid, "--for", f"codex:{target}", "--json")["summary"] == summary.read_text()
+        assert call("read", mid, "--for", f"codex:{target}", "--attachment", "history.md",
+                    "--json")["text"] == history.read_text()
+        assert call("--retry", mid, "--json")["id"] == mid
 
 
 def test_real_cli_remote_protocol_with_separate_synthetic_homes(tmp_path):
@@ -227,13 +230,18 @@ sys.exit(result.returncode)
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)["result"]
 
-    assert [row["address"] for row in call("--host", "mini", "--json", "targets")] == [f"codex:{target}"]
-    sent = call("--to", f"codex:{target}", "--from", f"claude:{source}",
-                "--file", str(summary), "--host", "mini", "--json")
-    mid = sent["id"]
-    assert sent["host"] == "mini"
-    assert [row["id"] for row in call("inbox", "--for", f"codex:{target}", "--host", "mini", "--json")] == [mid]
-    assert call("read", mid, "--for", f"codex:{target}", "--host", "mini", "--json")["summary"] == summary.read_text()
-    assert call("--retry", mid, "--json")["id"] == mid
-    assert not (tmp_path / "source-state" / "t" / "share" / "inbox").exists()
-    assert (tmp_path / "remote-state" / "t" / "share" / "inbox" / (mid + ".json")).is_file()
+    remote = {**env, **{key: env['T_FAKE_REMOTE_' + name] for key, name in (
+        ('HOME', 'HOME'), ('CLAUDE_CONFIG_DIR', 'CLAUDE'), ('CODEX_HOME', 'CODEX'),
+        ('XDG_CONFIG_HOME', 'CONFIG'), ('XDG_STATE_HOME', 'STATE'), ('XDG_CACHE_HOME', 'CACHE'),
+    )}}
+    with managed_cache(env), managed_cache(remote):
+        assert [row["address"] for row in call("--host", "mini", "--json", "targets")] == [f"codex:{target}"]
+        sent = call("--to", f"codex:{target}", "--from", f"claude:{source}",
+                    "--file", str(summary), "--host", "mini", "--json")
+        mid = sent["id"]
+        assert sent["host"] == "mini"
+        assert [row["id"] for row in call("inbox", "--for", f"codex:{target}", "--host", "mini", "--json")] == [mid]
+        assert call("read", mid, "--for", f"codex:{target}", "--host", "mini", "--json")["summary"] == summary.read_text()
+        assert call("--retry", mid, "--json")["id"] == mid
+        assert not (tmp_path / "source-state" / "t" / "share" / "inbox").exists()
+        assert (tmp_path / "remote-state" / "t" / "share" / "inbox" / (mid + ".json")).is_file()
