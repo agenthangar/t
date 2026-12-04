@@ -241,14 +241,16 @@ def test_workflow_line_uses_resolved_models_and_active_palette(appearance, serve
         return re.sub(r'#\[[^\]]*\]', '', render(theme, width)).strip()
 
     wide = plain('dark', 120)
-    assert 'lead Sol 6.2 H' in wide and '› plan Astra 6.2 H' in wide
+    assert 'lead Sol 6.2 H' in wide and 'plan Astra 6.2 H' in wide
     assert 'build Sol 6.2 H' in wide and 'ship Sol 6.2 H' in wide
     assert wide.endswith('use one model')
-    assert '#[fg=#092c2a bg=#9de6cf bold nounderscore]Astra 6.2' in render('dark', 120)
+    assert 'bg=#57462c bold nounderscore]Astra 6.2 H' in render('dark', 120)
+    assert ' │ plan Astra 6.2 H │ build Sol 6.2 H │ ship Sol 6.2 H' in wide
+    assert appearance.get(tmux, '%0', '@t-appearance-stage-label') == 'active plan'
     assert '#[range=user|t-model underscore]use one model#[' in render('dark', 120)
-    assert '#[fill=#273142]' in render('dark', 120)
+    assert '#[fill=#202836]' in render('dark', 120)
     compact = plain('light', 80)
-    assert 'lead Sol 6.2' in compact and '› plan Astra 6.2' in compact
+    assert 'lead Sol 6.2' in compact and 'plan Astra 6.2' in compact
     assert '+1' in compact and 'build Sol 6.2' in compact
     assert 'range=user|t-more' in render('light', 80)
     policy['conversation'] = {'off': ['implementation']}

@@ -158,8 +158,11 @@ PREVIOUS_MODELS = (
 # Recognize the exact previous release's fragments when upgrading an existing session.
 PREVIOUS_TRAILING = TRAILING_STYLE + PREVIOUS_ACTION
 MANAGED_TRAILING = TRAILING_STYLE + PRIORITY_ACTION
-MANAGED_LEADING = PREVIOUS_LEADING.replace(status_style('session_ink', 'session', 'bold'),
+EARLIER_LEADING = PREVIOUS_LEADING.replace(status_style('session_ink', 'session', 'bold'),
                                            '#[fg=#09232c bg=#9de6f5 bold]').replace(ACTION_SPACE, '14')
+STAGE_HINT = '#{?#{&&:#{e|>=:#{client_width},64},#{@t-appearance-stage-label}},│ #{@t-appearance-stage-label} ,}'
+MANAGED_LEADING = EARLIER_LEADING.replace('14,' + TAB_SPACE, '#{e|+:14,#{w:' + STAGE_HINT + '}},' + TAB_SPACE)
+MANAGED_LEADING = MANAGED_LEADING.removesuffix(EXTRA_LEFT) + status_style('muted', 'identity', 'nobold') + STAGE_HINT + EXTRA_LEFT
 NARROW_STATUS = '#{e|<:#{client_width},48}'
 STATUS_MODELS = '#{?#{@t-appearance-command},#[align=left]#{E:@t-appearance-workflow},}'
 STAGE_NAMES = {'planning': 'plan', 'implementation': 'build', 'review': 'review', 'delivery': 'ship'}
@@ -348,7 +351,7 @@ def blend(top, base, opacity):
 
 def paint_workflow(tmux, pane, workflow, policy, tool, section, stage):
     rows = stage_rows(workflow, policy, tool)
-    state = dict(owner=policy.get('row_owner'), rows=rows, prefs=policy.get('conversation', {}),
+    state = dict(layout_version=2, owner=policy.get('row_owner'), rows=rows, prefs=policy.get('conversation', {}),
                  section=section, stage=stage)
     if get(tmux, pane, ROW_STATE) != json.dumps(state):
         write_layout(tmux, pane, state, remember=True)
@@ -357,6 +360,14 @@ def paint_workflow(tmux, pane, workflow, policy, tool, section, stage):
 def write_layout(tmux, pane, state, remember=False):
     rows, prefs, section, stage = (state[key] for key in ('rows', 'prefs', 'section', 'stage'))
     options = {ROW_STATE: json.dumps(state)} if remember else {}
+    active_label = next((label for key, label, _ in rows[1:] if key == stage), '')
+    if prefs.get('paused'):
+        hint = 'workflow paused'
+    elif section == 'workflow' and stage not in prefs.get('off', []) and active_label:
+        hint = 'active ' + active_label
+    else:
+        hint = 'waiting' if (section, stage) == ('session', 'waiting') else ''
+    options['@t-appearance-stage-label'] = hint
     if rows:
         options.update(layout_options(rows, prefs, section, stage))
     else:
@@ -373,16 +384,17 @@ def write_layout(tmux, pane, state, remember=False):
 def layout_options(rows, prefs, section, stage):
     options = {}
     single, paused, off = prefs.get('single', False), prefs.get('paused', False), prefs.get('off', [])
-    bg = status_color('identity')
+    bg = status_color('workflow')
     def color(day, night):
-        light, dark = (blend(top, base, .84) for top, base in zip((day, night), STATUS_COLORS['identity']))
+        light, dark = (blend(top, base, .84) for top, base in zip((day, night), STATUS_COLORS['workflow']))
         return f'#{{?{LIGHT_THEME},{light},{dark}}}'
     ink = color('#33425a', '#d1dced')
     normal = f'#[fg={ink} bg={bg} nobold nounderscore norange]'
     prefix = f'#[fill={bg}]' + normal
     def model_color(model):
         return color('#584580', '#d9cdff') if model.startswith('Astra') else color('#265576', '#a7d9f4')
-    active_model = '#[fg=#092c2a bg=#9de6cf bold nounderscore]'
+    active_bg = f'#{{?{LIGHT_THEME},#efe3c7,#57462c}}'
+    active_model = f'#[fg={color("#005c50", "#a0f6dd")} bg={active_bg} bold nounderscore]'
     lead = rows[0][2]
     entries = [] if single else rows[1:]
     mode = 'use stage models' if single else 'use one model'
@@ -390,35 +402,33 @@ def layout_options(rows, prefs, section, stage):
     action = ('#[align=right] #[range=user|t-model underscore]' + mode_label + normal + ' ') if len(rows) > 1 else ''
     lead_style = active_model if single and not paused and section == 'workflow' else f'#[fg={model_color(lead)}]'
     lead_part = f'lead {lead_style}{lead}' + normal
-    if entries:
-        lead_part += f'#{{?{NARROW_STATUS},, │}}'
     parts = []
     for key, label, model in entries:
         value = 'off' if key in off or paused else model
         active = value != 'off' and section == 'workflow' and stage == key
-        marker = '› ' if active else ''
+        group_style = f'bg={active_bg} bold' if active else 'nobold'
         value_style = active_model if active else f'#[nounderscore fg={model_color(model) if value != "off" else ink}]'
-        part = (f'#[range=user|{stage_range(key)} ' + ('bold ' if active else '') + 'underscore]'
-                + marker + label + '#[nounderscore] ' + value_style + value + normal)
-        parts.append((part, len(marker + label + ' ' + value)))
+        part = (f'#[range=user|{stage_range(key)} {group_style}]' + label
+                + ' ' + value_style + value + normal)
+        parts.append((part, len(label + ' ' + value)))
     # Pack whole stages around the active one. Only store each distinct layout
     # once; nested formats stay small even with long model IDs and custom stages.
     active = next((i for i, row in enumerate(entries) if row[0] == stage), 0)
     order = sorted(range(len(entries)), key=lambda i: abs(i - active))
     widths = {}
-    gap = '#{?#{e|<:#{client_width},90}, ,  }'
+    gap = f'#[norange fg={color("#59687b", "#8497ae")}]#{{?#{{e|<:#{{client_width}},90}},│ , │ }}' + normal
     for count in range(len(entries) + 1):
         chosen = sorted(order[:count])
         remaining = len(entries) - count
         overflow = f'+{remaining}' if remaining else ''
-        width = sum(parts[i][1] + 2 for i in chosen) + (len(overflow) + 2 if overflow else 0)
+        width = sum(parts[i][1] + 3 for i in chosen) + (len(overflow) + 3 if overflow else 0)
         value = lead_part + ''.join(gap + parts[i][0] for i in chosen)
         if overflow:
             value += gap + '#[range=user|t-more underscore]' + overflow + normal
         widths[width] = (value + action, count + bool(overflow))
     indent = f'#{{?{NARROW_STATUS}, ,#{{s/./ /:{STATUS_SESSION}}}   }}'
-    fixed = len('lead ' + lead) + (2 if entries else 0) + (len(mode)+2 if action else 0)
-    available = f'#{{e|-:#{{e|-:#{{client_width}},#{{w:{indent}}}}},#{{?{NARROW_STATUS},{fixed - (4 if action else 0) - (2 if entries else 0)},{fixed}}}}}'
+    fixed = len('lead ' + lead) + (len(mode)+2 if action else 0)
+    available = f'#{{e|-:#{{e|-:#{{client_width}},#{{w:{indent}}}}},#{{?{NARROW_STATUS},{fixed - (4 if action else 0)},{fixed}}}}}'
     result = ''
     for index, (width, (value, gaps)) in enumerate(sorted(widths.items())):
         option = '@t-appearance-layout-' + str(index)
@@ -639,7 +649,7 @@ def install_status_badge(tmux, session, pane):
     # User-defined second lines take precedence over the managed two-row layout.
     if second and not owned_second and (current(secondary, False) or not second.startswith('#[align=left]#{R:')):
         return
-    updated = template.replace(PREVIOUS_LEADING, MANAGED_LEADING, 1).replace(PREVIOUS_TRAILING, MANAGED_TRAILING, 1)
+    updated = template.replace(EARLIER_LEADING, MANAGED_LEADING, 1).replace(PREVIOUS_LEADING, MANAGED_LEADING, 1).replace(PREVIOUS_TRAILING, MANAGED_TRAILING, 1)
     if PRIORITY_ACTION not in updated:
         old_trailing = f'#{{?#{{@t-appearance-command}},{MANAGED_RIGHT},{STATUS_RIGHT}}}'
         updated = updated.replace(CLOCK_RIGHT_CONTENT, RIGHT_CONTENT).replace(OLD_RIGHT_CONTENT, RIGHT_CONTENT)
