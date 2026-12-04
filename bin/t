@@ -12784,14 +12784,23 @@ def _tool_list(cfg, ctx, args):
             view = cache['discover'](cfg)
             remote_text = cache['rows'](view)
             out['freshness'] = cache['freshness'](view)
-        for r in _parse_rows(remote_text, host_prefixed=True):
+        display_rows = _parse_rows(remote_text, host_prefixed=True)
+        local_by_key = {(row.get('slot'), row.get('sid') or '-'): row for row in rows}
+        for r in display_rows:
             if r["host"] == "local":
+                local_row = local_by_key.get((r['slot'], r['sid']))
+                if local_row is not None:
+                    local_row['in_progress'] = bool(re.search(r'#\d+ merged, still in progress', r['summary']))
                 continue
             alias, _ = cfg.repo_of_dir(r["cwd"]) if r["cwd"] else (None, None)
+            tag = re.search(r' · #([1-9]\d*)(?: (open|closed|merged|draft|conflict|\?)(?:, still in progress)?)?$', r['summary'])
             remote.append({"host": r["host"], "sid": "" if r["sid"] == "-" else r["sid"],
                            "repo": alias, "slot": r["slot"], "cwd": r["cwd"], "live": True,
                            "state": r["state"], "context": r["context"],
-                           "title": r["summary"]})
+                           "title": r["summary"],
+                           "agent": r.get("agent"),
+                           "in_progress": bool(re.search(r'#\d+ merged, still in progress', r["summary"])),
+                           "pr": {"number": int(tag[1]), "state": tag[2] or "unknown"} if tag else None})
         out["remote"] = remote
         out["hosts"] = sorted(cfg.hosts)
     return out
