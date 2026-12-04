@@ -312,10 +312,11 @@ def test_recovery_selfexec_ack_keeps_owner_token(runtime, source, request_reload
     try:
         _until(lambda: runtime.read(path).get('pid') == process.pid)
         before = runtime.read(path)
-        # Change the runtime bundle without triggering the independent legacy
-        # file-change restart before the cooperative reload request is written.
-        with (source / 'libexec/t_runtime_dispatch.py').open('a') as stream:
-            stream.write('\n# recovery dispatcher update\n')
+        # A dispatcher change requires the cooperative request. A watcher
+        # source change also exercises the automatic self-exec path.
+        changed = source / 'libexec/t_runtime_dispatch.py' if request_reload else helper
+        with changed.open('a') as stream:
+            stream.write('\n# recovery runtime update\n')
         expected = runtime.fingerprint('recoverywatcher')
         if request_reload:
             runtime.request_reload(path.with_name('watch.reload.json'), before, source, 'recoverywatcher')
