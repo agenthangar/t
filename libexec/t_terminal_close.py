@@ -34,12 +34,12 @@ DETACH_EVIDENCE_TIMEOUT = 5
 PROCESS_FIELDS = ('argv', 'executable', 'cwd', 'birth', 'import_safe')
 
 
-def run(args, **kwargs):
+def run(args, *, failure_status=1, **kwargs):
     try:
         return subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True,
                               text=True, timeout=kwargs.pop('timeout', 15), cwd='/', **kwargs)
     except (OSError, subprocess.TimeoutExpired) as error:
-        return subprocess.CompletedProcess(args, 1, '', str(error))
+        return subprocess.CompletedProcess(args, failure_status, '', str(error))
 
 
 def tmux(socket, *args):
@@ -91,8 +91,10 @@ def stamp_attachment(socket, tty, pid):
         fields = row.split('|')
         if (len(fields) == 4 and fields[:2] == [tty, pid]
                 and re.fullmatch(r'\$\d+', fields[2]) and fields[3].startswith('dev-')):
-            tmux(socket, 'set-option', '-t', fields[2] + ':', ATTACHMENT_OPTION,
-                 pid + ':' + uuid.uuid4().hex)
+            generation = pid + ':' + uuid.uuid4().hex
+            result = tmux(socket, 'set-option', '-t', fields[2] + ':', ATTACHMENT_OPTION, generation)
+            if not result.returncode:
+                return fields[2], generation
             break
 
 
@@ -198,7 +200,7 @@ def event_path(socket, tty):
     return root / hashlib.sha256((socket + tty).encode()).hexdigest()
 
 
-def attached(socket, tty, pid=None):
+def attached(socket, tty, pid=None, *, background_adoption=False):
     """Hold the original PTY open, so a recycled /dev/tty name is never evidence."""
     if not re.fullmatch(r'/dev/(?:pts/\d+|tty[\w.-]+)', tty):
         return 1
@@ -218,9 +220,34 @@ def attached(socket, tty, pid=None):
         return 1
     if helper['socket_identity'](socket) is None:
         return 1
-    stamp_attachment(socket, tty, pid)
-    if not helper['adopt_attachment'](socket, tty, pid):
-        return 1
+    binding = stamp_attachment(socket, tty, pid)
+    # Observation must already be running while recovery resolves the agent.
+    result = arm_observer(helper, socket, tty, pid, binding)
+    if background_adoption and binding:
+        # A slow owner lookup in the foreground tmux hook delays the detach
+        # callback beyond the Darwin observer's exit-evidence deadline.
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), 'adopt',
+                          socket, tty, pid, *binding], cwd='/', start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        adopt_client(helper, socket, tty, pid, *(binding or ('', '')))
+    return result
+
+
+def adopt_client(helper, socket, tty, pid, identity, generation):
+    for delay in (0, .15, .5):
+        if delay:
+            time.sleep(delay)
+        if identity and attachment_stamp(socket, identity) != generation:
+            return
+        if helper['adopt_attachment'](socket, tty, pid):
+            return
+        clients = tmux(socket, 'list-clients', '-F', '#{client_tty}|#{client_pid}')
+        if tty + '|' + pid not in clients.stdout.splitlines():
+            return
+
+
+def arm_observer(helper, socket, tty, pid, binding):
     paths = helper['worker_paths']('terminalobserver', socket, tty)
     if sum(helper['lock_held'](helper['worker_lock'](path, 'terminalobserver')) for path in paths) > 1:
         helper['defer_migration']('terminalobserver', socket, tty, 'multiple historical terminal owners are preserved')
@@ -243,9 +270,6 @@ def attached(socket, tty, pid=None):
                     return 0
                 helper['defer_migration']('terminalobserver', socket, tty, 'waiting for original terminal observer')
                 return 0
-        if Path(str(historical) + '.event').exists():
-            helper['defer_migration']('terminalobserver', socket, tty, 'pending original detach event is preserved')
-            return 0
     base = event_path(socket, tty)
     lock = os.open(str(base) + '.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     fd = None
@@ -260,7 +284,15 @@ def attached(socket, tty, pid=None):
             return 1  # Linux can remove the slave path before we open it.
         if hung_up(fd):
             return 1  # missed attachment: preserve, never guess
-        Path(str(base) + '.event').unlink(missing_ok=True)
+        orphan = Path(str(base) + '.event')
+        if binding or orphan.exists():
+            clients = tmux(socket, 'list-clients', '-F', '#{client_tty}|#{client_pid}')
+            if tty + '|' + pid not in clients.stdout.splitlines():
+                return 1
+        if orphan.exists():
+            # The old observer released this lock. Keep its raw event as
+            # evidence, separate from the newly verified live terminal.
+            orphan.rename(str(base) + '.' + uuid.uuid4().hex + '.orphan')
         env = {key: value for key, value in os.environ.items() if not key.startswith('COV_CORE_')}
         subprocess.Popen([sys.executable, str(Path(__file__).resolve()), 'watch', socket, tty, pid,
                           str(fd), str(lock)], pass_fds=(fd, lock), start_new_session=True,
@@ -375,11 +407,14 @@ def watch(socket, tty, pid, descriptor, lock_descriptor, checkpoint=None):
             if event.exists():
                 identity, pane, pane_pid = json.loads(event.read_text())
                 if not DARWIN:
-                    event.unlink(missing_ok=True)
                     stamp = attachment_stamp(socket, identity)
                     if stamp.startswith(pid + ':'):
-                        return detached(socket, identity, pane, pane_pid, tty, fd, stamp)
-                    return detached(socket, identity, pane, pane_pid, tty, fd)
+                        result = detached(socket, identity, pane, pane_pid, tty, fd, stamp)
+                    else:
+                        receipt(socket, identity, dict(decision='preserve', reason='unverified attachment'))
+                        result = 0
+                    event.unlink(missing_ok=True)
+                    return result
                 gone_at = gone_at or time.monotonic()
                 stamp = attachment_stamp(socket, identity)
                 evidence = dict(client_pid=pid, pane=pane, terminal_revoked=bool(terminal and terminal.revoked),
@@ -389,8 +424,9 @@ def watch(socket, tty, pid, descriptor, lock_descriptor, checkpoint=None):
                 elif terminal.status is not None and terminal.status not in (1, -signal.SIGHUP):
                     reason = 'client detached normally' if terminal.status == 0 else 'unrecognized client exit'
                 elif terminal.revoked and terminal.status is not None:
+                    result = detached(socket, identity, pane, pane_pid, tty, fd, stamp, evidence)
                     event.unlink(missing_ok=True)
-                    return detached(socket, identity, pane, pane_pid, tty, fd, stamp, evidence)
+                    return result
                 elif gone_at is not None and time.monotonic() - gone_at > DETACH_EVIDENCE_TIMEOUT:
                     reason = 'incomplete terminal close evidence'
                 else:
@@ -1027,6 +1063,13 @@ def eligibility(socket, identity, pane, pane_pid, agent, transcript, fresh, git_
     current = owner(socket, identity, pane, pane_pid)
     if not current:
         return {'decision': 'preserve', 'reason': 'owner changed or attached'}
+    cutoff = os.environ.get('_T_VERIFIED_LOSS_NS')
+    if cutoff and transcript:
+        try:
+            if Path(transcript).stat().st_mtime_ns > int(cutoff):
+                return {'decision': 'preserve', 'reason': 'conversation changed after window closed'}
+        except (OSError, ValueError):
+            return {'decision': 'unknown', 'reason': 'unverified conversation'}
     if git_clean != '1' or processes_clear != '1':
         return {'decision': 'preserve', 'reason': 'pending work or unknown process/Git state'}
     before = revision(current['workspace'], transcript)
@@ -1067,10 +1110,10 @@ def detached(socket, identity, pane, pane_pid, tty, terminal_fd, stamp=None, evi
     # Use the original descriptor, never a device name which may be recycled.
     evidence = evidence or {}
     lost = evidence.get('terminal_revoked') if evidence else hung_up(terminal_fd)
-    current = owner(socket, identity, pane, pane_pid)
-    if stamp and attachment_stamp(socket, identity) != stamp:
-        current = None
-    if not lost or not current:
+    if lost and stamp:
+        queue = runpy.run_path(str(ROOT / 'libexec/t_close_queue.py'))
+        return queue['verified_loss'](socket, identity, pane, pane_pid, stamp, evidence)
+    if not lost or not owner(socket, identity, pane, pane_pid):
         receipt(socket, identity, dict(evidence, decision='preserve',
                                       reason='terminal still usable' if not lost else 'owner changed or attached'))
         return 0
@@ -1081,9 +1124,11 @@ def detached(socket, identity, pane, pane_pid, tty, terminal_fd, stamp=None, evi
     return result.returncode
 
 
-def dispatch_close(socket, identity, pane, pane_pid, stamp, proof=''):
+def dispatch_close(socket, identity, pane, pane_pid, stamp, proof='', observed_ns=None):
     env = {key: value for key, value in os.environ.items() if not key.startswith('COV_CORE_')}
     env['T_HOME'] = str(ROOT)
+    if observed_ns is not None:
+        env['_T_VERIFIED_LOSS_NS'] = str(observed_ns)
     if stamp:
         env[ATTACHMENT_ENV] = stamp
     # Source repository helpers explicitly: no personal dotfiles, no source
@@ -1102,7 +1147,7 @@ _t_terminal_close_event "$@"
     args = ['zsh', '-f', '-c', script, 't-terminal-close', socket, identity, pane, pane_pid]
     if proof:
         args.append(proof)
-    return run(args, env=env, timeout=90, **({'start_new_session': True} if proof else {}))
+    return run(args, env=env, timeout=90, failure_status=-1, **({'start_new_session': True} if proof else {}))
 
 
 def receipt(socket, identity, value):
@@ -1127,7 +1172,13 @@ def main(args):
     if len(args) == 6 and args[0] == 'detached':
         return notify_detached(*args[1:])
     if len(args) in (3, 4) and args[0] == 'attached':
-        return attached(*args[1:])
+        return attached(*args[1:], background_adoption=True) if len(args) == 3 else attached(*args[1:])
+    if len(args) == 6 and args[0] == 'adopt':
+        adopt_client(runtime(), *args[1:])
+        # Hosts without a cleanup service can recover interrupted dispatches
+        # at the next managed attachment, off tmux's foreground hook.
+        runpy.run_path(str(ROOT / 'libexec/t_close_queue.py'))['retry_verified']()
+        return 0
     if len(args) == 6 and args[0] == 'watch':
         return watch(*args[1:])
     if len(args) == 7 and args[0] == 'watch-resume':

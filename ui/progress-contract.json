@@ -37,6 +37,18 @@
     },
     "libexec/t_terminal_close.py:attached:subprocess.Popen": {
       "kind": "background",
+      "reason": "The tmux hook starts owner verification in the background so the terminal can deliver a window close immediately."
+    },
+    "libexec/t_terminal_close.py:adopt_client:time.sleep": {
+      "kind": "background",
+      "reason": "The private attachment helper briefly retries ownership verification while the terminal observer is running."
+    },
+    "libexec/t_close_queue.py:verified_loss:time.sleep": {
+      "kind": "background",
+      "reason": "The observer retries a saved close after a transient failure. The window has already closed."
+    },
+    "libexec/t_terminal_close.py:arm_observer:subprocess.Popen": {
+      "kind": "background",
       "reason": "Starts an independent observer holding the original PTY handle without reading input or waiting for terminal closure."
     },
     "libexec/t_terminal_close.py:watch:time.sleep": {
@@ -887,7 +899,7 @@
       "kind": "protocol",
       "reason": "Read-only legacy Homebrew source discovery has a 200 ms deadline and bounded parsing. Update reconciliation owns progress; detached discovery startup has no terminal and must keep protocol output clean."
     },
-    "libexec/t_terminal_close.py:attached:time.sleep": {
+    "libexec/t_terminal_close.py:arm_observer:time.sleep": {
       "kind": "background",
       "reason": "Private attachment hooks wait at most two seconds for a scoped pending observer migration to publish its live fingerprint. They have no foreground terminal; verification must not paint over the attached agent."
     },
