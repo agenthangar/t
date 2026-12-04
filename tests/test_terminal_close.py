@@ -1,5 +1,6 @@
 """Terminal-loss cleanup without native desktop windows or real agent state."""
 import ctypes
+import errno
 import json
 import fcntl
 import os
@@ -801,6 +802,46 @@ def test_cleanup_git_proof_uses_same_default_branch_as_shell(close, tmp_path, ta
     assert close.git_completed(str(tmp_path))
     (tmp_path / 'dirty').touch()
     assert not close.git_completed(str(tmp_path))
+
+
+@pytest.mark.parametrize('case, expected', [
+    ('same', True), ('zombie', False), ('gone', False),
+    ('partial', 'unknown preview exit state'), ('reused', 'preview PID reused'),
+])
+def test_darwin_preview_exit_revalidates_native_birth(close, monkeypatch, case, expected):
+    def pidinfo(pid, kind, _arg, pointer, size):
+        assert (pid, kind) == (123, 3)
+        if case == 'gone':
+            ctypes.set_errno(errno.ESRCH)
+            return 0
+        if case == 'partial':
+            return size - 1
+        info = pointer._obj
+        info.header[1] = 5 if case == 'zombie' else 1
+        info.seconds = 20 if case == 'reused' else 10
+        info.microseconds = 50
+        return size
+
+    monkeypatch.setattr(close.sys, 'platform', 'darwin')
+    monkeypatch.setattr(close.ctypes, 'CDLL', lambda *_args, **_options: SimpleNamespace(proc_pidinfo=pidinfo))
+    if isinstance(expected, str):
+        with pytest.raises(ValueError, match=expected):
+            close.preview_running(123, [10, 50])
+    else:
+        assert close.preview_running(123, [10, 50]) is expected
+
+
+def test_darwin_rooted_process_scope_matches_directories_at_component_boundaries(close, monkeypatch, tmp_path):
+    workspace = (tmp_path / 'working tree').resolve()
+    lines = f'p13\nn{workspace}\np24\nn{workspace}/docs\np35\nn{workspace}-other\n'
+    monkeypatch.setattr(close.sys, 'platform', 'darwin')
+    monkeypatch.setattr(close, 'run', lambda argv: subprocess.CompletedProcess(argv, 0, stdout=lines))
+    assert close.rooted_processes(str(workspace)) == {13, 24}
+    with pytest.raises(ValueError, match='unsafe workspace'):
+        close.rooted_processes('/')
+    monkeypatch.setattr(close, 'run', lambda argv: subprocess.CompletedProcess(argv, 1, stdout=''))
+    with pytest.raises(ValueError, match='unreadable rooted processes'):
+        close.rooted_processes(str(workspace))
 
 
 @pytest.mark.parametrize('key', ['PYTHONPATH', 'PYTHONHOME', 'PYTHONUSERBASE', 'PYTHONPLATLIBDIR',

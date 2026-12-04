@@ -228,6 +228,54 @@ def test_invocation_passes_exact_owner_and_never_forces(monkeypatch):
     assert saved == [{'pid': 77, 'birth': [3, 4]}]
 
 
+@pytest.mark.parametrize('case', ['live', 'reused', 'no-start', 'dead', 'missing', 'replaced-pane'])
+def test_observation_rechecks_exact_pane_and_native_owner(world, monkeypatch, case):
+    module = load_script(REPO_ROOT / 'libexec/t_cache_session_restart.py', 'cache_restart_observation')
+    target = dict(world['target'])
+    if case == 'dead':
+        world['target'].update(dead='1', dead_time='123')
+    if case == 'replaced-pane':
+        world['target']['pane'] = '%8'
+    owner = '31' if case not in ('dead', 'missing') else ''
+    calls = []
+    def collect(args, **kwargs):
+        calls.append('collect')
+        assert args[-2:] == [target['session'], target['worktree']]
+        return subprocess.CompletedProcess(args, 0, f"codex\t{target['sid']}\t{owner}\n", '')
+    def native(pid):
+        assert pid == '31'
+        calls.append('native')
+        return {'birth': [100, 1] if case == 'reused' and calls.count('native') > 1 else [100, 0]}
+    runtime = dict(world['runtime'], native=native, command=lambda args: subprocess.CompletedProcess(
+        args, int(case == 'no-start'), 'Mon Nov 23 14:05:00 2026', ''))
+    monkeypatch.setattr(module.subprocess, 'run', collect)
+
+    result = module._observe(runtime, target)
+    if case == 'live':
+        assert result['sid'] == target['sid'] and result['birth'] == [100, 0]
+        assert result['started'] is not None and calls == ['collect', 'native', 'native']
+    elif case == 'dead':
+        assert result['pid'] == '' and result['dead_time'] == '123' and calls == ['collect']
+    else:
+        assert result is None
+        if case == 'replaced-pane':
+            assert not calls
+
+
+@pytest.mark.parametrize('case', ['intact', 'command-failed', 'missing-link', 'loop'])
+def test_updating_agent_ancestry_must_be_complete(monkeypatch, case):
+    module = load_script(REPO_ROOT / 'libexec/t_cache_session_restart.py', 'cache_restart_ancestry')
+    monkeypatch.setattr(module.os, 'getpid', lambda: 31)
+    lines = {'intact': '31 20\n20 1\n', 'command-failed': '',
+             'missing-link': '31 20\n', 'loop': '31 20\n20 31\n'}[case]
+    runtime = {'command': lambda args: subprocess.CompletedProcess(args, int(case == 'command-failed'), lines, '')}
+    if case == 'intact':
+        assert module._ancestors(runtime) == {1, 20, 31}
+    else:
+        with pytest.raises(ValueError, match='ancestry'):
+            module._ancestors(runtime)
+
+
 def test_private_pending_survives_enrollment_noop_but_not_dirty_deferral(world):
     assert run(world, timeout=1)[0]['status'] == 'deferred'
     world['enrollment'][0].update(restart=False, migration_at=None, status='deferred')
