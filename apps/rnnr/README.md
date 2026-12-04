@@ -3,7 +3,10 @@
 rnnr shows your coding sessions in the menu bar. Open the app to check the
 bundled runtime, enable Terminal actions, and optionally connect Codex or
 Claude Code. Right-click the fox and choose **Set Up rnnr…** to run setup again.
-Existing user configuration and session history carry over.
+Each row shows the agent and session ID above the conversation title. Hover over
+a marker to see its meaning. Click the title to open the session in Terminal,
+or click a linked PR number to open the pull request. Use **Terminal actions**
+for All sessions, Open, Resume and Move.
 
 ## Contributor build
 
