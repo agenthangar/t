@@ -145,8 +145,9 @@ states, runtime choices, and both outcomes.
 ### Managed session statusline
 
 Use the two-row managed tmux layout. The first row carries session identity,
-conversation title, and the Priority control. The second carries workflow
-stages and models, with the active stage styling on the stage/model pair.
+conversation title, and the lowercase priority control. Align the quieter second
+row with the title. Show the lead and versioned stage models, separate stage/model pairs with thin vertical
+dividers, highlight the active pair, and expose overflow through a clickable count.
 In workflow settings, show Standard and Priority swatches once next to the
 stage name. Preserve user bindings, custom status content, and pane style
 attributes. See the [workflow appearance contract](ui/README.md#workflow-settings-and-resets).

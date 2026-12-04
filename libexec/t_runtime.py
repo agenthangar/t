@@ -882,6 +882,17 @@ def reconcile(previous_sources=(), bootstrap_install=False):
             targets['terminalhooks'].append((socket, pane))
         if not eligible:
             continue
+        for pane in eligible:
+            session = pane['identity']
+            status = tmux(socket, 'show-options', '-qv', '-t', session, 'status-left').stdout
+            right = tmux(socket, 'show-options', '-qv', '-t', session, 'status-right').stdout
+            if 't_local_status.py' in status + right:
+                module('t_local_status.py')['install'](socket, session, migrate_only=True)
+            if pane.get('pane'):
+                command = tmux(socket, 'show-options', '-pqv', '-t', pane['pane'], '@t-appearance-command').stdout
+                if 't_session_appearance.py' in command:
+                    appearance = module('t_session_appearance.py')
+                    appearance['install'](appearance['helper']('t_recovery'), socket, pane['session'])
         context['panes'][socket] = eligible
         clients = tmux(socket, 'list-clients', '-F', '#{client_tty}|#{client_pid}|#{session_id}')
         seen = set()

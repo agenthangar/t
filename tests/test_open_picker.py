@@ -70,7 +70,7 @@ def test_bare_open_inside_worktree_scopes_repository(zsh, tmp_path):
       mkdir -p "$HOME/code/.worktrees/api/9"
       cd "$HOME/code/.worktrees/api/9"
       _t_dev() { print -r -- "CLI $*"; }
-      COLUMNS=200
+      stty cols 200
       _t_open --attached
     ''', _tty=True, TZ='UTC', **env)
     assert result.returncode == 0, result.stdout

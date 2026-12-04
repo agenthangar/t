@@ -119,52 +119,107 @@ def render(side, folder, socket, pane):
         if (data['pane_pid'] != int(info[1]) or not 0 <= time.time() - data['updated'] <= TTL
                 or data['state'] not in ('loading', 'inferring', 'working', 'idle', 'failed', 'queued', 'waiting', 'cancelling')):
             return field(watching, right_width, watch_role)
-        label = re.sub(r'(?i)-(?:mlx-)?\d+bit$', '', data['model'].split('/')[-1])
-        state = data['state']
-        role = ('failed' if state == 'failed' else
-                'warning' if state in ('queued', 'waiting', 'cancelling') else
-                'context' if state == 'idle' else 'active')
-        verification = data.get('verification', '')
-        controls = ' · Prefix F6' if data.get('controls') else ''
-        if data.get('memory'):
-            core = 'Timed out · memory' if state == 'failed' else 'Waiting for memory'
-            shortfall = data['memory'].get('shortfall_bytes')
-            detail = f' · {shortfall / 1024**3:.1f} GiB short' if shortfall is not None else ''
-            verification = verification.replace('Verified on this Mac at ', 'Verified here · ')
-        else:
-            core = 'local ' + state
-            detail = ''
-        local_width = min(right_width, max(len(core + controls) + 3, right_width // 2)) if watching else right_width
-        if not data.get('memory') and local_width < len(core) + 3:
-            core = state
-        if not data.get('memory') and columns >= 100:
-            model_width = local_width - len('local  · ' + state + controls) - 3
-            if model_width >= 8:
-                core = 'local ' + _DISPLAY['clip_columns'](label, model_width) + ' · ' + state
-        details = detail + (' ' + verification if verification else '')
-        available = local_width - len(core + controls) - 3
-        if available > 3:
-            core += _DISPLAY['clip_columns'](details, available)
-        if len(core + controls) + 3 <= local_width:
-            core += controls
-        return field(watching, right_width - local_width, watch_role) + field(core, local_width, role)
+        local, used = local_field(data, columns, right_width, watching)
+        return field(watching, right_width - used, watch_role) + local
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return ''
 
 
-def install(socket, session, folder):
-    """Add only our fragments; preserve native Codex and custom tmux content."""
-    interval = tmux(socket, 'show-options', '-A', '-v', '-t', session, 'status-interval').stdout.strip()
-    if interval.isdigit() and (int(interval) > 2 or int(interval) == 0):
-        tmux(socket, 'set-option', '-t', session, 'status-interval', '2')
-    prefix = shlex.join([sys.executable, str(Path(__file__).resolve()), 'render'])
+def local_field(data, columns, right_width, watching):
+    label = re.sub(r'(?i)-(?:mlx-)?\d+bit$', '', data['model'].split('/')[-1])
+    state = data['state']
+    role = ('failed' if state == 'failed' else
+            'warning' if state in ('queued', 'waiting', 'cancelling') else
+            'context' if state == 'idle' else 'active')
+    verification = data.get('verification', '')
+    controls = ' · Prefix F6' if data.get('controls') else ''
+    if data.get('memory'):
+        core = 'Timed out · memory' if state == 'failed' else 'Waiting for memory'
+        shortfall = data['memory'].get('shortfall_bytes')
+        detail = f' · {shortfall / 1024**3:.1f} GiB short' if shortfall is not None else ''
+        verification = verification.replace('Verified on this Mac at ', 'Verified here · ')
+    else:
+        core = 'local ' + state
+        detail = ''
+    local_width = min(right_width, max(len(core + controls) + 3, right_width // 2)) if watching else right_width
+    if not data.get('memory') and local_width < len(core) + 3:
+        core = state
+    if not data.get('memory') and columns >= 100:
+        model_width = local_width - len('local  · ' + state + controls) - 3
+        if model_width >= 8:
+            core = 'local ' + _DISPLAY['clip_columns'](label, model_width) + ' · ' + state
+    details = detail + (' ' + verification if verification else '')
+    available = local_width - len(core + controls) - 3
+    if available > 3:
+        core += _DISPLAY['clip_columns'](details, available)
+    if len(core + controls) + 3 <= local_width:
+        core += controls
+    return field(core, local_width, role), local_width
+
+
+# T: expands strftime in tmux itself. A crashed producer ages out even when no
+# other process is alive to clear its cache. Pane options disappear with the pane.
+CLOCK = '@t-status-clock'
+NOW = '#{T:' + CLOCK + '}'
+MANAGED = ('#{&&:#{@t-appearance-command},'
+           '#{&&:#{==:#{status},2},#{m:*@t-appearance-workflow*,#{status-format[1]}}}}')
+TITLE = '#{?#{m:* | *,#{pane_title}},#{s/ [|] .*//:pane_title},#{window_name}}'
+NATIVE_LEFT = ('#{?' + MANAGED + ',,#[push-default]#[fg=#09232c bg=#9de6f5 bold] '
+               '#{q/h:#{=24/…:' + TITLE + '}} #[pop-default]'
+               '#{?#{e|>=:#{window_width},100}, #{q/h:#{b:#{d:pane_current_path}}}/#{q/h:#{b:pane_current_path}} ,}}')
+LOCAL = ('#{?#{&&:#{==:#{pane_pid},#{@t-local-pid}},#{e|<=:' + NOW + ',#{@t-local-until}}},'
+         '#{?#{e|>=:#{window_width},100},#{E:@t-local-wide},#{E:@t-local-short}},}')
+WATCH = ('#{?#{&&:#{==:#{pane_pid},#{@t-watch-pid}},#{==:#{CLAUDE_RESUME_ID},#{@t-watch-sid}}},'
+         '#{?#{e|<=:' + NOW + ',#{@t-watch-until}},#{@t-watch-label},#{@t-watch-expired}},}')
+NATIVE_RIGHT = WATCH + LOCAL
+PAUSE_GUARD = '#{?0,t_local_status.py,}'
+
+
+def legacy_prefix(value, side):
+    if value.startswith(PAUSE_GUARD):
+        return PAUSE_GUARD
+    end = value.find(" '#{pane_id}')")
+    if not value.startswith('#(') or end < 0:
+        return ''
+    fragment = value[:end + len(" '#{pane_id}')")]
+    try:
+        args = shlex.split(fragment[2:-1])
+    except ValueError:
+        return ''
+    if (len(args) == 7 and re.fullmatch(r'python[0-9.]*', Path(args[0]).name)
+            and Path(args[1]).parts[-2:] == ('libexec', 't_local_status.py')
+            and all(os.path.isabs(arg) for arg in (args[1], args[4], args[5]))
+            and args[2:4] == ['render', side] and args[-1] == '#{pane_id}'):
+        return fragment
+    return ''
+
+
+def publish(socket, pane, values):
+    commands = []
+    for option, value in {CLOCK: '%s', **values}.items():
+        if commands:
+            commands.append(';')
+        commands.extend(['set-option', '-p', '-t', pane, option, str(value)])
+    try:
+        tmux(socket, *commands)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def install(socket, session, folder=None, migrate_only=False):
+    """Replace only the owned prefix. Redraws use native formats at the user's interval."""
     for side, width in (('left', 50), ('right', 70)):
         option = 'status-' + side
-        result = tmux(socket, 'show-options', '-A', '-v', '-t', session, option)
-        if result.returncode or 't_local_status.py' in result.stdout:
+        flags = ('-qv',) if migrate_only else ('-A', '-v')
+        result = tmux(socket, 'show-options', *flags, '-t', session, option)
+        if result.returncode:
             continue
         original = result.stdout.rstrip('\n')
-        fragment = '#(' + prefix + ' ' + shlex.join([side, str(folder), socket]) + " '#{pane_id}')"
+        fragment = NATIVE_LEFT if side == 'left' else NATIVE_RIGHT
+        old = legacy_prefix(original, side)
+        if original.startswith(fragment) or (migrate_only and not old):
+            continue
+        original = original[len(old):]
         # The default session label is superseded by name + worktree. Custom
         # content (including recovery hints) is retained after the new fragment.
         if side == 'left' and original in ('[#S] ', '[#{session_name}] '):
@@ -195,6 +250,7 @@ class Activity:
                 folder = root()
                 folder.mkdir(parents=True, exist_ok=True, mode=0o700)
                 self.path = record_path(folder, socket, pane)
+                self.socket, self.pane = socket, pane
                 self.pane_pid = int(info[1])
                 install(socket, info[2], folder)
                 controls = runpy.run_path(str(Path(__file__).with_name('t_session_models.py')))
@@ -211,10 +267,17 @@ class Activity:
         if self.path:
             temp = self.path.with_suffix('.' + uuid.uuid4().hex + '.tmp')
             try:
-                temp.write_text(json.dumps({**self.metadata, 'model': self.model, 'state': self.state,
-                                           'pane_pid': self.pane_pid, 'updated': time.time()}))
+                data = dict(self.metadata, model=self.model, state=self.state,
+                            pane_pid=self.pane_pid, updated=time.time())
+                temp.write_text(json.dumps(data))
                 temp.chmod(0o600)
                 temp.replace(self.path)
+                if getattr(self, 'socket', None):
+                    publish(self.socket, self.pane, {
+                        '@t-local-pid': self.pane_pid, '@t-local-until': int(data['updated']) + TTL,
+                        '@t-local-wide': local_field(data, 120, 66, False)[0],
+                        '@t-local-short': local_field(data, 72, 45, False)[0],
+                    })
             except OSError:
                 try:
                     temp.unlink(missing_ok=True)
