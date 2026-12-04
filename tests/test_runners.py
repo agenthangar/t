@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import runpy
 import shlex
 import shutil
 import subprocess
@@ -890,6 +891,43 @@ def test_local_result_survives_observer_exit_without_status_writes(runners, tmp_
     (directory / 'local/result.json').write_text(json.dumps(data))
     with pytest.raises(ValueError, match='token and snapshot'):
         r.status(result['id'])
+
+
+def test_process_inventory_validates_argv_after_matching_the_process_table(runners, tmp_path, monkeypatch):
+    job_dir = tmp_path / 'job'
+    calls = []
+    processes = {
+        11: ['python3.12', '-m', 'pytest', 'tests/test_t.py'],
+        12: ['docker', 'run', '--rm', 'fixture', 'python3', 'scripts/smoke.py'],
+        13: ['python3', '/checkout/libexec/t_runner_job.py', 'run', '--job-dir', str(job_dir)],
+        14: ['cat', 'pytest.log'],
+        16: ['bash', 'scripts/check_design.sh', '--check'],
+        17: ['docker', 'run', 'fixture', 'python3', 'scripts/other.py', 'pytest.log'],
+        18: [],
+    }
+
+    def detail(pid, *, timeout):
+        calls.append(pid)
+        assert timeout == 2
+        if pid == 15:
+            raise ProcessLookupError('process exited during inspection')
+        return {'cwd': str(tmp_path), 'argv': processes[pid]}
+
+    rows = ['bad row', '10 1 shell']
+    rows.extend(f'{pid} 10 pytest' for pid in (11, 12, 13, 14, 15, 17, 18))
+    rows.append('16 10 check_design.sh')
+    monkeypatch.setattr(runners, '_run', lambda argv, **_: '\n'.join(rows))
+    monkeypatch.setattr(runpy, 'run_path', lambda _: {'process_detail': detail})
+
+    parents, direct, helpers = runners._test_processes()
+    assert parents[10] == 1 and parents[15] == 10
+    assert set(calls) == set(range(11, 19))
+    assert helpers == {13: job_dir}
+    assert direct == {
+        11: (str(tmp_path), ['python3.12', '-m', 'pytest', 'tests/test_t.py']),
+        12: (str(tmp_path), ['docker', 'run', 'python3', 'scripts/smoke.py']),
+        16: (str(tmp_path), ['bash', 'scripts/check_design.sh', '--check']),
+    }
 
 
 def test_active_jobs_reports_receipts_processes_and_uncertainty(runners, tmp_path, monkeypatch):

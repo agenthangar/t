@@ -522,10 +522,9 @@ def collect(spec):
 m['_Memory'].__init__.__defaults__=(collect,time.time,lambda:None,None)
 m['_serve']()
 """
-    env = {k: v for k, v in os.environ.items() if not k.startswith('COV_CORE_')}
     runtime = module._runtime()
     for mode in ('collect', 'forbid'):
-        process = subprocess.Popen([__import__('sys').executable, '-c', script, str(REPO_ROOT / 'libexec/t_session_cache.py'), mode], env=env)
+        process = subprocess.Popen([sys.executable, '-c', script, module.__file__, mode])
         try:
             deadline = time.monotonic() + 5
             while True:
@@ -846,7 +845,7 @@ def test_socket_loss_requires_explicit_restart_and_retains_snapshot(tmp_path, mo
     assert module.request('status')['unavailable']
     children = []
     def start():
-        process = subprocess.Popen([sys.executable, module.__file__, 'serve-managed'], env=module._service_env())
+        process = subprocess.Popen([sys.executable, module.__file__, 'serve-managed'])
         children.append(process)
         deadline = time.monotonic() + 5
         while True:
