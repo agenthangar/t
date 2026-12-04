@@ -1124,10 +1124,15 @@ row. Esc clears the query before canceling. Enter opens the focused live owner
 or resumes the focused saved conversation. Tab marks action targets.
 
 Filter, sort and legend share a shaded panel. Ctrl-T cycles from Open + Resume to Resume only, Open only,
-Already open, then back to both. Open only includes every live session. Ctrl-G/O/R filters to the focused row's agent, host or repository.
+Already open, Unattached, then back to both. Open only includes every live session.
+Unattached shows live sessions with no attached terminal client, marked ○ in Status.
+Ctrl-G/O/R filters to the focused row's agent, host or repository.
 Repeating a facet shortcut clears it. Ctrl-D hides explicitly merged PRs.
 Ctrl-F clears filters and Ctrl-X resets them. Ctrl-S pauses sorting and
 Ctrl-Y cycles Last turn, Last closed, Repository, Agent, Host and Session.
+The active column shows the sort direction. Last closed displays close times
+and leaves sessions without a verified close blank. Expanded history indents
+Resume under the disclosure arrow.
 A narrow table brings Title into view, with wheel or Option+arrow panning.
 
 Ctrl-N starts a fresh local session. An unscoped picker asks for a registered

@@ -33,8 +33,9 @@ def unified_mockup_rows():
         turn = f'2026-11-{day} 12:00'
         display = layout.format(pr, repo, slot, '>_', host, turn, title)
         work = {'empty': 'complete', 'mini-api': 'unknown', 'navigation': 'unknown'}.get(sid, 'unfinished')
+        closed = '2026-11-28T12:00:00Z' if sid == 'empty' else '-'
         fields = [repo, slot, sid, path, turn, title, loc, '-', origin, 'codex',
-                  f'2026-11-{day}T12:00:00Z', '-', 'UNKNOWN', '-', '-', work, '-', state, display]
+                  f'2026-11-{day}T12:00:00Z', '-', 'UNKNOWN', closed, '-', work, '-', state, display]
         result.append('\t'.join(fields))
     return headings, '\n'.join(result) + '\n'
 
@@ -1424,11 +1425,12 @@ def test_unified_picker_matches_approved_mockup(picker):
     assert 'Restore keyboard navigation' in frame and 'Polish empty states' in frame, frame
     assert '2 more' in frame and 'resume conversation' in frame, frame
     assert 'Rotate signing keys' not in frame and 'Trace slow requests' not in frame, frame
-    assert re.search(r'STATUS +PRS +REPO +SLOT +AGENT +HOST +LAST TURN +TITLE', frame), frame
-    assert '● open' in frame and '↻ in progress' in frame, frame
-    assert 'Past' not in frame and 'attached' not in frame and 'no PR' not in frame, frame
+    assert re.search(r'STATUS +PRS +REPO +SLOT +AGENT +HOST +LAST TURN ↓ +TITLE', frame), frame
+    assert '● open  ○ unattached' in frame and '↻ in progress' in frame, frame
+    assert 'Past' not in frame and '● attached' not in frame and 'no PR' not in frame, frame
     lines = frame.splitlines()
     heading = next(line for line in lines if 'STATUS' in line)
+    assert next(line for line in lines if 'Measure upload latency' in line)[heading.index('STATUS')] == '○'
     assert '?' not in next(line for line in lines if 'Measure upload latency' in line), frame
     assert '?' in next(line for line in lines if 'Restore keyboard navigation' in line), frame
     assert '?' not in next(line for line in lines if 'Polish empty states' in line), frame
@@ -1446,6 +1448,9 @@ def test_unified_picker_matches_approved_mockup(picker):
     keys('Trace')
     frame = wait('clear search', focused='Trace slow requests')
     assert 'clear search' in frame and 'Rotate signing keys' not in frame, frame
+    parent = next(line for line in frame.splitlines() if '▾ 1 more' in line)
+    child = next(line for line in frame.splitlines() if 'Trace slow requests' in line)
+    assert child.index('Resume') == parent.index('▾ 1 more') + 2
     keys('Escape')
     wait('2 more', absent=('Trace slow requests',))
     keys.resize(95, 30)
@@ -1465,7 +1470,18 @@ def test_unified_picker_matches_approved_mockup(picker):
     keys('C-t')
     wait('Ctrl-T Already open', focused='Fix token refresh', absent=('Measure upload latency',))
     keys('C-t')
+    wait('Ctrl-T Unattached', focused='Measure upload latency',
+         absent=('Fix token refresh', 'Restore keyboard navigation', 'Rotate signing keys'))
+    keys('C-t')
     wait('Ctrl-T Open + Resume', ordered=('Fix token refresh', 'Polish empty states'))
+    keys('C-y')
+    frame = wait('SORT  Last closed ↓', ordered=('LAST CLOSED ↓', 'Polish empty states', 'Fix token refresh'))
+    assert '2026-11-28' in next(line for line in frame.splitlines() if 'Polish empty states' in line)
+    assert '2026-11-26' not in next(line for line in frame.splitlines() if 'Fix token refresh' in line)
+    keys('C-y')
+    wait('SORT  Repository ↑', ordered=('REPO↑', 'Fix token refresh', 'Measure upload latency', 'Polish empty states'))
+    keys('C-s')
+    wait('SORT  Snapshot order', absent=('REPO↑', 'LAST TURN ↓', 'LAST CLOSED'))
     assert finish('C-n', status=3) == []
 
 

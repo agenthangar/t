@@ -31,7 +31,7 @@ PR_CHIP = r'[↴○◌!×?] #\d+'
 RESUME_STATUS_WIDTH = 8
 WORK_STATUS = {'unfinished': ('↻', 'Work in progress'), 'complete': ('✓', 'Complete'),
                'unknown': ('?', 'Unknown (no session work report)')}
-RESUME_MARK_ROLES = {'?': 'action', '●': 'primary', '✓': 'primary', '↶': 'heading', '↻': 'warning', '↗': 'progress'}
+RESUME_MARK_ROLES = {'?': 'action', '●': 'primary', '○': 'action', '✓': 'primary', '↶': 'heading', '↻': 'warning', '↗': 'progress'}
 RESUME_AGENTS = {'codex': ('>_', 'agent-codex'), 'claude': ('*', 'agent-claude'),
                  'cursor': ('<>', 'key')}
 
@@ -434,7 +434,7 @@ def render(directory, profile, action, width, columns='', facet=None, identity=(
         sort = modes[(modes.index(sort) + 1) % len(modes)]
         sort_enabled = True
     elif action == 'state':
-        mask = (mask + 1) % (4 if unified else 3 if profile == 'open' else maximum + 1)
+        mask = (mask + 1) % (len(unified_picker.ACTION_FILTERS) if unified else 3 if profile == 'open' else maximum + 1)
         enabled = True
     elif action.startswith('match-') and action[6:] in names:
         name = action[6:]
@@ -494,16 +494,17 @@ def render(directory, profile, action, width, columns='', facet=None, identity=(
             focus_file.write_text(json.dumps(unified_picker.identity(facet)))
     elif action != 'current':
         raise ValueError('unknown picker filter: ' + action)
-    if mask > (3 if unified else 2 if profile == 'open' else maximum):
+    if mask > (len(unified_picker.ACTION_FILTERS) - 1 if unified else 2 if profile == 'open' else maximum):
         raise ValueError('unsupported state filter')
     snapshot = [row for row in (directory / 'all').read_text().splitlines() if row]
     if unified:
         rows = snapshot
         if enabled and mask:
             def included(row):
-                fields = row.split('\t')
-                return (fields[6] == '-' if mask == 1 else fields[6] != '-' if mask == 2
-                        else len(fields) > 18 and fields[17] == 'attached')
+                state = unified_picker.session_state(row.split('\t'))
+                if mask == 2:
+                    return state != 'saved'
+                return state == {1: 'saved', 3: 'attached', 4: 'detached'}[mask]
             rows = [row for row in rows if included(row)]
     elif not enabled:
         rows = (directory / 'all').read_text().splitlines()
@@ -544,6 +545,7 @@ def render(directory, profile, action, width, columns='', facet=None, identity=(
                 columns = (directory / 'columns').read_text().rstrip('\n')
             focused = tuple(json.loads(focus_file.read_text())) if focus_file.exists() else ()
             projected, position = unified_picker.project_history(selected, matches, directory, query, action, focused)
+            projected, columns = unified_picker.sort_columns(projected, columns, sort if sort_enabled else None)
             pad = int(os.environ.get('T_PICKER_PAN_HEADER_PAD', '0'))
             selected, title_start, title_width = unified_picker.title_rows(projected, columns,
                 os.environ.get('T_PICKER_COLOR') == '1', width - RESUME_STATUS_WIDTH - pad - 1,
@@ -584,7 +586,7 @@ def render(directory, profile, action, width, columns='', facet=None, identity=(
                 status.insert(0, line)
             else:
                 status.append(line)
-        if (directory / 'columns').exists():
+        if not unified and (directory / 'columns').exists():
             columns = (directory / 'columns').read_text().rstrip('\n')
         if not selected:
             if int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24') <= 14:
@@ -658,7 +660,7 @@ def resume_mark(text):
 def resume_legend(width, short, color, *, attached=True, unified=False):
     close = '↶ close' if short else '↶ last closed'
     work = '↻ WIP' if width < 64 or short else '↻ work in progress'
-    status = (['● open'] if unified else ['● attached'] if attached else []) + [close, work]
+    status = (['● open', '○ unattached'] if unified else ['● attached'] if attached else []) + [close, work]
     prs = ['↴ merged', '○ open', '◌ draft', '! conflict', '× closed']
     if not unified:
         status += ['✓ complete', '? work unknown', '↗ preview']
@@ -779,8 +781,11 @@ def mark_resume(source, records=None, *, unified=False):
         fields = line.split('\t')
         key = unified_picker.row_key(fields) if unified else tuple(fields[:3])
         record = records.get(key, {})
-        attached = len(fields) > 18 and fields[17] == 'attached' if unified else len(fields) >= 10 and fields[6] != '-'
-        marks = ('●' if attached else ' ', '↶' if key == latest else ' ',
+        if unified:
+            presence = {'attached': '●', 'detached': '○'}.get(unified_picker.session_state(fields), ' ')
+        else:
+            presence = '●' if len(fields) >= 10 and fields[6] != '-' else ' '
+        marks = (presence, '↶' if key == latest else ' ',
                  WORK_STATUS[record.get('work', 'unknown')][0], '↗' if record.get('preview') else ' ')
         if unified:
             work = ' '

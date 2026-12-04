@@ -200,6 +200,12 @@ Esc first clears the search. Right expands earlier
 conversations below a live owner, and Left collapses them. Search automatically
 expands matching groups.
 
+Show the active sort and mark its table heading with a direction arrow. Last
+closed shows verified close times in the date column. Indent a nested Resume
+action two cells beneath its parent's disclosure arrow.
+Use ○ in the first status cell for a live session known to be unattached.
+The Unattached choice in the existing Ctrl-T filter selects those rows.
+
 Tint the entire resting saved row blue at 30% opacity in previews. Terminals
 approximate the opacity by blending foreground and background colors. Keep a
 regular-weight Resume action at the end of the title. Reserve space for Resume

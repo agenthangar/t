@@ -4,12 +4,19 @@ import json
 import re
 
 from t_picker_theme import key_labels, paint
-from t_session_details import clip_columns, display_width
+from t_session_details import clip_columns, display_width, format_last_turn
 
 _SGR = re.compile(r'\x1b\[([0-9;]*)m')
 _CONTROLS = {'filter', 'filter-options', 'sort', 'sort-options', 'legend'}
 _ROW_FILL = '36;47;62'
 _ROW_EDGE = '65;78;95'
+ACTION_FILTERS = ('Open + Resume', 'Resume only', 'Open only', 'Already open', 'Unattached')
+
+
+def session_state(fields):
+    if fields[6] == '-':
+        return 'saved'
+    return fields[17] if len(fields) > 18 else 'unknown'
 
 
 def identity(row):
@@ -76,13 +83,43 @@ def project_history(rows, matches, directory, query, action='current', focused=(
     return result, focus
 
 
+def sort_columns(rows, columns, sort):
+    headings = {'turn': 'LAST TURN', 'closed': 'LAST CLOSED', 'repo': 'REPO',
+                'session': 'SLOT', 'agent': 'AGENT', 'host': 'HOST'}
+    if sort == 'closed' and 'LAST TURN' in columns and 'TITLE' in columns:
+        start, end = columns.index('LAST TURN'), columns.index('TITLE')
+        old_width = end - start
+        width = max(old_width, 18)  # A local timestamp and the column gap.
+        columns = columns[:start] + 'LAST CLOSED'.ljust(width) + columns[end:]
+        updated = []
+        for fields, branch, count, expanded in rows:
+            fields = fields.copy()
+            # The fixed-width time cell immediately precedes the presentation title.
+            title = fields[5]
+            prefix = fields[-1][:len(fields[-1]) - len(title) - old_width]
+            closed = fields[13] if len(fields) > 14 and fields[6] == '-' else '-'
+            stamp = format_last_turn(closed, '%Y-%m-%d %H:%M') if closed != '-' else ''
+            fields[-1] = prefix + stamp.ljust(width) + title
+            updated.append((fields, branch, count, expanded))
+        rows = updated
+    label = headings.get(sort)
+    if label and label in columns:
+        arrow = '↓' if sort in ('turn', 'closed') else '↑'
+        # Use the existing gutter so every heading keeps its column position.
+        end = columns.index(label) + len(label)
+        pos = end + 1 if columns[end:].startswith('   ') else end
+        columns = columns[:pos] + arrow + columns[pos + 1:]
+    return rows, columns
+
+
 def title_rows(rows, columns, color, width, manual_pan):
     title_start = display_width(columns[:max(0, columns.rfind('TITLE'))])
     titles = [branch + fields[5] for fields, branch, _, _ in rows]
     actions = [('▾' if expanded else '▸') + f' {count} more' if count else
                'Resume' if fields[6] == '-' else '' for fields, _, count, expanded in rows]
     title_width = max([5] + [display_width(title) for title in titles])
-    action_width = max((display_width(action) for action in actions), default=0)
+    action_width = max((display_width(action) + (2 if branch else 0)
+                        for action, (_, branch, _, _) in zip(actions, rows)), default=0)
     suffix_width = action_width + 2 if action_width else 0
     if not manual_pan:
         available = width - suffix_width
@@ -90,11 +127,11 @@ def title_rows(rows, columns, color, width, manual_pan):
         minimum = min(16, max(1, available))
         title_width = min(title_width, max(minimum, available - title_start))
     output = []
-    for (fields, _, _, _), title, action in zip(rows, titles, actions):
+    for (fields, branch, _, _), title, action in zip(rows, titles, actions):
         title = clip_columns(title, title_width)
         suffix = ''
         if action:
-            suffix = ' ' * (title_width - display_width(title) + 2)
+            suffix = ' ' * (title_width - display_width(title) + 2 + (2 if branch else 0))
             suffix += paint(action, 'action' if action == 'Resume' else 'heading') if color else action
         fields = list(fields)
         fields[-1] = fields[-1][:-len(fields[5])] + title + suffix if fields[5] else fields[-1] + title + suffix
@@ -109,7 +146,7 @@ def controls(rows, width, compact, color, mask, filters, enabled, merged, sort, 
     def heading(label):
         return paint(label, 'heading') if color else label
 
-    action = 'Ctrl-T ' + ('Open + Resume', 'Resume only', 'Open only', 'Already open')[mask]
+    action = 'Ctrl-T ' + ACTION_FILTERS[mask]
     facets = [('Ctrl-G Agent', filters.get('agent')),
               ('Ctrl-O Host', filters.get('host')), ('Ctrl-R Repository', filters.get('repo')),
               ('Ctrl-D PR', 'Hide merged' if merged else '')]
@@ -122,8 +159,8 @@ def controls(rows, width, compact, color, mask, filters, enabled, merged, sort, 
     filters_rows += keys([action, *visible], active)
     choices = dict(turn='Last turn ↓', closed='Last closed ↓', repo='Repository ↑',
                    agent='Agent ↑', host='Host ↑', session='Session ↑')
-    sort_header = [heading('SORT')] if not compact else []
-    sort_header += keys(list(choices.values()), [choices[sort]] if sorting else [])
+    sort_label = choices[sort] if sorting else 'Snapshot order'
+    sort_header = [heading('SORT') + '  ' + sort_label]
     return {'filter': filters_rows, 'filter-options': keys(['Ctrl-F Clear filters', 'Ctrl-X Reset filters']),
             'sort': sort_header, 'sort-options': keys(['Ctrl-Y Next sort', 'Ctrl-S Pause sort' if sorting else 'Ctrl-S Resume sort'])}
 
