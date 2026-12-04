@@ -26,7 +26,8 @@ The workflow compares the fetched main commit with the highest published stable
 All commits count, including documentation and workflow changes. Every nightly
 run invokes full Linux CI for the pinned commit, even when there is nothing new
 to publish. This includes all tests, combined 97% coverage, real compatibility
-tests on both fzf versions, rendered design checks and the browser reference, install smoke, CLI/shell contracts and security scans.
+tests on both fzf versions, rendered design checks and the browser reference, install smoke, CLI/shell contracts,
+security scans, and the local `t open` performance gate.
 Failed or cancelled validation fails the workflow and prevents publication.
 The workflow does not enable macOS CI or native desktop tests.
 
@@ -42,6 +43,17 @@ requires its commit, workflow run ID and attempt to match the archive checkout
 and current run. A smoke-only PR/push check, evidence from a different commit, or a
 previous attempt cannot authorize a release. Testing precedes tag creation;
 separate cron schedules are never used to order validation and publication.
+
+The performance job times the first selectable local session in bare `t open`
+and the first pane render in `t open repo 1 --cli`. It measures the pinned
+candidate and latest published stable commit on the same Linux runner. Both
+builds use isolated synthetic sessions with real zsh, tmux, and pinned fzf.
+Each scenario has ten paired samples. A median slowdown exceeding both 20%
+and 50 ms must repeat in a second block to fail for a regression. An incomplete
+or invalid measurement also fails. The Actions summary and `open-performance`
+artifact contain timings and both commit SHAs. An unchanged main is compared
+with itself. Explicit reconciliation of published tags uses full Linux CI
+without the performance comparison.
 
 Publication and tap dispatch run in the same workflow because releases created
 with `GITHUB_TOKEN` do not start a second release-triggered workflow. The existing
@@ -66,8 +78,8 @@ the tap dispatch; no additional credential is required.
 - Runs are serialized without cancelling an active publication. If publication
   succeeds but the tap update fails, rerun **all jobs** or use the explicit
   tag invocation above. An unchanged main does not generate a replacement release.
-  Rerunning only a failed publication job cannot reuse validation from an older
-  attempt. Recovery revalidates the exact original commit before any asset writes.
+  Rerunning only failed jobs cannot reuse performance or full-validation evidence
+  from an older attempt. Rerun all jobs to revalidate the planned commit.
 
 ## Discord release announcements and failure alerts
 
