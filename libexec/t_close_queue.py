@@ -206,7 +206,11 @@ def verified_loss(socket, session, pane, pane_pid, generation, evidence):
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     if folder.is_symlink():
         raise ValueError('unsafe verified loss directory')
-    ticket = dict(socket=socket, socket_id=list(incarnation), session=session, pane=pane,
+    try:
+        pane_birth = api['process_detail'](int(pane_pid))['birth']
+    except (OSError, ValueError):
+        pane_birth = None
+    ticket = dict(socket=socket, socket_id=list(incarnation), pane_birth=pane_birth, session=session, pane=pane,
                   pane_pid=pane_pid, generation=generation, observed_ns=time.time_ns(),
                   evidence=evidence)
     path = folder / (generation + '.json')
@@ -268,6 +272,15 @@ def handle_loss(path, *, immediate=False, replay=True):
                 path.unlink()  # Closed, reattached, or replaced while dispatch was interrupted.
                 return 0
             return 1
+        if replay:
+            # A respawn can reuse both the pane identifier and eventually its
+            # PID. Only the original pane process can inherit a delayed close.
+            if ticket['pane_birth'] is None:
+                path.unlink()
+                return 0
+            if api['process_detail'](int(pid))['birth'] != ticket['pane_birth']:
+                path.unlink()
+                return 0
         # Owner adoption can still be catching up. Never authorize a close
         # through a pinned or customized hook or against an unverified owner.
         binding = next((row for row in helper['panes'](socket)

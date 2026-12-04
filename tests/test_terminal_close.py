@@ -204,6 +204,11 @@ def test_public_terminal_closure(lifecycle, close, case):
             return _run([str(base / 'bin/tmux'), 'has-session', '-t', '=dev-repo-1:'], env=env, cwd=base).returncode == 0
         if case in ('empty', 'completed', 'owner-retry'):
             _until(lambda: not alive(), seconds=25)
+            # tmux removes the pane before the lifecycle writes its final
+            # receipt. Keep the sandbox alive until the observer has exited.
+            state = Path(env['XDG_STATE_HOME']) / 't/terminal-close'
+            _until(lambda: not list(state.glob('*.ready')) and
+                   not list(state.glob('*.runtime.json')), seconds=20)
             if preview_pid:
                 _until(lambda: preview_pid not in close.process_table() or
                        close.process_table()[preview_pid]['state'].startswith('Z'))
@@ -1048,7 +1053,7 @@ def test_transient_owner_lookup_runs_after_observer_starts(close, monkeypatch, t
         os.close(slave)
 
 
-@pytest.mark.parametrize('outcome', ['retry', 'reopened', 'changed-server', 'busy', 'concurrent'])
+@pytest.mark.parametrize('outcome', ['retry', 'reopened', 'changed-server', 'replaced-pane', 'busy', 'concurrent'])
 def test_verified_loss_survives_dispatch_interruption(tmp_path, monkeypatch, outcome):
     queue = load_script(REPO_ROOT / 'libexec/t_close_queue.py', 'verified_close_queue')
     monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path))
@@ -1072,7 +1077,8 @@ def test_verified_loss_survives_dispatch_interruption(tmp_path, monkeypatch, out
             raise InterruptedError()
         return subprocess.CompletedProcess([], int(outcome == 'busy'), '', 'unfinished turn')
 
-    api = dict(runtime=lambda: helper, attachment_stamp=lambda *args: stamp,
+    api = dict(runtime=lambda: helper, process_detail=lambda _: dict(birth=[123, 456]),
+               attachment_stamp=lambda *args: stamp,
                attachment_matches=lambda *args: True, dispatch_close=dispatch, receipt=lambda *args: None)
     monkeypatch.setattr(queue, 'terminal', lambda: api)
     with pytest.raises(InterruptedError):
@@ -1084,6 +1090,8 @@ def test_verified_loss_survives_dispatch_interruption(tmp_path, monkeypatch, out
         api['attachment_stamp'] = lambda *args: '456:' + 'b' * 32
     elif outcome == 'changed-server':
         helper['socket_identity'] = lambda _: (3, 4)
+    elif outcome == 'replaced-pane':
+        api['process_detail'] = lambda _: dict(birth=[321, 654])
     elif outcome == 'concurrent':
         with path.open() as claimed:
             fcntl.flock(claimed, fcntl.LOCK_EX)
@@ -1092,7 +1100,7 @@ def test_verified_loss_survives_dispatch_interruption(tmp_path, monkeypatch, out
     import threading
     queue.tick(threading.Event())
     assert not path.exists()
-    if outcome in ('reopened', 'changed-server'):
+    if outcome in ('reopened', 'changed-server', 'replaced-pane'):
         assert calls == [None]
     else:
         assert calls == [None, record['observed_ns']]
