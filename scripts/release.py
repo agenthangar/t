@@ -68,7 +68,7 @@ def draft_target(release):
     return sha
 
 
-def require_validation(sha, path):
+def require_validation(sha, path, baseline=None):
     """Consume only full-validation evidence from this workflow attempt.
 
     The trusted workflow downloads this artifact from its successful validation
@@ -81,6 +81,8 @@ def require_validation(sha, path):
     if (not run_id or not attempt or data.get('sha') != sha or data.get('full') is not True
             or data.get('run_id') != run_id or data.get('run_attempt') != attempt):
         raise ValueError('Full validation must match the release commit and workflow attempt')
+    if baseline is not None and data.get('performance_baseline') != baseline:
+        raise ValueError('Performance validation must pass against the previous release commit')
 
 
 def plan(repo, tag=""):
@@ -99,7 +101,7 @@ def plan(repo, tag=""):
         raise ValueError("Latest stable release is not an ancestor of main")
     if base == head:
         print("No unreleased commits on main; no release needed.")
-        return dict(sha=head)
+        return dict(sha=head, performance_baseline=base)
     major, minor, patch = version(previous)
     tag = f"v{major}.{minor}.{patch + 1}"
     pending = next((r for r in items if r["tag_name"] == tag), None)
@@ -112,7 +114,7 @@ def plan(repo, tag=""):
         existing = run("git", "tag", "--list", tag)
         if existing:
             raise ValueError(f"{tag} already exists without a resumable draft; refusing to reuse it")
-    return dict(tag=tag, sha=head, previous=previous, automatic="true")
+    return dict(tag=tag, sha=head, previous=previous, automatic="true", performance_baseline=base)
 
 
 def sync_assets(repo, tag, release, directory):
@@ -149,11 +151,13 @@ def publish(repo, tag, sha, previous, automatic, directory, validation=None):
     version(tag)
     if not SHA.fullmatch(sha) or commit("HEAD") != sha:
         raise ValueError("The archive checkout is not the planned release commit")
-    require_validation(sha, validation)
+    if automatic:
+        version(previous)
+    baseline = commit(f"refs/tags/{previous}") if automatic else None
+    require_validation(sha, validation, baseline)
     items = releases(repo)
     release = next((r for r in items if r["tag_name"] == tag), None)
     if automatic:
-        version(previous)
         if version(tag) != (*version(previous)[:2], version(previous)[2] + 1):
             raise ValueError("Automatic releases may only increment the patch number")
         latest = latest_stable(items)["tag_name"]

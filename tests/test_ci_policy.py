@@ -31,15 +31,17 @@ def test_routine_scope_ignores_changed_paths(tmp_path, monkeypatch, capsys):
     assert output.read_text().endswith('full=true\n')
 
 
-def results(full=True, macos=False, reference=False):
+def results(full=True, macos=False, reference=False, performance=False):
     data = {key: {'result': 'success'} for key in (
         'scope', 'cli-contract', 'design-adherence', 'shell', 'pytest', 'smoke', 'fzf-legacy', 'coverage',
-        'reference', 'verify-shards', 'macos', 'playground', 'gitleaks', 'pip-audit', 'codeql')}
+        'reference', 'verify-shards', 'macos', 'playground', 'gitleaks', 'pip-audit', 'codeql', 'performance')}
     skipped = {'smoke'} if full else {'pytest', 'fzf-legacy', 'coverage', 'design-adherence'}
     if not macos:
         skipped.add('macos')
     if not reference:
         skipped.update(('reference', 'verify-shards'))
+    if not performance:
+        skipped.add('performance')
     for key in skipped:
         data[key]['result'] = 'skipped'
     return data
@@ -79,6 +81,12 @@ def test_workflow_modes_preserve_nightly_release_and_security_boundaries():
     validate = release.split('  validate:\n')[1].split('  archive:\n')[0]
     assert 'if:' not in validate  # Includes nights with no release tag.
     assert 'ref: ${{ needs.plan.outputs.sha }}' in validate
+    assert 'performance_baseline: ${{ needs.plan.outputs.performance_baseline }}' in validate
+    performance = workflow.split('  performance:\n', 1)[1].split('  ci:\n', 1)[0]
+    assert "if: inputs.performance_baseline != ''" in performance
+    assert 'CANDIDATE_SHA: ${{ needs.scope.outputs.sha }}' in performance
+    assert 'ref: ${{ github.workflow_sha }}' in performance
+    assert 'scripts/benchmark_open.py' in performance
     assert 'needs.validate.outputs.sha == needs.plan.outputs.sha' in release
     assert 'name: release-validation' in release
     health = (ROOT / '.github/workflows/scheduled-health.yml').read_text()
@@ -106,6 +114,30 @@ def test_only_successful_full_gate_writes_same_attempt_evidence(tmp_path, monkey
     monkeypatch.setenv('NEEDS_JSON', json.dumps(results(True)))
     policy.main()
     assert json.loads(path.read_text()) == dict(sha='a'*40, full=True, run_id='123', run_attempt='2')
+
+
+@pytest.mark.parametrize(('outcome', 'attempt'), [
+    ('failure', '2'), ('skipped', '2'), ('cancelled', '2'), ('success', ''),
+    ('success', '1'), ('success', '2'),
+])
+def test_performance_evidence_requires_passing_result_from_current_attempt(
+        tmp_path, monkeypatch, outcome, attempt):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr('sys.argv', ['ci_policy.py', 'gate'])
+    needs = results(performance=True)
+    needs['performance'] = dict(result=outcome, outputs={'attempt': attempt})
+    for name, value in dict(EXPECT_FULL='true', EXPECT_MACOS='false', EXPECT_REFERENCE='false',
+                            TESTED_SHA='a' * 40, GITHUB_RUN_ID='123', GITHUB_RUN_ATTEMPT='2',
+                            PERFORMANCE_BASELINE='b' * 40, NEEDS_JSON=json.dumps(needs)).items():
+        monkeypatch.setenv(name, value)
+    path = Path('validation/validation.json')
+    if outcome == 'success' and attempt == '2':
+        policy.main()
+        assert json.loads(path.read_text())['performance_baseline'] == 'b' * 40
+    else:
+        with pytest.raises(ValueError, match='[Pp]erformance'):
+            policy.main()
+        assert not path.exists()
 
 
 def test_macos_dispatch_is_scoped_and_independent_of_full_linux():

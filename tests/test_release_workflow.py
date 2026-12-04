@@ -98,7 +98,8 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setenv('GITHUB_RUN_ID', '123')
     monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '2')
     evidence = tmp_path / 'validation.json'
-    evidence.write_text(json.dumps(dict(sha=head, full=True, run_id='123', run_attempt='2')))
+    evidence.write_text(json.dumps(dict(sha=head, full=True, run_id='123', run_attempt='2',
+                                        performance_baseline=base)))
     state['validation'] = evidence
     return state
 
@@ -112,7 +113,8 @@ def actions(host):
 def test_patch_components_are_integers(host, old, new):
     host["git"]("tag", "-f", old, host["base"])
     host["items"] = [record(old, host["base"])]
-    assert release.plan("test/repo") == dict(tag=new, sha=host["head"], previous=old, automatic="true")
+    assert release.plan("test/repo") == dict(tag=new, sha=host["head"], previous=old,
+                                            automatic="true", performance_baseline=host["base"])
 
 
 def test_highest_stable_is_numeric_and_ignores_drafts_prereleases(host):
@@ -125,7 +127,7 @@ def test_highest_stable_is_numeric_and_ignores_drafts_prereleases(host):
 
 def test_no_commits_means_no_release(host):
     host["git"]("checkout", "-q", host["base"])
-    assert release.plan("test/repo") == dict(sha=release.commit("HEAD"))
+    assert release.plan("test/repo") == dict(sha=host["base"], performance_baseline=host["base"])
     assert host["calls"] == []
 
 
@@ -147,6 +149,19 @@ def test_publication_requires_same_attempt_full_validation(host, artifact, monke
         evidence.write_text(json.dumps(data))
     with pytest.raises(ValueError, match='validation'):
         release.publish('test/repo', 'v0.6.1', host['head'], 'v0.6.0', True, artifact, evidence)
+    assert host['calls'] == []
+
+
+@pytest.mark.parametrize('baseline', [None, 'c' * 40])
+def test_automatic_publication_requires_evidence_for_previous_stable_commit(host, artifact, baseline):
+    evidence = host['validation']
+    data = json.loads(evidence.read_text())
+    del data['performance_baseline']
+    if baseline is not None:
+        data['performance_baseline'] = baseline
+    evidence.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match='Performance validation'):
+        publish(host, artifact)
     assert host['calls'] == []
 
 
@@ -202,7 +217,7 @@ def test_publish_complete_draft_once_and_retry_without_mutation(host, artifact):
     publish(host, artifact)
     assert actions(host) == ["create", "upload", "edit"]
     assert host["git"]("rev-parse", "v0.6.1") == host["head"]
-    assert release.plan("test/repo") == dict(sha=release.commit("HEAD"))
+    assert release.plan("test/repo") == dict(sha=host["head"], performance_baseline=host["head"])
     host["calls"].clear()
     publish(host, artifact)
     assert actions(host) == ["download", "download"]
