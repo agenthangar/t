@@ -211,21 +211,22 @@ shared review and save flow. Swatches use terminal defaults when requested and
 retain readable text with color disabled. At narrow widths the swatch appears
 on the following line when it does not fit.
 
-The first managed tmux status row pairs the blue session name with the conversation
-title and places the plum Priority control on the right. Click `☆ Mark priority`
-to apply the priority palette or `★ Clear priority` to restore the standard
-palette. Keep the whole control clickable and update it immediately while
-verifying the conversation for the save. Restore the previous state if the
-change fails. Omit the stock clock and shorten long titles with an ellipsis.
-The second row lists the workflow stages with teal model names. A shaded,
-underlined pair identifies the active stage. Waiting has its own label, and
-idle leaves all stages unhighlighted. Narrow terminals omit effort and use
-short stage and control labels. Pre-PR review appears when enabled, and
-Delivery uses the main conversation's model. Use tmux's light or dark
-theme when available, with dark status colors as the fallback.
-The tmux prefix followed by Shift-P toggles Priority and appears in tmux key
-help. The prefix followed by lowercase a opens Session appearance for choosing
-the active stage. Priority is stored with the conversation.
+The first managed tmux row pairs the cyan session name with the conversation
+title. Click `☆ priority` or `★ priority` on the right to switch palettes.
+The second row aligns the lead model with the title and shows versioned models
+beside lowercase stage names. A vertical divider separates the title from the
+active stage on wide terminals. Dividers also separate stage/model pairs on
+the quieter second row. A warm background marks the entire active pair.
+Each model shows one effort letter when configured.
+L, M, H and X mean low, medium, high and extra high. I means minimal,
+P means maximum, U means ultra and A means automatic.
+Click a stage to toggle it. Click `+N` to open the full stage list.
+Underlined `use one model` shows the lead alone and assigns enabled stages its
+model. Choose `use stage models` to restore individual model choices.
+The tmux prefix followed by Shift-P toggles priority. Prefix followed by
+lowercase a opens Session appearance. Its Workflow stages menu also provides
+all stage switches, model mode and pause. Stage settings belong to the
+conversation and take effect in agent guidance on resume.
 Clearing the stage returns to the palette's idle background. Preserve existing
 user bindings, other status content, and pane style attributes.
 
