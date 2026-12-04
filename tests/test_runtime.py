@@ -311,7 +311,10 @@ def test_recovery_selfexec_ack_keeps_owner_token(runtime, source, tmp_path):
     try:
         _until(lambda: runtime.read(path).get('pid') == process.pid)
         before = runtime.read(path)
-        helper.write_text(text + '\n# recovery update\n')
+        # Change the runtime bundle without triggering the independent legacy
+        # file-change restart before the cooperative reload request is written.
+        with (source / 'libexec/t_runtime_dispatch.py').open('a') as stream:
+            stream.write('\n# recovery dispatcher update\n')
         expected = runtime.fingerprint('recoverywatcher')
         runtime.request_reload(path.with_name('watch.reload.json'), before, source, 'recoverywatcher')
         _until(lambda: runtime.read(path).get('fingerprint') == expected)
@@ -358,7 +361,11 @@ def test_pending_detach_event_survives_observer_handoff_with_original_descriptor
     try:
         before = runtime.read(path)
         callback = '''
-def detached(socket, identity, pane, pane_pid, tty, terminal_fd):
+def attachment_stamp(socket, identity):
+    return '99999999:' + 'a' * 32
+
+def detached(socket, identity, pane, pane_pid, tty, terminal_fd, stamp):
+    assert stamp == '99999999:' + 'a' * 32
     Path(%r).write_text(json.dumps(dict(identity=identity, pane=pane, pane_pid=pane_pid,
                                       terminal_fd=runtime()['fd_identity'](terminal_fd))))
     return 0
