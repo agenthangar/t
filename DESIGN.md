@@ -204,7 +204,8 @@ Show the active sort and mark its table heading with a direction arrow. Last
 closed shows verified close times in the date column. Indent a nested Resume
 action two cells beneath its parent's disclosure arrow.
 Use ● for attached and ○ for unattached in the first status cell. Use the
-same names in the Ctrl-T filter. Ctrl-R cycles through repositories in scope.
+same names in the Ctrl-T filter. Cycle repository, agent and host independently
+with Ctrl-R, Ctrl-G and Ctrl-O, including when the current combination is empty.
 
 Tint the entire resting saved row blue at 30% opacity in previews. Terminals
 approximate the opacity by blending foreground and background colors. Keep a

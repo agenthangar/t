@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 from t_session_details import clip_columns, display_width, enrich, format_last_turn, wrap_columns
-from t_picker_theme import (PICKER_BREAK_PRIORITY, control_rows, key_labels, paint,
+from t_picker_theme import (PICKER_BREAK_PRIORITY, PICKER_CONTENT_PRIORITY, control_rows, key_labels, paint,
                             picker_filter_disclosure, picker_filter_keys, picker_filter_summary,
                             picker_section_rows, picker_sort_keys, picker_sort_summary, sort_rows)
 from t_session_sort import RESUME_SORTS, SAVED_SORTS, natural, turn_epoch, latest_closed, sort_label
@@ -271,8 +271,11 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
     format_group = None
     if unified is not None and color:
         format_group = lambda name, rows: unified_picker.shade_controls(name, rows, width)
+    optional = PICKER_CONTENT_PRIORITY
+    if unified is not None and enabled and (mask or hide_merged or any(filters.values())):
+        optional = ('filter-choices', *(name for name in optional if name != 'filter'), 'filter')
     return '\n'.join(picker_section_rows(sections, short=short, budget=budget, breaks=breaks,
-                                          format_group=format_group)) + '\n'
+                                          optional=optional, format_group=format_group)) + '\n'
 
 
 def list_header(filters, hidden, columns, width, sort, color=False):

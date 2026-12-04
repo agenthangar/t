@@ -1126,9 +1126,9 @@ or resumes the focused saved conversation. Tab marks action targets.
 Filter, sort and legend share a shaded panel. Ctrl-T cycles from Open + Resume to Resume only, Open only,
 Attached, Unattached, then back to both. Open only includes every live session.
 Unattached shows live sessions with no attached terminal client, marked ○ in Status.
-Ctrl-R cycles through the repositories in the snapshot, then returns to all repositories.
-Ctrl-G and Ctrl-O filter to the focused row's agent or host. Press the same key
-again to clear it. Ctrl-D hides explicitly merged PRs.
+Ctrl-R cycles repositories, Ctrl-G cycles agents and Ctrl-O cycles hosts.
+Each shortcut changes only its own filter and wraps back to all values.
+Results must match every active filter. Ctrl-D hides explicitly merged PRs.
 Ctrl-F clears filters and Ctrl-X resets them. Ctrl-S pauses sorting and
 Ctrl-Y cycles Last turn, Last closed, Repository, Agent, Host and Session.
 The active column shows the sort direction. Last closed displays close times

@@ -26,6 +26,7 @@ def unified_mockup_rows():
         ('web', '5', 'navigation', '/local/web/5', 'Restore keyboard navigation', '-', 'local', '-', '○ #33', '25'),
         ('web', '5', 'empty', '/local/web/5', 'Polish empty states', '-', 'local', '-', '', '20'),
         ('api', '3', 'mini-api', '/remote/api/3', 'Measure upload latency', 'mini', '-', 'detached', '◌ #25', '19'),
+        ('web', '6', 'live-web', '/local/web/6', 'Review navigation', 'here', '-', 'detached', '', '18'),
     )
     result = []
     for repo, slot, sid, path, title, loc, origin, state, pr, day in fixtures:
@@ -1490,6 +1491,68 @@ def test_unified_picker_matches_approved_mockup(picker):
     keys('C-s')
     wait('SORT  Snapshot order', absent=('REPO↑', 'LAST TURN ↓', 'LAST CLOSED'))
     assert finish('C-n', status=3) == []
+
+
+@pytest.mark.fzf_compat
+@pytest.mark.parametrize('state_first', [False, True], ids=['repository-first', 'unattached-first'])
+def test_unified_picker_combines_repository_and_unattached(picker, state_first):
+    start, wait, keys, finish = picker
+    start(profile='unified', mode='resume', width=120, height=36)
+    wait('Fix token refresh')
+    unattached = ('C-t',) * 4
+    if state_first:
+        keys(*unattached)
+        wait('Ctrl-T Unattached', ordered=('Measure upload latency', 'Review navigation'))
+        keys('C-r')
+    else:
+        keys('C-r')
+        wait('Repository: api', ordered=('Fix token refresh', 'Measure upload latency'))
+        keys(*unattached)
+    combined = 'Ctrl-T Unattached  Ctrl-R Repository: api'
+    frame = wait(combined, focused='Measure upload latency',
+                 absent=('Fix token refresh', 'Review navigation', 'Rotate signing keys'))
+    assert '1/1 (0)' in frame
+    keys.resize(66, 16)
+    wait(combined, focused='Measure', columns=66)
+    keys('C-r')
+    wait('Ctrl-T Unattached  Ctrl-R Repository: web', focused='Review navig',
+         absent=('Measure upload', 'Polish empty'))
+    keys('C-r')
+    wait('Ctrl-T Unattached', ordered=('Measure upload', 'Review navig'), absent=('Repository:',))
+    keys('C-r', 'C-t')
+    wait('Repository: api', ordered=('Fix token', 'Measure upload'), absent=('Review navig', 'Ctrl-T Unattached'))
+    assert finish('Escape', status=130) == []
+
+
+@pytest.mark.fzf_compat
+def test_unified_picker_edits_filters_with_no_matching_rows(picker):
+    start, wait, keys, finish = picker
+    start(profile='unified', mode='resume', width=120, height=36)
+    wait('Fix token refresh')
+    keys('C-r', 'C-t')
+    frame = wait('Repository: api', ordered=('Rotate signing keys', 'Trace slow requests'),
+                 absent=('Fix token refresh', 'Polish empty states'))
+    assert 'Ctrl-T Resume only' in frame
+    keys('C-r')
+    frame = wait('Repository: web', ordered=('Restore keyboard navigation', 'Polish empty states'),
+                 absent=('Rotate signing keys', 'Fix token refresh'))
+    assert 'Ctrl-T Resume only' in frame
+    keys('C-o')
+    frame = wait('Host: local', focused='Restore keyboard navigation')
+    assert 'Repository: web' in frame
+    keys('C-o')
+    frame = wait('No matching conversations', absent=('Restore keyboard navigation', 'Measure upload latency'))
+    assert 'Host: mini' in frame and 'Repository: web' in frame
+    keys('C-g')
+    frame = wait('Agent: codex')
+    assert 'Host: mini' in frame and 'Repository: web' in frame
+    keys('C-o')
+    frame = wait('Restore keyboard navigation', absent=('Host:', 'Fix token refresh'))
+    assert 'Agent: codex' in frame and 'Repository: web' in frame
+    keys('C-r')
+    wait('Ctrl-T Resume only', ordered=('Restore keyboard navigation', 'Rotate signing keys'),
+         absent=('Repository:', 'Fix token refresh'))
+    assert finish('Escape', status=130) == []
 
 
 @pytest.mark.fzf_compat

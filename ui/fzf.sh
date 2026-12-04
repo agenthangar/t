@@ -528,7 +528,7 @@ SH
     _t_picker_bind=
     _t_picker_specs='ctrl-a:off ctrl-l:on ctrl-f:toggle-filters ctrl-x:reset-filters ctrl-t:state ctrl-g:match-agent ctrl-o:match-host ctrl-r:match-repo ctrl-s:toggle-sort ctrl-y:next-sort alt-s:toggle-sort'
     if [ "${T_PICKER_UNIFIED:-}" = 1 ]; then
-      _t_picker_specs='ctrl-a:off ctrl-l:on ctrl-f:clear-filters ctrl-x:reset-filters ctrl-t:state ctrl-g:match-agent ctrl-o:match-host ctrl-r:repo ctrl-s:toggle-sort ctrl-y:next-sort alt-s:toggle-sort'
+      _t_picker_specs='ctrl-a:off ctrl-l:on ctrl-f:clear-filters ctrl-x:reset-filters ctrl-t:state ctrl-g:agent ctrl-o:host ctrl-r:repo ctrl-s:toggle-sort ctrl-y:next-sort alt-s:toggle-sort'
     fi
     if [ "$T_PICKER_SESSION_FILTERS" = resume ] || [ "$T_PICKER_SESSION_FILTERS" = recovery ]; then
       _t_picker_specs="$_t_picker_specs ctrl-d:merged"
@@ -551,8 +551,8 @@ SH
       case $_t_picker_action in match-*) _t_picker_args=' - {1} {2} {3}' ;; esac
       if [ "${T_PICKER_UNIFIED:-}" = 1 ] && [ -n "$_t_picker_args" ]; then _t_picker_args=' {}'; fi
       case $_t_picker_action in
-        settings|agent|interface|host) _t_picker_execute=execute ;;
-        repo) [ "${T_PICKER_UNIFIED:-}" = 1 ] || _t_picker_execute=execute ;;
+        settings|interface) _t_picker_execute=execute ;;
+        agent|host|repo) [ "${T_PICKER_UNIFIED:-}" = 1 ] || _t_picker_execute=execute ;;
       esac
       _t_picker_bind="${_t_picker_bind}${_t_picker_bind:+,}${_t_picker_key}:${T_PICKER_CLEAR_MARKS}${_t_picker_execute}(sh \"\$T_PICKER_TOGGLE\" $_t_picker_action$_t_picker_args)+reload-sync(cat \"\$T_PICKER_CURRENT\")+transform-header(cat \"\$T_PICKER_CURRENT_HEADER\")"
     done

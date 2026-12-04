@@ -7,7 +7,7 @@ from t_picker_theme import key_labels, paint
 from t_session_details import clip_columns, display_width, format_last_turn
 
 _SGR = re.compile(r'\x1b\[([0-9;]*)m')
-_CONTROLS = {'filter', 'filter-options', 'sort', 'sort-options', 'legend'}
+_CONTROLS = {'filter', 'filter-choices', 'filter-options', 'sort', 'sort-options', 'legend'}
 _ROW_FILL = '36;47;62'
 _ROW_EDGE = '65;78;95'
 ACTION_FILTERS = ('Open + Resume', 'Resume only', 'Open only', 'Attached', 'Unattached')
@@ -152,16 +152,22 @@ def controls(rows, width, compact, color, mask, filters, enabled, merged, sort, 
               ('Ctrl-D PR', 'Hide merged' if merged else '')]
     labels = [f'{key}: {value}' if value else key for key, value in facets]
     active = [label for (_, value), label in zip(facets, labels) if value and enabled]
-    filters_rows = ([heading('FILTER')] if not compact else [])
-    visible = labels if expanded else active + ['Alt-F Edit filters']
     if enabled and mask:
         active = [action, *active]
-    filters_rows += keys([action, *visible], active)
+    filters_rows = [heading('FILTER')] if not compact else []
+    visible = [action, *labels] if expanded else [action, *active, 'Alt-F Edit filters']
+    choices_rows = []
+    if active:
+        filters_rows += keys(active, active)
+        choices_rows = keys([label for label in visible if label not in active])
+    else:
+        filters_rows += keys(visible)
     choices = dict(turn='Last turn ↓', closed='Last closed ↓', repo='Repository ↑',
                    agent='Agent ↑', host='Host ↑', session='Session ↑')
     sort_label = choices[sort] if sorting else 'Snapshot order'
     sort_header = [heading('SORT') + '  ' + sort_label]
-    return {'filter': filters_rows, 'filter-options': keys(['Ctrl-F Clear filters', 'Ctrl-X Reset filters']),
+    return {'filter': filters_rows, 'filter-choices': choices_rows,
+            'filter-options': keys(['Ctrl-F Clear filters', 'Ctrl-X Reset filters']),
             'sort': sort_header, 'sort-options': keys(['Ctrl-Y Next sort', 'Ctrl-S Pause sort' if sorting else 'Ctrl-S Resume sort'])}
 
 
