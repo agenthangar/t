@@ -484,7 +484,10 @@ def render(directory, profile, action, width, columns='', facet=None, identity=(
                     filters[action] = chosen[0]
         else:
             values = [None] + sorted({record.get(action, 'unknown') for record in records.values()})
-            filters[action] = values[(values.index(filters[action]) + 1) % len(values)]
+            current = filters[action]
+            filters[action] = values[(values.index(current) + 1) % len(values)] if current in values else None
+            if unified:
+                enabled = True
     elif action == 'search' and (unified or os.environ.get('T_PICKER_PAN') == '1'):
         if unified and (not query_file.exists() or query_file.read_text() != (facet or '')):
             (directory / 'open-search-folds').unlink(missing_ok=True)
@@ -660,7 +663,7 @@ def resume_mark(text):
 def resume_legend(width, short, color, *, attached=True, unified=False):
     close = '↶ close' if short else '↶ last closed'
     work = '↻ WIP' if width < 64 or short else '↻ work in progress'
-    status = (['● open', '○ unattached'] if unified else ['● attached'] if attached else []) + [close, work]
+    status = (['● attached', '○ unattached'] if unified else ['● attached'] if attached else []) + [close, work]
     prs = ['↴ merged', '○ open', '◌ draft', '! conflict', '× closed']
     if not unified:
         status += ['✓ complete', '? work unknown', '↗ preview']

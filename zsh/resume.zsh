@@ -346,7 +346,7 @@ _t_resume() {
   local -A resume_hosts
   local history_rows history_rc=0 history_row history_key
   local -a history_fields history_keep
-  local -A history_seen history_emitted live_titles live_work live_prs
+  local -A history_seen history_emitted live_titles live_work live_prs live_pr_state
   local live_identity live_host
   local -a history_scope=("${(@)repos}")
   [[ -n $all_mode ]] && history_scope=(--all)
@@ -686,6 +686,7 @@ _t_resume() {
       live_titles[$live_identity]=$title
       live_work[$live_identity]=${history_fields[15]:-unknown}
       live_prs[$live_identity]=${history_fields[14]:--}
+      live_pr_state[$live_identity]=${history_fields[12]:-UNKNOWN}
       sidlive+=("$history_fields[2]"$'\t'"$history_fields[4]"$'\t'"$history_fields[5]"$'\t'"${live_sid[$history_fields[4]]}"$'\t'"${history_fields[10]:--}")
       continue
     fi
@@ -851,6 +852,9 @@ _t_resume() {
       f[16]=${live_work[$live_identity]:-unknown}
       if [[ ${f[15]:--} == - ]]; then
         f[15]=${live_prs[$live_identity]:--}
+      fi
+      if [[ $f[13] == UNKNOWN && ${live_pr_state[$live_identity]:-} == (NONE|OPEN|CLOSED|MERGED|MIXED) ]]; then
+        f[13]=$live_pr_state[$live_identity]
       fi
     fi
     pr_first[i]='' pr_second[i]='' pr_extras[i]=''

@@ -10,7 +10,7 @@ _SGR = re.compile(r'\x1b\[([0-9;]*)m')
 _CONTROLS = {'filter', 'filter-options', 'sort', 'sort-options', 'legend'}
 _ROW_FILL = '36;47;62'
 _ROW_EDGE = '65;78;95'
-ACTION_FILTERS = ('Open + Resume', 'Resume only', 'Open only', 'Already open', 'Unattached')
+ACTION_FILTERS = ('Open + Resume', 'Resume only', 'Open only', 'Attached', 'Unattached')
 
 
 def session_state(fields):

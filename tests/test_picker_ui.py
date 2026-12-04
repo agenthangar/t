@@ -324,6 +324,7 @@ _dev_session_rows() {
 tmux() { [[ $1 != list-sessions ]]; }
 _t_resume_history_candidates() {
   local age sid label
+  printf '%s\tapi\t3\tlive\t%s/tree\tNov 27 12:00\tFix token refresh\tlocal\tcodex\t2026-11-27T12:00:00Z\tlocal:api\tNONE\t-\t-\tunknown\trecorded\tlocal\n' "$EPOCHSECONDS" "$HOME"
   for age sid label in 0 boundary 'Retained at cutoff' 1 old 'Older than cutoff'; do
     printf '%s\tapi\t5\t%s\t%s/oldtree\tNov 26 12:00\t%s\tlocal\tcodex\t2026-11-26T12:00:00Z\tlocal:api\tNONE\t-\t-\tunknown\trecorded\tlocal\n' \
       "$((${T_RESUME_CUTOFF:-0} ? T_RESUME_CUTOFF - age : EPOCHSECONDS - (30 + age) * 86400))" "$sid" "$HOME" "$label"
@@ -1426,8 +1427,8 @@ def test_unified_picker_matches_approved_mockup(picker):
     assert '2 more' in frame and 'resume conversation' in frame, frame
     assert 'Rotate signing keys' not in frame and 'Trace slow requests' not in frame, frame
     assert re.search(r'STATUS +PRS +REPO +SLOT +AGENT +HOST +LAST TURN ↓ +TITLE', frame), frame
-    assert '● open  ○ unattached' in frame and '↻ in progress' in frame, frame
-    assert 'Past' not in frame and '● attached' not in frame and 'no PR' not in frame, frame
+    assert '● attached  ○ unattached' in frame and '↻ in progress' in frame, frame
+    assert 'Past' not in frame and 'no PR' not in frame, frame
     lines = frame.splitlines()
     heading = next(line for line in lines if 'STATUS' in line)
     assert next(line for line in lines if 'Measure upload latency' in line)[heading.index('STATUS')] == '○'
@@ -1468,12 +1469,18 @@ def test_unified_picker_matches_approved_mockup(picker):
     wait('Ctrl-T Open only', ordered=('Fix token refresh', 'Measure upload latency'),
          absent=('Polish empty states', 'Rotate signing keys'))
     keys('C-t')
-    wait('Ctrl-T Already open', focused='Fix token refresh', absent=('Measure upload latency',))
+    wait('Ctrl-T Attached', focused='Fix token refresh', absent=('Measure upload latency',))
     keys('C-t')
     wait('Ctrl-T Unattached', focused='Measure upload latency',
          absent=('Fix token refresh', 'Restore keyboard navigation', 'Rotate signing keys'))
     keys('C-t')
     wait('Ctrl-T Open + Resume', ordered=('Fix token refresh', 'Polish empty states'))
+    keys('C-r')
+    wait('Repository: api', absent=('Restore keyboard navigation',))
+    keys('C-r')
+    wait('Repository: web', absent=('Fix token refresh',))
+    keys('C-r')
+    wait('Fix token refresh', ordered=('Fix token refresh', 'Polish empty states'), absent=('Repository:',))
     keys('C-y')
     frame = wait('SORT  Last closed ↓', ordered=('LAST CLOSED ↓', 'Polish empty states', 'Fix token refresh'))
     assert '2026-11-28' in next(line for line in frame.splitlines() if 'Polish empty states' in line)
@@ -1496,6 +1503,9 @@ def test_public_session_picker_defaults_and_actions(picker, profile):
         assert finish('Escape', status=130) == []
         return
     frame = wait('Enter open', focused='Fix token refresh', absent=('Older than cutoff',))
+    heading = next(line for line in frame.splitlines() if 'STATUS' in line)
+    live = next(line for line in frame.splitlines() if 'Fix token refresh' in line)
+    assert not live[heading.index('PRS'):heading.index('REPO')].strip(), frame
     assert 'Retained at cutoff' in frame and 'open api (30d)' in frame, frame
     keys('C-k')
     wait('Close live session?')

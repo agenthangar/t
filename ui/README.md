@@ -1124,10 +1124,11 @@ row. Esc clears the query before canceling. Enter opens the focused live owner
 or resumes the focused saved conversation. Tab marks action targets.
 
 Filter, sort and legend share a shaded panel. Ctrl-T cycles from Open + Resume to Resume only, Open only,
-Already open, Unattached, then back to both. Open only includes every live session.
+Attached, Unattached, then back to both. Open only includes every live session.
 Unattached shows live sessions with no attached terminal client, marked ○ in Status.
-Ctrl-G/O/R filters to the focused row's agent, host or repository.
-Repeating a facet shortcut clears it. Ctrl-D hides explicitly merged PRs.
+Ctrl-R cycles through the repositories in the snapshot, then returns to all repositories.
+Ctrl-G and Ctrl-O filter to the focused row's agent or host. Press the same key
+again to clear it. Ctrl-D hides explicitly merged PRs.
 Ctrl-F clears filters and Ctrl-X resets them. Ctrl-S pauses sorting and
 Ctrl-Y cycles Last turn, Last closed, Repository, Agent, Host and Session.
 The active column shows the sort direction. Last closed displays close times
@@ -1212,7 +1213,7 @@ filter editor can be toggled with Alt-F (⌥F on macOS).
 Leave one blank row between refresh, filters, sort, legend, result shortcuts,
 and column headings. The first result follows the headings immediately. Reclaim
 these blank rows first on short screens. The legend follows the table order: Status, PRs, Agent.
-Status uses ● for open, ↶ for the last verified close, and ↻ for in progress.
+Status uses ● for attached, ○ for unattached, ↶ for the last verified close, and ↻ for in progress.
 Show ? for unknown saved work or PR state and explain it on a separate legend line.
 Leave the work cell blank for a live session without a work report.
 Completed work uses an empty work cell. A verified preview counts as in
