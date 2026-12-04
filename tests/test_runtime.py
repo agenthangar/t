@@ -358,7 +358,11 @@ def test_pending_detach_event_survives_observer_handoff_with_original_descriptor
     try:
         before = runtime.read(path)
         callback = '''
-def detached(socket, identity, pane, pane_pid, tty, terminal_fd):
+def attachment_stamp(socket, identity):
+    return '99999999:' + 'a' * 32
+
+def detached(socket, identity, pane, pane_pid, tty, terminal_fd, stamp):
+    assert stamp == '99999999:' + 'a' * 32
     Path(%r).write_text(json.dumps(dict(identity=identity, pane=pane, pane_pid=pane_pid,
                                       terminal_fd=runtime()['fd_identity'](terminal_fd))))
     return 0
