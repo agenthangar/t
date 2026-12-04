@@ -485,8 +485,11 @@ skipped until the conversation resumes. Compatible observers self-exec at their
 own safe boundary with the same original PTY and singleton-lock descriptors,
 pending detach event and elapsed loss deadline. Legacy observers remain
 untouched until normal attachment. Legacy watchers whose old package source is
-unavailable report restart-required. Runtime reconciliation sends no signals to
-agents or jobs, injects no shell commands and never initiates session closure.
+unavailable report restart-required. When updating the installed checkout,
+`t` adopts recognized legacy cache helpers in registered worktrees and retires
+their old database writers. For a live conversation that predates adoption,
+update verifies its native owner and resumes the same conversation in its
+existing pane. It reports unverifiable owners and locally edited cache helpers.
 Existing shells adopt their source at the next prompt or t invocation.
 
 A stable private per-user dispatcher survives versioned Homebrew/release source

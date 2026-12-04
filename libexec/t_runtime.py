@@ -814,8 +814,22 @@ class Discovery:
         return outcome('updated')
 
     def apply(self, context, target):
+        enrollment = module('t_cache_rollout.py')['migrate_worktrees'](ROOT, context['registered_repos'])['results']
+        details = context.setdefault('cache_results', [])
+        for row in enrollment:
+            details.append(dict(component='cacheclient', target=row['worktree'], protocol=PROTOCOL,
+                                status='updated' if row['status'] == 'adopted' else row['status'],
+                                reason=row['reason'], next_action='review the cache helper and retry t update'
+                                if row['status'] == 'deferred' else ''))
         helper = module('t_session_cache.py')
+        sources = [row['worktree'] for row in enrollment if row['status'] in ('current', 'adopted')]
+        for writer in helper['retire_enrolled_writers'](sources):
+            details.append(dict(component='discoverydaemon', protocol=PROTOCOL, **writer,
+                                next_action='retry t update' if writer['status'] in ('failed', 'deferred') else ''))
         context['discovery_result'] = helper['retire_obsolete'](context['previous_sources'], report=True)
+        if enrollment:
+            restarts = module('t_cache_session_restart.py')['restart_enrolled'](enrollment, globals())
+            details.extend(dict(protocol=PROTOCOL, **row) for row in restarts)
 
     def verify(self, context, target, before):
         return context['discovery_result']['status'] not in ('failed', 'deferred')
@@ -849,14 +863,14 @@ def inspect_pane(context, socket, pane):
     return None
 
 
-def reconcile(previous_sources=(), bootstrap_install=False):
+def reconcile(previous_sources=(), bootstrap_install=False, registered_repos=()):
     if (ROOT / '.git').is_file():
         return dict(protocol=PROTOCOL, source=str(ROOT), results=[dict(component='source', status='deferred',
                     reason='development runtime remains pinned')], failed=False)
     bootstrap(ROOT, previous_sources)
     installed = read(private_root() / 'installation.json')
     roots = {str(ROOT), stable_source(ROOT), *installed.get('sources', []), *map(str, previous_sources)}
-    context = dict(roots=roots, previous_sources=list(previous_sources), panes={})
+    context = dict(roots=roots, previous_sources=list(previous_sources), registered_repos=registered_repos, panes={})
     targets = {adapter.name: [] for adapter in ADAPTERS}
     results = []
     inventory = server_inventory(socket_hints())
@@ -956,6 +970,7 @@ def reconcile(previous_sources=(), bootstrap_install=False):
             except (OSError, ValueError, KeyError, TypeError, SyntaxError, subprocess.SubprocessError) as error:
                 results.append(dict(component=adapter.name, target=key, status='failed', reason=str(error), protocol=PROTOCOL, server=server_name, session=session_name,
                                     reason_code='verification-failed', next_action='retry t update'))
+    results.extend(context.get('cache_results', []))
     value = dict(protocol=PROTOCOL, source=str(ROOT), results=results,
                  failed=any(result['status'] == 'failed' for result in results))
     write(private_root() / 'last-reconcile.json', value)

@@ -9269,7 +9269,8 @@ def _t_reconcile_runtime(source, previous_sources=(), bootstrap=False):
     payload = json.dumps(dict(previous_sources=list(previous_sources), bootstrap_install=bootstrap))
     with _spinner("Refreshing running t helpers"):
         result = subprocess.run([sys.executable, os.path.join(source, 'bin/t'), '__runtime-reconcile', payload],
-                                capture_output=True, text=True, cwd='/', timeout=90,
+                                capture_output=True, text=True, cwd='/',
+                                timeout=None if os.path.isfile(os.path.join(source, 'libexec', 't_cache_session_restart.py')) else 90,
                                 env={key: value for key, value in os.environ.items()
                                      if not key.startswith('COV_CORE_') and key not in ('T_DEV_CONTEXT', 'T_DEV_CONTEXT_OWNER')})
     try:
@@ -15610,6 +15611,8 @@ PERIODIC CHECKS
   Already-current installations skip setup. Routine Git and setup output is quiet;
   --all reports one result per host. Required prompts and errors remain visible.
   Helper refresh skips private tmux sockets with no server listening.
+  Update migrates verified legacy worktree cache clients and reopens affected
+  live conversations in their existing panes. Already-current updates retry cleanup.
   --relink repeats the selected source without fetching; --dev makes development
   available only inside the current t worktree, without changing shared links,
   hooks or settings. Each worktree automatically uses its own CLI and shell helpers;
@@ -16045,6 +16048,7 @@ def _main(argv):
             if not isinstance(request, dict):
                 raise ValueError('invalid runtime reconciliation request')
             display = request.pop('display', False)
+            request['registered_repos'] = list(Config().repos.values())
             failures = []
             for component, helper, operation in (
                 ('automatic recovery', _automatic_recovery, 'migrate'),
