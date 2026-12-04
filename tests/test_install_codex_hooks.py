@@ -66,7 +66,11 @@ def test_seeds_hooks_json_when_codex_home_exists(box):
     assert "Registered the SessionStart hook" in r.stdout
     assert_review_notice(r.stdout)
     data = hooks_of(home)
-    assert data == {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": HOOK_CMD}]}]}}
+    assert data == {"hooks": {
+        "SessionStart": [{"hooks": [{"type": "command", "command": HOOK_CMD}]}],
+        "UserPromptSubmit": [{"hooks": [{"type": "command", "command": HOOK_CMD + " --status-turn"}]}],
+        "Stop": [{"hooks": [{"type": "command", "command": HOOK_CMD + " --status-turn"}]}],
+    }}
 
 
 def test_quiet_update_only_reports_new_hook_setup(box):
@@ -119,7 +123,8 @@ def test_merges_into_an_existing_file_without_touching_other_hooks(box):
     assert relink(co, home).returncode == 0
     data = hooks_of(home)
     assert data["description"] == "mine"
-    assert data["hooks"]["Stop"] == existing["hooks"]["Stop"]
+    assert data["hooks"]["Stop"] == existing["hooks"]["Stop"] + [
+        {"hooks": [{"type": "command", "command": HOOK_CMD + " --status-turn"}]}]
     assert data["hooks"]["SessionStart"][0] == existing["hooks"]["SessionStart"][0]
     assert data["hooks"]["SessionStart"][1] == {"hooks": [{"type": "command", "command": HOOK_CMD}]}
 
