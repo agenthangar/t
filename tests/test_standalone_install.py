@@ -277,6 +277,10 @@ def test_install_migrates_standard_hook_names_preserving_options_and_trust(box, 
             "Stop": [{"hooks": [{"type": "command", "command": "other-tool"}]}]}}
         path.write_text(json.dumps(data))
         hook["command"] = "$HOME/bin/t-session-start" + flags
+        if flags:
+            turn_hook = {"hooks": [{"type": "command", "command": hook["command"] + " --status-turn"}]}
+            data["hooks"]["UserPromptSubmit"] = [turn_hook]
+            data["hooks"]["Stop"].append(turn_hook)
         expected.append(data)
     result = run_install(checkout, home, T_LINKS_ONLY="1")
     assert result.returncode == 0, result.stderr

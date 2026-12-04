@@ -667,7 +667,10 @@ def watch(socket, token=None):
                     pass
                 else:
                     if source_version() == updated:
-                        os.execv(sys.executable, [sys.executable, str(Path(__file__)), "watch", socket])
+                        # A source change can arrive before the reload request.
+                        # Either exact self-exec must keep the published owner token.
+                        args = ["watch-resume", socket, record['token']] if record else ["watch", socket]
+                        os.execv(sys.executable, [sys.executable, str(Path(__file__)), *args])
             if not watcher.poll():
                 break
             time.sleep(3)

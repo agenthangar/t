@@ -294,7 +294,8 @@ def test_observer_survives_old_homebrew_root_removal(runtime, source, tmp_path):
         process.wait(timeout=5)
 
 
-def test_recovery_selfexec_ack_keeps_owner_token(runtime, source, tmp_path):
+@pytest.mark.parametrize('request_reload', [False, True])
+def test_recovery_selfexec_ack_keeps_owner_token(runtime, source, request_reload):
     runtime.bootstrap()
     socket = '/tmp/t-runtime-recovery-no-server'
     # Keep the watcher alive without an actual server; this is its ordinary
@@ -311,15 +312,18 @@ def test_recovery_selfexec_ack_keeps_owner_token(runtime, source, tmp_path):
     try:
         _until(lambda: runtime.read(path).get('pid') == process.pid)
         before = runtime.read(path)
-        # Change the runtime bundle without triggering the independent legacy
-        # file-change restart before the cooperative reload request is written.
-        with (source / 'libexec/t_runtime_dispatch.py').open('a') as stream:
-            stream.write('\n# recovery dispatcher update\n')
+        # A dispatcher change requires the cooperative request. A watcher
+        # source change also exercises the automatic self-exec path.
+        changed = source / 'libexec/t_runtime_dispatch.py' if request_reload else helper
+        with changed.open('a') as stream:
+            stream.write('\n# recovery runtime update\n')
         expected = runtime.fingerprint('recoverywatcher')
-        runtime.request_reload(path.with_name('watch.reload.json'), before, source, 'recoverywatcher')
+        if request_reload:
+            runtime.request_reload(path.with_name('watch.reload.json'), before, source, 'recoverywatcher')
         _until(lambda: runtime.read(path).get('fingerprint') == expected)
         after = runtime.read(path)
-        assert all(after[key] == before[key] for key in ('pid', 'birth', 'token'))
+        assert {key: after[key] for key in ('pid', 'birth', 'token')} == {
+            key: before[key] for key in ('pid', 'birth', 'token')}
         assert process.poll() is None
         _until(lambda: not path.with_name('watch.reload.json').exists())
         time.sleep(.15)
