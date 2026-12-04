@@ -26,16 +26,18 @@ _t_with_progress() {
     unfunction zshexit 2>/dev/null || :
     unfunction TRAPEXIT 2>/dev/null || :
     trap - EXIT
-    local painted=0
+    local painted=0 timed_select=0
     trap '(( painted )) && printf "\r\033[2K" >&2; exit 0' TERM INT HUP
-    command sleep 0.25
+    # A shell blocked on an external sleep can defer the cleanup signal.
+    zmodload -F zsh/zselect b:zselect 2>/dev/null && timed_select=1
+    if (( timed_select )); then zselect -t 25 || :; else command sleep 0.25; fi
     local frame=1 width=$(( ${COLUMNS:-80} - 7 ))
     local -a frames=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
     while true; do
       painted=1
       printf '\r\033[2K  %s %.*s' "$frames[$frame]" "$width" "$label" >&2
       (( frame = frame % 10 + 1 ))
-      command sleep 0.12
+      if (( timed_select )); then zselect -t 12 || :; else command sleep 0.12; fi
     done
   ) &
   spin_pid=$!
