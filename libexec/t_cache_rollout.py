@@ -61,10 +61,10 @@ doctor_inventory = _cache_rollout_api['doctor_inventory']
 """
 
 
-def _git(root, *args):
+def _git(root, *args, input_bytes=None):
     env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
     return subprocess.run(['git', '-C', str(root), *args], env=env, capture_output=True,
-                          check=True, timeout=5).stdout
+                          check=True, timeout=5, input=input_bytes).stdout
 
 
 def _result(tree, status, reason='', migration_at=None):
@@ -98,31 +98,58 @@ def _private_dir(state):
     return state
 
 
-def _receipt(state, tree, original, result, when, *, reapply=False):
+def _visited_legacy(tree):
+    # Only commits actually selected by this worktree can leave old launchers
+    # in its processes. Historical presence protects the alias, not sessions.
+    revisions = _git(tree, 'reflog', 'show', '-n', '64', '--format=%H', 'HEAD').splitlines()
+    queries = b''.join(revision + b':' + HELPER.encode() + b'\n' for revision in dict.fromkeys(revisions))
+    blobs = _git(tree, 'cat-file', '--batch-check=%(objectname) %(objecttype)', input_bytes=queries).splitlines()
+    for result in dict.fromkeys(blobs):
+        blob, kind = result.split()
+        if kind == b'blob':
+            past = _git(tree, 'cat-file', 'blob', blob.decode())
+            if MAIN in past and SPAWN in past and PREVIOUS_CLIENT not in past and BRIDGE not in past:
+                return True
+    return False
+
+
+def _receipt(state, tree, original, result, when, *, reapply=False, save=True):
     path = state / (_digest(os.fsencode(tree)) + '.json')
     base, enrolled = _digest(original), _digest(result)
+    marker = (tree/'.git').stat()
+    identity = [marker.st_dev, marker.st_ino, marker.st_ctime_ns]
     old = {}
     if path.exists() or path.is_symlink():
         info = path.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ValueError('unsafe cache rollout receipt')
         old = json.loads(path.read_bytes())
-        if (not reapply and old['worktree'] == str(tree) and old['enrolled'] == enrolled
+        # Recreating a linked worktree at the same path does not carry forward
+        # a previous tree's session restart eligibility. Older receipts predate
+        # the Git marker fingerprint and are usable only for surviving markers.
+        if (old['worktree'] != str(tree) or ('git_marker' in old and old['git_marker'] != identity)
+                or ('git_marker' not in old and old.get('migration_at') is not None
+                    and marker.st_mtime > old['migration_at'] + 1)):
+            old = {}
+        if (not reapply and old.get('migration_at') is not None and old.get('enrolled') == enrolled
                 and (old['original'] == base or base == enrolled)):
             return old['migration_at']
     if when is None:
         when = old.get('migration_at')
         if when is None:
-            # A pilot enrollment may be on a branch this exact worktree left.
-            # Verify its Git object instead of guessing from a slot name.
+            # The pilot installed its guard as a commit on the owning branch.
             evidence = _git(tree, 'log', '--no-ext-diff', '--no-textconv', '-g', '-1',
                             '-S', PREVIOUS_GUARD.decode(), '--format=%H %ct', 'HEAD', '--', HELPER).split()
             if evidence:
                 past = _git(tree, 'cat-file', 'blob', evidence[0].decode() + ':' + HELPER)
                 if PREVIOUS_GUARD in past and BROKER in past:
                     when = int(evidence[1])
+    if not save:
+        return when
     record = dict(worktree=str(tree), path=HELPER, head=_git(tree, 'rev-parse', 'HEAD').decode().strip(),
-                  original=base, enrolled=enrolled, migration_at=when)
+                  original=base, enrolled=enrolled, migration_at=when, git_marker=identity)
+    if record == old:
+        return when
     _atomic(path, json.dumps(record).encode(), 0o600)
     return when
 
@@ -177,6 +204,10 @@ def _enroll(tree, common, state, installed):
         enrolled = before.replace(DUAL_SERVE, MANAGED_SERVE, 1)
         if actual == before.replace(DUAL_SERVE, MANAGED_REJECTION, 1):
             enrolled = actual
+        if actual == before:
+            cutoff = _receipt(state, tree, before, enrolled, None, save=False)
+            if cutoff is None and not _visited_legacy(tree):
+                return _result(tree, 'current')
     elif BROKER in before and b"'serve-managed'" in before:
         if actual != before:
             return _result(tree, 'deferred', 'cache helper has local edits')

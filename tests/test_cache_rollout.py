@@ -187,7 +187,7 @@ def test_prior_backports_use_stable_commit_cutoff_and_native_is_current(installa
     assert rollout.migrate_worktrees(repo.parent/'release') == {'results': []}
 
 
-def test_managed_alias_is_retired_without_restarting_managed_sessions(installation):
+def test_fresh_managed_worktree_stays_clean_and_applied_alias_guards_survive(installation):
     repo, _, rollout = installation
     source = MANAGED + "\nif __name__ == '__main__':\n    " + rollout.DUAL_SERVE.decode() + "\n"
     tree = add_tree(repo, 'HEAD', 'managed')
@@ -197,11 +197,29 @@ def test_managed_alias_is_retired_without_restarting_managed_sessions(installati
     protected = add_tree(repo, git(tree, 'rev-parse', 'HEAD').decode(), 'development')
     dev_path = protected/rollout.HELPER
     dev_path.write_bytes(dev_path.read_bytes().replace(rollout.DUAL_SERVE, rollout.MANAGED_REJECTION))
-    rows = {r['worktree']: r for r in rollout.migrate_worktrees(repo)['results']}
-    assert rows[str(tree)]['status'] == 'adopted' and not rows[str(tree)]['restart']
-    assert rows[str(protected)]['status'] == 'current' and not rows[str(protected)]['restart']
-    assert rollout.DUAL_SERVE not in path.read_bytes()
-    assert rollout.MANAGED_REJECTION in dev_path.read_bytes()
+    existing = add_tree(repo, git(tree, 'rev-parse', 'HEAD').decode(), 'previous-alias-only-rollout')
+    existing_path = existing/rollout.HELPER
+    existing_path.write_bytes(existing_path.read_bytes().replace(rollout.DUAL_SERVE, rollout.MANAGED_SERVE))
+    for _ in range(2):
+        rows = rollout.migrate_worktrees(repo)['results']
+        assert all(r['status'] == 'current' and not r['restart'] for r in rows)
+        assert path.read_text() == source and git(tree, 'status', '--porcelain') == b''
+        assert rollout.MANAGED_REJECTION in dev_path.read_bytes()
+        assert rollout.MANAGED_SERVE in existing_path.read_bytes()
+
+
+def test_worktree_previously_running_legacy_client_gets_guard_after_switch(installation):
+    repo, legacy, rollout = installation
+    managed = MANAGED + "\nif __name__ == '__main__':\n    " + rollout.DUAL_SERVE.decode() + "\n"
+    (repo/rollout.HELPER).write_text(managed)
+    git(repo, 'commit', '-qam', 'managed entry point')
+    tree = add_tree(repo, legacy, 'legacy-delivery')
+    git(tree, 'switch', '-qc', 'delivery', git(repo, 'rev-parse', 'HEAD').decode())
+    row, = rollout.migrate_worktrees(repo)['results']
+    assert row['status'] == 'adopted' and not row['restart'] and row['migration_at'] is None
+    assert rollout.DUAL_SERVE not in (tree/rollout.HELPER).read_bytes()
+    again, = rollout.migrate_worktrees(repo)['results']
+    assert again['status'] == 'current' and again['migration_at'] == row['migration_at']
 
 
 def test_reverted_helper_records_a_new_cutoff_without_losing_recovery_evidence(installation):
@@ -218,6 +236,9 @@ def test_reverted_helper_records_a_new_cutoff_without_losing_recovery_evidence(i
 
 def test_worktree_reflog_preserves_a_verified_previous_enrollment(installation):
     repo, _, rollout = installation
+    managed_alias = MANAGED + "\nif __name__ == '__main__':\n    " + rollout.DUAL_SERVE.decode() + "\n"
+    (repo/rollout.HELPER).write_text(managed_alias)
+    git(repo, 'commit', '-qam', 'managed entry point')
     tree = add_tree(repo, 'HEAD', 'branch-change')
     previous = (MANAGED + "\n" + rollout.PREVIOUS_GUARD.decode() + "\nif __name__ == '__main__':\n"
                 "    if sys.argv[1:] == ['serve']:\n        raise SystemExit(0)\n")
@@ -226,7 +247,8 @@ def test_worktree_reflog_preserves_a_verified_previous_enrollment(installation):
     previous_time = int(git(tree, 'log', '-1', '--format=%ct'))
     git(tree, 'switch', '-qc', 'other-work', 'HEAD^')
     row, = rollout.migrate_worktrees(repo)['results']
-    assert row['status'] == 'current' and row['restart'] and row['migration_at'] == previous_time
+    assert row['status'] == 'adopted' and row['restart'] and row['migration_at'] == previous_time
+    assert rollout.DUAL_SERVE not in (tree/rollout.HELPER).read_bytes()
 
 
 @pytest.mark.parametrize('homebrew', [False, True], ids=['release', 'homebrew'])
@@ -262,3 +284,19 @@ def test_package_only_enrolls_linked_trees_of_registered_official_checkout(insta
     assert runpy.run_path(str(tree/rollout.HELPER))['request']('status') == {'unavailable': True}
     assert (other_tree/rollout.HELPER).read_text() == LEGACY
     assert (repo/rollout.HELPER).read_text() == MANAGED
+
+
+def test_prior_real_enrollment_preserves_original_cutoff_across_managed_switch(installation):
+    repo, legacy, rollout = installation
+    managed_alias = MANAGED + "\nif __name__ == '__main__':\n    " + rollout.DUAL_SERVE.decode() + "\n"
+    (repo/rollout.HELPER).write_text(managed_alias)
+    git(repo, 'commit', '-qam', 'managed entry point')
+    tree = add_tree(repo, legacy, 'enrolled-before-switch')
+    first, = rollout.migrate_worktrees(repo)['results']
+    assert first['restart'] and first['migration_at']
+    git(tree, 'restore', rollout.HELPER)
+    git(tree, 'switch', '-qc', 'managed-after-enrollment', git(repo, 'rev-parse', 'HEAD').decode())
+    second, = rollout.migrate_worktrees(repo)['results']
+    assert second['status'] == 'adopted' and second['restart']
+    assert second['migration_at'] == first['migration_at']
+    assert rollout.DUAL_SERVE not in (tree/rollout.HELPER).read_bytes()
