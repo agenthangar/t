@@ -1,4 +1,5 @@
 """Single-owner discovery, RAM serving, persistence, expiry and lifecycle races."""
+from concurrent.futures import Future, ThreadPoolExecutor
 import copy
 import json
 import os
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 from conftest import load_script, REPO_ROOT
@@ -798,6 +800,73 @@ def test_lost_socket_owner_exits_without_removing_replacement(cache, monkeypatch
         if thread.is_alive():
             signals[cache.signal.SIGTERM]()
             thread.join(3)
+
+
+def test_concurrent_detail_requests_share_one_worker_and_release_the_key(cache, monkeypatch):
+    started, waiting, release = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+    payload = {'view': {'hosts': []}, 'roots': ['/repos/api'], 'slot': '2'}
+
+    class SharedFuture(Future):
+        def result(self, *args, **kwargs):
+            waiting.set()
+            return super().result(*args, **kwargs)
+
+    def run(argv, *, input, timeout, env):
+        assert argv[-1] == '__cache-hydrate' and timeout == 95
+        assert json.loads(input) == payload
+        assert env['T_DISCOVERY_COLLECTOR'] == '1' and 'COV_CORE_SOURCE' not in env
+        calls.append(argv)
+        started.set()
+        assert release.wait(5)
+        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({'hosts': []}))
+
+    monkeypatch.setattr(cache, 'Future', SharedFuture)
+    monkeypatch.setenv('COV_CORE_SOURCE', 'must not reach detached workers')
+    with cache._Server(str(cache._runtime() / 'service.sock'), cache._Handler) as server:
+        server.configure()
+        monkeypatch.setattr(server.workers, 'run', run)
+        with ThreadPoolExecutor(2) as pool:
+            first = pool.submit(server.dispatch, server.default_identity, 'hydrate', payload)
+            try:
+                assert started.wait(3)
+                second = pool.submit(server.dispatch, server.default_identity, 'hydrate', payload)
+                assert waiting.wait(3)
+                assert len(calls) == 1
+            finally:
+                release.set()
+            assert first.result(3) == second.result(3) == {'hosts': []}
+        assert not server.hydrating
+        assert server.dispatch(server.default_identity, 'hydrate', payload) == {'hosts': []}
+        assert len(calls) == 2
+
+
+@pytest.mark.parametrize('provider, args, command, value', [
+    ('share', [], '__cache-share-targets', {'targets': []}),
+    ('cursor', [], '--cache-rows', {'rows': '[]'}),
+    ('keyword', ['query', 'scope'], '_claude_session_rows', {'rows': '[]'}),
+    ('semantic', ['query'], '_claude_semantic_rows', {'rows': '[]'}),
+])
+def test_service_routes_only_valid_provider_requests(cache, monkeypatch, provider, args, command, value):
+    def run(argv, **options):
+        assert any(command in part for part in argv)
+        assert not args or argv[-len(args):] == args
+        assert options['env']['T_DISCOVERY_COLLECTOR'] == '1'
+        return subprocess.CompletedProcess(argv, 0, stdout='[]')
+
+    with cache._Server(str(cache._runtime() / 'service.sock'), cache._Handler) as server:
+        server.configure()
+        monkeypatch.setattr(server.workers, 'run', run)
+        identity = server.default_identity
+        assert server.dispatch(identity, 'provider', {'name': provider, 'args': args}) == value
+        with pytest.raises(ValueError, match='invalid provider arguments'):
+            server.dispatch(identity, 'provider', {'name': provider, 'args': 'query'})
+        with pytest.raises(ValueError, match='unknown discovery provider'):
+            server.dispatch(identity, 'provider', {'name': provider, 'args': [*args, 'extra']})
+        monkeypatch.setattr(server.workers, 'run', lambda *_args, **_options:
+                            SimpleNamespace(returncode=1, stderr='provider failed'))
+        with pytest.raises(ValueError, match='provider failed'):
+            server.dispatch(identity, 'provider', {'name': provider, 'args': args})
 
 
 def test_distinct_checkouts_share_owner_and_isolate_tmux_namespaces(cache, monkeypatch, tmp_path):
