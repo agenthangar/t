@@ -206,6 +206,9 @@ action two cells beneath its parent's disclosure arrow.
 Use ● for attached and ○ for unattached in the first status cell. Use the
 same names in the Ctrl-T filter. Cycle repository, agent and host independently
 with Ctrl-R, Ctrl-G and Ctrl-O, including when the current combination is empty.
+After each filter key, the filter label and visible rows must describe the same
+selection. Loading local session details keeps the picker usable and preserves
+the focused and marked owners when their newly known last turns reorder the list.
 
 Tint the entire resting saved row blue at 30% opacity in previews. Terminals
 approximate the opacity by blending foreground and background colors. Keep a

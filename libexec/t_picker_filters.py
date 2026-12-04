@@ -1,5 +1,7 @@
 """Render and filter a private picker snapshot without session actions."""
 from datetime import datetime
+from contextlib import nullcontext
+import fcntl
 import time
 import json
 import os
@@ -7,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 from t_session_details import clip_columns, display_width, enrich, format_last_turn, wrap_columns
 from t_picker_theme import (PICKER_BREAK_PRIORITY, PICKER_CONTENT_PRIORITY, control_rows, key_labels, paint,
@@ -390,18 +393,60 @@ def write_changed(path, text):
             return
     except FileNotFoundError:
         pass
+    if path.name in ('current', 'current-header'):
+        # fzf reads these files directly when it reloads and paints a frame.
+        with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as staged:
+            staged.write(text)
+        os.replace(staged.name, path)
+        return
     path.write_text(text)
+
+
+def focus_header(directory, facet, width):
+    """Update focused actions from the last complete frame without filtering rows."""
+    try:
+        context = json.loads((directory / 'open-header-context').read_text())
+        if context['size'] != [width, os.environ.get('T_PICKER_HEADER_HEIGHT', '')]:
+            return False
+        key = json.dumps(unified_picker.identity(facet))
+        direction, position = context['rows'][key]
+        args = context['args']
+        query_file = directory / 'pan-query'
+        query = query_file.read_text() if query_file.exists() else ''
+        if args[-1][1] != query:
+            return False
+        args[-1] = [facet.split('\t'), query, direction]
+        value = header(*args)
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+        return False
+    write_changed(directory / 'open-focus', key)
+    write_changed(directory / 'open-position', str(position))
+    write_changed(directory / 'current-header', value)
+    return True
 
 
 def render(directory, profile, action, width, columns='', facet=None, identity=()):
     directory = Path(directory)
+    unified = profile == 'resume' and os.environ.get('T_PICKER_UNIFIED') == '1'
+    # The viewport relay and fzf's own key bindings can render concurrently.
+    # Finish one row/header projection before another process updates its focus.
+    with ((directory / 'render.lock').open('a') if unified else nullcontext()) as lock:
+        if lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        return _render(directory, profile, action, width, columns, facet, identity, unified)
+
+
+def _render(directory, profile, action, width, columns, facet, identity, unified):
     if profile == 'recovery':
         from t_recovery_picker import render as render_recovery
         return render_recovery(directory, action, width, facet, identity)
     if os.environ.get('T_PICKER_PAN') == '1' and (directory / 'pan-size').exists():
         height, width = map(int, (directory / 'pan-size').read_text().split())
         os.environ['T_PICKER_HEADER_HEIGHT'] = str(height)
-    unified = profile == 'resume' and os.environ.get('T_PICKER_UNIFIED') == '1'
+    if unified and action == 'focus' and facet and focus_header(directory, facet, width):
+        return
+    if unified:
+        (directory / 'open-header-context').unlink(missing_ok=True)
     records = metadata((directory / 'source').read_text(), profile, unified=unified)
     names = list(OPEN_FACETS) if profile == 'open' else [
         name for name in FACETS if profile != 'resume' or name != 'interface']
@@ -622,11 +667,12 @@ def render(directory, profile, action, width, columns='', facet=None, identity=(
             legend = ''
         elif int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24') <= 14:
             legend = ''
-    controls = header(profile, mask, filters, hidden, columns, width,
+    header_args = [profile, mask, filters, hidden, columns, width,
                       sort, enabled, color, hide_merged, sort_enabled, profile == 'resume',
                       status, filters_expanded,
                       (directory / 'info-command').exists() and (directory / 'info-command').read_text() == '1',
-                      attached_results, legend, unified_context)
+                      attached_results, legend, unified_context]
+    controls = header(*header_args)
     prefix = '\n'.join(status) + '\n' if status and profile == 'list' else ''
     write_changed((directory / 'current-header'), prefix + controls)
     write_changed(enabled_file, '1' if enabled else '0')
@@ -634,6 +680,12 @@ def render(directory, profile, action, width, columns='', facet=None, identity=(
     write_changed(state_file, json.dumps(filters))
     if profile == 'resume':
         write_changed(expanded_file, '1' if filters_expanded else '0')
+    if unified:
+        rows = {json.dumps(unified_picker.row_key(fields)): [
+                'collapse' if branch or (count and opened) else 'expand' if count else '', position]
+                for position, (fields, branch, count, opened) in enumerate(projected, 1)}
+        write_changed(directory / 'open-header-context', json.dumps(dict(
+            size=[width, os.environ.get('T_PICKER_HEADER_HEIGHT', '')], args=header_args, rows=rows)))
 
 
 def resume_action_rows(width, compact, color, attached=False, platform=None):
@@ -722,6 +774,8 @@ def resume_health(health, width, color, refresh=False):
         warnings.append('Refresh cancelled')
     if health.get('failed'):
         warnings.append('Update failed')
+    if health.get('local_details') == 'unavailable':
+        warnings.append('Local session details unavailable')
     style = lambda text, role: paint(text, role) if color else text
     active = bool(pending or health.get('refreshing'))
     frame = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[int(time.monotonic() / .12) % 10]
@@ -738,6 +792,8 @@ def resume_health(health, width, color, refresh=False):
     if shortcut:
         line += '  ' + style(shortcut, 'primary')
     neutral = []
+    if health.get('local_details') == 'loading':
+        neutral.append('Loading local session details')
     if active and last:
         neutral.append(timing)
     status_rows = [style(text, 'action') for text in pack(neutral, width, '  ')]
@@ -775,6 +831,8 @@ def resume_health(health, width, color, refresh=False):
         return rows + ([current_styled] if current_styled else [])
     host_rows = outcome_rows(outcomes)
     details = outcome_rows(failed or outcomes)[:1] if short else status_rows + host_rows
+    if short and health.get('local_details') == 'loading':
+        details = status_rows[:1] + details
     return [line, *details]
 
 

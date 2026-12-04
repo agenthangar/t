@@ -52,7 +52,11 @@ def test_worktree_uses_legacy_discovery_only_for_a_pre_managed_install(adapter, 
     (tmp_path / 'bin').mkdir()
     (tmp_path / 'bin/t').symlink_to(root / 'bin/t')
     worker = root / 'libexec/t_session_cache.py'
-    worker.write_text('_LIVE = {}\ndef request(*args): return {"legacy": True}')
+    worker.write_text('_LIVE = {}\ndef request(operation, payload):\n'
+                      '    if operation == "hydrate":\n'
+                      '        payload["view"]["hosts"][0]["details_checked"] = 15\n'
+                      '        return payload["view"]\n'
+                      '    return {"legacy": True}')
     monkeypatch.setenv('HOME', str(tmp_path))
     monkeypatch.setenv('T_PICKER_UNIFIED', '1')
     monkeypatch.setattr(adapter, 'ROOT', linked)
@@ -60,6 +64,7 @@ def test_worktree_uses_legacy_discovery_only_for_a_pre_managed_install(adapter, 
     monkeypatch.setattr(adapter, 'request', lambda *args: stopped)
     cfg = SimpleNamespace(hosts={})
     assert adapter.discover(cfg) == {'legacy': True}
+    assert adapter.hydrate_local(cfg, view())['hosts'][0]['details_checked'] == 15
     worker.write_text('_client_context = True\ndef request(*args): return {}')
     adapter._installed_discovery_request.cache_clear()
     assert adapter.discover(cfg) is stopped
@@ -331,3 +336,82 @@ def test_remote_delta_retains_unchanged_closed_resume_rows(adapter, collector, m
     result = adapter.collect({'target': 'mini', 'previous': previous}, collector)
     assert result['resume'] == [candidate('keep')]
     assert result['_remote_generation'] == 'after'
+
+
+def live_detail_view(rows, *, terminal='tty-new', checked=None):
+    host = dict(host='local', target='local', terminals={'api-1': terminal},
+                value={'rows': rows, 'resume': ['retained history']})
+    if checked is not None:
+        host['details_checked'] = checked
+    return {'hosts': [host]}
+
+
+@pytest.mark.parametrize('change', ['terminal', 'sid', 'cwd', 'agent', 'error', 'unavailable', 'restart'])
+def test_live_detail_merge_rejects_replaced_or_unverified_owner(adapter, change):
+    current = live_detail_view('-\t/work\tapi-1\tattached\tunknown\t-\tcodex\n')
+    hydrated = live_detail_view('sid\t/work\tapi-1\tdetached\tactive\tVerified title\tcodex\tmodel\t2026-12-04T12:00:00Z\n', checked=10)
+    if change == 'terminal':
+        hydrated['hosts'][0]['terminals']['api-1'] = 'tty-old'
+    elif change == 'sid':
+        current['hosts'][0]['value']['rows'] = current['hosts'][0]['value']['rows'].replace('-\t/work', 'new-sid\t/work')
+    elif change == 'cwd':
+        hydrated['hosts'][0]['value']['rows'] = hydrated['hosts'][0]['value']['rows'].replace('/work', '/other')
+    elif change == 'agent':
+        hydrated['hosts'][0]['value']['rows'] = hydrated['hosts'][0]['value']['rows'].replace('codex', 'claude')
+    elif change == 'error':
+        hydrated['hosts'][0]['details_error'] = 'scan failed'
+    elif change == 'unavailable':
+        hydrated['unavailable'] = True
+    else:
+        current['instance'] = 'new service'
+    before = copy.deepcopy(current)
+    adapter.merge_live_details(current, hydrated)
+    assert current == before
+
+
+def test_live_detail_merge_keeps_current_attachment_and_history(adapter):
+    current = live_detail_view('-\t/work\tapi-1\tattached\tunknown\t-\tcodex\n')
+    hydrated = live_detail_view('sid\t/work\tapi-1\tdetached\tactive\tVerified title\tcodex\tmodel\t2026-12-04T12:00:00Z\n', checked=10)
+    adapter.merge_live_details(current, hydrated)
+    fields = current['hosts'][0]['value']['rows'].strip().split('\t')
+    assert fields == ['sid', '/work', 'api-1', 'attached', 'active', 'Verified title', 'codex', 'model', '2026-12-04T12:00:00Z']
+    assert current['hosts'][0]['value']['resume'] == ['retained history']
+
+
+def test_live_detail_merge_fills_only_missing_values_for_known_sid(adapter):
+    current = live_detail_view('sid\t/work\tapi-1\tattached\tactive\tNewest title\tcodex\tmodel-2\t-\n')
+    older = live_detail_view('sid\t/work\tapi-1\tdetached\tnone\tOlder title\tcodex\tmodel-1\t2026-12-01\n', checked=10)
+    adapter.merge_live_details(current, older)
+    assert current['hosts'][0]['value']['rows'].splitlines() == [
+        'sid\t/work\tapi-1\tattached\tactive\tNewest title\tcodex\tmodel-2\t2026-12-01']
+
+
+def test_local_details_retry_replacement_after_failure_without_repeating_idle_scans(adapter, monkeypatch):
+    current = live_detail_view('-\t/work\tapi-1\tattached\tunknown\t-\tcodex\n')
+    replacement = copy.deepcopy(current)
+    replacement['hosts'][0]['terminals']['api-1'] = 'tty-replacement'
+    resolved = live_detail_view('new\t/work\tapi-1\tattached\tactive\tNew title\tcodex\tmodel\t2026-12-01\n',
+                                terminal='tty-replacement', checked=10)
+    replies = iter([{'unavailable': True}, resolved])
+    monkeypatch.setattr(adapter, 'hydrate_local', lambda *args: next(replies))
+    details = adapter.PickerLiveDetails(SimpleNamespace(), [], None)
+    assert details.observe(current)
+    details.pending.result(timeout=2)
+    assert details.observe(current) and details.missing(current)
+    assert details.pending is None and not details.observe(current)
+    assert details.observe(replacement)
+    details.pending.result(timeout=2)
+    assert details.observe(replacement)
+    assert 'New title' in replacement['hosts'][0]['value']['rows']
+    assert details.pending is None and not details.missing(replacement)
+
+
+def test_missing_live_details_respects_scope_and_partial_rows(adapter):
+    current = live_detail_view('-\t/work/api/1\tapi-1\tattached\tunknown\t-\tcodex\n'
+                               '-\t/work/api/2\tapi-2\tdetached\tunknown\t-\tcodex\n'
+                               '-\t/elsewhere\tapi-3\tdetached\tunknown\t-\tcodex\n'
+                               'sid\t/work/api/4\tapi-4\tattached\tactive\tTitle\tcodex\tmodel\t-\n'
+                               'sid\t/work/api/5\tapi-5\tattached\tactive\tTitle\tcodex\tmodel\t2026-12-04T12:00:00Z\n'
+                               '-\t/work/api/6\tapi-6\tapp\tunknown\t-\tcodex\n')
+    assert adapter.missing_live_details(current, ('/work/api',)) == ['api-1', 'api-2', 'api-4']
+    assert adapter.missing_live_details(current, ('/work/api',), '2') == ['api-2']

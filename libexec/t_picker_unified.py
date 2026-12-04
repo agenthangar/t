@@ -27,6 +27,27 @@ def row_key(fields):
     return tuple(fields[:4] + fields[6:7] + fields[9:10])
 
 
+def hydrated_identities(previous, staged, before, after):
+    """Follow a provisional row through its first SID only on the same local tmux terminal."""
+    if before.get('instance') != after.get('instance'):
+        return {}
+
+    def owners(rows, health):
+        inventory = health.get('local_owners', {})
+        for row in rows:
+            fields = row.split('\t', 10)
+            if len(fields) < 10 or fields[6] != 'here' or not fields[1].isdigit():
+                continue
+            alias = fields[7] if fields[7] != '-' else fields[0]
+            owner = inventory.get(f'{alias}-{fields[1]}')
+            if owner and owner['cwd'] == fields[3] and owner['agent'] == fields[9]:
+                key = row_key(fields)
+                yield (key[:2], key[3:], owner['terminal']), key
+
+    old = {owner: key for owner, key in owners(previous, before) if key[2] == '-'}
+    return {old[owner]: key for owner, key in owners(staged, after) if owner in old and key[2] != '-'}
+
+
 def worktree(fields):
     repo, slot, _, path, _, _, location, _, origin = fields[:9]
     host = location

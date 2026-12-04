@@ -1,0 +1,91 @@
+"""Synthetic cache transport for the public picker subprocess regression.
+
+Only the cache request boundary is replaced. Inventory projection, public command
+routing, observer staging and fzf execute the repository implementations.
+"""
+import copy
+import os
+from pathlib import Path
+import runpy
+import time
+import sys
+
+
+def install_transport():
+    original = runpy.run_path
+    home = Path(os.environ['HOME'])
+    existing = '\t'.join(['existing', str(home / 'api/other'), 'api-4', 'attached', 'active',
+                          'Earlier live work', 'codex', '-', '2026-11-26T12:00:00Z']) + '\n'
+    def request(operation, payload=None, **kwargs):
+        if operation == 'hydrate':
+            (home / 'hydrate-started').touch()
+            while (home / 'hold-collector').exists():
+                time.sleep(.025)
+            result = copy.deepcopy(payload['view'])
+            result['hosts'][0]['value']['rows'] = '\t'.join([
+                'live', str(home / 'api'), 'api-3', 'attached', 'active',
+                'Hydrated token refresh', 'codex', '-', '2026-11-27T12:00:00Z']) + '\n' + existing
+            result['hosts'][0]['details_checked'] = time.time()
+            return result
+        if operation == 'discover':
+            if payload.get('refresh') and payload.get('live') == 'wait':
+                (home / 'manual-refresh-requested').touch()
+                outage = home / 'fail-next-refresh'
+                if outage.exists():
+                    outage.unlink()
+                    return {'unavailable': True, 'message': 'Session cache temporarily unavailable'}
+            saved = '\t'.join([str(int(time.time())), 'api', '5', 'saved', str(home / 'oldtree'),
+                               'Nov 26 12:00', 'Saved conversation', 'local', 'codex',
+                               '2026-11-26T12:00:00Z', 'local:api', 'NONE', '-', '-',
+                               'unknown', 'recorded', 'local'])
+            live = '\t'.join([str(int(time.time())), 'api', '3', 'live', str(home / 'api'),
+                              'Nov 27 12:00', 'Hydrated token refresh', 'local', 'codex',
+                              '2026-11-27T12:00:00Z', 'local:api', 'OPEN', '-', 'fixture/api#81:OPEN',
+                              'unknown', 'recorded', 'local'])
+            local = {'host': 'local', 'target': 'local', 'checked': 1795780800, 'live_revision': 1,
+                 'value': {'rows': '\t'.join(['-', str(home / 'api'), 'api-3', 'attached',
+                                              'active', '-', 'codex', '-', '-']) + '\n' + existing,
+                           'resume': [saved] + ([] if (home / 'hold-collector').exists() else [live])}}
+            inventory_api = original(str(Path(os.environ['T_HOME']) / 'libexec/t_live_inventory.py'))
+            inventory = inventory_api['Inventory'](lambda value: None, path=str(home / 'tmux.sock'))
+            inventory.slots = {'api-3': dict(terminal='123/$3', cwd=str(home / 'api'),
+                                           state='attached', agent='codex', stamp='live'),
+                               'api-4': dict(terminal='123/$4', cwd=str(home / 'api/other'),
+                                             state='attached', agent='codex', stamp='existing')}
+            inventory.checked = 1795780800
+            inventory.revision = 1
+            inventory.project(local, enriched={'api-4': '123/$4'})
+            return {'instance': 'fixture', 'hosts': [local,
+                {'host': 'mini', 'target': 'mini', 'checked': 1795780800,
+                 'error': 'fixture transport failure', 'error_kind': 'transport',
+                 'value': {'rows': '', 'resume': []}}]}
+        return {}
+    def patched(path, *args, **kwargs):
+        result = original(path, *args, **kwargs)
+        if str(path).endswith('/t_session_cache.py'):
+            result['request'] = request
+        return result
+    runpy.run_path = patched
+
+
+def install(root):
+    """Make every Python helper in the isolated shell use this transport."""
+    launcher = root / 'python3'
+    launcher.write_text(
+        '#!' + sys.executable + '\nimport runpy\n'
+        + 'runpy.run_path(' + repr(str(Path(__file__).resolve())) + ', run_name="__main__")\n')
+    launcher.chmod(0o700)
+
+
+if __name__ == '__main__':
+    install_transport()
+    target = sys.argv[1]
+    sys.argv = sys.argv[1:]
+    sys.path.insert(0, os.path.dirname(os.path.abspath(target)))
+    if target == '-c':
+        code = sys.argv.pop(1)
+        exec(compile(code, '<string>', 'exec'))
+    elif target == '-':
+        exec(compile(sys.stdin.read(), '<stdin>', 'exec'))
+    else:
+        runpy.run_path(target, run_name='__main__')

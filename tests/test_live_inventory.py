@@ -31,7 +31,7 @@ def servers(tmp_path, monkeypatch):
         home.mkdir()
         for name in ('TMUX', 'TMUX_PANE', 'T_DISCOVERY_COLLECTOR', 'T_LOCAL_RC'):
             monkeypatch.delenv(name, raising=False)
-        for name, value in dict(HOME=home, ZDOTDIR=home, TMUX_TMPDIR=directory, CODEX_HOME=home/'.codex',
+        for name, value in dict(HOME=home, ZDOTDIR=home, TMPDIR=directory, TMUX_TMPDIR=directory, CODEX_HOME=home/'.codex',
                                 XDG_CONFIG_HOME=home/'config', XDG_STATE_HOME=home/'state',
                                 XDG_CACHE_HOME=home/'cache', XDG_RUNTIME_DIR=directory,
                                 T_DEV_CONTEXT=ROOT, T_DEV_CONTEXT_OWNER=os.getpid(),
@@ -45,6 +45,16 @@ def servers(tmp_path, monkeypatch):
                         ' ]; then echo "injected inventory failure" >&2; exit 7; fi\nexec ' +
                         shlex.quote(tmux) + ' "$@"\n')
         shim.chmod(0o755)
+        ps = shutil.which('ps')
+        process_shim = bin_dir / 'ps'
+        process_shim.write_text('#!/bin/sh\nif [ "$*" = "-A -o pid=,ppid=,comm=" ] || [ "$*" = "-Axo pid,comm" ]; then\n' +
+                                '  ' + shlex.quote(ps) + ' "$@" | awk \'$NF !~ /(^|\\/)(codex|claude|codex-(aarch64|x86_64)-[^ ]*)$/\'\n' +
+                                'else\n  exec ' + shlex.quote(ps) + ' "$@"\nfi\n')
+        process_shim.chmod(0o755)
+        # Login shells may reset PATH before sourcing the private config.
+        local_rc = home / 'local.zsh'
+        local_rc.write_text('export PATH=' + shlex.quote(str(bin_dir)) + ':"$PATH"\n')
+        monkeypatch.setenv('T_LOCAL_RC', str(local_rc))
         monkeypatch.setenv('PATH', str(bin_dir) + ':' + str(ROOT/'bin') + ':' + os.environ['PATH'])
         base = directory / f'tmux-{os.getuid()}'
         base.mkdir(mode=0o700)
@@ -56,7 +66,7 @@ def servers(tmp_path, monkeypatch):
                              '-d', '-s', f'dev-api-{n}', '-c', str(home), 'sleep 120')
             assert result.returncode == 0, result.stderr
         cache = runpy.run_path(str(ROOT/'libexec/t_session_cache.py'))
-        service = subprocess.Popen([sys.executable, str(ROOT/'libexec/t_session_cache.py'), 'serve'],
+        service = subprocess.Popen([sys.executable, str(ROOT/'libexec/t_session_cache.py'), 'serve-managed'],
                                    env=cache['_service_env']())
         try:
             deadline = time.monotonic() + 5
@@ -139,9 +149,14 @@ def test_open_picker_adds_live_slot_with_query_focus_and_mark(servers):
             time.sleep(.05)
         history = command('tmux', '-S', str(default), 'capture-pane', '-p', '-S', '-100', '-t', 'picker:').stdout
         trace = stream_path.read_text(errors='replace') if stream_path.exists() else ''
-        pytest.fail(frame() + '\nTerminal history\n' + history + '\nTerminal trace\n' + trace[-6000:])
+        state = []
+        for picker_path in Path(os.environ['TMPDIR']).glob('t-picker.*'):
+            path = picker_path / 'observe-error'
+            if path.exists():
+                state.append(path.read_text())
+        pytest.fail(frame() + '\nPicker state\n' + '\n'.join(state) + '\nTerminal history\n' + history + '\nTerminal trace\n' + trace[-6000:])
     def row(screen, n):
-        return next((line for line in screen.splitlines() if re.search(r'api-' + str(n) + r'\s', line)), '')
+        return next((line for line in screen.splitlines() if re.search(r'\bapi\s+' + str(n) + r'\s', line)), '')
     wait_for(lambda screen: row(screen, 1) and row(screen, 2), timeout=25)
     command('tmux', '-S', str(default), 'send-keys', '-t', 'picker:', 'a', 'p', 'i', 'Tab')
     before = wait_for(lambda screen: any('✓' in row(screen, n) for n in (1, 2)))
@@ -246,18 +261,18 @@ def test_empty_open_picker_receives_the_first_slot(servers):
     result = command('tmux', '-S', str(default), '-f', '/dev/null', 'new-session', '-d',
                      '-x', '100', '-y', '26', '-s', 'empty-picker', 'zsh -f -c ' + shlex.quote(shell))
     assert result.returncode == 0, result.stderr
-    def wait_for(text):
+    def wait_for(pattern):
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             screen = command('tmux', '-S', str(default), 'capture-pane', '-p', '-t', 'empty-picker:').stdout
-            if text in screen:
+            if re.search(pattern, screen):
                 return
             time.sleep(.05)
         pytest.fail(screen)
     wait_for('0/0')
     create(default, 1)
     runpy.run_path(str(ROOT/'libexec/t_live_inventory.py'))['notify_ready']()
-    wait_for('api-1')
+    wait_for(r'\bapi\s+1\s')
     command('tmux', '-S', str(default), 'send-keys', '-t', 'empty-picker:', 'Escape')
 
 

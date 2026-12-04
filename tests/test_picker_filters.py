@@ -37,6 +37,91 @@ def snapshot(tmp_path, profile='open'):
     return tmp_path
 
 
+def unified_snapshot(filters, monkeypatch, tmp_path):
+    from test_picker_ui import unified_mockup_rows
+    import t_picker_viewport
+    columns, rows = unified_mockup_rows()
+    (tmp_path / 'source').write_text(rows)
+    (tmp_path / 'all').write_text(rows)
+    (tmp_path / 'columns').write_text(columns)
+    monkeypatch.setenv('T_PICKER_UNIFIED', '1')
+    monkeypatch.setenv('T_PICKER_HEADER_HEIGHT', '36')
+    monkeypatch.setattr(t_picker_viewport, 'search', lambda rows, query: rows)
+    filters.render(tmp_path, 'resume', 'current', 120)
+    return rows.splitlines()
+
+
+def test_unified_focus_updates_actions_without_rebuilding_rows(filters, monkeypatch, tmp_path):
+    rows = unified_snapshot(filters, monkeypatch, tmp_path)
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()
+              if p.name not in ('current-header', 'open-focus', 'open-position')}
+    def unexpected(*args, **kwargs):
+        pytest.fail('focus must not reload or refilter the snapshot')
+    monkeypatch.setattr(filters, 'metadata', unexpected)
+    monkeypatch.setattr(filters, 'choose', unexpected)
+    saved = next(row for row in rows if 'Restore keyboard navigation' in row)
+    filters.render(tmp_path, 'resume', 'focus', 120, facet=saved)
+    assert 'Enter resume' in (tmp_path / 'current-header').read_text()
+    live = rows[0]
+    filters.render(tmp_path, 'resume', 'focus', 120, facet=live)
+    assert 'Enter open' in (tmp_path / 'current-header').read_text()
+    assert '→ expand' in (tmp_path / 'current-header').read_text()
+    assert before == {name: (tmp_path / name).read_bytes() for name in before}
+
+
+@pytest.mark.parametrize('change', ['verified', 'terminal', 'sid', 'agent', 'instance'])
+def test_placeholder_selection_follows_only_a_verified_owner(filters, change):
+    before = dict(instance='service', local_owners={
+        'api-3': dict(terminal='100/$1', cwd='/api', state='detached', agent='codex')})
+    after = json.loads(json.dumps(before))
+    row = ['api', '3', '-', '/api', '-', '-', 'here', 'api', '-', 'codex']
+    verified = [*row[:2], 'sid', *row[3:]]
+    if change == 'terminal':
+        after['local_owners']['api-3']['terminal'] = '100/$2'
+    elif change == 'sid':
+        row[2] = 'different-sid'
+    elif change == 'agent':
+        verified[9] = 'claude'
+    elif change == 'instance':
+        after['instance'] = 'new-service'
+    ui = filters.unified_picker
+    mapping = ui.hydrated_identities(['\t'.join(row)], ['\t'.join(verified)], before, after)
+    assert mapping == ({ui.row_key(row): ui.row_key(verified)} if change == 'verified' else {})
+
+
+@pytest.mark.parametrize('broken', ['missing', 'corrupt', 'resized', 'query'])
+def test_unified_focus_rebuilds_invalid_context(filters, monkeypatch, tmp_path, broken):
+    rows = unified_snapshot(filters, monkeypatch, tmp_path)
+    cache = tmp_path / 'open-header-context'
+    if broken == 'missing':
+        cache.unlink()
+    elif broken == 'corrupt':
+        cache.write_text('{invalid')
+    elif broken == 'query':
+        (tmp_path / 'pan-query').write_text('navigation')
+    width = 110 if broken == 'resized' else 120
+    saved = next(row for row in rows if 'Restore keyboard navigation' in row)
+    filters.render(tmp_path, 'resume', 'focus', width, facet=saved)
+    assert 'Enter resume' in (tmp_path / 'current-header').read_text()
+    assert json.loads(cache.read_text())['size'][0] == width
+    if broken == 'query':
+        assert 'Esc clear search' in (tmp_path / 'current-header').read_text()
+
+
+@pytest.mark.parametrize('height', ['14', '80'])
+def test_detail_health_keeps_local_outcome_separate_from_remote_failure(filters, monkeypatch, height):
+    monkeypatch.setenv('T_PICKER_HEADER_HEIGHT', height)
+    health = dict(hosts=[dict(host='mini', status='unreachable')], local_details='loading')
+    lines = filters.resume_health(health, 90, False, True)
+    assert any('Loading local session details' in line for line in lines)
+    health['local_details'] = 'unavailable'
+    assert any('Local session details unavailable' in line for line in filters.resume_health(health, 90, False, True))
+    del health['local_details']
+    lines = filters.resume_health(health, 90, False, True)
+    assert any('mini unreachable' in line for line in lines)
+    assert all('session details' not in line for line in lines)
+
+
 def test_metadata_keeps_facets_separate_from_task_text_and_identity(filters):
     records = filters.metadata(SOURCE + 'bad\nlocal\tsid\t/root\tsolo\tdetached\tactive\ttask\n', 'open')
     assert records[('local', 'api-1', 'detached')] == {

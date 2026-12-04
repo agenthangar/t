@@ -95,10 +95,11 @@ move or resume selects where the work will run. An explicit force reset needs
 a slot. Scripted moves require an exact target, a destination and `--detach`.
 Live close retains confirmation. Each action verifies the selected owner again.
 
-Local numbered sessions show available verified title, model and last turn
-on first display. Ctrl-U refreshes the active picker in place. Continuing
-owners retain their selections when details change. A replacement owner
-requires a new selection.
+Local numbered sessions appear as soon as their tmux owners are known. The
+picker shows cached details immediately and fills in missing titles, last turns
+and known PRs once it verifies the local owners. A remote failure leaves local
+updates active. Ctrl-U retries discovery in place. Filters, focus and marks
+survive an update for the same owner. A replacement owner requires a new selection.
 
 ## Session-open recovery
 

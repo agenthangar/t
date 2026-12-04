@@ -647,56 +647,60 @@ def _resume_picker_update(directory, picker, status, rebuild=None, *, preserve_m
                 status['failed'] = True
                 for path in snapshot.iterdir():
                     path.unlink()
+        unified = os.environ.get('T_PICKER_UNIFIED') == '1'
+        row_key = lambda row: tuple(row.split('\t', 3)[:3])
+        enriched_ids = {}
+        if unified:
+            from t_picker_unified import identity as row_key, hydrated_identities
         reload_rows = (snapshot / 'source').exists()
         if reload_rows and (directory / 'source').is_file():
             previous = (directory / 'source').read_text().splitlines()
             staged = (snapshot / 'source').read_text().splitlines()
             reload_rows = previous != staged
+            if reload_rows and unified:
+                enriched_ids = hydrated_identities(previous, staged, json.loads(base), status)
             if reload_rows and not preserve_marks:
                 # An observation may update metadata before the migration
                 # completes. Preserve selection while the identities stay put.
-                identities = lambda rows: {tuple(row.split('\t', 3)[:3]) for row in rows}
-                preserve_marks = identities(previous) == identities(staged)
+                preserve_marks = set(map(row_key, previous)) == set(map(row_key, staged))
         (snapshot / 'discovery-status').write_text(json.dumps(status))
         (snapshot / 'base').write_text(base)
         picker.deadline = time.monotonic() + 5
-        legacy = reload_rows and preserve_marks and os.environ.get('T_PICKER_CLEAR_MARKS')
-        if legacy:
+        restore = reload_rows and (enriched_ids or preserve_marks and os.environ.get('T_PICKER_CLEAR_MARKS'))
+        if restore:
             picker.count = len((directory / 'all').read_text().splitlines()) + 1
             before = picker.request()
-        picker.request('execute-silent(T_PICKER_ADOPT=1 sh -c "$T_PICKER_REFRESH_CALLBACK"; '
-                       'sh "$T_PICKER_TOGGLE" current && touch "$T_PICKER_VIEWS/observed/ready")')
+        # Publish one complete frame in fzf's action loop. Separate requests let
+        # filter keys or focus events interleave with an unfinished publication.
+        # Acknowledge adoption while the staged files are still in use. A
+        # reload can supersede trailing fzf actions, including an acknowledgement.
+        action = ('execute-silent(T_PICKER_ADOPT=1 sh -c "$T_PICKER_REFRESH_CALLBACK" && '
+                  'sh "$T_PICKER_TOGGLE" current && touch "$T_PICKER_VIEWS/observed/ready")'
+                  '+transform-header(cat "$T_PICKER_CURRENT_HEADER")')
+        if reload_rows:
+            preserve = ('deselect-all+' if enriched_ids else
+                        os.environ.get('T_PICKER_TRACK', '') + os.environ.get('T_PICKER_CLEAR_MARKS', ''))
+            action += '+' + preserve + 'reload-sync(cat "$T_PICKER_CURRENT")'
+        picker.request(action)
         ready = snapshot / 'ready'
         while not ready.exists():
             if time.monotonic() >= picker.deadline:
                 raise TimeoutError('picker update timed out')
-            time.sleep(.05)
-        action = 'transform-header(cat "$T_PICKER_CURRENT_HEADER")'
-        if legacy:
+            time.sleep(.01)
+        if restore:
             picker.count = len((directory / 'all').read_text().splitlines()) + 1
-        if reload_rows:
-            preserve = os.environ.get('T_PICKER_TRACK', '') + os.environ.get('T_PICKER_CLEAR_MARKS', '')
-            action += '+' + preserve + 'reload-sync(cat "$T_PICKER_CURRENT")'
-        if legacy:
-            action += '+execute-silent(touch "$T_PICKER_VIEWS/observed/reloaded")'
-        picker.request(action)
-        if legacy:
-            reloaded = snapshot / 'reloaded'
-            while not reloaded.exists():
-                if time.monotonic() >= picker.deadline:
-                    raise TimeoutError('picker update timed out')
-                time.sleep(.01)
-            _resume_restore_marks(picker, before, (directory / 'current').read_text())
+            _resume_restore_marks(picker, before, (directory / 'current').read_text(), row_key, enriched_ids)
     finally:
         shutil.rmtree(snapshot, ignore_errors=True)
 
 
-def _resume_restore_marks(picker, before, rendered):
-    """Older fzf clears marks on reload; restore surviving resume identities."""
+def _resume_restore_marks(picker, before, rendered, row_key, enriched_ids):
+    """Restore marks and focus across a legacy reload or verified SID enrichment."""
     from t_picker_viewport import plain
 
     def key(item):
-        return tuple(item['text'].split('\t')[:3])
+        current = row_key(item['text'])
+        return enriched_ids.get(current, current)
 
     expected = [plain(line) for line in rendered.splitlines()]
     while True:
@@ -773,6 +777,17 @@ def _resume_picker_observe(directory, aliases, slot, shell_args):
     deadline = started + (observe_timeout if pending else 30)
     manual = force = False
     completion = None
+    unified = os.environ.get('T_PICKER_UNIFIED') == '1'
+    refresh_local = status.get('local_details') == 'loading'
+    details = cache['PickerLiveDetails'](cfg, aliases, slot) if unified else None
+    local_checked = next((h.get('checked') for h in status['hosts'] if h['host'] == 'local'), None)
+    local_owners = status.get('local_owners', {})
+    scope = {'local': True} if os.environ.get('T_REMOTE_QUERY_LOCAL') == '1' else {}
+
+    def discover_rows(**options):
+        return cache['discover'](cfg, **options, **scope,
+                                 fields=['rows', 'resume', 'catalog'] if slot else ['rows', 'resume'],
+                                 deadline=time.monotonic() + 1)
 
     def repaint_work(view, current):
         nonlocal work_seen
@@ -786,11 +801,17 @@ def _resume_picker_observe(directory, aliases, slot, shell_args):
         return bool(work_rows)
 
     try:
-        while pending or manual or (directory / 'refresh-enabled').is_file():
+        while pending or manual or refresh_local or (details and details.pending) or (directory / 'refresh-enabled').is_file():
+            if details and details.pending and details.pending.done():
+                refresh_local = True
+                if not pending and not manual:
+                    deadline = time.monotonic() + observe_timeout
             if request.is_file():
                 request.unlink(missing_ok=True)
                 if not manual:
                     manual = force = True
+                    if details:
+                        details.retry()
                     started = time.monotonic()
                     deadline = float('inf')
                     status = json.loads(status_file.read_text())
@@ -803,11 +824,17 @@ def _resume_picker_observe(directory, aliases, slot, shell_args):
             check_work = work_revisions and time.monotonic() >= next_work_check
             if check_work:
                 next_work_check = time.monotonic() + 1
-            if not pending and not manual:
+            if not pending and not manual and not refresh_local:
                 if check_work:
-                    health = cache['discover'](cfg, observe=True, fields=[], deadline=time.monotonic() + 1)
+                    health = cache['discover'](cfg, observe=True, fields=[], **scope, deadline=time.monotonic() + 1)
+                    checked = next((h.get('checked') for h in health.get('hosts', []) if h['host'] == 'local'), None)
+                    if unified and not health.get('unavailable') and (
+                            checked != local_checked or cache['resume_local_inventory'](health) != local_owners):
+                        refresh_local = True
+                        deadline = time.monotonic() + observe_timeout
+                        continue
                     if not health.get('unavailable') and work_revisions(health) != work_seen:
-                        view = cache['discover'](cfg, observe=True, fields=['resume', 'catalog'],
+                        view = cache['discover'](cfg, observe=True, fields=['resume', 'catalog'], **scope,
                                                  deadline=time.monotonic() + 1)
                         if not view.get('unavailable'):
                             repaint_work(view, json.loads(status_file.read_text()))
@@ -821,14 +848,17 @@ def _resume_picker_observe(directory, aliases, slot, shell_args):
                                    for host in status['hosts']]
                 if not pending:
                     status['failed'] = True
+                if status.get('local_details') == 'loading':
+                    status['local_details'] = 'unavailable'
                 _resume_picker_update(directory, picker, status)
                 pending.clear()
+                refresh_local = False
                 manual = force = False
                 continue
             options = {'refresh': True} if force else {'observe': True}
-            view = cache['discover'](cfg, **options, local=os.environ.get('T_REMOTE_QUERY_LOCAL') == '1',
-                                     fields=['rows', 'resume', 'catalog'] if slot else ['rows', 'resume'],
-                                     deadline=time.monotonic() + min(remaining, 1))
+            if force and unified:
+                options['live_wait'] = True
+            view = discover_rows(**options)
             if view.get('unavailable'):
                 _resume_picker_update(directory, picker, dict(unavailable=True, message=view.get('message'), hosts=status.get('hosts', [])))
                 return 1
@@ -838,7 +868,14 @@ def _resume_picker_observe(directory, aliases, slot, shell_args):
             if view.get('loading'):
                 time.sleep(.25)
                 continue
+            if details:
+                refresh_local |= details.observe(view)
+                local_checked = next((h.get('checked') for h in view['hosts'] if h['host'] == 'local'), None)
             updated = cache['resume_health'](view)
+            refresh_local |= bool(details and local_owners != updated.get('local_owners', {}))
+            local_owners = updated.get('local_owners', {})
+            if details and details.missing(view):
+                updated['local_details'] = 'loading' if details.pending is not None else 'unavailable'
             if not manual:
                 previous = {host['host']: host for host in json.loads(status_file.read_text())['hosts']}
                 # Other hosts can start an unrelated refresh while we observe.
@@ -849,13 +886,14 @@ def _resume_picker_observe(directory, aliases, slot, shell_args):
             if refreshing:
                 deadline = float('inf') if manual else started + observe_timeout
             finished = bool(manual and completion and completion(view))
-            if pending - refreshing or finished:
+            if pending - refreshing or finished or refresh_local:
                 options = {}
                 if work_revisions and work_revisions(view) != work_seen and (
                         _resume_picker_work_rows(directory, cache, view, aliases, slot)):
                     options['preserve_marks'] = True
                 _resume_picker_update(directory, picker, updated,
                     lambda snapshot: _resume_picker_stage(snapshot, cache, view, aliases, slot, shell_args), **options)
+                refresh_local = False
                 if work_revisions:
                     work_seen = work_revisions(view)
             elif refreshing:
@@ -875,8 +913,13 @@ def _resume_picker_observe(directory, aliases, slot, shell_args):
                 pending &= refreshing
             if pending:
                 time.sleep(.25)
-    except (KeyboardInterrupt, OSError, ValueError, TimeoutError):
+    except KeyboardInterrupt:
         pass
+    except Exception:
+        if directory.is_dir():
+            import traceback
+            (directory / 'observe-error').write_text(traceback.format_exc())
+        raise
     finally:
         (directory / 'observe.pid').unlink(missing_ok=True)
     return 0
@@ -16157,10 +16200,7 @@ def _main(argv):
             except (OSError, ValueError) as error:
                 print(f't: {error}', file=sys.stderr)
                 return 1
-        roots = ()
-        if unified and len(aliases) == 1 and aliases[0] in cfg.repos:
-            root = cfg.repos[aliases[0]]
-            roots = (root, os.path.join(cfg.worktree_root, os.path.basename(root)))
+        roots = cache['resume_local_roots'](cfg, aliases) if unified else ()
         def usable(snapshot):
             return cache['resume_usable'](snapshot, aliases, slot,
                 cutoff=int(os.environ.get('T_RESUME_CUTOFF', '0')),
@@ -16171,7 +16211,10 @@ def _main(argv):
             explicit=os.environ.get('T_DISCOVERY_EXPLICIT_WAIT') == '1')
         status_file = os.environ.get('T_RESUME_STATUS_FILE')
         if status_file:
-            Path(status_file).write_text(json.dumps(cache['resume_health'](view)))
+            health = cache['resume_health'](view)
+            if unified and cache['missing_live_details'](view, roots, slot):
+                health['local_details'] = 'loading'
+            Path(status_file).write_text(json.dumps(health))
         if not status_file or view.get('unavailable'):
             cache['announce'](view)
         if os.environ.get('T_RESUME_ROWS_FILE'):

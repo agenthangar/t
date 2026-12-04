@@ -1,5 +1,6 @@
 """Adapters and collectors for the single session-cache API; no cache policy/I/O."""
 from functools import lru_cache
+from concurrent.futures import Future
 import errno
 import json
 import math
@@ -11,6 +12,7 @@ import shlex
 import socket
 import subprocess
 import sys
+import threading
 import time
 import traceback
 
@@ -50,6 +52,16 @@ def _unified_browse():
     return os.environ.get('T_PICKER_UNIFIED') == '1' and os.environ.get('T_RESUME_LAST') != '1'
 
 
+def _picker_cache_request(operation, payload, **options):
+    result = request(operation, payload, **options)
+    if (os.environ.get('T_PICKER_UNIFIED') == '1' and result.get('unavailable') and
+            result.get('message', '').startswith('Session cache is stopped.')):
+        legacy = _installed_discovery_request()
+        if legacy is not None:
+            return legacy(operation, payload, **options)
+    return result
+
+
 def discover(cfg, *, local=False, host=None, fields=('rows', 'resume'), deadline=None, refresh=False, observe=False, live_wait=False):
     context = {key: getattr(cfg, key, None) for key in ('repos', 'worktree', 'worktree_root', 'worktree_default')}
     targets = {'local': 'local', **({} if local else cfg.hosts)}
@@ -63,7 +75,8 @@ def discover(cfg, *, local=False, host=None, fields=('rows', 'resume'), deadline
     options = {'deadline': deadline} if deadline is not None else {}
     payload = {'fields': list(fields), 'hosts': [dict(host=host, target=target, context=context)
                                          for host, target in targets.items()]}
-    if 'rows' in fields and 'mcp' not in fields and ('resume' not in fields or _unified_browse()):
+    if ('rows' in fields and 'mcp' not in fields and ('resume' not in fields or _unified_browse())
+            or observe and not fields and _unified_browse()):
         payload['live'] = 'wait' if live_wait else 'browse'
     if 'rows' in fields and 'resume' in fields and _unified_browse():
         payload['row_projection'] = 'resume'
@@ -71,12 +84,7 @@ def discover(cfg, *, local=False, host=None, fields=('rows', 'resume'), deadline
         payload['refresh'] = True
     if observe:
         payload['observe'] = True
-    view = request('discover', payload, **options)
-    if (os.environ.get('T_PICKER_UNIFIED') == '1' and view.get('unavailable') and
-            view.get('message', '').startswith('Session cache is stopped.')):
-        legacy = _installed_discovery_request()
-        if legacy is not None:
-            view = legacy('discover', payload, **options)
+    view = _picker_cache_request('discover', payload, **options)
     if payload.get('row_projection') and view:
         # Older running services ignore the optional projection.
         _CACHE['compact_owner_rows'](view.get('hosts', []))
@@ -96,7 +104,7 @@ def hydrate_local(cfg, view, roots=None, slot=None):
         if key in local:
             scan[key] = local[key]
     with _spinner('Reading session details'):
-        result = request('hydrate', {'view': {'hosts': [scan]}, 'roots': roots, 'slot': slot})
+        result = _picker_cache_request('hydrate', {'view': {'hosts': [scan]}, 'roots': roots, 'slot': slot})
     if result.get('unavailable'):
         return dict(view, unavailable=True, message=result.get('message'))
     details = result['hosts'][0]
@@ -107,6 +115,135 @@ def hydrate_local(cfg, view, roots=None, slot=None):
         local.update({k: details[k] for k in ('terminals', 'details_checked') if k in details})
         local.pop('details_error', None)
     return view
+
+
+def resume_local_roots(cfg, aliases):
+    if len(aliases) == 1 and aliases[0] in cfg.repos:
+        root = cfg.repos[aliases[0]]
+        return (root, os.path.join(cfg.worktree_root, os.path.basename(root)))
+    return ()
+
+
+def resume_local_inventory(view):
+    """Compare live ownership and attachment even when the history collector is idle."""
+    host = next((h for h in view.get('hosts', []) if h['host'] == 'local'), {})
+    terminals = host.get('terminals') or {}
+    if host.get('live_error'):
+        return {}
+    owners = {}
+    for row in (host.get('value') or {}).get('rows', '').splitlines():
+        fields = row.split('\t', 7)
+        if len(fields) >= 7 and fields[2] in terminals:
+            owners[fields[2]] = dict(terminal=terminals[fields[2]], cwd=fields[1],
+                                     state=fields[3], agent=fields[6])
+    return owners
+
+
+def missing_live_details(view, roots=(), slot=None):
+    """Find incomplete numbered local owners in this picker's scope."""
+    host = next((h for h in view.get('hosts', []) if h['host'] == 'local'), {})
+    missing = []
+    for row in (host.get('value') or {}).get('rows', '').splitlines():
+        fields = row.split('\t', 9)
+        if len(fields) < 7 or fields[3] not in ('attached', 'detached') or not re.fullmatch(r'.+-[0-9]+', fields[2]):
+            continue
+        if slot and fields[2].rsplit('-', 1)[1] != str(slot):
+            continue
+        if roots and not any(fields[1] == root or fields[1].startswith(root.rstrip('/') + '/') for root in roots):
+            continue
+        if len(fields) < 9 or any(fields[i] in ('', '-') for i in (0, 5, 8)):
+            missing.append(fields[2])
+    return missing
+
+
+def merge_live_details(view, hydrated, roots=(), slot=None):
+    """Carry verified detail rows into fresh history only for the same current owner."""
+    local = next((h for h in view.get('hosts', []) if h['host'] == 'local'), {})
+    verified = next((h for h in hydrated.get('hosts', []) if h['host'] == 'local'), {})
+    if (not verified.get('details_checked') or verified.get('details_error') or hydrated.get('unavailable')
+            or local.get('live_error') or view.get('instance') != hydrated.get('instance')):
+        return
+    value = local.get('value') or {}
+    scanned = {}
+    for row in (verified.get('value') or {}).get('rows', '').splitlines():
+        fields = row.split('\t', 9)[:9]
+        if len(fields) == 9 and fields[0] not in ('', '-'):
+            scanned[fields[2]] = fields
+    unresolved = set(missing_live_details(view, roots, slot))
+    rows = []
+    for row in value.get('rows', '').splitlines():
+        fields = row.split('\t')
+        if len(fields) >= 7 and fields[2] in unresolved:
+            label = fields[2]
+            detail = scanned.get(label)
+            terminal = local.get('terminals', {}).get(label)
+            if (detail and terminal and terminal == verified.get('terminals', {}).get(label)
+                    and fields[1] == detail[1] and fields[6] == detail[6]
+                    and fields[0] in ('', '-', detail[0])):
+                merged = detail.copy()
+                merged[3] = fields[3]
+                if fields[0] == detail[0]:
+                    for index in (4, 5, 7, 8):
+                        if len(fields) > index and fields[index] not in ('', '-') and (index != 4 or fields[4] != 'unknown'):
+                            merged[index] = fields[index]
+                row = '\t'.join(merged)
+        rows.append(row)
+    if value:
+        value['rows'] = ''.join(row + '\n' for row in rows)
+
+
+class PickerLiveDetails:
+    """Resolve provisional rows once per local inventory snapshot, outside the input loop."""
+
+    def __init__(self, cfg, aliases, slot):
+        self.cfg = cfg
+        self.roots = resume_local_roots(cfg, aliases)
+        self.slot = slot
+        self.generation = None
+        self.verified = None
+        self.pending = None
+
+    def missing(self, view):
+        return missing_live_details(view, self.roots, self.slot)
+
+    @staticmethod
+    def snapshot_key(view):
+        local = next((h for h in view.get('hosts', []) if h['host'] == 'local'), {})
+        return view.get('instance'), local.get('checked'), local.get('live_revision'), local.get('terminals')
+
+    def retry(self):
+        if self.pending is None:
+            self.generation = self.verified = None
+
+    def observe(self, view):
+        """Apply a finished scan to this observation and schedule any newly missing details."""
+        generation = self.snapshot_key(view)
+        finished = self.pending is not None and self.pending.done()
+        if finished:
+            self.verified = self.pending.result()
+            self.pending = None
+        if self.verified and (finished or generation == self.generation):
+            merge_live_details(view, self.verified, self.roots, self.slot)
+        if not self.missing(view) or self.pending is not None or generation == self.generation:
+            return finished
+        self.generation = generation
+        self.verified = None
+        local = next(h for h in view['hosts'] if h['host'] == 'local')
+        scan = {'instance': view.get('instance'), 'hosts': [dict(local)]}
+        future = self.pending = Future()
+
+        def read_details():
+            try:
+                result = hydrate_local(self.cfg, scan, self.roots, self.slot)
+            except Exception as error:
+                # Resolve the pending read even if an older cache adapter fails.
+                result = {'unavailable': True, 'message': str(error)}
+            future.set_result(result)
+
+        # The observer keeps handling input requests and host completions while
+        # the existing cache worker verifies details. Closing fzf ends the wait.
+        threading.Thread(target=read_details, daemon=True).start()
+        return True
 
 
 def _hydrate_local(cfg, view, roots=None, slot=None):
@@ -403,6 +540,9 @@ def resume_health(view):
         hosts.append(dict(host=host['host'], status=status, checked=host.get('checked'), observed=host.get('observed')))
     health = dict(hosts=hosts, auth_hosts=auth_hosts,
                   unavailable=bool(view.get('unavailable') or view.get('wait_unavailable')))
+    if _unified_browse():
+        health['local_owners'] = resume_local_inventory(view)
+        health['instance'] = view.get('instance')
     if view.get('message'):
         health['message'] = view['message']
     if any(host.get('work_revision') for host in view.get('hosts', [])):

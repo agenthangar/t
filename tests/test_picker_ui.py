@@ -3,6 +3,7 @@ import os
 import json
 from pathlib import Path
 import re
+import runpy
 import shlex
 import shutil
 import subprocess
@@ -255,7 +256,7 @@ esac
                     ps.chmod(0o700)
                     env['PATH'] = directory + os.pathsep + env['PATH']
                 worker = subprocess.Popen(
-                    [sys.executable, str(ROOT / 'libexec/t_session_cache.py'), 'serve'],
+                    [sys.executable, str(ROOT / 'libexec/t_session_cache.py'), 'serve-managed'],
                     env=env, cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 cache_processes.append(worker)
                 probe = ('import runpy,sys; m=runpy.run_path(sys.argv[1]); '
@@ -342,6 +343,31 @@ _t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
                               'public-unified-resume': 't session resume api',
                               'public-unified-all': 't session open api --local --days all'}[profile]
                 redirect = ''
+            if profile in ('public-delayed-details', 'public-delayed-details-legacy'):
+                shell = 'zsh -f'
+                env['T_DISCOVERY_COLLECTOR'] = '0'
+                env['PATH'] = str(ROOT / 'bin') + os.pathsep + env['PATH']
+                env.update(T_NO_UPDATE_CHECK='1', T_NO_AUTORELOAD='1',
+                           T_LOCAL_RC=str(root / 'local.zsh'),
+                           XDG_RUNTIME_DIR=directory, CODEX_HOME=str(root / '.codex'),
+                           CLAUDE_CONFIG_DIR=str(root / '.claude'))
+                (root / 'api').mkdir()
+                (root / 'local.zsh').write_text('DEV_REPOS[api]="$HOME/api"\nREMOTE_HOSTS[mini]="mini"\n')
+                (root / 'hold-collector').touch()
+                runpy.run_path(str(ROOT / 'tests/fixtures/picker_live_cache.py'))['install'](root)
+                if profile.endswith('-legacy'):
+                    (root / 'fzf').write_text(
+                        '#!' + sys.executable + '\nimport os, subprocess, sys\n'
+                        + 'command = ' + repr(shutil.which('fzf')) + '\n'
+                        + 'if sys.argv[1:] == ["--help"]:\n'
+                        + '    print(subprocess.check_output([command, "--help"], text=True).replace("--id-nth", "--legacy-id"))\n'
+                        + 'else: os.execv(command, [command, *sys.argv[1:]])\n')
+                    (root / 'fzf').chmod(0o700)
+                env['PATH'] = directory + os.pathsep + env['PATH']
+                (root / '.zshenv').write_text('export PATH=' + shlex.quote(env['PATH']) + '\n')
+                prefix = (f'source {shlex.quote(str(ROOT / "t.plugin.zsh"))}\n'
+                          'cd "$HOME/api"\n: > "$HOME/selected"\n')
+                picker_cmd, redirect = 't open api', ''
             if profile in ('public-open', 'public-open-cli', 'public-open-all', 'public-open-kill',
                            'public-open-wait', 'public-kill'):
                 from test_open_picker import ROWS
@@ -428,7 +454,8 @@ _t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
                         and fits):
                     return screen
                 time.sleep(.05)
-            pytest.fail(f'Picker never displayed {text!r}:\n{screen}')
+            errors = ''.join(path.read_text() for path in root.glob('t-picker.*/observe-error'))
+            pytest.fail(f'Picker never displayed {text!r}:\n{screen}\n{errors}')
 
         def finish(key='Enter', status=0):
             tmux('send-keys', key)
@@ -451,6 +478,10 @@ _t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
         keys.resize = lambda width, height: tmux('resize-window', '-x', str(width), '-y', str(height))
         keys.saved_resume_row = saved_resume_row
         keys.hold_collector = lambda: (root / 'hold-collector').touch()
+        keys.hydrate_started = lambda: (root / 'hydrate-started').exists()
+        keys.manual_refresh_requested = lambda: (root / 'manual-refresh-requested').exists()
+        keys.fail_next_refresh = lambda: (root / 'fail-next-refresh').touch()
+        keys.observer_running = lambda: any(root.glob('t-picker.*/observe.pid'))
         keys.release_collector = lambda: (root / 'hold-collector').unlink(missing_ok=True)
         def backfill_saved_work():
             path, = (root / '.claude/projects').glob('*/sid1.jsonl')
@@ -1423,7 +1454,8 @@ def test_shared_resume_reference_real_picker_spacing_and_marks(picker):
 def test_unified_picker_matches_approved_mockup(picker):
     start, wait, keys, finish = picker
     start(profile='unified', mode='resume', width=120, height=36)
-    frame = wait('Fix token refresh', focused='Fix token refresh')
+    frame = wait('resume conversation', focused='Fix token refresh',
+                 ordered=('▸ 2 more', 'Polish empty states'))
     assert 'Restore keyboard navigation' in frame and 'Polish empty states' in frame, frame
     assert '2 more' in frame and 'resume conversation' in frame, frame
     assert 'Rotate signing keys' not in frame and 'Trace slow requests' not in frame, frame
@@ -1556,6 +1588,28 @@ def test_unified_picker_edits_filters_with_no_matching_rows(picker):
 
 
 @pytest.mark.fzf_compat
+def test_public_open_first_filter_updates_header_and_preserves_live_details(picker):
+    start, wait, keys, finish = picker
+    start(profile='public-unified-open', mode='resume', width=193, height=80)
+    wait('Ctrl-T Open + Resume', focused='Fix token refresh')
+    keys('C-t')
+    wait('Ctrl-T Resume only', focused='Retained at cutoff', absent=('Fix token refresh',))
+    keys('C-t')
+    frame = wait('Ctrl-T Open only', focused='Fix token refresh', absent=('Retained at cutoff',))
+    heading = next(line for line in frame.splitlines() if 'STATUS' in line)
+    live = next(line for line in frame.splitlines() if 'Fix token refresh' in line)
+    assert live[heading.index('LAST TURN'):heading.index('TITLE')].strip() not in ('', '-', '—'), frame
+    assert not live[heading.index('PRS'):heading.index('REPO')].strip(), frame
+    keys('C-r')
+    frame = wait('Repository: api', focused='Fix token refresh')
+    assert 'Ctrl-T Open only' in frame
+    keys('C-t')
+    frame = wait('Ctrl-T Attached', focused='Fix token refresh')
+    assert 'Repository: api' in frame
+    assert finish('Escape', status=130) == []
+
+
+@pytest.mark.fzf_compat
 @pytest.mark.parametrize('profile', ['public-unified-open', 'public-unified-resume', 'public-unified-all'])
 def test_public_session_picker_defaults_and_actions(picker, profile):
     start, wait, keys, finish = picker
@@ -1598,4 +1652,75 @@ def test_narrow_tall_picker_separates_filters_and_sort(picker, profile):
     assert 'hidden' in lines[sort_row - 2] and '▸' in frame
     keys('C-y')
     wait('Sort: repo')
+    assert finish('Escape', status=130) == []
+
+
+@pytest.mark.fzf_compat
+@pytest.mark.parametrize('legacy', [False, True], ids=['stable-ids', 'legacy'])
+def test_public_open_observer_hydrates_without_losing_filters(picker, legacy):
+    start, wait, keys, finish = picker
+    start(profile='public-delayed-details-legacy' if legacy else 'public-delayed-details',
+          mode='resume', width=193, height=80)
+    frame = wait('Saved conversation', ordered=('3/3 (0)',),
+                 absent=('Hydrated token refresh',))
+    assert 'Loading local session details' in frame
+    assert 'mini unreachable' in frame
+    keys('C-t')
+    frame = wait('Ctrl-T Resume only', focused='Saved conversation', ordered=('1/1 (0)',))
+    assert '1/1 (0)' in frame
+    keys('C-t')
+    frame = wait('Ctrl-T Open only', ordered=('2/2 (0)',),
+                 absent=('Saved conversation', 'Hydrated token refresh'))
+    assert '2/2 (0)' in frame
+    keys('C-r')
+    wait('Repository: api', absent=('Saved conversation', 'Hydrated token refresh'))
+    keys('Up', 'Up')
+    wait('Earlier live work', focused='Earlier live work')
+    keys('Down')
+    wait('Ctrl-T Open only', row_pattern=r'^.*▸.*\b3\b')
+    keys('Tab')
+    wait('(1)')
+    keys('Up', 'Up', 'Down')
+    wait('Ctrl-T Open only', row_pattern=r'^.*▸.*\b3\b')
+    deadline = time.monotonic() + 5
+    while not keys.hydrate_started() and time.monotonic() < deadline:
+        time.sleep(.025)
+    assert keys.hydrate_started(), 'observer did not request local details'
+    keys('C-u')
+    deadline = time.monotonic() + 5
+    while not keys.manual_refresh_requested() and time.monotonic() < deadline:
+        time.sleep(.025)
+    assert keys.manual_refresh_requested(), 'Ctrl-U did not request live refresh during hydration'
+    keys.release_collector()
+    frame = wait('Hydrated token refresh', focused='Hydrated token refresh',
+                 timeout=15, ordered=('2/2 (1)', 'Hydrated token refresh', 'Earlier live work'),
+                 absent=('Saved conversation', 'Loading local session details', 'Local session details unavailable'))
+    assert 'Ctrl-T Open only' in frame and 'Repository: api' in frame
+    heading = next(line for line in frame.splitlines() if 'STATUS' in line)
+    live = next(line for line in frame.splitlines() if 'Hydrated token refresh' in line)
+    last_turn = live[heading.index('LAST TURN'):heading.index('TITLE')].strip()
+    assert last_turn not in ('', '-', '—'), frame
+    assert '#81' in live
+    assert 'mini unreachable' in frame
+    assert finish('Escape', status=130) == []
+
+
+@pytest.mark.fzf_compat
+def test_public_open_can_refresh_again_after_cache_disconnects(picker):
+    start, wait, keys, finish = picker
+    start(profile='public-delayed-details', mode='resume', width=193, height=80)
+    wait('Saved conversation')
+    keys.release_collector()
+    wait('Hydrated token refresh', absent=('Loading local session details',))
+    keys.fail_next_refresh()
+    keys('C-u')
+    wait('Session cache temporarily unavailable')
+    deadline = time.monotonic() + 5
+    while keys.observer_running() and time.monotonic() < deadline:
+        time.sleep(.025)
+    assert not keys.observer_running()
+    keys('C-u')
+    wait('mini unreachable', ordered=('mini unreachable', 'Hydrated token refresh'),
+         absent=('Session cache temporarily unavailable', 'Loading local session details', 'Refreshing local'))
+    assert keys.observer_running()
     assert finish('Escape', status=130) == []

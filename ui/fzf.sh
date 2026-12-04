@@ -431,7 +431,7 @@ Tab mark ✓"
       # shellcheck disable=SC2016
       _t_picker_start='execute-silent(printf "%s" "$FZF_PORT" > "$T_PICKER_VIEWS/pan-port")'
       # shellcheck disable=SC2016
-      set -- --disabled --listen=127.0.0.1:0 --bind='f11:execute-silent(cp "$T_PICKER_VIEWS/pan-sync-request" "$T_PICKER_VIEWS/pan-sync-ack")' --bind='change:execute-silent(sh "$T_PICKER_TOGGLE" search {q})+reload-sync(cat "$T_PICKER_CURRENT")+transform-header(cat "$T_PICKER_CURRENT_HEADER")' "$@"
+      set -- --disabled --listen=127.0.0.1:0 --bind='f11:execute-silent(cp "$T_PICKER_VIEWS/pan-sync-request" "$T_PICKER_VIEWS/pan-sync-ack")' --bind='change:execute-silent(sh "$T_PICKER_TOGGLE" search {q})+transform-header(cat "$T_PICKER_CURRENT_HEADER")+reload-sync(cat "$T_PICKER_CURRENT")' "$@"
     fi
     if { [ "${T_PICKER_SESSION_FILTERS:-}" = resume ] || [ "${T_PICKER_SESSION_FILTERS:-}" = recovery ]; } && [ -n "$_t_picker_terminal" ] && [ "${_t_picker_size#* }" -gt 40 ] && [ "${_t_picker_size%% *}" -gt 14 ]; then
       case $_t_picker_fzf_help in
@@ -501,11 +501,11 @@ SH
     _t_picker_header=$T_PICKER_CURRENT_HEADER
   fi
   # Generic transform was added after fzf 0.44. The three actions below are
-  # supported by Ubuntu 24.04's fzf: update files, reload rows, then read the
-  # matching header. execute-silent finishes before the following actions run.
+  # supported by Ubuntu 24.04's fzf. Publish the matching header before the
+  # reload, which may supersede the remaining actions in a binding.
   # Expanded by fzf's action shell, not by this shell.
   # shellcheck disable=SC2016
-  _t_picker_bind="ctrl-a:${T_PICKER_CLEAR_MARKS}"'execute-silent(sh "$T_PICKER_TOGGLE" all)+reload-sync(cat "$T_PICKER_CURRENT")+transform-header(cat "$T_PICKER_CURRENT_HEADER"),ctrl-f:'"${T_PICKER_CLEAR_MARKS}"'execute-silent(sh "$T_PICKER_TOGGLE" default)+reload-sync(cat "$T_PICKER_CURRENT")+transform-header(cat "$T_PICKER_CURRENT_HEADER")'
+  _t_picker_bind="ctrl-a:${T_PICKER_CLEAR_MARKS}"'execute-silent(sh "$T_PICKER_TOGGLE" all)+transform-header(cat "$T_PICKER_CURRENT_HEADER")+reload-sync(cat "$T_PICKER_CURRENT"),ctrl-f:'"${T_PICKER_CLEAR_MARKS}"'execute-silent(sh "$T_PICKER_TOGGLE" default)+transform-header(cat "$T_PICKER_CURRENT_HEADER")+reload-sync(cat "$T_PICKER_CURRENT")'
   if [ -n "$T_PICKER_SESSION_MASK" ]; then
     _t_picker_bind=
     _t_picker_second_key=
@@ -521,7 +521,7 @@ SH
     for _t_picker_spec in ctrl-a:all ctrl-f:default "$_t_picker_first_key" "$_t_picker_second_key"; do
       [ -n "$_t_picker_spec" ] || continue
       _t_picker_key=${_t_picker_spec%:*} _t_picker_action=${_t_picker_spec#*:}
-      _t_picker_bind="${_t_picker_bind}${_t_picker_bind:+,}${_t_picker_key}:${T_PICKER_CLEAR_MARKS}execute-silent(sh \"\$T_PICKER_TOGGLE\" $_t_picker_action)+reload-sync(cat \"\$T_PICKER_CURRENT\")+transform-header(cat \"\$T_PICKER_CURRENT_HEADER\")"
+      _t_picker_bind="${_t_picker_bind}${_t_picker_bind:+,}${_t_picker_key}:${T_PICKER_CLEAR_MARKS}execute-silent(sh \"\$T_PICKER_TOGGLE\" $_t_picker_action)+transform-header(cat \"\$T_PICKER_CURRENT_HEADER\")+reload-sync(cat \"\$T_PICKER_CURRENT\")"
     done
   fi
   if [ -n "${T_PICKER_FILTER_HELPER:-}" ]; then
@@ -554,7 +554,7 @@ SH
         settings|interface) _t_picker_execute=execute ;;
         agent|host|repo) [ "${T_PICKER_UNIFIED:-}" = 1 ] || _t_picker_execute=execute ;;
       esac
-      _t_picker_bind="${_t_picker_bind}${_t_picker_bind:+,}${_t_picker_key}:${T_PICKER_CLEAR_MARKS}${_t_picker_execute}(sh \"\$T_PICKER_TOGGLE\" $_t_picker_action$_t_picker_args)+reload-sync(cat \"\$T_PICKER_CURRENT\")+transform-header(cat \"\$T_PICKER_CURRENT_HEADER\")"
+      _t_picker_bind="${_t_picker_bind}${_t_picker_bind:+,}${_t_picker_key}:${T_PICKER_CLEAR_MARKS}${_t_picker_execute}(sh \"\$T_PICKER_TOGGLE\" $_t_picker_action$_t_picker_args)+transform-header(cat \"\$T_PICKER_CURRENT_HEADER\")+reload-sync(cat \"\$T_PICKER_CURRENT\")"
     done
   fi
   if [ -n "${T_PICKER_FILTER_HELPER:-}" ]; then
@@ -565,7 +565,7 @@ SH
       # shellcheck disable=SC2016
       _t_picker_bind="$_t_picker_bind,"'alt-f:execute-silent(sh "$T_PICKER_TOGGLE" edit-filters)+transform-header(cat "$T_PICKER_CURRENT_HEADER")'
       fi
-      _t_picker_bind="${_t_picker_bind},alt-m:${T_PICKER_CLEAR_MARKS}execute-silent(sh \"\$T_PICKER_TOGGLE\" merged)+reload-sync(cat \"\$T_PICKER_CURRENT\")+transform-header(cat \"\$T_PICKER_CURRENT_HEADER\")"
+      _t_picker_bind="${_t_picker_bind},alt-m:${T_PICKER_CLEAR_MARKS}execute-silent(sh \"\$T_PICKER_TOGGLE\" merged)+transform-header(cat \"\$T_PICKER_CURRENT_HEADER\")+reload-sync(cat \"\$T_PICKER_CURRENT\")"
       if [ "${T_PICKER_RESUME_LAST:-}" = 1 ]; then
         # Unlike accepting a row, this action also works with no search matches.
         # shellcheck disable=SC2016
@@ -577,17 +577,25 @@ SH
         if [ "$T_PICKER_SESSION_FILTERS" = recovery ]; then
           # Recovery refresh reads a local snapshot without waiting for hosts.
           # shellcheck disable=SC2016
-          _t_picker_bind="${_t_picker_bind},ctrl-u:${_t_picker_track}${T_PICKER_CLEAR_MARKS}"'execute-silent(sh -c "$T_PICKER_REFRESH_CALLBACK")+execute-silent(sh "$T_PICKER_TOGGLE" current)+reload-sync(cat "$T_PICKER_CURRENT")+transform-header(cat "$T_PICKER_CURRENT_HEADER")'
+          _t_picker_bind="${_t_picker_bind},ctrl-u:${_t_picker_track}${T_PICKER_CLEAR_MARKS}"'execute-silent(sh -c "$T_PICKER_REFRESH_CALLBACK")+execute-silent(sh "$T_PICKER_TOGGLE" current)+transform-header(cat "$T_PICKER_CURRENT_HEADER")+reload-sync(cat "$T_PICKER_CURRENT")'
         elif [ -n "$_t_picker_viewport" ]; then
           export FZF_API_KEY T_PICKER_TRACK="$_t_picker_track"
           [ "${T_PICKER_PAN:-}" = 1 ] || FZF_API_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
           : > "$_t_picker_dir/refresh-enabled"
-          # The action only queues a request. The worker renders and publishes
-          # updates through the same listener used for startup discovery.
+          # A refresh also reconnects a picker whose observer exited.
+          cat > "$_t_picker_dir/observe" <<'SH'
+case ${1:-} in refresh) touch "$T_PICKER_VIEWS/refresh-request" ;; esac
+pid_file=$T_PICKER_VIEWS/observe.pid
+if [ -s "$pid_file" ] && read -r worker < "$pid_file" && kill -0 "$worker" 2>/dev/null; then
+  exit 0
+fi
+T_PICKER_OBSERVE=1 sh -c "exec $T_PICKER_REFRESH_CALLBACK" </dev/null >/dev/null 2>&1 &
+echo "$!" > "$pid_file"
+SH
           # shellcheck disable=SC2016
-          _t_picker_bind="${_t_picker_bind},"'ctrl-u:execute-silent(touch "$T_PICKER_VIEWS/refresh-request")'
+          _t_picker_bind="${_t_picker_bind},"'ctrl-u:execute-silent(sh "$T_PICKER_VIEWS/observe" refresh)'
           # shellcheck disable=SC2016
-          _t_picker_start="${_t_picker_start}${_t_picker_start:++}"'execute-silent(T_PICKER_OBSERVE=1 sh -c "exec $T_PICKER_REFRESH_CALLBACK" </dev/null >/dev/null 2>&1 & echo $! > "$T_PICKER_VIEWS/observe.pid")'
+          _t_picker_start="${_t_picker_start}${_t_picker_start:++}"'execute-silent(sh "$T_PICKER_VIEWS/observe")'
           [ "${T_PICKER_PAN:-}" = 1 ] || set -- --listen=127.0.0.1:0 "$@"
         fi
       fi
@@ -597,7 +605,7 @@ SH
         case $T_PICKER_SESSION_FILTERS in open|kill) continue ;; esac
       fi
       _t_picker_key=${_t_picker_spec%:*} _t_picker_action=${_t_picker_spec#*:}
-      _t_picker_bind="${_t_picker_bind},${_t_picker_key}:${T_PICKER_CLEAR_MARKS}execute-silent(sh \"\$T_PICKER_TOGGLE\" sort-$_t_picker_action)+reload-sync(cat \"\$T_PICKER_CURRENT\")+transform-header(cat \"\$T_PICKER_CURRENT_HEADER\")"
+      _t_picker_bind="${_t_picker_bind},${_t_picker_key}:${T_PICKER_CLEAR_MARKS}execute-silent(sh \"\$T_PICKER_TOGGLE\" sort-$_t_picker_action)+transform-header(cat \"\$T_PICKER_CURRENT_HEADER\")+reload-sync(cat \"\$T_PICKER_CURRENT\")"
     done
   fi
   if [ -n "${T_OPEN_OBSERVE:-}" ] || { [ "${T_PICKER_SESSION_FILTERS:-}" = open ] && [ -n "${T_PICKER_KILL_CALLBACK:-}" ]; }; then
