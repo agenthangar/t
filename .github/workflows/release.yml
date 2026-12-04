@@ -33,6 +33,7 @@ jobs:
       sha: ${{ steps.plan.outputs.sha }}
       previous: ${{ steps.plan.outputs.previous }}
       automatic: ${{ steps.plan.outputs.automatic }}
+      performance_baseline: ${{ steps.plan.outputs.performance_baseline }}
       controller: ${{ steps.plan.outputs.controller }}
     steps:
       - uses: actions/checkout@v7
@@ -60,6 +61,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       ref: ${{ needs.plan.outputs.sha }}
+      performance_baseline: ${{ needs.plan.outputs.performance_baseline }}
   archive:
     needs: [plan, validate]
     if: needs.plan.outputs.tag != '' && needs.validate.outputs.sha == needs.plan.outputs.sha && !inputs.validate_only
