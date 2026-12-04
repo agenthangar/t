@@ -359,7 +359,7 @@ def paint_workflow(tmux, pane, workflow, policy, tool, section, stage):
 
 def write_layout(tmux, pane, state, remember=False):
     rows, prefs, section, stage = (state[key] for key in ('rows', 'prefs', 'section', 'stage'))
-    options = {ROW_STATE: json.dumps(state)} if remember else {}
+    options = {}
     active_label = next((label for key, label, _ in rows[1:] if key == stage), '')
     if prefs.get('paused'):
         hint = 'workflow paused'
@@ -372,13 +372,17 @@ def write_layout(tmux, pane, state, remember=False):
         options.update(layout_options(rows, prefs, section, stage))
     else:
         options[WORKFLOW_STATUS] = ''
-    commands = []
-    for name, value in options.items():
-        if commands:
-            commands.append(';')
-        commands.extend(['set-option', '-p', '-t', pane, name, value])
-    if tmux(*commands).returncode:
-        raise ValueError('The status row could not be updated.')
+    if remember:
+        options[ROW_STATE] = json.dumps(state)
+    # Send a single redraw transaction even when several responsive layouts
+    # exceed tmux's command-message size limit. The server shares our filesystem.
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', prefix='t-status-') as config:
+        for name, value in options.items():
+            config.write(shlex.join(['set-option', '-p', '-t', pane, name, value]) + '\n')
+        config.flush()
+        result = tmux('source-file', config.name)
+    if result.returncode:
+        raise ValueError('The status row could not be updated: ' + result.stderr.strip())
 
 
 def layout_options(rows, prefs, section, stage):
