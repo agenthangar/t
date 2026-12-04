@@ -16029,6 +16029,24 @@ def _bare_entry():
     return _onboarding_start(cfg)
 
 
+def _picker_snapshot_rows(source, argv, terminals):
+    """Render rows with the same owner proof used by picker actions."""
+    rows = _parse_rows(source, host_prefixed=True)
+    raw_rows = iter(line for line in source.splitlines() if line.count('\t') >= 6)
+    include_owner = terminals is not None or os.environ.get('T_PICKER_OWNER_IDS') == '1'
+    for line in _session_picker_rows(rows, remote="--remote" in argv, scoped="--repo" in argv,
+                                    compact="--compact" in argv, header="--header" in argv, last_turn="--last-turn" in argv):
+        fields = line.split('\t', 3)
+        if include_owner and len(fields) == 4:
+            raw = next(raw_rows)
+            terminal = ''
+            if (terminals is not None and fields[0] == 'local' and fields[2] in ('attached', 'detached')
+                    and re.fullmatch(r'.+-[0-9]+', fields[1])):
+                terminal = terminals.get(fields[1], 'unverified')
+            line += '\t' + '\t'.join([terminal, raw.split('\t')[1], base64.b64encode(raw.encode()).decode()])
+        yield line
+
+
 def _main(argv):
     if argv == ['__cache-share-targets']:
         helper = runpy.run_path(os.path.join(_t_source_root(), 'libexec/t_share_sessions.py'))
@@ -16037,8 +16055,8 @@ def _main(argv):
 
     if argv == ['__cache-hydrate']:
         payload = json.load(sys.stdin)
-        result = _session_discovery()['_hydrate_local'](
-            Config(), payload['view'], payload.get('roots'), payload.get('slot'))
+        inventory = runpy.run_path(str(Path(_t_source_root()) / 'libexec/t_live_inventory.py'))
+        result = inventory['hydrate_local'](payload['view'], payload.get('roots'), payload.get('slot'))
         print(json.dumps(result))
         return 0
 
@@ -16176,6 +16194,18 @@ def _main(argv):
             Path(str(notice_path) + '.owners').write_text(json.dumps(terminals))
         cache['announce'](view)
         text = cache['rows'](view, **projection)
+        if '--render-picker' in argv and '--notice-file' in argv:
+            source = text if projection['prefixed'] else ''.join(
+                'local\t' + line + '\n' for line in text.splitlines())
+            display_options = ['--compact', '--header', '--last-turn']
+            if not options['local']:
+                display_options.append('--remote')
+            if repo:
+                display_options.append('--repo')
+            display = os.open(str(notice_path) + '.display', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(display, 'w') as stream:
+                for line in _picker_snapshot_rows(source, display_options, terminals or {}):
+                    print(line, file=stream)
         if '--basic' in argv:
             text = ''.join('\t'.join(row.split('\t')[:8]) + '\n' for row in text.splitlines())
         sys.stdout.write(text)
@@ -16341,23 +16371,9 @@ def _main(argv):
         finally:
             history.store.close()
     if argv and argv[0] == "__session-picker-rows" and set(argv[1:]) <= {"--remote", "--repo", "--compact", "--header", "--last-turn"}:
-        source = sys.stdin.read()
-        rows = _parse_rows(source, host_prefixed=True)
-        raw_rows = iter(line for line in source.splitlines() if line.count('\t') >= 6)
         owners = os.environ.get('T_OPEN_OWNERS')
         terminals = (json.loads(Path(owners).read_text()) or {}) if owners and Path(owners).is_file() else None
-        include_owner = terminals is not None or os.environ.get('T_PICKER_OWNER_IDS') == '1'
-        for line in _session_picker_rows(rows, remote="--remote" in argv, scoped="--repo" in argv,
-                                        compact="--compact" in argv, header="--header" in argv, last_turn="--last-turn" in argv):
-            fields = line.split('\t', 3)
-            if include_owner and len(fields) == 4:
-                import base64
-                raw = next(raw_rows)
-                terminal = ''
-                if (terminals is not None and fields[0] == 'local' and fields[2] in ('attached', 'detached')
-                        and re.fullmatch(r'.+-[0-9]+', fields[1])):
-                    terminal = terminals.get(fields[1], 'unverified')
-                line += '\t' + '\t'.join([terminal, raw.split('\t')[1], base64.b64encode(raw.encode()).decode()])
+        for line in _picker_snapshot_rows(sys.stdin.read(), argv[1:], terminals):
             print(line)
         return 0
     if argv == ["__update-check"]:

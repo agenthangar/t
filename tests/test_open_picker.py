@@ -1,4 +1,7 @@
 """Public open picker parity with the detailed session list, using sandbox stubs."""
+import io
+import sys
+
 import pytest
 
 from test_agent_seam import zsh  # noqa: F401 — shared isolated shell fixture
@@ -583,6 +586,27 @@ def test_verified_empty_open_stays_in_picker_until_cancel(zsh, tmp_path):
     ''', _tty=True, **env)
     assert result.returncode == 130 and 'UNEXPECTED' not in result.stdout
     assert (tmp_path / 'picker.log').read_text() == ''
+
+
+def test_open_snapshot_renders_the_same_private_rows_as_the_picker_formatter(t_mod, tmp_path, monkeypatch, capsys):
+    source = 'sid\t/repo\tapi-2\tdetached\tactive\tTask\tcodex\n'
+    view = {'hosts': [{'host': 'local', 'terminals': {'api-2': '17/$1'}}]}
+    cache = dict(require_open_network=lambda *_args, **_options: None,
+                 bounded_snapshot=lambda *_args, **_options: (view, ''),
+                 announce=lambda _: None, rows=lambda *_args, **_options: source)
+    monkeypatch.setattr(t_mod, '_session_discovery', lambda: cache)
+    monkeypatch.setattr(t_mod, '_watchers', lambda: {'records': lambda _: [], 'label': lambda _: '—'})
+    monkeypatch.setenv('COLUMNS', '100')
+    notice = tmp_path / 'notice'
+    assert t_mod._main(['__cache-rows', '--open', '--local', '--unprefixed', '--render-picker',
+                        '--notice-file', str(notice)]) == 0
+    assert capsys.readouterr().out == source
+    display = notice.with_suffix('.display')
+    monkeypatch.setenv('T_OPEN_OWNERS', str(notice.with_suffix('.owners')))
+    monkeypatch.setattr(sys, 'stdin', io.StringIO('local\t' + source))
+    assert t_mod._main(['__session-picker-rows', '--compact', '--header', '--last-turn']) == 0
+    assert display.read_text() == capsys.readouterr().out
+    assert display.stat().st_mode & 0o777 == 0o600
 
 
 def test_explicit_remote_empty_picker_preserves_no_candidate_result(zsh):

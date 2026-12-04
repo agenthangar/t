@@ -8,14 +8,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_local_details_use_scoped_scanner_and_preserve_matching_extras(monkeypatch):
-    api = runpy.run_path(str(ROOT / 'libexec/t_session_discovery.py'))
-    hydrate = api['_hydrate_local']
+    api = runpy.run_path(str(ROOT / 'libexec/t_live_inventory.py'))
+    hydrate = api['hydrate_local']
     namespace = hydrate.__globals__
-    real_run_path = namespace['runpy'].run_path
     identity = dict(terminal='123/$1', cwd='/repo', state='detached', agent='codex', stamp='id')
-    monkeypatch.setattr(namespace['runpy'], 'run_path', lambda path: (
-        {'scan': lambda: ('/socket', {'repo-1': identity})}
-        if str(path).endswith('t_live_inventory.py') else real_run_path(path)))
+    monkeypatch.setitem(namespace, 'scan', lambda: ('/socket', {'repo-1': identity}))
     def run(args, **kwargs):
         assert '_dev_session_rows --lightweight' in args[-1]
         assert kwargs['env']['T_DISCOVERY_SCOPE_ROOTS'] == '/repo'
@@ -24,7 +21,7 @@ def test_local_details_use_scoped_scanner_and_preserve_matching_extras(monkeypat
     monkeypatch.setattr(namespace['subprocess'], 'run', run)
     old = 'id\t/repo\trepo-1\tdetached\tactive\tOld title\tcodex\told model\t-\t{"lead_model":"model"}\n'
     view = {'hosts': [{'host': 'local', 'value': {'rows': old}}]}
-    result = hydrate(SimpleNamespace(), view, ['/repo'], '1')
+    result = hydrate(view, ['/repo'], '1')
     fields = result['hosts'][0]['value']['rows'].strip().split('\t')
     assert fields[5:9] == ['New title', 'codex', 'model', '2026-11-27T20:00:00Z']
     assert fields[9] == '{"lead_model":"model"}'

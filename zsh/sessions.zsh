@@ -1182,8 +1182,11 @@ _dev_ownership_rows_impl() {
   local s state dir pid agent sid batch_output db key
   local -a slots frames fields
   local -A pane_sids
-  # A fresh observation at EACH safety checkpoint; no discovery TTL authorizes launch.
-  _DEV_PS_AT=0; _DEV_PS_COMM=()
+  # Ownership checkpoints always sample again. The display scanner can share
+  # the process table it just read with its own detail pass.
+  if [[ ${1:-} != --display-snapshot ]]; then
+    _DEV_PS_AT=0; _DEV_PS_COMM=()
+  fi
   _dev_ps_snapshot
   while IFS='|' read -r s state dir; do
     [[ $s == dev-* && $state == (attached|detached) && $dir == /* ]] || continue
@@ -1267,16 +1270,19 @@ _dev_session_rows_cli() {
   local s short sid psid dir state context summary agent i mr mrest REPLY
   local -A lightweight_sids lightweight_agents
   if [[ ${T_DISCOVERY_LIGHTWEIGHT:-0} == 1 ]]; then
+    _DEV_PS_AT=0; _DEV_PS_COMM=()
+  fi
+  _dev_ps_snapshot
+  if [[ ${T_DISCOVERY_LIGHTWEIGHT:-0} == 1 ]]; then
     local owner
     local -a identity
-    for owner in "${(@f)$(_dev_ownership_rows_impl)}"; do
+    for owner in "${(@f)$(_dev_ownership_rows_impl --display-snapshot)}"; do
       identity=("${(@ps:\t:)owner}")
       (( $#identity >= 7 )) || continue
       lightweight_sids[dev-$identity[3]]=$identity[1]
       lightweight_agents[dev-$identity[3]]=$identity[7]
     done
   fi
-  _dev_ps_snapshot
   # tmux replaces literal tabs in -F with `_` on macOS 3.7c. Keep the
   # variable-length path last so read retains any `|` in a worktree name.
   local inventory

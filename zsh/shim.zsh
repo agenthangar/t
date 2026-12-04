@@ -604,7 +604,7 @@ _t_open_picker() {
     fi
     return $picker_result
   } always {
-    rm -f -- "$_T_OPEN_NOTICE_FILE" "$_T_OPEN_NOTICE_FILE.owners"
+    rm -f -- "$_T_OPEN_NOTICE_FILE" "$_T_OPEN_NOTICE_FILE.owners" "$_T_OPEN_NOTICE_FILE.display"
   }
 }
 
@@ -630,10 +630,10 @@ _t_open_picker_impl() {
     (( inventory_rc == 0 )) || return 1
     format_args=(--remote)
   elif [[ -n $remote ]]; then
-    rows=$(_t_discovery_rows --open --notice-file "$_T_OPEN_NOTICE_FILE" "${cache_scope[@]}" --details) || return $?
+    rows=$(COLUMNS=${COLUMNS:-80} _t_discovery_rows --open --notice-file "$_T_OPEN_NOTICE_FILE" --render-picker "${cache_scope[@]}" --details) || return $?
     format_args=(--remote)
   else
-    rows=$(_t_discovery_rows --open --notice-file "$_T_OPEN_NOTICE_FILE" "${cache_scope[@]}" --local --unprefixed --details) || return $?
+    rows=$(COLUMNS=${COLUMNS:-80} _t_discovery_rows --open --notice-file "$_T_OPEN_NOTICE_FILE" --render-picker "${cache_scope[@]}" --local --unprefixed --details) || return $?
     rows=$(print -r -- "$rows" | awk 'NF {print "local\t" $0}')
   fi
   for row in "${(@f)rows}"; do
@@ -656,7 +656,11 @@ _t_open_picker_impl() {
     fi
   fi
   [[ -n $repo ]] && format_args+=(--repo)
-  rows=$(print -rl -- "${candidates[@]}" | T_OPEN_OWNERS="$_T_OPEN_NOTICE_FILE.owners" COLUMNS=${COLUMNS:-80} python3 "$T_HOME/bin/t" __session-picker-rows --compact --header --last-turn "${format_args[@]}") || return 1
+  if [[ -f $_T_OPEN_NOTICE_FILE.display ]]; then
+    rows=$(<"$_T_OPEN_NOTICE_FILE.display")
+  else
+    rows=$(print -rl -- "${candidates[@]}" | T_OPEN_OWNERS="$_T_OPEN_NOTICE_FILE.owners" COLUMNS=${COLUMNS:-80} python3 "$T_HOME/bin/t" __session-picker-rows --compact --header --last-turn "${format_args[@]}") || return 1
+  fi
   [[ -n $rows || $#candidates == 0 ]] || return 1
   local columns=${rows%%$'\n'*}
   rows=${rows#*$'\n'}

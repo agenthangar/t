@@ -813,7 +813,7 @@ def test_concurrent_detail_requests_share_one_worker_and_release_the_key(cache, 
             return super().result(*args, **kwargs)
 
     def run(argv, *, input, timeout, env):
-        assert argv[-1] == '__cache-hydrate' and timeout == 95
+        assert argv == [sys.executable, str(REPO_ROOT / 'libexec/t_live_inventory.py')] and timeout == 95
         assert json.loads(input) == payload
         assert env['T_DISCOVERY_COLLECTOR'] == '1' and 'COV_CORE_SOURCE' not in env
         calls.append(argv)

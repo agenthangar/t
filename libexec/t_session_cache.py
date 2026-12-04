@@ -1745,7 +1745,7 @@ class _Server(socketserver.ThreadingUnixStreamServer):
                 owner = False
         if owner:
             try:
-                result = self.workers.run([sys.executable, str(SOURCE/'bin/t'), '__cache-hydrate'],
+                result = self.workers.run([sys.executable, str(SOURCE / 'libexec/t_live_inventory.py')],
                                           input=json.dumps(payload), timeout=95,
                                           env=dict(_context_env(identity), T_DISCOVERY_COLLECTOR='1'))
                 if result.returncode:
