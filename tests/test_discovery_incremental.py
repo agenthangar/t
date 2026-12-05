@@ -2,6 +2,8 @@
 import copy
 import json
 import os
+import shutil
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -163,6 +165,112 @@ def test_incremental_catalog_parses_only_changed_file(app, history, store, monke
     assert calls == [str(paths[1])]
     paths[2].unlink()
     assert len(app.local_catalog()['conversations']) == 2
+
+
+@pytest.mark.parametrize('incremental', [False, True])
+def test_catalog_retains_compressed_close_without_full_rescan(app, history, store, monkeypatch, incremental):
+    if not shutil.which('zstd'):
+        pytest.skip('zstd required')
+    artifacts = {}
+    def request(op, payload):
+        assert op == 'artifact'
+        if 'value' in payload:
+            artifacts[payload['key']] = copy.deepcopy(payload['value'])
+        return {'value': copy.deepcopy(artifacts.get(payload['key']))}
+    monkeypatch.setattr(history, '_CACHE_REQUEST', request)
+    monkeypatch.setattr(history, 'run', lambda *a, **k: pytest.fail('Discovery contacted GitHub'))
+    app.cache_discovery = incremental
+    monkeypatch.setattr(app, 'canonical_identity', lambda identity: identity)
+    path = transcript_file(Path(os.environ['CODEX_HOME']) / 'sessions/rollout-closed.jsonl',
+                           codex_rows(app.cfg.repos['repo'], sid='closed'))
+    first = app.local_catalog()['conversations'][0]
+    first['associations'].append(dict(host='local', workspace=app.cfg.repos['repo'], slot='3',
+                                     evidence='close', observed=1795824155))
+    first['associations'].append(dict(host='mini', workspace='/remote/repo/repo-9', slot='9',
+                                     evidence='resume', observed=1795824156))
+    store.merge(first)
+    packed = Path(str(path) + '.zst')
+    subprocess.run(['zstd', '-q', '-f', str(path), '-o', str(packed)], check=True)
+    original = packed.read_bytes()
+    path.unlink()
+    monkeypatch.setattr(store, 'scan', lambda *a, **k: pytest.fail('Already indexed compressed source was rescanned'))
+    result = app.local_catalog()['conversations']
+    assert len(result) == 1 and result[0]['sid'] == 'closed'
+    assert any(s['path'] == str(packed) for s in result[0]['sources'])
+    assert all(a['host'] == 'local' for a in result[0]['associations'])
+    assert next(a for a in result[0]['associations'] if a['evidence'] == 'close')['slot'] == '3'
+    assert history._SORT['closed_time'](result[0]) == '2026-11-28T00:02:35+00:00'
+    assert packed.read_bytes() == original and not path.exists()
+
+
+def test_worktree_can_browse_retained_rollout_with_older_installed_cache(app, store, adapter, monkeypatch, tmp_path):
+    if not shutil.which('zstd'):
+        pytest.skip('zstd required')
+    workspace = app.cfg.repos['repo']
+    path = transcript_file(Path(os.environ['CODEX_HOME']) / 'sessions/rollout-closed.jsonl',
+                           codex_rows(workspace, sid='closed'))
+    store.merge(dict(agent='codex', repo='org/repo', sid='closed', title='Saved title', updated=1800,
+                     associations=[dict(evidence='close', observed=1800, workspace=workspace, host='local', slot='3')],
+                     sources=[dict(path=str(path), host='local', size=path.stat().st_size)]))
+    subprocess.run(['zstd', '-q', '--rm', str(path)], check=True)
+    value = dict(resume=[], catalog=dict(version=1, repositories=[], conversations=[]))
+    monkeypatch.setitem(adapter._CACHE, '_canonical_source', lambda: tmp_path / 'installed')
+    monkeypatch.setattr(adapter, 'request', lambda *args: {'hosts': [dict(host='local', value=value)]})
+    monkeypatch.delenv('T_SESSION_SOURCE', raising=False)
+    for _ in range(2):
+        found = adapter.discover(app.cfg, local=True, fields=['resume', 'catalog'])
+        rows = list(adapter.candidates(found, ['repo']))
+        assert len(rows) == 1 and rows[0].split('\t')[3] == 'closed'
+        assert rows[0].split('\t')[12] == '1970-01-01T00:30:00+00:00'
+        assert len(value['catalog']['conversations']) == 1
+        assert not path.exists()
+
+
+def test_cold_compressed_catalog_reads_title_and_turn_once(app, history, store, monkeypatch):
+    if not shutil.which('zstd'):
+        pytest.skip('zstd required')
+    artifacts = {}
+    def request(op, payload):
+        if 'value' in payload:
+            artifacts[payload['key']] = copy.deepcopy(payload['value'])
+        return {'value': copy.deepcopy(artifacts.get(payload['key']))}
+    monkeypatch.setattr(history, '_CACHE_REQUEST', request)
+    monkeypatch.setattr(history, 'run', lambda *a, **k: pytest.fail('Discovery contacted GitHub'))
+    app.cache_discovery = True
+    rows = codex_rows(app.cfg.repos['repo'], sid='cold')
+    rows.append(dict(type='event_msg', timestamp='2026-01-02T03:04:05Z', payload=dict(type='task_started')))
+    path = transcript_file(Path(os.environ['CODEX_HOME']) / 'archived_sessions/rollout-cold.jsonl', rows)
+    packed = Path(str(path) + '.zst')
+    subprocess.run(['zstd', '-q', '-f', str(path), '-o', str(packed)], check=True)
+    path.unlink()
+    monkeypatch.setitem(history._DISPLAY, 'transcript_last_turn', lambda *a: pytest.fail('Compressed source was read twice'))
+    result = app.local_catalog()['conversations']
+    assert len(result) == 1 and result[0]['sid'] == 'cold'
+    assert result[0]['title'] == 'Implement history'
+    assert result[0]['last_turn'] == '2026-01-02T03:04:05Z'
+    assert result[0]['archived']
+
+
+def test_compressed_metadata_caches_identity_until_source_changes(history, tmp_path, monkeypatch):
+    if not shutil.which('zstd'):
+        pytest.skip('zstd required')
+    plain = transcript_file(tmp_path / 'rollout.jsonl', codex_rows(tmp_path, sid='retained'))
+    row = dict(agent='codex', sid='retained',
+               sources=[dict(host='local', path=str(plain), size=plain.stat().st_size)])
+    packed = Path(str(plain) + '.zst')
+    subprocess.run(['zstd', '-q', '--rm', str(plain)], check=True)
+    calls = []
+    original = history._TRANSCRIPT_IO['open_transcript']
+    def opened(path):
+        calls.append(str(path))
+        return original(path)
+    monkeypatch.setitem(history._TRANSCRIPT_IO, 'open_transcript', opened)
+    assert history.compressed_metadata(row)
+    assert history.compressed_metadata(row)
+    assert len(calls) == 1
+    assert history.compressed_metadata({**row, 'sid': 'different'}) is None
+    packed.write_bytes(b'broken compressed source')
+    assert history.compressed_metadata(row) is None
 
 
 def test_canonical_seed_source_is_one_way(cache, tmp_path, monkeypatch):

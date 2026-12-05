@@ -62,6 +62,33 @@ def _picker_cache_request(operation, payload, **options):
     return result
 
 
+@lru_cache(maxsize=1)
+def _history_helpers():
+    return runpy.run_path(str(ROOT / 'libexec/t_history.py'))
+
+
+def _include_retained_rollouts(cfg, value, fields):
+    """Bridge an older installed collector with already indexed local transcripts."""
+    catalog = value.get('catalog') or {}
+    aliases = {r['repo']: r['alias'] for r in catalog.get('repositories', [])}
+    known = {(r['repo'], r['agent'], r['sid']) for r in catalog.get('conversations', [])}
+    for raw in value.get('resume', ()):
+        parts = raw.split('\t')
+        if len(parts) >= 12:
+            known.add((parts[10], parts[8], parts[3]))
+            aliases.setdefault(parts[10], parts[1])
+    history = _history_helpers()
+    for retained in history['Store'].retained_compressed_rollouts(known):
+        association = max(retained['associations'], key=lambda a: a.get('observed', 0))
+        repo = retained['repo']
+        alias = aliases.get(repo) or cfg.repo_of_dir(association['workspace'])[0] or repo
+        if 'catalog' in fields and 'catalog' in value:
+            value['catalog']['conversations'].append(retained)
+        worktree = getattr(cfg, 'worktree', {}).get(alias) or getattr(cfg, 'worktree_default', '1')
+        if 'resume' in fields and worktree not in ('0', 'no', 'off', 'false'):
+            value.setdefault('resume', []).append(history['resume_candidate'](retained, alias, association, 'local'))
+
+
 def discover(cfg, *, local=False, host=None, fields=('rows', 'resume'), deadline=None, refresh=False, observe=False, live_wait=False):
     context = {key: getattr(cfg, key, None) for key in ('repos', 'worktree', 'worktree_root', 'worktree_default')}
     targets = {'local': 'local', **({} if local else cfg.hosts)}
@@ -84,7 +111,19 @@ def discover(cfg, *, local=False, host=None, fields=('rows', 'resume'), deadline
         payload['refresh'] = True
     if observe:
         payload['observe'] = True
+    installed = _CACHE['_canonical_source']() if 'resume' in fields or 'catalog' in fields else None
+    legacy = installed and not (installed / 'libexec/t_transcript_io.py').exists()
+    if legacy and refresh and live_wait and payload.get('row_projection') == 'resume' and 'local' in targets:
+        # Older agents give a live wait exclusively to tmux. Request local
+        # inventory first, then let the combined refresh collect history too.
+        _picker_cache_request('discover', dict(fields=['rows'], live='wait',
+            hosts=[h for h in payload['hosts'] if h['host'] == 'local']), **options)
+        payload['live'] = 'browse'
     view = _picker_cache_request('discover', payload, **options)
+    if legacy and view:
+        for entry in view.get('hosts', []):
+            if entry['host'] == 'local' and entry.get('value') is not None:
+                _include_retained_rollouts(cfg, entry['value'], fields)
     if payload.get('row_projection') and view:
         # Older running services ignore the optional projection.
         _CACHE['compact_owner_rows'](view.get('hosts', []))

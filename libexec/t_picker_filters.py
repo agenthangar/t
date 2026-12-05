@@ -246,7 +246,12 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
         controls = unified_picker.controls(control_rows, width, condensed, color, mask, filters,
                                            enabled, hide_merged, sort, sort_enabled, filters_expanded)
         legend = [style('LEGEND', 'heading')] + resume_legend(width, False, color, attached=attached_results, unified=True)
-        actions = unified_picker.action_rows(pack, width, compact, color, focused, query, direction)
+        enter = ('open' if focused[6] != '-' else 'resume') if focused else None
+        actions = unified_picker.action_rows(pack, width, compact, color, enter, query, direction)
+        # An update can add history or move focus to a different kind of row.
+        # Allow for the live owner's controls before drawing the column headings.
+        longest = unified_picker.action_rows(pack, width, compact, False, 'open', 'query', 'collapse')
+        actions += [''] * (len(longest) - len(actions))
     columns_rows = [style(clip_columns(columns, width))] if columns else []
     # fzf before 0.75 cannot extend its native result counter. Keep its badge on
     # the first header row, directly beneath the counter, including zero.
@@ -259,6 +264,10 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
         target = critical if (plain == 'No matching conversations' or
             plain.startswith('GitHub auth failed:') or '× ' in plain) else health
         target.append(line)
+    if unified is not None and status:
+        # The unified picker has already fitted its notices to a fixed area.
+        # Give the same space to that area whether hosts succeed or fail.
+        health, critical = status[:1], status[1:]
     # The terminal frame and focused results keep their space during live resize.
     # Blank separators and explanatory chrome yield before the primary controls.
     height = int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24')
@@ -275,8 +284,10 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
     if unified is not None and color:
         format_group = lambda name, rows: unified_picker.shade_controls(name, rows, width)
     optional = PICKER_CONTENT_PRIORITY
-    if unified is not None and enabled and (mask or hide_merged or any(filters.values())):
-        optional = ('filter-choices', *(name for name in optional if name != 'filter'), 'filter')
+    if unified is not None:
+        optional = tuple(name for name in optional if name != 'status')
+        if enabled and (mask or hide_merged or any(filters.values())):
+            optional = ('filter-choices', *(name for name in optional if name != 'filter'), 'filter')
     return '\n'.join(picker_section_rows(sections, short=short, budget=budget, breaks=breaks,
                                           optional=optional, format_group=format_group)) + '\n'
 
@@ -448,6 +459,7 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
     if unified:
         (directory / 'open-header-context').unlink(missing_ok=True)
     records = metadata((directory / 'source').read_text(), profile, unified=unified)
+    last_closed = latest_closed(records) if profile == 'resume' else None
     names = list(OPEN_FACETS) if profile == 'open' else [
         name for name in FACETS if profile != 'resume' or name != 'interface']
     state_file = directory / 'facets.json'
@@ -595,12 +607,13 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
             if (directory / 'columns').exists():
                 columns = (directory / 'columns').read_text().rstrip('\n')
             focused = tuple(json.loads(focus_file.read_text())) if focus_file.exists() else ()
-            projected, position = unified_picker.project_history(selected, matches, directory, query, action, focused)
+            projected, position, closed_parent = unified_picker.project_history(
+                selected, matches, directory, query, action, focused, last_closed)
             projected, columns = unified_picker.sort_columns(projected, columns, sort if sort_enabled else None)
             pad = int(os.environ.get('T_PICKER_PAN_HEADER_PAD', '0'))
             selected, title_start, title_width = unified_picker.title_rows(projected, columns,
                 os.environ.get('T_PICKER_COLOR') == '1', width - RESUME_STATUS_WIDTH - pad - 1,
-                manual_pan=(directory / 'pan-manual').exists())
+                manual_pan=(directory / 'pan-manual').exists(), closed_parent=closed_parent)
             focus_row, branch, count, opened = projected[position - 1] if projected else ((), '', 0, False)
             direction = 'collapse' if branch or (count and opened) else 'expand' if count else ''
             unified_context = focus_row, query, direction
@@ -608,7 +621,7 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
         else:
             selected = matches
     if profile == 'resume':
-        selected = mark_resume('\n'.join(selected), records, unified=unified).splitlines()
+        selected = mark_resume('\n'.join(selected), records, unified=unified, latest=last_closed).splitlines()
         if unified and os.environ.get('T_PICKER_COLOR') == '1':
             selected = unified_picker.shade_rows(selected, max(width, RESUME_STATUS_WIDTH + title_start + title_width))
     if os.environ.get('T_PICKER_PAN') != '1':
@@ -620,7 +633,7 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
     freshness = json.loads(health.read_text()) if health.exists() and health.stat().st_size else None
     refresh = bool(os.environ.get('T_PICKER_REFRESH_CALLBACK') or os.environ.get('T_OPEN_OBSERVE'))
     if profile in ('resume', 'open', 'kill', 'move') and (freshness is not None or refresh or os.environ.get('T_OPEN_OBSERVE')):
-        status = resume_health(freshness or {}, width, color, refresh)
+        status = resume_health(freshness or {}, width, color, refresh, steady=unified)
     if notice.exists() and notice.read_text().strip():
         status.append(clip_columns(notice.read_text().strip(), width))
     if profile == 'resume':
@@ -643,6 +656,9 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
             if int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24') <= 14:
                 status = status[:1]
             status.append('No matching conversations')
+        if unified and (freshness is not None or refresh):
+            status = stable_refresh_rows(status, freshness or {}, width,
+                                         notice.read_text().strip() if notice.exists() else '')
         if columns:
             columns = f'{"STATUS":<{RESUME_STATUS_WIDTH}}' + columns
             if os.environ.get('T_PICKER_LEGACY_COLUMNS') == '1':
@@ -759,7 +775,43 @@ def color_resume_prs(display):
     return re.sub(PR_CHIP, lambda chip: pr_color(chip[0], chip[0][0]), leading[0]) + display[leading.end():]
 
 
-def resume_health(health, width, color, refresh=False):
+def stable_refresh_rows(lines, health, width, notice=''):
+    """Fit changing details to the same space for the life of this terminal geometry."""
+    # Size the area from the host scope and terminal, independent of which hosts
+    # currently have a warning, or whether the local detail scan has finished.
+    height = int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24')
+    expected = ['Last refresh Sep 30 23:59', 'Loading local session details']
+    expected += ['× ' + host['host'] + ' SSH auth failed' for host in health.get('hosts', [])]
+    expected.append('Older or incomplete results, new sessions may be missing')
+    slots = 1 if height <= 24 else min(len(pack(expected, width, '  ')), max(1, height // 5))
+
+    def fit(parts):
+        rows, occupied = [], 0
+        for line in parts:
+            size = display_width(re.sub(r'\x1b\[[0-9;]*m', '', line))
+            if rows and occupied + 2 + size <= width:
+                rows[-1] += '  ' + line
+                occupied += 2 + size
+            else:
+                rows.append(line)
+                occupied = size
+        return rows
+
+    details = fit(lines[1:])
+    if len(details) > slots:
+        def priority(line):
+            plain = re.sub(r'\x1b\[[0-9;]*m', '', line)
+            if ('No matching conversations' in plain or 'unavailable' in plain.lower()
+                    or 'GitHub auth failed' in plain):
+                return 0
+            if '× ' in plain:
+                return 1
+            return 3 if plain == notice else 2
+        details = fit(sorted(lines[1:], key=priority))[:slots]
+    return lines[:1] + details + [''] * (slots - len(details))
+
+
+def resume_health(health, width, color, refresh=False, *, steady=False):
     short = int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24') <= 14
     hosts = health.get('hosts', [])
     stamp = max((host.get('observed') or host.get('checked') or 0 for host in hosts), default=0)
@@ -790,6 +842,10 @@ def resume_health(health, width, color, refresh=False):
     title = clip_columns(title, title_width)
     line = style(title, title_role)
     if shortcut:
+        if steady:
+            longest = '⠋ Refreshing ' + (', '.join(host['host'] for host in hosts) or 'sessions')
+            label_width = min(title_width, max(display_width(longest), len('Last refresh Sep 30 23:59')))
+            line += ' ' * max(0, label_width - display_width(title))
         line += '  ' + style(shortcut, 'primary')
     neutral = []
     if health.get('local_details') == 'loading':
@@ -836,9 +892,11 @@ def resume_health(health, width, color, refresh=False):
     return [line, *details]
 
 
-def mark_resume(source, records=None, *, unified=False):
-    records = metadata(source, 'resume', unified=unified) if records is None else records
-    latest = latest_closed(records)
+def mark_resume(source, records=None, *, unified=False, latest=...):
+    if records is None:
+        records = metadata(source, 'resume', unified=unified)
+    if latest is ...:
+        latest = latest_closed(records)
     color = os.environ.get('T_PICKER_COLOR') == '1'
     result = []
     for line in source.splitlines():

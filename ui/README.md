@@ -1120,7 +1120,9 @@ remote and foreground actions retain their existing routes.
 
 Earlier conversations group under a live session only when their worktree
 identity matches. They start collapsed. Right expands, Left collapses, and
-search expands matching history. Saved work without a live owner has its own
+typing searches the full conversation title and reveals matching history.
+When the last verified close is in a collapsed group, ↶ appears beside its
+history count. Expand to see ↶ on the saved conversation. Saved work without a live owner has its own
 row. Esc clears the query before canceling. Enter opens the focused live owner
 or resumes the focused saved conversation. Tab marks action targets.
 
@@ -1202,7 +1204,7 @@ The resume picker labels STATUS, PRS, REPO, SLOT, AGENT, LAST TURN, and TITLE.
 TITLE prefers the recorded conversation name. A `Prompt:` prefix identifies
 an opening prompt used as a fallback. `Saved label:` identifies older display
 text whose source cannot be verified.
-A bare interactive command browses all repositories. HOST appears when results span hosts.
+A bare interactive command browses all repositories. HOST appears when the scope includes remote hosts.
 LAST TURN shows the local date and time to the minute. Green Ctrl-U sits next
 to the refresh status. During an active refresh, show the previous refresh time when space permits.
 Hosts use a green ✓ for current, cyan … for refreshing, and a red × for failed
@@ -1223,11 +1225,13 @@ label. Tab marks action targets in a separate gutter.
 Background discovery fills missing PR links when a captured branch and commit
 match a PR head.
 Matching legend entries and row icons use the same colors. The AGENT column
-shows terminal glyphs. Full agent names remain searchable.
-Column widths remain stable while filtering and sorting. Over the table,
+shows terminal glyphs. Ctrl-G filters by agent.
+During refresh, reserve room for status messages, timestamps, and PR details so
+controls and table headings retain their positions. Sorting can reorder rows
+as turn times arrive. Column widths remain stable while filtering and sorting. Over the table,
 wheel up pans left and wheel down pans right. Horizontal wheel input follows
 its direction. STATUS stays fixed while the other columns and their headings
-move together. Search still matches offscreen text. Up and Down move focus.
+move together. Title search includes text outside the viewport. Up and Down move focus.
 Left and Right control history disclosure in the shared open picker.
 
 PRS shows up to two associated pull requests with vertically aligned state icons

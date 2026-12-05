@@ -91,7 +91,10 @@ def project(directory, rows, columns, width, fixed=0, title=None):
         start, length = title
         widest = max(widest, start + length)
         if not (directory / 'pan-manual').exists():
-            offset = max(0, min(start, start + length - size))
+            from t_picker_unified import AUTO_TITLE_WIDTH
+            visible_title = min(size, AUTO_TITLE_WIDTH)
+            offset = max(0, start + visible_title - size)
+            widest = max(widest, start + visible_title)
     offset = min(max(0, offset), max(0, widest - size))
     if not path.exists() or path.read_text() != str(offset):
         path.write_text(str(offset))
@@ -348,6 +351,8 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                 actions = ['deselect-all'] + [f'pos({positions[key]})+select' for key in marks if key in positions]
                 if operation not in ('expand', 'collapse', 'query-focus') and focus in positions:
                     actions.append(f'pos({positions[focus]})')
+                elif unified and operation == 'clear-search':
+                    actions.append(f'pos({int((directory / "open-position").read_text())})')
                 picker.request('+'.join(actions))
                 surviving = [key for key in marks if key in positions]
                 while True:

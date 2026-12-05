@@ -86,7 +86,7 @@ widths in normal and compact layouts. Exercise the proposed interactions
 separately, including the action shown for the focused row.
 
 The Resume table reads **STATUS, PRS, REPO, SLOT, AGENT, HOST, LAST TURN,
-TITLE**. HOST appears when the discovery scope includes remote rows. Preserve
+TITLE**. Reserve HOST when the discovery scope includes remote hosts. Preserve
 this order in grouped views and at narrow widths. Pan headings and rows
 together while STATUS stays fixed. An empty FILTER section shows its available
 controls without a placeholder value.
@@ -105,7 +105,9 @@ when height permits.
 Put the green Ctrl-U refresh action next to refresh status in resume. Active
 refresh stays in the picker header and uses bright cyan. Keep search, navigation
 and selection available while results update. Where there is room, show the
-previous refresh time and host outcomes. Current hosts use a green ✓, failed
+previous refresh time and host outcomes. Keep the controls, headings, and first
+result at the same screen positions through refresh and metadata updates.
+Current hosts use a green ✓, failed
 connections a red ×, and failure reasons amber. Retain a legacy result-count
 fallback for older fzf.
 
@@ -126,7 +128,11 @@ selected and unselected rows.
 Keep columns aligned when sorting and filtering. On horizontal scroll, headings
 and values move together while the query, controls, and marker gutter stay fixed.
 Over the table, wheel up pans left and wheel down pans right. Show `<` and `>`
-only where content is hidden. Search still matches offscreen text. Return or
+only where content is hidden. In the shared open and resume picker, search the
+full conversation title, including its offscreen portion. A matching history
+row reveals its live parent. Put ↶ beside the collapsed history count when
+that group contains the last closed conversation. On expansion, put ↶ on the
+closed row itself. Return or
 Enter, Esc, Tab, and Ctrl-B appear in the resume result shortcut row.
 
 ### Model library reference

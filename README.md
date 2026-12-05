@@ -82,6 +82,8 @@ for dependencies and shell setup details.
 You need **zsh, Python 3, Git, and tmux**. Install `fzf` for the interactive pickers,
 `gh` for GitHub integration, and `rsync`/SSH for moving sessions between hosts.
 The test suite runs on macOS and Linux with Python 3.12.
+Reading retained `.jsonl.zst` transcripts uses Python 3.14's built-in Zstandard
+support. On earlier Python versions, install the `zstd` command to read them.
 
 To try a fresh install and worktree session in a disposable Docker container, see
 the [playground guide](docs/playground.md).

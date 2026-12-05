@@ -1,5 +1,7 @@
 """Codex and Claude share the session MCP lookup and additive installation."""
 import json
+import os
+import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -295,3 +297,185 @@ def test_mcp_bare_stdio_survives_public_group(tmp_path):
     responses = [json.loads(line) for line in result.stdout.splitlines()]
     assert responses[0]['result']['serverInfo']['name'] == 'sessions'
     assert 'find_sessions' in {tool['name'] for tool in responses[1]['result']['tools']}
+
+
+@pytest.fixture
+def compress_transcript():
+    if not shutil.which('zstd'):
+        pytest.skip('compressed transcript checks require zstd')
+    def compress(path):
+        subprocess.run(['zstd', '-q', '-f', '--rm', '--', str(path)], check=True)
+        return Path(str(path) + '.zst')
+    return compress
+
+
+def test_mcp_finds_and_details_compressed_codex_and_claude(t_mod, tmp_path, monkeypatch, compress_transcript):
+    home = tmp_path / 'home'
+    monkeypatch.setattr(t_mod, 'HOME', str(home))
+    monkeypatch.setenv('CODEX_HOME', str(home / '.codex'))
+    monkeypatch.setattr(t_mod, '_projects_dir', lambda: str(home / '.claude/projects'))
+    monkeypatch.setattr(t_mod, '_index_dir', lambda: str(tmp_path / 'index'))
+    cwd = home / 'code/app'
+    codex = home / '.codex/archived_sessions/rollout-retained.jsonl'
+    codex.parent.mkdir(parents=True)
+    codex.write_text(record('session_meta', dict(id='abcdef01-1111', cwd=str(cwd)))
+                     + message('user', 'Investigate retained transcript lookup')
+                     + message('assistant', 'Retained index response'))
+    codex.with_suffix('.origin').write_text('archive-host')
+    compressed_codex = compress_transcript(codex)
+    claude = home / '.claude/projects/app/retained-claude.jsonl'
+    claude.parent.mkdir(parents=True)
+    claude.write_text(json.dumps(dict(type='user', sessionId='abcdef02-2222', cwd=str(cwd),
+                                     timestamp='2026-10-28T12:00:00Z',
+                                     message=dict(content='Investigate retained transcript lookup')),
+                                 separators=(',', ':')) + '\n')
+    compress_transcript(claude)
+    records = t_mod._mcp_records()
+    assert {row['sid'] for row in records} == {'abcdef01-1111', 'abcdef02-2222'}
+    assert next(row for row in records if row['sid'] == 'abcdef01-1111')['path'] == str(compressed_codex)
+    cfg = t_mod.Config()
+    cfg.repos = {'app': str(cwd)}
+    ctx = dict(recs=records, live={}, idle=[], now=1793275200, cache_root=str(tmp_path / 'cache'), this_sid=None)
+    found = t_mod._tool_find(cfg, ctx, dict(query='retained transcript', days=0))
+    assert {row['sid'] for row in found['results']} == {'abcdef01-1111', 'abcdef02-2222'}
+    assert next(row for row in found['results'] if row['sid'] == 'abcdef01-1111')['origin'] == 'archive-host'
+    monkeypatch.setattr(t_mod, '_git_brief', lambda path: None)
+    detail = t_mod._tool_detail(cfg, ctx, {'session': 'abcdef01-1111'})
+    assert detail['first_prompts'][0]['text'] == 'Investigate retained transcript lookup'
+    assert detail['last_assistant'] == 'Retained index response'
+
+
+def test_index_reuses_complete_plain_index_after_compression(t_mod, tmp_path, monkeypatch, compress_transcript):
+    path = tmp_path / 'rollout-cached.jsonl'
+    path.write_text(record('session_meta', dict(id='cached-codex', cwd=str(tmp_path)))
+                    + message('user', 'Keep the existing index'))
+    cache = str(tmp_path / 'index')
+    plain = t_mod._index_update(str(path), cache)
+    legacy = t_mod._index_load(os.path.join(cache, t_mod._index_key(str(path))))
+    for key in ('source_size', 'source_mtime_ns'):
+        legacy.pop(key)
+    t_mod._index_save(os.path.join(cache, t_mod._index_key(str(path))), legacy)
+    api = dict(t_mod._index_transcript_io())
+    def unexpected(*args, **kwargs):
+        pytest.fail('already indexed compression must not decode the transcript again')
+    api['open_transcript'] = unexpected
+    monkeypatch.setattr(t_mod, '_index_transcript_io', lambda: api)
+    # Upgrade existing v3 provenance with a stat, without rereading its bytes.
+    assert t_mod._index_update(str(path), cache)['prompts'] == plain['prompts']
+    compressed = compress_transcript(path)
+    retained = t_mod._index_update(str(compressed), cache)
+    assert retained['prompts'] == plain['prompts']
+    assert retained['size'] == plain['size']
+    assert retained['path'] == str(compressed)
+    api['transcript_size'] = unexpected
+    assert t_mod._index_update(str(path), cache)['prompts'] == plain['prompts']
+
+
+def test_index_prefers_plain_duplicate_and_replaces_changed_compressed(t_mod, tmp_path, compress_transcript):
+    path = tmp_path / 'projects/app/session.jsonl'
+    path.parent.mkdir(parents=True)
+    def transcript(text):
+        return json.dumps(dict(type='user', sessionId='s', cwd=str(tmp_path),
+                               timestamp='2026-10-28T12:00:00Z', message=dict(content=text)),
+                           separators=(',', ':')) + '\n'
+    path.write_text(transcript('old text'))
+    compressed = compress_transcript(path)
+    cache = str(tmp_path / 'index')
+    assert t_mod._index_update(str(path), cache)['prompts'][0]['text'] == 'old text'
+    path.write_text(transcript('new text'))
+    rows = t_mod._index_all(str(tmp_path / 'projects'), cache)
+    assert len(rows) == 1 and rows[0]['prompts'][0]['text'] == 'new text'
+    compress_transcript(path)
+    stat = compressed.stat()
+    os.utime(compressed, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+    assert t_mod._index_update(str(path), cache)['prompts'][0]['text'] == 'new text'
+
+
+
+def test_index_rescans_compressed_legacy_cache_without_provenance(t_mod, tmp_path, compress_transcript):
+    path = tmp_path / 'rollout-legacy.jsonl'
+    prefix = record('session_meta', dict(id='abcdef03-3333', cwd=str(tmp_path)))
+    path.write_text(prefix + message('user', 'old prompt'))
+    cache = str(tmp_path / 'index')
+    t_mod._index_update(str(path), cache)
+    key = os.path.join(cache, t_mod._index_key(str(path)))
+    old = t_mod._index_load(key)
+    old.pop('source_size')
+    old.pop('source_mtime_ns')
+    t_mod._index_save(key, old)
+    path.write_text(prefix + message('user', 'new and longer prompt'))
+    compress_transcript(path)
+    assert t_mod._index_update(str(path), cache)['prompts'][0]['text'] == 'new and longer prompt'
+
+
+def test_index_ignores_invalid_compressed_transcript(t_mod, tmp_path, compress_transcript):
+    path = tmp_path / 'rollout-broken.jsonl.zst'
+    path.write_bytes(b'not a zstd frame')
+    assert t_mod._index_update(str(path), str(tmp_path / 'index')) is None
+
+
+
+def test_index_migrates_complete_legacy_compression_with_only_header_read(t_mod, tmp_path, monkeypatch, compress_transcript):
+    from contextlib import contextmanager
+    path = tmp_path / 'rollout-retained.jsonl'
+    prefix = record('session_meta', dict(id='abcdef05-5555', cwd=str(tmp_path)))
+    path.write_text(prefix + message('user', 'Previously indexed summary'))
+    cache = str(tmp_path / 'index')
+    plain = t_mod._index_update(str(path), cache)
+    key = os.path.join(cache, t_mod._index_key(str(path)))
+    legacy = t_mod._index_load(key)
+    legacy.pop('source_size')
+    legacy.pop('source_mtime_ns')
+    t_mod._index_save(key, legacy)
+    compressed = compress_transcript(path)
+    api = dict(t_mod._index_transcript_io())
+    real_api = dict(api)
+    reads = []
+    @contextmanager
+    def header_only(*args):
+        with real_api['open_transcript'](*args) as stream:
+            class Header:
+                def readline(self, limit):
+                    reads.append(limit)
+                    return stream.readline(limit)
+                def __iter__(self):
+                    pytest.fail('legacy migration must not fully scan the rollout')
+            yield Header()
+    api['open_transcript'] = header_only
+    monkeypatch.setattr(t_mod, '_index_transcript_io', lambda: api)
+    retained = t_mod._index_update(str(path), cache)
+    assert reads == [1024 * 1024 + 1]
+    assert retained['index_retained'] and retained['prompts'] == plain['prompts']
+    cfg = t_mod.Config()
+    cfg.repos = {'repo': str(tmp_path)}
+    assert t_mod._session_row(cfg, retained, {}, 1793275200)['index_retained']
+    def unexpected(*args):
+        pytest.fail('unchanged migrated archive must use its persisted stat')
+    api['open_transcript'] = api['transcript_size'] = unexpected
+    assert t_mod._index_update(str(path), cache)['index_retained']
+    api.update(real_api)
+    path.write_text(prefix + message('user', 'Fresh archive replacement'))
+    compress_transcript(path)
+    info = compressed.stat()
+    os.utime(compressed, ns=(info.st_atime_ns, info.st_mtime_ns + 2_000_000_000))
+    changed = t_mod._index_update(str(path), cache)
+    assert not changed.get('index_retained')
+    assert changed['prompts'][0]['text'] == 'Fresh archive replacement'
+
+
+def test_index_does_not_retain_legacy_cache_for_different_compressed_sid(t_mod, tmp_path, compress_transcript):
+    path = tmp_path / 'rollout-replaced.jsonl'
+    def transcript(sid):
+        return record('session_meta', dict(id=sid, cwd=str(tmp_path))) + message('user', 'same size')
+    path.write_text(transcript('abcdef06-6666'))
+    cache = str(tmp_path / 'index')
+    t_mod._index_update(str(path), cache)
+    key = os.path.join(cache, t_mod._index_key(str(path)))
+    legacy = t_mod._index_load(key)
+    legacy.pop('source_size')
+    legacy.pop('source_mtime_ns')
+    t_mod._index_save(key, legacy)
+    path.write_text(transcript('abcdef07-7777'))
+    compress_transcript(path)
+    changed = t_mod._index_update(str(path), cache)
+    assert changed['sid'] == 'abcdef07-7777' and not changed.get('index_retained')

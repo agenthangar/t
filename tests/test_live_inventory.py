@@ -127,7 +127,7 @@ def test_live_inventory_during_56_slot_batch(servers):
                 pytest.fail(view.stdout + view.stderr)
 
 
-def test_open_picker_adds_live_slot_with_query_focus_and_mark(servers):
+def test_open_picker_adds_live_slot_with_focus_and_mark(servers):
     default, _, create, command, _ = servers
     if not shutil.which('fzf'):
         pytest.skip('fzf required')
@@ -158,7 +158,7 @@ def test_open_picker_adds_live_slot_with_query_focus_and_mark(servers):
     def row(screen, n):
         return next((line for line in screen.splitlines() if re.search(r'\bapi\s+' + str(n) + r'\s', line)), '')
     wait_for(lambda screen: row(screen, 1) and row(screen, 2), timeout=25)
-    command('tmux', '-S', str(default), 'send-keys', '-t', 'picker:', 'a', 'p', 'i', 'Tab')
+    command('tmux', '-S', str(default), 'send-keys', '-t', 'picker:', 'Tab')
     before = wait_for(lambda screen: any('✓' in row(screen, n) for n in (1, 2)))
     marked = next(n for n in (1, 2) if '✓' in row(before, n))
     focused = next(n for n in (1, 2) if '▸' in row(before, n))
@@ -166,11 +166,11 @@ def test_open_picker_adds_live_slot_with_query_focus_and_mark(servers):
     # Use the same asynchronous notification as a completed resume worker.
     runpy.run_path(str(ROOT/'libexec/t_live_inventory.py'))['notify_ready']()
     wait_for(lambda screen: row(screen, 3) and '✓' in row(screen, marked)
-             and '▸' in row(screen, focused) and '> api' in screen)
+             and '▸' in row(screen, focused))
     create(default, 4)
     command('tmux', '-S', str(default), 'send-keys', '-t', 'picker:', 'C-u')
     wait_for(lambda screen: row(screen, 4) and '✓' in row(screen, marked)
-             and '▸' in row(screen, focused) and '> api' in screen)
+             and '▸' in row(screen, focused))
     command('tmux', '-S', str(default), 'send-keys', '-t', 'picker:', 'Escape')
 
 

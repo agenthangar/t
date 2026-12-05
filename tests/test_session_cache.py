@@ -1045,3 +1045,21 @@ def test_migration_receipt_reads_coalesce_across_contexts(cache, monkeypatch):
         server.migration_receipts[server.memory.migration_root] = (time.monotonic() - 2, 42)
         server.observe_migrations(server.memory)
         assert reads == [server.memory.migration_root] * 2
+
+
+@pytest.mark.parametrize('unified', [False, True])
+def test_explicit_live_refresh_also_refreshes_history_for_unified_picker(engine, unified):
+    from types import SimpleNamespace
+    memory, _, jobs, _ = engine
+    payload = {'hosts': [spec('local')], 'fields': ['rows', 'resume']}
+    memory.handle('discover', payload)
+    drain(jobs)
+    scans = []
+    memory.inventory = SimpleNamespace(request=lambda **kwargs: scans.append(kwargs) or 1,
+                                       project=lambda *args: None)
+    request = dict(payload, refresh=True, live='wait')
+    if unified:
+        request['row_projection'] = 'resume'
+    memory.handle('discover', request)
+    assert scans == [{'explicit': True}]
+    assert len(jobs) == int(unified)

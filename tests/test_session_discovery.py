@@ -70,6 +70,22 @@ def test_worktree_uses_legacy_discovery_only_for_a_pre_managed_install(adapter, 
     assert adapter.discover(cfg) is stopped
 
 
+def test_worktree_refreshes_live_and_saved_rows_with_an_older_installed_collector(adapter, monkeypatch, tmp_path):
+    monkeypatch.setenv('T_PICKER_UNIFIED', '1')
+    monkeypatch.setitem(adapter._CACHE, '_canonical_source', lambda: tmp_path)
+    calls = []
+    def request(op, payload):
+        calls.append(payload)
+        return dict(hosts=[])
+    monkeypatch.setattr(adapter, 'request', request)
+    adapter.discover(SimpleNamespace(hosts={'mini': 'mini'}), refresh=True, live_wait=True)
+    inventory, combined = calls
+    assert inventory['fields'] == ['rows'] and inventory['live'] == 'wait'
+    assert [host['host'] for host in inventory['hosts']] == ['local']
+    assert combined['fields'] == ['rows', 'resume'] and combined['live'] == 'browse' and combined['refresh']
+    assert [host['host'] for host in combined['hosts']] == ['local', 'mini']
+
+
 def test_config_and_requested_fields_pass_through_single_api(adapter, monkeypatch):
     calls = []
     monkeypatch.setattr(adapter, 'request', lambda op, payload: calls.append((op, payload)))

@@ -1,5 +1,6 @@
 """Cell geometry and wire protocol for the resume table viewport."""
 from pathlib import Path
+import os
 import sys
 
 import pytest
@@ -124,6 +125,40 @@ def test_search_keeps_agent_name_available_with_glyph_only_rows():
     assert viewport.search([row], 'codex') == [row]
 
 
+@pytest.mark.fzf_compat
+def test_unified_search_matches_only_full_conversation_text(monkeypatch):
+    monkeypatch.setenv('T_PICKER_UNIFIED', '1')
+    title = 'Investigate Café latency ' + 'long title ' * 20 + 'finish refresh'
+    fields = ['api', '42', 'sid', '/remote/worktree', '2026-12-05', title,
+              'mini', '-', '-', 'codex'] + ['-'] * 8
+    fields.append('○ #81  api  42  Codex  mini  Investigate…  Resume')
+    first = '\t'.join(fields)
+    fields[2] = 'other-sid'
+    second = '\t'.join(fields)
+    rows = [first, second]
+    for query in ('api', '42', 'sid', '/remote/worktree', '2026-12-05', 'mini', 'codex', '#81', 'Resume'):
+        assert viewport.search(rows, query) == []
+    for query in ('cafe latency', 'finish refresh'):
+        assert viewport.search(rows, query) == rows
+    assert viewport.search(['short\tmetadata'], 'metadata') == []
+    assert viewport.search(rows, '') is rows
+
+
+@pytest.mark.fzf_compat
+def test_unified_title_search_expands_matching_history(monkeypatch, tmp_path):
+    from test_picker_ui import unified_mockup_rows
+    from t_picker_unified import project_history
+    monkeypatch.setenv('T_PICKER_UNIFIED', '1')
+    _, source = unified_mockup_rows()
+    rows = source.splitlines()
+    matches = viewport.search(rows, 'Trace slow requests')
+    projected, position, _ = project_history(rows, matches, tmp_path, 'Trace slow requests')
+    assert [fields[5] for fields, _, _, _ in projected] == ['Fix token refresh', 'Trace slow requests']
+    assert projected[0][3] is True
+    assert projected[1][1] == '  └─ '
+    assert position == 2
+
+
 @pytest.mark.parametrize('offset,expected', [(0, '○ OP'), (2, 'OPEN')])
 def test_slice_preserves_pr_and_agent_colors_with_zero_and_nonzero_offset(offset, expected):
     text = '\x1b[32m○ OPEN\x1b[0m  \x1b[36m⊡\x1b[0m'
@@ -134,3 +169,74 @@ def test_slice_preserves_pr_and_agent_colors_with_zero_and_nonzero_offset(offset
     agent = viewport.window(text, 8, 1)
     assert viewport.plain(agent) == '⊡'
     assert '\x1b[36m' in agent
+
+
+def test_native_snapshot_keeps_columns_after_pr_metadata_appears(t_mod, tmp_path, monkeypatch):
+    home = tmp_path / 'home'
+    home.mkdir()
+    for name in ('HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'CODEX_HOME'):
+        monkeypatch.setenv(name, str(home / name.lower()))
+        Path(os.environ[name]).mkdir()
+    monkeypatch.setenv('T_PICKER_UNIFIED', '1')
+    monkeypatch.setenv('T_DISCOVERY_COLLECTOR', '1')
+    monkeypatch.setenv('T_LOCAL_RC', str(home / 'local.zsh'))
+    (home / 'local.zsh').write_text('REMOTE_HOSTS[mini]=test@example.invalid\n')
+    monkeypatch.setenv('T_REMOTE_QUERY_LOCAL', '0')
+    monkeypatch.delenv('TMUX', raising=False)
+    monkeypatch.delenv('TMUX_PANE', raising=False)
+    worktree = home / 'api'
+    worktree.mkdir()
+    parent = tmp_path / 'picker'
+    parent.mkdir()
+    transport = dict(rows=lambda v: v['rows'], candidates=lambda v, *_: v['history'])
+    def stage(name, refs='-', state='NONE', title='-', turn='-'):
+        view = {'rows': '\t'.join(['local', 'sid', str(worktree), 'api-3', 'attached', 'active', title,
+                                  'codex', '-', turn]) + '\n', 'history': []}
+        if title != '-':
+            view['history'] = ['\t'.join(['1796385600', 'api', '3', 'sid', str(worktree), 'Dec 4 12:00',
+                                         title, 'local', 'codex', turn, 'fixture/api', state, '-', refs,
+                                         'unknown', 'recorded', 'local'])]
+        destination = parent / name
+        destination.mkdir()
+        t_mod._resume_picker_stage(destination, transport, view, ['--all'], None, ['--all'])
+        columns = (destination / 'columns').read_text()
+        source = (destination / 'source').read_text()
+        (parent / 'columns').write_text(columns)
+        return columns, source
+    initial, _ = stage('initial')
+    assert 'HOST' in initial
+    enriched, rows = stage('enriched', 'fixture/api#81:OPEN fixture/api#612:CLOSED', 'MIXED',
+                           'Actual task', '2026-12-04T12:00:00Z')
+    assert initial == enriched
+    assert '○ #81' in rows and '× #612' in rows and 'Actual task' in rows and '2026-12-04' in rows
+    wide, rows = stage('wide', 'fixture/api#1234:OPEN fixture/api#5678:CLOSED', 'MIXED',
+                       'Actual task', '2026-12-04T12:00:00Z')
+    assert '○ #1234' in rows and '× #5678' in rows
+    assert wide == enriched
+    shorter, _ = stage('shorter')
+    assert shorter == wide
+    outlier, rows = stage('outlier', 'fixture/api#123456:OPEN fixture/api#234567:CLOSED', 'MIXED',
+                          'Actual task', '2026-12-04T12:00:00Z')
+    assert '○ #123456' in rows and '× #234567' in rows
+    assert outlier.index('REPO') > wide.index('REPO')
+    (parent / 'columns').unlink()
+    compact, _ = stage('known-only', title='Known task', turn='2026-12-04T12:00:00Z')
+    assert compact.index('REPO') == 5
+
+
+@pytest.mark.parametrize('width', [44, 66, 120])
+def test_auto_pan_stays_fixed_through_placeholder_title_and_action_updates(tmp_path, width):
+    columns = 'PRS  REPO  SLOT  AGENT  HOST   LAST TURN         TITLE'
+    rendered_headings = []
+    offsets = []
+    for title, location, count in [('-', 'here', 0), ('Hydrated title with longer content', 'here', 2),
+                                    ('Saved conversation with long title', '-', 0), ('Short', 'here', 0)]:
+        fields = ['api', '3', 'sid', '/repo', '-', title, location, ' ' * columns.index('TITLE') + title]
+        rendered, start, block = title_rows([(fields, '', count, False)], columns, False, width - 9, False)
+        display = rendered[0].rsplit('\t', 1)[1]
+        _, heading = viewport.project(tmp_path, ['id\t' + ' ' * 8 + display], 'STATUS  ' + columns,
+                                      width, fixed=8, title=(start, block))
+        rendered_headings.append(heading[:-1])  # Right overflow reflects current content.
+        offsets.append((tmp_path / 'pan-offset').read_text())
+    assert len(set(rendered_headings)) == 1
+    assert len(set(offsets)) == 1

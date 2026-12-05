@@ -836,9 +836,32 @@ _t_resume() {
   local REPLY_PR_BADGE REPLY_PR_PREVIEW
   local -a f cells pr_first pr_second pr_first_width pr_second_width pr_extras pr_widths host_cells
   local rw=4 sw=4 ow=0 aw=5 tw=9 pw=3 first_width=0 second_width=0 i=1
+  if [[ $T_PICKER_UNIFIED == 1 ]]; then
+    tw=16
+    if [[ ${T_REMOTE_QUERY_LOCAL:-0} != 1 ]] && (( ${#REMOTE_HOSTS} )); then
+      local host_name
+      for host_name in ${(k)REMOTE_HOSTS}; do
+        (( ${#host_name} > ow )) && ow=${#host_name}
+      done
+    fi
+    # Keep the widths measured earlier in this picker while details arrive.
+    local -a minimum_widths=("${(@s:,:)T_PICKER_COLUMN_WIDTHS}")
+    if (( $#minimum_widths == 6 )); then
+      (( pw < minimum_widths[1] )) && pw=$minimum_widths[1]
+      (( rw < minimum_widths[2] )) && rw=$minimum_widths[2]
+      (( sw < minimum_widths[3] )) && sw=$minimum_widths[3]
+      (( aw < minimum_widths[4] )) && aw=$minimum_widths[4]
+      (( ow < minimum_widths[5] )) && ow=$minimum_widths[5]
+      (( tw < minimum_widths[6] )) && tw=$minimum_widths[6]
+    fi
+  fi
   for c in "${(@)cands}"; do
     f=("${(@ps:\t:)c}")
     if [[ $f[7] != - ]]; then
+      if [[ $T_PICKER_UNIFIED == 1 && ( $f[3] == - || $f[5] == - || $f[6] == - ) ]]; then
+        # Provisional owners can acquire two ordinary four-digit PR chips.
+        (( pw < 16 )) && pw=16
+      fi
       live_host=${${f[7]#app:}#fg:}
       sid=$f[3]
       if [[ $sid == - ]]; then

@@ -892,10 +892,11 @@ class _Memory:
                         entry['last_used'] = now
                     retry = failure.get('retry_at', 0)
                     missing = any(field not in entry.get('value', {}) for field in payload.get('fields', []) if field in ('rows', 'resume', 'catalog', 'mcp', 'scopes'))
-                    # Live commands request their own local inventory and verified details.
-                    # Forcing historical reconciliation here would compete with the foreground read.
+                    # Live-only commands refresh their own inventory and details.
+                    # The unified picker also needs the saved-history collector.
                     force_request = payload.get('refresh') is True and not (
-                        spec['target'] == 'local' and self.inventory and payload.get('live') == 'wait')
+                        spec['target'] == 'local' and self.inventory and payload.get('live') == 'wait'
+                        and payload.get('row_projection') != 'resume')
                     force = force_request and spec['target'] not in self.active_targets and not entry.get('pending')
                     stale = bool(entry.get('dirty')) or not entry.get('checked') or now - entry['checked'] >= TTL or now < entry['checked']
                     if not observe:

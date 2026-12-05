@@ -605,6 +605,13 @@ def _resume_picker_stage(snapshot, cache, view, aliases, slot, shell_args):
                shlex.quote(str(snapshot)) + ' _t_resume ' + shlex.join(shell_args))
     env = {key: value for key, value in os.environ.items() if not key.startswith('COV_CORE_')}
     env.update(T_NO_AUTORELOAD='1', T_NO_UPDATE_CHECK='1')
+    previous_columns = snapshot.parent / 'columns'
+    if os.environ.get('T_PICKER_UNIFIED') == '1' and previous_columns.is_file():
+        headings = list(re.finditer(r'LAST TURN|PRS|REPO|SLOT|AGENT|HOST|TITLE', previous_columns.read_text()))
+        widths = {heading[0]: headings[index + 1].start() - heading.start() - 2
+                  for index, heading in enumerate(headings[:-1])}
+        env['T_PICKER_COLUMN_WIDTHS'] = ','.join(str(widths.get(name, 0))
+            for name in ('PRS', 'REPO', 'SLOT', 'AGENT', 'HOST', 'LAST TURN'))
     rebuilt = subprocess.run(['zsh', '-lic', snippet], env=env, start_new_session=True,
                              stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
     if rebuilt.returncode or not all((snapshot / name).is_file() for name in ('source', 'rows-0', 'columns')):
@@ -12103,7 +12110,17 @@ def _tx_scan(st, data):
     return st
 
 
+def _index_transcript_io():
+    if not hasattr(_index_transcript_io, 'api'):
+        _index_transcript_io.api = runpy.run_path(str(Path(_t_source_root()) / 'libexec/t_transcript_io.py'))
+    return _index_transcript_io.api
+
+
 def _index_key(path):
+    # Retention changes storage, not the transcript's identity or index key.
+    path = os.fspath(path)
+    if path.endswith('.jsonl.zst'):
+        path = path[:-4]
     return hashlib.sha1(path.encode("utf-8", "surrogateescape")).hexdigest()[:20]
 
 
@@ -12115,49 +12132,117 @@ def _index_load(cpath):
     return _session_discovery()['request']('artifact', {'key': str(cpath)}).get('value')
 
 
-def _index_update(path, cache_dir):
-    """The index record for one transcript, refreshed from whatever was appended since
-    the cache last saw it. None when the transcript cannot be stat'ed.
+def _index_retained_identity(path, cached, io):
+    """Verify a legacy summary's identity from a bounded transcript prefix."""
+    if not cached.get('sid'):
+        return False
+    state = _index_empty(0)
+    remaining = 1024 * 1024
+    try:
+        with io['open_transcript'](path, 'rb') as stream:
+            for _ in range(32):
+                line = stream.readline(remaining + 1)
+                if not line or len(line) > remaining or not line.endswith(b'\n'):
+                    return False
+                remaining -= len(line)
+                _tx_scan_line(state, line)
+                if state.get('sid'):
+                    return (state['sid'] == cached['sid']
+                            and state.get('agent', 'claude') == cached.get('agent', 'claude')
+                            and bool(state.get('subagent')) == bool(cached.get('subagent'))
+                            and not state.get('invalid_identity'))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return False
 
-    Reset to a full rescan when the cache is missing/corrupt, from an older schema,
-    for a different inode (a file transfer can replace the file), or claims more bytes than
-    exist (truncation). The delta is read line by line — never fh.read(): a cold ff
-    transcript is 100+ MB — and a final line without its newline is NOT consumed, so a
-    half-written record is re-read next time instead of parsed in halves."""
+
+def _index_update(path, cache_dir):
+    """Index appended plain text or a retained compressed transcript.
+
+    Plain files keep byte-offset updates. Immutable compressed files are streamed
+    once, then matched by stat. A complete plain index survives compression when
+    its byte count and preserved timestamp match the compressed frame metadata.
+    """
+    io = _index_transcript_io()
+    canonical = os.fspath(path)
+    if canonical.endswith('.jsonl.zst'):
+        canonical = canonical[:-4]
+    path = str(io['resolve_transcript'](canonical))
     try:
         info = os.stat(path)
     except OSError:
         return None
-    cpath = os.path.join(cache_dir, _index_key(path))
+    compressed = path.endswith('.jsonl.zst')
+    stamp = [info.st_ino, info.st_size, info.st_mtime_ns]
+    cpath = os.path.join(cache_dir, _index_key(canonical))
     st = _index_load(cpath)
-    if (not isinstance(st, dict) or st.get("v") != _INDEX_V or st.get("ino") != info.st_ino
-            or not isinstance(st.get("off"), int) or st["off"] > info.st_size):
-        st = _index_empty(info.st_ino)
-    if st["off"] < info.st_size:
-        consumed = 0
+    valid = (isinstance(st, dict) and st.get('v') == _INDEX_V
+             and isinstance(st.get('off'), int) and st['off'] >= 0)
+    if compressed and valid and st.get('compressed_stat') == stamp:
+        return dict(st, path=path, mtime=info.st_mtime, size=st.get('source_size', st['off']))
+    logical_size = info.st_size
+    if compressed:
         try:
-            with open(path, "rb") as fh:
-                fh.seek(st["off"])
+            logical_size = io['transcript_size'](path)
+        except (OSError, subprocess.SubprocessError):
+            logical_size = None
+        if (valid and not st.get('compressed_stat') and logical_size == st['off']
+                and st.get('source_size') == logical_size
+                and isinstance(st.get('source_mtime_ns'), int)
+                and st['source_mtime_ns'] // 1_000_000_000 == info.st_mtime_ns // 1_000_000_000):
+            st.update(ino=info.st_ino, compressed_stat=stamp)
+            _index_save(cpath, st)
+            return dict(st, path=path, mtime=info.st_mtime, size=logical_size)
+        if (valid and logical_size == st['off']
+                and not any(key in st for key in ('compressed_stat', 'source_size', 'source_mtime_ns'))
+                and _index_retained_identity(path, st, io)):
+            # The summary was already indexed at this exact logical path. Keep
+            # it as retained evidence, not a claim that all bytes were reread.
+            st.update(ino=info.st_ino, compressed_stat=stamp, source_size=logical_size, index_retained=True)
+            st.pop('_cached_row', None)
+            _index_save(cpath, st)
+            return dict(st, path=path, mtime=info.st_mtime, size=logical_size)
+        st = _index_empty(info.st_ino)
+    elif (not valid or st.get('compressed_stat') or st.get('ino') != info.st_ino
+          or st['off'] > info.st_size):
+        st = _index_empty(info.st_ino)
+    consumed = 0
+    try:
+        if compressed or st['off'] < info.st_size:
+            with io['open_transcript'](path, 'rb') as fh:
+                if not compressed:
+                    fh.seek(st['off'])
                 for line in fh:
-                    if not line.endswith(b"\n"):
+                    if not line.endswith(b'\n'):
                         break
                     _tx_scan_line(st, line)
                     consumed += len(line)
-        except OSError:
-            return None
-        if consumed:
-            st["off"] += consumed
-            _index_save(cpath, st)
-    return dict(st, path=path, mtime=info.st_mtime, size=info.st_size)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    st['off'] += consumed
+    source_size = logical_size if logical_size is not None else st['off']
+    provenance = dict(source_size=source_size, source_mtime_ns=info.st_mtime_ns)
+    if compressed:
+        provenance['compressed_stat'] = stamp
+    if consumed or any(st.get(key) != value for key, value in provenance.items()):
+        st.update(provenance)
+        _index_save(cpath, st)
+    return dict(st, path=path, mtime=info.st_mtime, size=source_size)
+
+
+def _index_paths(patterns):
+    """One canonical path per transcript, preferring uncompressed originals."""
+    paths = {path[:-4] if path.endswith('.jsonl.zst') else path
+             for pattern in patterns for path in glob.glob(pattern, recursive=True)}
+    return sorted(paths)
 
 
 def _index_all(projects_dir, cache_dir):
-    """Records for every ~/.claude/projects/<enc>/<sid>.jsonl. One directory level by
-    construction, so the per-session subagent transcripts (<sid>/subagents/*.jsonl)
-    are not indexed — a subagent's prompts are Claude's, not the user's."""
+    """Index top-level Claude transcripts, excluding nested subagent records."""
     out = []
-    for p in sorted(glob.glob(os.path.join(projects_dir, "*", "*.jsonl"))):
-        rec = _index_update(p, cache_dir)
+    for path in _index_paths([os.path.join(projects_dir, '*', '*.jsonl'),
+                              os.path.join(projects_dir, '*', '*.jsonl.zst')]):
+        rec = _index_update(path, cache_dir)
         if rec is not None:
             out.append(rec)
     return out
@@ -12217,9 +12302,9 @@ def _codex_scan_line(st, line):
 def _mcp_records():
     records = _index_all(_projects_dir(), _index_dir())
     home = os.environ.get('CODEX_HOME') or os.path.join(HOME, '.codex')
-    paths = glob.glob(os.path.join(home, 'sessions', '**', 'rollout-*.jsonl'), recursive=True)
-    paths += glob.glob(os.path.join(home, 'archived_sessions', '**', 'rollout-*.jsonl'), recursive=True)
-    for path in sorted(paths):
+    patterns = [os.path.join(home, folder, '**', 'rollout-*.jsonl' + suffix)
+                for folder in ('sessions', 'archived_sessions') for suffix in ('', '.zst')]
+    for path in _index_paths(patterns):
         rec = _index_update(path, _index_dir())
         if rec and rec.get('agent') == 'codex' and rec.get('sid') and not rec.get('subagent') and not rec.get('invalid_identity'):
             records.append(rec)
@@ -12277,6 +12362,8 @@ def _opened_stamp(sid, cache_root):
 
 def _origin_of(path):
     """Contents of the <sid>.origin sidecar (hostname -s of where it last ran)."""
+    if path.endswith(".jsonl.zst"):
+        path = path[:-4]
     try:
         with open(path[:-6] + ".origin", encoding="utf-8") as fh:
             return fh.read().strip() or None
@@ -12366,6 +12453,7 @@ def _session_row(cfg, rec, live_by_sid, now, cache_root=None, this_sid=None,
         "last_prompts": [p["text"] for p in prompts[-3:]] if len(prompts) > 3 else [],
         "url": None,
         "this_session": bool(this_sid and sid == this_sid),
+        **({'index_retained': True} if rec.get('index_retained') else {}),
     }
 
 

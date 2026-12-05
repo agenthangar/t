@@ -16,7 +16,28 @@ def install_transport():
     home = Path(os.environ['HOME'])
     existing = '\t'.join(['existing', str(home / 'api/other'), 'api-4', 'attached', 'active',
                           'Earlier live work', 'codex', '-', '2026-11-26T12:00:00Z']) + '\n'
+    def partial_view():
+        owners = [('api', '4', 'sid-api', 'API live session', '2026-11-27T12:00:00Z'),
+                  ('web', '6', 'sid-web', 'Web live session', '2026-11-26T12:00:00Z')]
+        rows = ['\t'.join([sid, str(home / 'code' / repo), repo + '-' + slot,
+                            'detached', 'idle', title, 'codex', '-', turn])
+                for repo, slot, sid, title, turn in owners]
+        local = dict(host='local', target='local', checked=1795780800,
+                     value=dict(rows='\n'.join(rows) + '\n', resume=[]))
+        api = original(str(Path(os.environ['T_HOME']) / 'libexec/t_live_inventory.py'))
+        inventory = api['Inventory'](lambda value: None, path=str(home / 'tmux.sock'))
+        inventory.slots = {repo + '-' + slot: dict(terminal='123/$' + slot, cwd=str(home / 'code' / repo),
+                                                  state='detached', agent='codex', stamp=sid)
+                           for repo, slot, sid, _, _ in owners}
+        inventory.checked, inventory.revision = 1795780800, 1
+        inventory.project(local, enriched=inventory.terminals())
+        return dict(instance='partial-fixture', hosts=[local,
+                    dict(host='mini', target='mini', checked=1795780800, error='fixture peer failure',
+                         error_kind='transport', value=dict(rows='', resume=[]))])
+
     def request(operation, payload=None, **kwargs):
+        if os.environ.get('T_PICKER_CACHE_FIXTURE') == 'partial' and operation == 'discover':
+            return partial_view()
         if operation == 'hydrate':
             (home / 'hydrate-started').touch()
             while (home / 'hold-collector').exists():
@@ -30,13 +51,15 @@ def install_transport():
         if operation == 'discover':
             if payload.get('refresh') and payload.get('live') == 'wait':
                 (home / 'manual-refresh-requested').touch()
+                while (home / 'hold-manual-refresh').exists():
+                    time.sleep(.025)
                 outage = home / 'fail-next-refresh'
                 if outage.exists():
                     outage.unlink()
                     return {'unavailable': True, 'message': 'Session cache temporarily unavailable'}
             saved = '\t'.join([str(int(time.time())), 'api', '5', 'saved', str(home / 'oldtree'),
                                'Nov 26 12:00', 'Saved conversation', 'local', 'codex',
-                               '2026-11-26T12:00:00Z', 'local:api', 'NONE', '-', '-',
+                               '2026-11-26T12:00:00Z', 'local:api', 'NONE', '2026-11-28T12:00:00Z', '-',
                                'unknown', 'recorded', 'local'])
             live = '\t'.join([str(int(time.time())), 'api', '3', 'live', str(home / 'api'),
                               'Nov 27 12:00', 'Hydrated token refresh', 'local', 'codex',

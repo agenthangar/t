@@ -11,6 +11,7 @@ _CONTROLS = {'filter', 'filter-choices', 'filter-options', 'sort', 'sort-options
 _ROW_FILL = '36;47;62'
 _ROW_EDGE = '65;78;95'
 ACTION_FILTERS = ('Open + Resume', 'Resume only', 'Open only', 'Attached', 'Unattached')
+AUTO_TITLE_WIDTH = 28
 
 
 def session_state(fields):
@@ -58,7 +59,7 @@ def worktree(fields):
     return repo, slot, 'local' if host in ('-', 'here', 'local') else host, path.rstrip('/')
 
 
-def project_history(rows, matches, directory, query, action='current', focused=()):
+def project_history(rows, matches, directory, query, action='current', focused=(), last_closed=None):
     """Retain a matching child's live parent and preserve standalone histories."""
     items = {identity(row): row.split('\t') for row in rows}
     owners = {}
@@ -100,8 +101,11 @@ def project_history(rows, matches, directory, query, action='current', focused=(
                           for n, child in enumerate(descendants, 1))
         if query and not target and key not in found and descendants and expanded:
             target = descendants[0]
+    visible = {row_key(fields) for fields, _, _, _ in result}
+    if target not in visible:
+        target = parents.get(target, target)
     focus = next((n for n, (fields, _, _, _) in enumerate(result, 1) if row_key(fields) == target), 1)
-    return result, focus
+    return result, focus, parents.get(last_closed) if last_closed in found else None
 
 
 def sort_columns(rows, columns, sort):
@@ -133,20 +137,22 @@ def sort_columns(rows, columns, sort):
     return rows, columns
 
 
-def title_rows(rows, columns, color, width, manual_pan):
+def title_rows(rows, columns, color, width, manual_pan, closed_parent=None):
     title_start = display_width(columns[:max(0, columns.rfind('TITLE'))])
     titles = [branch + fields[5] for fields, branch, _, _ in rows]
     actions = [('▾' if expanded else '▸') + f' {count} more' if count else
                'Resume' if fields[6] == '-' else '' for fields, _, count, expanded in rows]
+    for index, (fields, _, count, expanded) in enumerate(rows):
+        if count and not expanded and row_key(fields) == closed_parent:
+            actions[index] += ' ↶'
     title_width = max([5] + [display_width(title) for title in titles])
     action_width = max((display_width(action) + (2 if branch else 0)
                         for action, (_, branch, _, _) in zip(actions, rows)), default=0)
     suffix_width = action_width + 2 if action_width else 0
     if not manual_pan:
-        available = width - suffix_width
-        # Show a readable title on narrow screens by scrolling earlier columns.
-        minimum = min(16, max(1, available))
-        title_width = min(title_width, max(minimum, available - title_start))
+        # Use the same viewport budget for short placeholders and hydrated titles.
+        available = max(width - title_start, min(width, AUTO_TITLE_WIDTH))
+        title_width = min(title_width, max(1, available - suffix_width))
     output = []
     for (fields, branch, _, _), title, action in zip(rows, titles, actions):
         title = clip_columns(title, title_width)
@@ -207,16 +213,16 @@ def resume_swatch(color):
     return f'\x1b[38;2;{_ROW_EDGE};48;2;{_ROW_FILL}m▎ \x1b[0m'
 
 
-def action_rows(pack, width, compact, color, row, query, direction, platform=None):
+def action_rows(pack, width, compact, color, enter, query, direction, platform=None):
     actions = []
-    if row:
-        actions.append(('Enter', 'open' if row[6] != '-' else 'resume'))
+    if enter:
+        actions.append(('Enter', enter))
     if direction:
         actions.append(('→' if direction == 'expand' else '←', direction))
-    if row:
+    if enter:
         actions.append(('Tab', 'mark'))
     actions.append(('Esc', 'clear search' if query else 'cancel'))
-    if row and row[6] != '-':
+    if enter == 'open':
         actions.append(('Ctrl-K', 'close'))
     actions.extend([('Ctrl-N', 'new'), ('Ctrl-B', 'last closed')])
     pairs = [(key_labels(key, platform, compact), label) for key, label in actions]

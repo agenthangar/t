@@ -923,3 +923,43 @@ def test_idle_render_does_not_rewrite_snapshot(filters, tmp_path, monkeypatch, p
     before = {path.name: path.stat().st_mtime_ns for path in root.iterdir()}
     filters.render(root, 'open', 'current', 72, 'SESSION  TASK')
     assert {path.name: path.stat().st_mtime_ns for path in root.iterdir()} == before
+
+
+@pytest.mark.parametrize('width,height', [(193, 80), (103, 34), (70, 40), (58, 24), (36, 16)])
+def test_unified_header_geometry_survives_health_and_notice_changes(filters, monkeypatch, tmp_path, width, height):
+    unified_snapshot(filters, monkeypatch, tmp_path)
+    import t_picker_viewport
+    monkeypatch.setattr(t_picker_viewport, 'search', lambda rows, query: [] if query else rows)
+    monkeypatch.setenv('T_PICKER_REFRESH_CALLBACK', 'fixture-refresh')
+    monkeypatch.setenv('T_PICKER_HEADER_HEIGHT', str(height))
+    layouts = []
+    for state in ('ready', 'loading', 'all refreshing', 'failed', 'unavailable', 'no matches', 'notice', 'ready'):
+        hosts = [dict(host='local', status='current', checked=1796385600),
+                 dict(host='mini', status='current', checked=1796385600)]
+        health = {'hosts': hosts}
+        if state == 'loading':
+            health['local_details'] = 'loading'
+            hosts[0]['status'] = 'refreshing'
+        elif state == 'all refreshing':
+            for host in hosts:
+                host['status'] = 'refreshing'
+        elif state == 'failed':
+            health['local_details'] = 'unavailable'
+            hosts[1]['status'] = 'SSH auth failed'
+        elif state == 'unavailable':
+            health.update(unavailable=True, message='Session cache temporarily unavailable')
+        (tmp_path / 'discovery-status').write_text(json.dumps(health))
+        (tmp_path / 'discovery-notice').write_text(
+            'Older or incomplete results, new sessions may be missing' if state == 'notice' else '')
+        (tmp_path / 'pan-query').write_text('missing' if state == 'no matches' else '')
+        filters.render(tmp_path, 'resume', 'current', width)
+        lines = (tmp_path / 'current-header').read_text().splitlines()
+        shortcut = next(((y, re.search(r'Ctrl-U|\^U', line).start()) for y, line in enumerate(lines)
+                         if re.search(r'Ctrl-U|\^U', line)), None)
+        assert shortcut is not None
+        sections = {name: next((y for y, line in enumerate(lines) if line.startswith(name)), None)
+                    for name in ('FILTER', 'SORT', 'LEGEND', 'STATUS')}
+        action_y = next(y for y, line in enumerate(lines) if re.search(r'\b(?:Enter|Esc)\b', line))
+        layouts.append((shortcut, sections, action_y, len(lines)))
+        assert all(filters.display_width(line) <= width for line in lines)
+    assert all(layout == layouts[0] for layout in layouts), layouts

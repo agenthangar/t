@@ -17,7 +17,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def unified_mockup_rows():
+def unified_mockup_rows(*, closed_sid='empty'):
     layout = '{:<8}  {:<4}  {:<4}  {:<5}  {:<5}  {:<16}  {}'
     headings = layout.format('PRS', 'REPO', 'SLOT', 'AGENT', 'HOST', 'LAST TURN', 'TITLE')
     fixtures = (
@@ -35,7 +35,7 @@ def unified_mockup_rows():
         turn = f'2026-11-{day} 12:00'
         display = layout.format(pr, repo, slot, '>_', host, turn, title)
         work = {'empty': 'complete', 'mini-api': 'unknown', 'navigation': 'unknown'}.get(sid, 'unfinished')
-        closed = '2026-11-28T12:00:00Z' if sid == 'empty' else '-'
+        closed = '2026-11-28T12:00:00Z' if sid == closed_sid else '-'
         fields = [repo, slot, sid, path, turn, title, loc, '-', origin, 'codex',
                   f'2026-11-{day}T12:00:00Z', '-', 'UNKNOWN', closed, '-', work, '-', state, display]
         result.append('\t'.join(fields))
@@ -110,7 +110,7 @@ def picker(t_mod):
                      timestamp=f'2026-11-{number + 10}T10:00:00Z',
                      message=dict(role='user', content=title))) + '\n')
 
-        def start(empty=False, width=90, height=26, mode='open', shell='/bin/sh', *, hostile_opts=False, profile='filtered', monochrome=False, auth_warning=False, close_rc=0, slow_update=False, discovery_notice=False, warm_resume=False, warm_history=False, new_session=False):
+        def start(empty=False, width=90, height=26, mode='open', shell='/bin/sh', *, hostile_opts=False, profile='filtered', monochrome=False, auth_warning=False, close_rc=0, slow_update=False, discovery_notice=False, warm_resume=False, warm_history=False, new_session=False, closed_sid='empty'):
             env['T_HOME'] = str(ROOT)
             env.pop('T_PICKER_NEW_SESSION', None)
             env.pop('T_PICKER_UNIFIED', None)
@@ -156,7 +156,7 @@ def picker(t_mod):
                 env.update(T_PICKER_COLUMNS=columns, T_PICKER_NOTICE='Last refresh 09:20',
                            T_PICKER_RESUME_LAST='1')
             if profile == 'unified':
-                columns, rows = unified_mockup_rows()
+                columns, rows = unified_mockup_rows(closed_sid=closed_sid)
                 default = '\n'.join(row for row in rows.splitlines() if row.split('\t')[6] == '-')
                 env.update(T_PICKER_COLUMNS=columns, T_PICKER_UNIFIED='1', T_PICKER_RESUME_LAST='1',
                            T_PICKER_NEW_SESSION='1', T_PICKER_NOTICE='Last refresh 09:20')
@@ -211,7 +211,8 @@ def picker(t_mod):
                 picker_cmd = '_t_fzf_multi open "Saved sessions" --delimiter="$(printf "\\t")" --with-nth=-1 --prompt="multi > " < "$HOME/default"'
             prefix = f'. {shlex.quote(str(ROOT / "ui/fzf.sh"))}\n'
             redirect = ' > "$HOME/selected"'
-            if profile in ('public-resume-refresh', 'public-resume-last', 'public-cold-open'):
+            if profile in ('public-resume-refresh', 'public-resume-last', 'public-cold-open',
+                           'public-compressed-open', 'public-compressed-resume'):
                 shell = 'zsh -f'
                 env.update(T_NO_UPDATE_CHECK='1', T_NO_AUTORELOAD='1', XDG_RUNTIME_DIR=directory,
                            T_LOCAL_RC=str(root / 'local.zsh'), CLAUDE_CONFIG_DIR=str(root / '.claude'),
@@ -221,14 +222,41 @@ def picker(t_mod):
                 (root / 'local.zsh').write_text(config)
                 (root / 't').mkdir()
                 (root / 't/config.sh').write_text(config)
-                if not empty:
+                if not empty and not profile.startswith('public-compressed-'):
                     saved_resume_row(1, 'First Task')
                     saved_resume_row(2, 'Second Task')
+                if profile.startswith('public-compressed-'):
+                    if not shutil.which('zstd'):
+                        pytest.skip('compressed picker checks require zstd')
+                    env['PATH'] = str(ROOT / 'bin') + os.pathsep + env['PATH']
+                    sid = 'abcdef04-4444-4444-8444-444444444444'
+                    source = root / '.codex/archived_sessions/rollout-closed.jsonl'
+                    source.parent.mkdir(parents=True)
+                    rows = [dict(type='session_meta', timestamp='2026-11-27T12:00:00Z',
+                                 payload=dict(id=sid, cwd=str((root / 'repo').resolve()),
+                                              git=dict(branch='main'))),
+                            dict(type='response_item', timestamp='2026-11-27T12:01:00Z',
+                                 payload=dict(type='message', role='user',
+                                              content=[dict(type='input_text', text='Compressed Codex closure')]))]
+                    source.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+                    subprocess.run(['zstd', '-q', '--rm', '--', str(source)], check=True, env=env)
+                    seed = ('import runpy,sys,time; from pathlib import Path; '
+                            'api=runpy.run_path(sys.argv[1]); store=api["Store"](); '
+                            'path=Path(sys.argv[2]); cwd=sys.argv[3]; '
+                            'row=dict(agent="codex",sid=sys.argv[4],updated=time.time(), '
+                            'repo="local:"+cwd, sources=[dict(host="local",path=str(path))], '
+                            'associations=[dict(workspace=cwd,slot="",host="local",branch="main", '
+                            'evidence="close",observed=time.time())]); '
+                            'store.merge(row); store.close()')
+                    subprocess.run([sys.executable, '-c', seed, str(ROOT / 'libexec/t_history.py'),
+                                    str(source) + '.zst', str((root / 'repo').resolve()), sid],
+                                   env=env, cwd=root, check=True)
                 if profile == 'public-cold-open':
                     (root / 'hold-collector').touch()
                     tmux('-f', '/dev/null', 'new-session', '-d', '-s', 'dev-repo-8',
                          '-c', str(root / 'repo'), 'sleep 120')
-                if profile in ('public-resume-refresh', 'public-cold-open'):
+                if profile in ('public-resume-refresh', 'public-cold-open',
+                               'public-compressed-open', 'public-compressed-resume'):
                     # These saved-history scenarios have no live agent rows.
                     # Pause that collector seam while the production catalog,
                     # discovery cache and terminal renderer remain active.
@@ -257,7 +285,7 @@ esac
                     env['PATH'] = directory + os.pathsep + env['PATH']
                 worker = subprocess.Popen(
                     [sys.executable, str(ROOT / 'libexec/t_session_cache.py'), 'serve-managed'],
-                    env=env, cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    env=env, cwd=root, stdout=subprocess.DEVNULL, stderr=(root / 'cache-stderr').open('w'))
                 cache_processes.append(worker)
                 probe = ('import runpy,sys; m=runpy.run_path(sys.argv[1]); '
                          'sys.exit(bool(m["request"]("status").get("unavailable")))')
@@ -293,7 +321,10 @@ esac
                           'cd "$HOME"\n'
                           '_t_resume_history_launch() { print -r -- "LAUNCHED $*" >> "$HOME/selected"; return 99; }\n'
                           ': > "$HOME/selected"\n')
-                picker_cmd = 't open repo --local' if profile == 'public-cold-open' else 't session resume repo --days all'
+                picker_cmd = ('t open repo --local' if profile in ('public-cold-open', 'public-compressed-open')
+                              else 't session resume repo --days all')
+                if profile == 'public-compressed-resume':
+                    picker_cmd = 't resume repo --days all'
                 redirect = ''
                 if profile == 'public-resume-last':
                     from test_resume_last import candidate
@@ -311,7 +342,8 @@ esac
                                '  fi\n'
                                '}\n')
                     picker_cmd = 't session resume repo --days all'
-            if profile in ('public-unified-open', 'public-unified-resume', 'public-unified-all'):
+            if profile in ('public-unified-open', 'public-unified-resume', 'public-unified-all', 'public-unified-invalidated',
+                           'public-unified-invalidated-resume'):
                 shell = 'zsh -f'
                 env.update(T_NO_UPDATE_CHECK='1', T_NO_AUTORELOAD='1', T_DISCOVERY_COLLECTOR='1',
                            T_LOCAL_RC=str(root / 'local.zsh'))
@@ -339,9 +371,16 @@ _t_resume_close_owner() { print -r -- "CLOSE $1 $3" >> "$HOME/selected"; }
 _t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
 : > "$HOME/selected"
 ''')
+                if profile.startswith('public-unified-invalidated'):
+                    (root / 'loaded-fzf.sh').write_text((ROOT / 'ui/fzf.sh').read_text())
+                    (root / 'invalid-fzf.sh').write_text('\n' * 720 + 'e\n_t_fzf_single|_t_fzf_multi) "$@" ;;\n')
+                    prefix += ('source "$HOME/loaded-fzf.sh"\n'
+                               'cat "$HOME/invalid-fzf.sh" > "$HOME/loaded-fzf.sh"\n')
                 picker_cmd = {'public-unified-open': 't session open api --local',
                               'public-unified-resume': 't session resume api',
-                              'public-unified-all': 't session open api --local --days all'}[profile]
+                              'public-unified-all': 't session open api --local --days all',
+                              'public-unified-invalidated': 't session open api --local',
+                              'public-unified-invalidated-resume': 't session resume api'}[profile]
                 redirect = ''
             if profile in ('public-delayed-details', 'public-delayed-details-legacy'):
                 shell = 'zsh -f'
@@ -398,13 +437,17 @@ _t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
                                '  _dev_session_rows --details | awk \'NF {print "local\\t" $0}\'\n'
                                '}\n')
                 if profile == 'public-open-wait':
-                    env['PATH'] = str(ROOT / 'bin') + os.pathsep + env['PATH']
-                    prefix += ('_t_discovery_rows() {\n'
-                               '  [[ $T_DISCOVERY_EXPLICIT_WAIT == 1 && $1 == --open && $2 == --notice-file ]] || return 99\n'
-                               '  print -n "Cached sessions; peer refresh failed" > "$3"\n'
-                               '  _dev_session_rows --details | awk \'NF {print "local\\t" $0}\'\n'
-                               '}\n'
-                               '_dev_open_window() { print -r -- "WINDOW $1" >> "$HOME/selected"; }\n')
+                    env.update(T_DISCOVERY_COLLECTOR='0', T_PICKER_CACHE_FIXTURE='partial')
+                    config = ('DEV_REPOS[api]="$HOME/code/api"\nDEV_REPOS[web]="$HOME/code/web"\n'
+                              'REMOTE_HOSTS[mini]="mini"\n')
+                    (root / 'local.zsh').write_text(config)
+                    (root / 't').mkdir(exist_ok=True)
+                    (root / 't/config.sh').write_text(config)
+                    runpy.run_path(str(ROOT / 'tests/fixtures/picker_live_cache.py'))['install'](root)
+                    env['PATH'] = directory + os.pathsep + str(ROOT / 'bin') + os.pathsep + env['PATH']
+                    (root / '.zshenv').write_text('export PATH=' + shlex.quote(env['PATH']) + '\n')
+                    prefix += ('_t_history_attach() { print -r -- "ATTACH $1 $2" >> "$HOME/selected"; }\n'
+                               '_dev_open_tab() { print -r -- "TAB $*" >> "$HOME/selected"; }\n')
                     picker_cmd = 't open -w'
                 if profile == 'public-open-kill':
                     prefix += ('functions[_rows_before_kill]=$functions[_dev_session_rows]\n'
@@ -424,6 +467,8 @@ _t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
                       'printf "%s" "$?" > "$HOME/status"\n'
                       'stty -g > "$HOME/terminal-after"\n'
                       'printf done > "$HOME/done"\n')
+            if profile.startswith('public-unified-invalidated'):
+                script += 'sleep 30\n'
             (root / 'run.sh').write_text(script)
             command = shell + ' ' + shlex.quote(str(root / 'run.sh'))
             if warm_resume or warm_history:
@@ -455,6 +500,8 @@ _t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
                     return screen
                 time.sleep(.05)
             errors = ''.join(path.read_text() for path in root.glob('t-picker.*/observe-error'))
+            if (root / 'cache-stderr').exists():
+                errors += (root / 'cache-stderr').read_text()
             pytest.fail(f'Picker never displayed {text!r}:\n{screen}\n{errors}')
 
         def finish(key='Enter', status=0):
@@ -480,6 +527,8 @@ _t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
         keys.hold_collector = lambda: (root / 'hold-collector').touch()
         keys.hydrate_started = lambda: (root / 'hydrate-started').exists()
         keys.manual_refresh_requested = lambda: (root / 'manual-refresh-requested').exists()
+        keys.hold_manual_refresh = lambda: (root / 'hold-manual-refresh').touch()
+        keys.release_manual_refresh = lambda: (root / 'hold-manual-refresh').unlink(missing_ok=True)
         keys.fail_next_refresh = lambda: (root / 'fail-next-refresh').touch()
         keys.observer_running = lambda: any(root.glob('t-picker.*/observe.pid'))
         keys.release_collector = lambda: (root / 'hold-collector').unlink(missing_ok=True)
@@ -501,6 +550,7 @@ _t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
         keys.backfill_saved_work = backfill_saved_work
         yield start, wait, keys, finish
         keys.release_collector()
+        keys.release_manual_refresh()
         tmux('kill-server', check=False)
         for worker in cache_processes:
             worker.terminate()
@@ -1240,21 +1290,24 @@ def test_open_enter_accepts_multiple_exact_marked_rows(picker):
 @pytest.mark.parametrize('selection', ['focused', 'marked', 'batch'])
 def test_public_open_wait_selects_from_partial_discovery(picker, selection):
     start, wait, keys, finish = picker
-    start(profile='public-open-wait', width=100)
-    wait('peer refresh failed', focused='local/api-4')
+    start(profile='public-open-wait', mode='resume', width=120, height=44)
+    wait('mini unreachable', focused='API live session')
     if selection == 'focused':
         keys('Down')
-        wait('2/2 (0)', focused='local/web-6')
-        assert finish() == ['web 6 --local']
+        wait('2/2 (0)', focused='Web live session')
+        assert finish() == ['ATTACH web-6 sid-web']
     elif selection == 'marked':
         keys('Tab')
-        wait('2/2 (1)', focused='local/web-6')
-        assert finish() == ['api 4 --local']
+        wait('2/2 (1)', focused='Web live session')
+        assert finish() == ['ATTACH api-4 sid-api']
     else:
         keys('Tab', 'Tab')
         wait('2/2 (2)')
-        assert sorted(finish()) == ['WINDOW t open api 4 --cli --local',
-                                    'WINDOW t open web 6 --cli --local']
+        selected = finish()
+        assert 'ATTACH api-4 sid-api' in selected
+        tabs = [line for line in selected if line.startswith('TAB ')]
+        assert len(selected) == 2 and len(tabs) == 1
+        assert '_t_resume_live_attach here web-6 sid-web' in tabs[0]
 
 
 @pytest.mark.fzf_compat
@@ -1451,6 +1504,28 @@ def test_shared_resume_reference_real_picker_spacing_and_marks(picker):
 
 
 @pytest.mark.fzf_compat
+def test_unified_picker_searches_titles_only_and_keeps_saved_parent(picker):
+    start, wait, keys, finish = picker
+    start(profile='unified', mode='resume', width=120, height=36)
+    wait('Fix token refresh', focused='Fix token refresh', absent=('Trace slow requests',))
+    keys('-l', 'api')  # Repository metadata is excluded from title search.
+    wait('clear search', row_pattern=r'\b0/\d+ \(0\)',
+         absent=('Fix token refresh', 'Measure upload latency',
+                 'Restore keyboard navigation', 'Polish empty states'))
+    keys('Escape')
+    wait('Fix token refresh', focused='Fix token refresh', absent=('Trace slow requests',))
+    keys('-l', 'Trace')
+    frame = wait('Trace slow requests', focused='Trace slow requests',
+                 ordered=('Fix token refresh', 'Trace slow requests'),
+                 absent=('Rotate signing keys',))
+    assert '▾ 1 more' in frame
+    keys('Escape')
+    wait('▸ 2 more', focused='Fix token refresh',
+         absent=('Trace slow requests', 'Rotate signing keys'))
+    assert finish('Escape', status=130) == []
+
+
+@pytest.mark.fzf_compat
 def test_unified_picker_matches_approved_mockup(picker):
     start, wait, keys, finish = picker
     start(profile='unified', mode='resume', width=120, height=36)
@@ -1468,6 +1543,7 @@ def test_unified_picker_matches_approved_mockup(picker):
     assert '?' not in next(line for line in lines if 'Measure upload latency' in line), frame
     assert '?' in next(line for line in lines if 'Restore keyboard navigation' in line), frame
     assert '?' not in next(line for line in lines if 'Polish empty states' in line), frame
+    assert '↶' in next(line for line in lines if 'Polish empty states' in line), frame
     assert {line.index(title) for title in ('Fix token refresh', 'Restore keyboard navigation', 'Polish empty states')
             for line in lines if title in line} == {heading.index('TITLE')}, frame
     styled = keys.styled()
@@ -1724,3 +1800,95 @@ def test_public_open_can_refresh_again_after_cache_disconnects(picker):
          absent=('Session cache temporarily unavailable', 'Loading local session details', 'Refreshing local'))
     assert keys.observer_running()
     assert finish('Escape', status=130) == []
+
+
+@pytest.mark.fzf_compat
+def test_public_open_keeps_layout_fixed_during_refresh_and_hydration(picker):
+    start, wait, keys, finish = picker
+    start(profile='public-delayed-details', mode='resume', width=193, height=80)
+
+    def layout(frame):
+        lines = frame.splitlines()
+        table_y = next(y for y, line in enumerate(lines) if 'STATUS' in line and 'LAST TURN' in line)
+        table = lines[table_y]
+        sections = {name: next(y for y, line in enumerate(lines)
+                               if line.strip(' │').startswith(name))
+                    for name in ('FILTER', 'SORT', 'LEGEND')}
+        columns = {name: table.index(name) for name in
+                   ('STATUS', 'PRS', 'REPO', 'SLOT', 'AGENT', 'HOST', 'LAST TURN', 'TITLE') if name in table}
+        first_result_y = next(y for y in range(table_y + 1, len(lines))
+                              if re.search(r'\bapi\s+[345]\b', lines[y]))
+        return dict(sections=sections, table_y=table_y, columns=columns, first_result_y=first_result_y)
+
+    initial = wait('Saved conversation', ordered=('3/3 (0)',),
+                   absent=('Hydrated token refresh',))
+    assert 'Loading local session details' in initial
+    expected = layout(initial)
+    keys.hold_manual_refresh()
+    keys('C-u')
+    refreshing = wait('Refreshing local', absent=('Hydrated token refresh',))
+    deadline = time.monotonic() + 5
+    while not keys.manual_refresh_requested() and time.monotonic() < deadline:
+        time.sleep(.025)
+    assert keys.manual_refresh_requested()
+    refreshing_layout = layout(refreshing)
+    keys.release_manual_refresh()
+    keys.release_collector()
+    settled = wait('Hydrated token refresh',
+                   absent=('Loading local session details', 'Refreshing local', 'Local session details unavailable'))
+    settled_layout = layout(settled)
+    assert refreshing_layout == expected and settled_layout == expected, {
+        'initial': expected, 'refresh': refreshing_layout, 'settled': settled_layout}
+    assert finish('Escape', status=130) == []
+
+
+@pytest.mark.fzf_compat
+def test_unified_picker_marks_last_closed_saved_child_when_expanded(picker):
+    start, wait, keys, finish = picker
+    start(profile='unified', mode='resume', width=120, height=36, closed_sid='trace')
+    initial = wait('Fix token refresh', focused='Fix token refresh', absent=('Trace slow requests',))
+    assert '▸ 2 more ↶' in next(line for line in initial.splitlines() if 'Fix token refresh' in line)
+    keys('Right')
+    expanded = wait('Trace slow requests', focused='Rotate signing keys')
+    closed = next(line for line in expanded.splitlines() if 'Trace slow requests' in line)
+    sibling = next(line for line in expanded.splitlines() if 'Rotate signing keys' in line)
+    assert '↶' in closed, expanded
+    assert '↶' not in sibling, expanded
+    assert '↶' not in next(line for line in expanded.splitlines() if 'Fix token refresh' in line)
+    assert finish('Escape', status=130) == []
+
+
+@pytest.mark.fzf_compat
+def test_public_open_keeps_last_closed_marker_after_hydration(picker):
+    start, wait, keys, finish = picker
+    start(profile='public-delayed-details', mode='resume', width=193, height=80)
+    initial = wait('Saved conversation', ordered=('3/3 (0)',))
+    assert '↶' in next(line for line in initial.splitlines() if 'Saved conversation' in line), initial
+    keys.release_collector()
+    settled = wait('Hydrated token refresh', absent=('Loading local session details',))
+    assert '↶' in next(line for line in settled.splitlines() if 'Saved conversation' in line), settled
+    assert '↶' not in next(line for line in settled.splitlines() if 'Hydrated token refresh' in line), settled
+    assert finish('Escape', status=130) == []
+
+
+@pytest.mark.fzf_compat
+@pytest.mark.parametrize('profile', ['public-unified-invalidated', 'public-unified-invalidated-resume'],
+                         ids=['open', 'resume'])
+def test_public_open_uses_loaded_picker_after_source_is_invalidated(picker, profile):
+    start, wait, keys, finish = picker
+    start(profile=profile, mode='resume', width=120, height=36)
+    wait('Fix token refresh', focused='Fix token refresh')
+    assert finish('Escape', status=130) == []
+
+
+@pytest.mark.fzf_compat
+@pytest.mark.parametrize('profile', ['public-compressed-open', 'public-compressed-resume'], ids=['open', 'resume'])
+def test_public_session_picker_resumes_exact_compressed_closed_codex(picker, profile):
+    start, wait, keys, finish = picker
+    start(profile=profile, mode='resume', width=140, height=50)
+    frame = wait('Compressed Codex closure', focused='Compressed Codex closure')
+    row = next(line for line in frame.splitlines() if 'Compressed Codex closure' in line)
+    assert '↶' in row, frame
+    selected = finish('Enter', status=99)
+    assert len(selected) == 1
+    assert selected[0].split()[:4] == ['LAUNCHED', 'repo', 'abcdef04-4444-4444-8444-444444444444', 'codex']

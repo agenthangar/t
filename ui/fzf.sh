@@ -8,7 +8,8 @@
 # Resolve this source file here so direct sourcing also works without T_HOME.
 [ "${1:-}" != --t-fzf-worker ] || unset ZSH_VERSION
 if [ -n "${ZSH_VERSION:-}" ]; then
-  eval '_T_FZF_SOURCE=${${(%):-%x}:A}'
+  # Keep the worker on the version loaded by this shell, even if the file changes.
+  eval '_T_FZF_SOURCE=${${(%):-%x}:A}; _T_FZF_SCRIPT=$(<"$_T_FZF_SOURCE")'
 fi
 # Run only inside a zsh profile subshell. Send shell-local inputs and arguments
 # through a private pipe: row snapshots can exceed exec's argv/environment limit.
@@ -26,7 +27,7 @@ _t_fzf_worker() {
     done
     # Keep large prefix-assigned inputs out of the environment of exec itself.
     (( ${#_t_fzf_inputs} == 0 )) || typeset +x "${_t_fzf_inputs[@]}"
-    exec /bin/sh "$_T_FZF_SOURCE" --t-fzf-worker 3< <(
+    exec /bin/sh -c "$_T_FZF_SCRIPT" "$_T_FZF_SOURCE" --t-fzf-worker 3< <(
       trap - EXIT
       zshexit_functions=()
       unfunction zshexit 2>/dev/null || :
@@ -44,8 +45,12 @@ _t_fzf_worker() {
 
 # Match the full canonical display independently of its visible viewport.
 _t_fzf_match() {
+  case ${T_PICKER_UNIFIED:-} in
+    1) _t_match_fields=6 ;;
+    *) _t_match_fields=-1,10 ;;
+  esac
   FZF_DEFAULT_OPTS='' FZF_DEFAULT_OPTS_FILE=/dev/null command fzf \
-    --delimiter="$(printf '\t')" --nth=-1,10 --ansi --exact --no-extended -i --no-sort --filter="$1"
+    --delimiter="$(printf '\t')" --nth="$_t_match_fields" --ansi --exact --no-extended -i --no-sort --filter="$1"
 }
 
 _t_fzf() {
