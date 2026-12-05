@@ -478,7 +478,7 @@ def _parse_rows(text, host_prefixed=False):
             except ValueError:
                 pass
         if host == 'local' and 'watchers' not in row:
-            watches = _watchers()['records'](sid)
+            watches = _watchers()['records'](sid, display=True)
             if watches:
                 row['watchers'] = watches
         rows.append(row)
@@ -992,8 +992,8 @@ def cmd_ls(cfg, args):
         label = messages.get(source, 'Checking sessions on ' + source.removeprefix('host:'))
         with _spinner(label):
             view, _ = cache['bounded_snapshot'](cfg, explicit=getattr(args, 'wait', False), usable=usable,
-                                               fresh_local=True, local=not include_remote, roots=roots,
-                                               fields=['rows', 'scopes', 'catalog'] if scope else ['rows'])
+                                               fresh_local=True, local=not include_remote, roots=roots, row_projection='list',
+                                               fields=['rows', 'scopes', 'row_catalog'] if scope else ['rows'])
         cache['announce'](view)
         if not any(h.get('value') is not None for h in view.get('hosts', [])):
             return 1 if view.get('unavailable') else 0

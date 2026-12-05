@@ -182,6 +182,54 @@ def test_resume_projection_drops_large_display_payload_before_transport(engine):
     assert memory.handle('discover', payload)['hosts'][0]['value']['rows'] == full
 
 
+@pytest.mark.parametrize('operation', ['discover', 'hydrate'])
+@pytest.mark.parametrize('projection', ['list', 'resume'])
+def test_live_projection_bounds_service_responses_and_keeps_list_display(cache, engine, monkeypatch,
+                                                                       operation, projection):
+    from types import SimpleNamespace
+    memory, _, jobs, _ = engine
+    base = 'sid\t/tree\trepo-1\tattached\tactive\tTask\tcodex\tmodel\t2026-11-27T10:00:00Z'
+    watch = dict(id='watch-1', active=True, state='running', run_id='run-1', output='private' * 30000)
+    usage = dict(local_cloud_percent=[25, 75], lead_model='lead',
+                 model_stages=[dict(stage='planning', model='planner', transcript='private' * 30000)],
+                 history='private' * 30000)
+    raw = base + '\t' + json.dumps([watch]) + '\t' + json.dumps(usage) + '\n'
+    memory.collect = lambda _spec: dict(rows=raw, resume=[], catalog={})
+    discover(memory); drain(jobs)
+    cache._private(cache._runtime())
+    monkeypatch.setattr(cache, 'LIMIT', 4096)
+    with cache._Server(str(cache._runtime() / 'service.sock'), cache._Handler) as server:
+        server.configure()
+        server.memories[tuple(cache._client_context())] = memory
+        hydrated = dict(hosts=[dict(host='local', value=dict(rows=raw), details_checked=1)])
+        calls = []
+        server.workers = SimpleNamespace(run=lambda *args, **kwargs: (
+            calls.append(kwargs), SimpleNamespace(returncode=0, stdout=json.dumps(hydrated)))[1])
+        thread = threading.Thread(target=server.serve_forever); thread.start()
+        try:
+            payload = ({'hosts': [spec()], 'fields': ['rows']} if operation == 'discover'
+                       else {'view': {'hosts': [dict(host='local', value=dict(rows=base + '\n'))]}})
+            full = (memory.handle(operation, payload) if operation == 'discover'
+                    else server.hydrate(cache._client_context(), payload))
+            assert full['hosts'][0]['value']['rows'] == raw
+            assert len(json.dumps(full)) > cache.LIMIT
+            reply = cache._wire(operation, dict(payload, row_projection=projection))
+            assert len(json.dumps(reply)) < cache.LIMIT
+            fields = reply['hosts'][0]['value']['rows'].rstrip('\n').split('\t')
+            assert fields[:9] == base.split('\t')
+            if projection == 'resume':
+                assert len(fields) == 9
+            else:
+                assert reply['row_projection'] == 'list'
+                assert json.loads(fields[9]) == [dict(id='watch-1', active=True, state='running', run_id='run-1')]
+                assert json.loads(fields[10]) == dict(local_cloud_percent=[25, 75], lead_model='lead',
+                    model_stages=[dict(stage='planning', model='planner')])
+            if operation == 'hydrate':
+                assert json.loads(calls[-1]['input'])['row_projection'] == projection
+        finally:
+            server.shutdown(); thread.join(2)
+
+
 def test_serves_only_ram_and_one_refresh_per_host(engine):
     memory, now, jobs, saves = engine
     cold = discover(memory)
@@ -504,6 +552,132 @@ def test_field_projection_avoids_copying_unrequested_payload(engine):
     entry['value']['mcp'] = NoCopy()
     result = memory.handle('discover', {'hosts': [spec()], 'fields': ['rows']})
     assert set(result['hosts'][0]['value']) == {'rows'}
+
+
+def test_row_catalog_stays_bounded_and_full_catalog_retains_saved_data(cache, engine, monkeypatch):
+    memory, _, jobs, _ = engine
+    discover(memory); drain(jobs)
+    entry = next(iter(memory.entries.values()))
+    saved = dict(repo='owner/api', title='saved text' * 2000, messages=['turn' * 2000],
+                 associations=[dict(workspace='/work', title='association text' * 2000)])
+    entry['value']['catalog'] = dict(
+        repositories=[dict(alias='api', repo='owner/api', path='/repo', extra='private')],
+        conversations=[saved] * 30, diagnostics=['diagnostic' * 2000])
+    monkeypatch.setattr(cache, 'LIMIT', 4096)
+    projected = memory.handle('discover', {'hosts': [spec()], 'fields': ['rows', 'row_catalog']})
+    catalog = projected['hosts'][0]['value']['catalog']
+    assert catalog == dict(repositories=[dict(alias='api', repo='owner/api', path='/repo')],
+                           conversations=[dict(repo='owner/api', associations=[dict(workspace='/work')])])
+    assert len(json.dumps(projected).encode()) < cache.LIMIT
+    full = memory.handle('discover', {'hosts': [spec()], 'fields': ['catalog']})
+    assert full['hosts'][0]['value']['catalog'] == entry['value']['catalog']
+    assert len(json.dumps(full).encode()) > cache.LIMIT
+    default = discover(memory)
+    assert default['hosts'][0]['value']['catalog'] == entry['value']['catalog']
+    both = memory.handle('discover', {'hosts': [spec()], 'fields': ['catalog', 'row_catalog']})
+    assert both['hosts'][0]['value']['catalog'] == entry['value']['catalog']
+    class NoCopy:
+        def __deepcopy__(self, memo):
+            raise AssertionError('copied saved conversation contents')
+    saved['messages'] = NoCopy()
+    bounded = memory.handle('discover', {'hosts': [spec()], 'fields': ['rows', 'row_catalog']})
+    assert bounded['hosts'][0]['value']['catalog'] == catalog
+
+
+def test_row_catalog_requests_missing_remote_catalog(engine):
+    memory, _, jobs, _ = engine
+    host = spec('remote')
+    discover(memory, host); drain(jobs)
+    entry = next(iter(memory.entries.values()))
+    entry['value'].pop('catalog')
+    entry['next_poll'] = 0
+    memory.handle('discover', {'hosts': [host], 'fields': ['rows', 'row_catalog']})
+    assert len(jobs) == 1
+
+
+@pytest.mark.parametrize('scopes', [{}, {'owner/other': ['/other']}])
+@pytest.mark.parametrize('target', ['local', 'remote'])
+def test_row_catalog_keeps_legacy_live_membership_after_inventory(cache, engine, scopes, target):
+    from types import SimpleNamespace
+    memory, _, jobs, _ = engine
+    host = spec(target)
+    discover(memory, host); drain(jobs)
+    entry = next(iter(memory.entries.values()))
+    live = 'sid\t/legacy/checkout/subdir\tapi-1\tdetached\tactive\ttask\tcodex\n'
+    unrelated = 'other\t/legacy/checkout-other\tother-2\tdetached\tactive\ttask\tcodex\n'
+    entry['value'].update(rows=unrelated if target == 'local' else live + unrelated, scopes=scopes,
+                          catalog=dict(repositories=[dict(alias='api', repo='owner/api', path='/repo'),
+                                                     dict(alias='other', repo='owner/other', path='/other')],
+                                       conversations=[dict(repo='owner/api', title='saved', associations=[
+                                           dict(workspace='/legacy/checkout'), dict(workspace='/legacy/checkout')])]))
+    if target == 'local':
+        memory.inventory = SimpleNamespace(request=lambda **kwargs: 1,
+            project=lambda result, enriched: result['value'].update(rows=live + unrelated))
+    view = memory.handle('discover', {'hosts': [host], 'fields': ['rows', 'scopes', 'row_catalog'], 'live': 'cached'})
+    discovery = load_script(REPO_ROOT / 'libexec/t_session_discovery.py', 'row_catalog_discovery_test')
+    assert discovery.rows(view, repo='api', prefixed=False) == live
+    assert view['hosts'][0]['value']['catalog']['conversations'] == [
+        dict(repo='owner/api', associations=[dict(workspace='/legacy/checkout/subdir')])]
+
+
+@pytest.mark.parametrize('registry', [{}, {'repositories': []}])
+def test_row_catalog_keeps_association_only_legacy_catalog(cache, engine, registry):
+    memory, _, jobs, _ = engine
+    discover(memory, spec(), spec('remote')); drain(jobs); drain(jobs)
+    live = 'sid\t/legacy/checkout/subdir\tapi-1\tdetached\tactive\ttask\tcodex\n'
+    for entry in memory.entries.values():
+        if entry['spec']['target'] == 'local':
+            entry['value'].update(rows='', scopes={'owner/api': ['/repo']}, catalog=dict(
+                repositories=[dict(alias='api', repo='owner/api', path='/repo')], conversations=[]))
+        else:
+            entry['value'].update(rows=live, catalog=dict(registry, conversations=[
+                dict(repo='owner/api', associations=[dict(workspace='/legacy/checkout')])]))
+    view = memory.handle('discover', {'hosts': [spec(), spec('remote')],
+                                    'fields': ['rows', 'scopes', 'row_catalog']})
+    discovery = load_script(REPO_ROOT / 'libexec/t_session_discovery.py', 'association_only_discovery_test')
+    assert discovery.rows(view, repo='api', local_roots=['/repo']) == 'remote\t' + live
+    assert view['hosts'][1]['value']['catalog']['conversations'] == [
+        dict(repo='owner/api', associations=[dict(workspace='/legacy/checkout/subdir')])]
+
+
+def test_row_catalog_normalizes_each_distinct_path_once(cache, engine, monkeypatch):
+    memory, _, jobs, _ = engine
+    discover(memory); drain(jobs)
+    entry = next(iter(memory.entries.values()))
+    entry['value'].update(rows='sid\t/work/subdir\tapi-1\tdetached\tactive\ttask\tcodex\n', catalog=dict(
+        repositories=[dict(alias='api', repo='owner/api', path='/repo')],
+        conversations=[dict(repo='owner/api', associations=[dict(workspace='/irrelevant')] * 1000 +
+                            [dict(workspace='/work')])]))
+    calls = []
+    monkeypatch.setattr(cache.os.path, 'realpath', lambda path: calls.append(path) or path)
+    view = memory.handle('discover', {'hosts': [spec()], 'fields': ['rows', 'row_catalog']})
+    assert calls == ['/work/subdir', '/irrelevant', '/work']
+    assert len(view['hosts'][0]['value']['catalog']['conversations']) == 1
+
+
+@pytest.mark.parametrize('fields,scopes,rows', [
+    (['rows', 'row_catalog'], {'owner/api': ['/work']}, 'sid\t/work\tapi-1\tdetached\tactive\ttask\tcodex\n'),
+    (['rows', 'row_catalog'], {}, ''),
+    (['rows'], {}, 'sid\t/work\tapi-1\tdetached\tactive\ttask\tcodex\n'),
+])
+def test_row_catalog_skips_unneeded_saved_conversations(engine, fields, scopes, rows):
+    memory, _, jobs, _ = engine
+    discover(memory); drain(jobs)
+    class Unreadable:
+        def __iter__(self):
+            raise AssertionError('scanned saved conversations')
+        def __deepcopy__(self, memo):
+            raise AssertionError('copied saved conversations')
+    entry = next(iter(memory.entries.values()))
+    entry['value'].update(rows=rows, scopes=scopes,
+                          catalog=dict(repositories=[dict(alias='api', repo='owner/api', path='/repo')],
+                                       conversations=Unreadable()))
+    view = memory.handle('discover', {'hosts': [spec()], 'fields': fields})
+    value = view['hosts'][0]['value']
+    if 'row_catalog' in fields:
+        assert value['catalog']['conversations'] == []
+    else:
+        assert set(value) == {'rows'}
 
 
 def test_private_legacy_import(cache, tmp_path, monkeypatch):

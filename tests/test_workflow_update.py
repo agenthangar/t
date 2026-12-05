@@ -606,7 +606,7 @@ def test_watcher_row_protocol_preserves_valid_ids_and_rejects_malformed_metadata
     for serialized, expected in [(json.dumps([record]), [record]), ('{broken', []), ('{}', []), ('[1]', [])]:
         row = api._parse_rows(prefix + serialized, host_prefixed=True)[0]
         assert row.get('watchers', []) == expected and row['host'] == 'remote'
-    monkeypatch.setattr(api, '_watchers', lambda: {'records': lambda sid: [record]})
+    monkeypatch.setattr(api, '_watchers', lambda: {'records': lambda sid, *, display: [record] if display else []})
     row = api._parse_rows('sid\t/repo\tapi-3\tattached\tactive\tTask')[0]
     assert row['watchers'] == [record]
 

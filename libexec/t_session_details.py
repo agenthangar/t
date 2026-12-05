@@ -301,6 +301,7 @@ def enrich(lines, home, codex_home, *, lightweight=False):
             columns = set()
         stage_candidates = _stage_candidates(db) if not lightweight and {'id', 'source', 'rollout_path', 'updated_at'} <= columns else {}
         usage_module = None
+        watcher_records = runpy.run_path(str(Path(__file__).with_name('t_watch.py')))['records']
         out = []
         for line in lines:
             row = line.rstrip('\n').split('\t')
@@ -387,7 +388,7 @@ def enrich(lines, home, codex_home, *, lightweight=False):
                     stages = _observed_stages(parent, stage_candidates.get(parent, ()), usage_module)
                     if stages:
                         usage['model_stages'] = stages
-            watches = runpy.run_path(str(Path(__file__).with_name('t_watch.py')))['records'](sid)
+            watches = watcher_records(sid, display=True)
             out.append('\t'.join(row[:7] + [clean(model), transcript_last_turn(turn_transcript, agent)] +
                                  ([json.dumps(usage)] if usage else []) +
                                  ([json.dumps(watches, separators=(',', ':'))] if watches else [])))

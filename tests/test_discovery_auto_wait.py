@@ -103,6 +103,226 @@ def test_public_list_waits_for_requested_repo_only(routes, adapter, monkeypatch,
     assert clock[0] == .25
 
 
+@pytest.mark.parametrize('legacy', [False, True], ids=['projected-catalog', 'legacy-scopes'])
+def test_scoped_ls_wait_keeps_large_history_off_the_wire(routes, adapter, monkeypatch, cfg, clock, capsys, legacy):
+    cfg.hosts['mini'] = 'mini'
+    local = snapshot(rows=live('local-result'))['hosts'][0]
+    remote = snapshot(host='mini', rows=live('remote-result', '/peer/api', 'renamed-2') +
+                      live('wrong-result', '/other/api', 'api-9'))['hosts'][0]
+    remote['value']['catalog']['repositories'] = [dict(alias='renamed', repo='org/api', path='/peer/api'),
+                                                 dict(alias='api', repo='org/other', path='/other/api')]
+    for host in (local, remote):
+        value = host['value']
+        value['scopes'] = {}
+        for repo in value['catalog']['repositories']:
+            value['scopes'][repo['alias']] = value['scopes'][repo['repo']] = [repo['path']]
+        value['catalog']['conversations'] = [dict(title='x' * 10000)]
+
+    requests = []
+
+    def cache_request(operation, payload, **kwargs):
+        assert operation == 'discover'
+        requests.append(payload)
+        hosts = copy.deepcopy([local, remote])
+        for host in hosts:
+            source = host['value']
+            host['value'] = {key: source[key] for key in payload['fields'] if key in source}
+            if 'row_catalog' in payload['fields'] and not legacy:
+                host['value']['catalog'] = dict(repositories=source['catalog']['repositories'])
+            host.update(refreshing=len(requests) == 1, refresh_requested=1, refresh_revision=int(len(requests) > 1))
+            if host['refreshing']:
+                host['value']['rows'] = ''
+        result = dict(hosts=hosts, instance='broker')
+        if len(json.dumps(result)) > 4096:
+            return dict(hosts=[], unavailable=True, message='session cache response too large')
+        return result
+
+    monkeypatch.setattr(adapter, 'request', cache_request)
+    assert routes.main(['ls', 'api', '-w']) == 0
+    output = capsys.readouterr()
+    assert 'local-result' in output.out and 'remote-result' in output.out and 'wrong-result' not in output.out
+    assert len(requests) == 2 and clock[0] == .25
+    assert requests[0]['refresh'] and requests[0]['live'] == 'wait'
+    assert requests[1]['observe'] and 'refresh' not in requests[1]
+    assert all(request['fields'] == ['rows', 'scopes', 'row_catalog'] for request in requests)
+
+
+def test_legacy_row_catalog_reads_only_the_host_missing_scopes(adapter, monkeypatch, cfg):
+    cfg.hosts.update(indexed='indexed', old='old')
+    local = snapshot(rows=live('local-result'))['hosts'][0]
+    indexed = snapshot(host='indexed', rows=live('indexed-result', '/indexed/api'))['hosts'][0]
+    old = snapshot(host='old', rows=live('old-result', '/detached/worktree'))['hosts'][0]
+    local['value'] = dict(rows=local['value']['rows'], scopes={'org/api': ['/work/api']})
+    indexed['value'] = dict(rows=indexed['value']['rows'], scopes={'org/api': ['/indexed/api']})
+    old['value'] = dict(rows=old['value']['rows'])
+    requests = []
+
+    def cache_request(operation, payload, **kwargs):
+        assert operation == 'discover'
+        requests.append(payload)
+        if payload['fields'] == ['catalog']:
+            assert [host['host'] for host in payload['hosts']] == ['old']
+            assert payload['observe'] and 'refresh' not in payload
+            conversation = dict(repo='org/api', associations=[dict(workspace='/detached/worktree')])
+            catalog = dict(repositories=[dict(alias='renamed', repo='org/api', path='/old/checkout')],
+                           conversations=[conversation])
+            return dict(hosts=[dict(host='old', value=dict(catalog=catalog))])
+        return dict(hosts=[local, indexed, old])
+
+    monkeypatch.setattr(adapter, 'request', cache_request)
+    view = adapter.discover(cfg, fields=['rows', 'scopes', 'row_catalog'])
+    rows = adapter.rows(view, repo='api', local_roots=['/work/api'])
+    assert {row.split('\t')[1] for row in rows.splitlines()} == {'local-result', 'indexed-result', 'old-result'}
+    assert len(requests) == 2
+
+
+@pytest.mark.parametrize('legacy', [False, True], ids=['display-projection', 'oversized-old-broker'])
+@pytest.mark.parametrize('selector', ['api', '--all'])
+def test_ls_wait_for_large_live_rows_preserves_ticket_and_hydration(routes, adapter, monkeypatch, clock,
+                                                                    capsys, legacy, selector):
+    usage = dict(lead_model='lead-model', local_cloud_percent=[24, 76],
+                 model_stages=[dict(stage='review', model='review-model')], coverage='x' * 20000)
+    watcher = json.dumps([dict(id='build', active=True)])
+    line = live('list-result').rstrip('\n') + '\tbase-model\t-\t' + watcher + '\t' + json.dumps(usage) + '\n'
+    requests = []
+
+    def cache_request(operation, payload, **kwargs):
+        requests.append((operation, payload))
+        if operation == 'hydrate':
+            assert payload['row_projection'] == 'list'
+            local = payload['view']['hosts'][0]
+            assert len(local['value']['rows']) < 4096
+            if legacy:
+                # The foreground inventory reads watchers for verified local owners.
+                local['value']['rows'] = local['value']['rows'].rstrip('\n') + '\t' + watcher + '\n'
+            return payload['view']
+        assert operation == 'discover'
+        polls = sum(1 for op, p in requests if op == 'discover' and p.get('observe'))
+        # The legacy fallback's first observation finds a second pass queued.
+        revision = 1 + polls - int(legacy and polls > 0)
+        local = snapshot(rows=line)['hosts'][0]
+        local['value'].pop('catalog')
+        local['value']['scopes'] = {'org/api': ['/work/api']}
+        local.update(live_revision=revision, live_pending=revision < 3, refreshing=revision < 3,
+                     refresh_revision=5, refresh_requested=5)
+        if not payload.get('observe'):
+            local['live_requested'] = 3
+        result = dict(hosts=[local], instance='broker')
+        if payload['row_projection'] == 'resume':
+            adapter._CACHE['compact_owner_rows'](result['hosts'])
+        elif not legacy:
+            adapter._CACHE['compact_list_rows'](result['hosts'])
+        if len(json.dumps(result)) > 4096:
+            return dict(hosts=[], unavailable=True, message='Session cache unavailable: session cache response too large')
+        return result
+
+    monkeypatch.setattr(adapter, 'request', cache_request)
+    assert routes.main(['ls', selector, '-w']) == 0
+    output = capsys.readouterr()
+    assert 'list-result' in output.out and 'active build' in output.out
+    if legacy:
+        assert 'Lead base-model' in output.out
+    else:
+        assert '24/76' in output.out and 'Lead lead-model' in output.out and 'Review review-model' in output.out
+    assert clock[0] == .5
+    assert requests[-1][0] == 'hydrate'
+    reads = [payload for operation, payload in requests if operation == 'discover']
+    assert reads[0]['row_projection'] == 'list' and reads[0]['refresh'] and reads[0]['live'] == 'wait'
+    assert all(p.get('observe') and not p.get('refresh') for p in reads[1:])
+    assert all(p['row_projection'] == ('resume' if legacy else 'list') for p in reads[1:])
+
+
+@pytest.mark.parametrize('scan_error', [False, True])
+def test_oversized_list_hydration_verifies_only_local_scope(adapter, cfg, monkeypatch, scan_error):
+    usage = json.dumps(dict(lead_model='lead', local_cloud_percent=[25, 75]))
+    retained = live('saved').rstrip('\n') + '\tlead\t-\t' + usage + '\n'
+    view = snapshot(rows=retained + live('outside', '/work/web', 'web-2'))
+    remote = snapshot(host='mini', rows=live('remote', '/peer/api'))['hosts'][0]
+    view['hosts'].append(copy.deepcopy(remote))
+    watcher = json.dumps([dict(id='watcher', active=True, receipt='x' * 5000)])
+    fresh = live('saved').rstrip('\n') + '\t-\t-\t' + watcher + '\n'
+    slots = {label: dict(cwd=cwd, terminal=label, stamp=123, state='attached', agent='codex')
+             for label, cwd in [('api-3', '/work/api'), ('web-2', '/work/web')]}
+    calls = []
+
+    def request(operation, payload, **kwargs):
+        assert operation == 'hydrate' and payload['row_projection'] == 'list'
+        return dict(unavailable=True, message=adapter._TOO_LARGE)
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        assert cmd[-1].endswith('_dev_session_rows --lightweight')
+        assert kwargs['env']['T_DISCOVERY_SCOPE_ROOTS'] == '/work/api\n/trees/api'
+        assert kwargs['env']['T_DISCOVERY_SCOPE_SLOT'] == '3'
+        return SimpleNamespace(returncode=int(scan_error), stdout=fresh, stderr='scan failed' if scan_error else '')
+
+    monkeypatch.setattr(adapter, 'request', request)
+    monkeypatch.setattr(adapter.runpy, 'run_path', lambda path: {'scan': lambda: (None, slots)})
+    monkeypatch.setattr(adapter.subprocess, 'run', run)
+    result = adapter.hydrate_local(cfg, view, ['/work/api', '/trees/api'], '3', row_projection='list')
+    assert len(calls) == 1 and not result.get('unavailable')
+    local, peer = result['hosts']
+    assert peer == remote
+    rows = local['value']['rows']
+    assert 'outside' in rows and 'saved' in rows and 'local_cloud_percent' in rows
+    if scan_error:
+        assert local['details_error'] == 'scan failed'
+    else:
+        assert 'attached' in rows and 'watcher' in rows and 'receipt' not in rows
+        assert local['details_checked'] and not local.get('details_error')
+
+
+@pytest.mark.parametrize('remote_error', [False, True])
+def test_ls_wait_oldest_broker_reads_live_rows_once_per_oversized_host(routes, adapter, monkeypatch, cfg,
+                                                                       clock, capsys, remote_error):
+    cfg.hosts.update(small='small', large='large')
+    calls, scans = [], []
+
+    def cache_request(operation, payload, **kwargs):
+        assert operation == 'discover'
+        names = [spec['host'] for spec in payload['hosts']]
+        calls.append((names, payload))
+        if 'rows' in payload['fields'] and names != ['small']:
+            return dict(hosts=[], unavailable=True, message=adapter._TOO_LARGE)
+        if names == ['small']:
+            hosts = [snapshot(host='small', rows=live('healthy-remote', '/small/api'))['hosts'][0]]
+        else:
+            assert payload['observe'] and not payload.get('refresh')
+            health_reads = sum('rows' not in p['fields'] for _, p in calls)
+            hosts = []
+            for name in names:
+                path = '/work/api' if name == 'local' else '/' + name + '/api'
+                host = snapshot(host=name, pending=health_reads == 1)['hosts'][0]
+                host['value'] = dict(scopes={'org/api': [path], 'api': ['/wrong']})
+                host.update(refresh_requested=1, refresh_revision=min(1, health_reads - 1))
+                if name == 'local':
+                    host.update(live_revision=health_reads, live_pending=health_reads == 1)
+                hosts.append(host)
+        return dict(hosts=hosts, instance='old-broker')
+
+    def scan(target):
+        scans.append(target)
+        assert clock[0] == .25
+        if target == 'local':
+            return live('desktop-result', state='app') + live('foreground-result', state='foreground')
+        assert target == 'large'
+        if remote_error:
+            raise OSError('remote unavailable')
+        return live('oversized-remote', '/large/api') + live('wrong-result', '/wrong')
+
+    monkeypatch.setattr(adapter, 'request', cache_request)
+    monkeypatch.setattr(adapter, '_legacy_list_scan', scan)
+    assert routes.main(['ls', 'api', '-w']) == 0
+    output = capsys.readouterr()
+    assert all(name in output.out for name in ('desktop-result', 'foreground-result', 'healthy-remote'))
+    assert ('oversized-remote' in output.out) == (not remote_error)
+    assert ('refresh failed' in output.err) == remote_error
+    assert 'wrong-result' not in output.out and 'too large' not in output.err
+    assert scans == ['local', 'large']
+    assert sum(bool(payload.get('refresh')) for _, payload in calls) == 1
+    assert [payload['row_projection'] for _, payload in calls[:2]] == ['list', 'resume']
+
+
 @pytest.mark.parametrize('options,before,after', [
     (['--open', '--repo', 'api'], live('unrelated', '/work/web', 'web-2'), live()),
     (['--remote-only', '--repo', 'api'], live(), live()),

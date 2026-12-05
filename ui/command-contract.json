@@ -1106,6 +1106,8 @@
           "terminal": true,
           "tests": [
             "tests/test_session_wait.py::test_list_wait_is_explicit_and_readonly",
+            "tests/test_discovery_auto_wait.py::test_ls_wait_for_large_live_rows_preserves_ticket_and_hydration",
+            "tests/test_discovery_auto_wait.py::test_scoped_ls_wait_keeps_large_history_off_the_wire",
             "tests/test_session_wait.py::test_wait_deadline_retains_rows_and_stops_queries"
           ],
           "notes": "Available scoped results display immediately. Empty pending discovery waits automatically for up to 30 seconds. Explicit --wait starts or joins one refresh and observes it through completion or failure. Ctrl-C returns 130. Redirected output stays static.",

@@ -104,11 +104,12 @@ when height permits.
 
 Put the green Ctrl-U refresh action next to refresh status in resume. Active
 refresh stays in the picker header and uses bright cyan. Keep search, navigation
-and selection available while results update. Where there is room, show the
-previous refresh time and host outcomes. Keep the controls, headings, and first
+and selection available while results update. Use the compact Host row in the
+shared open picker. Paged history shows the refresh time when space permits.
+Keep the controls, headings, and first
 result at the same screen positions through refresh and metadata updates.
 Current hosts use a green ✓, failed
-connections a red ×, and failure reasons amber. Retain a legacy result-count
+connections a red ×, and paged history shows failure reasons in amber. Retain a legacy result-count
 fallback for older fzf.
 
 Place active filter values and their shortcuts on a summary row. Alt-F opens the

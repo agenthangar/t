@@ -1094,6 +1094,8 @@ available rows. Old peers retain the hourly full-collector fallback.
 Session lists (`t ls` / `t session list`) also include remote hosts by default;
 `-l`/`--local` lists only this machine. Repository scope and `--all` are independent
 of host scope. Session lists always print a read-only table, including in terminals.
+The list reads live rows, watcher status and the repository paths needed for the
+selected scope. Saved conversation history is available in `t open`.
 Lists with available scoped results return immediately; empty pending lists
 automatically observe refresh for up to 30 seconds. `t session list -w`
 (also `t ls -w`) observes refresh even when scoped results exist, then prints

@@ -38,6 +38,7 @@ REMOTE_INTERVAL = 30
 LIMIT = 64 * 1024 * 1024
 SOURCE = Path(__file__).resolve().parents[1]
 _local_rc = runpy.run_path(str(SOURCE / 'libexec/t_config_path.py'))['local_rc']
+_watcher_display = runpy.run_path(str(SOURCE / 'libexec/t_watch.py'))['display_record']
 
 
 def _homebrew(source=None):
@@ -642,6 +643,85 @@ def compact_owner_rows(hosts):
             value['rows'] = ''.join('\t'.join(row.split('\t', 9)[:9]) + '\n' for row in raw.splitlines())
 
 
+def compact_list_rows(hosts):
+    """Keep live table and picker display metadata without saved usage details."""
+    for host in hosts:
+        value = host.get('value') or {}
+        rows = []
+        for row in value.get('rows', '').splitlines():
+            fields = row.split('\t')
+            display = fields[:9]
+            for encoded in fields[9:]:
+                try:
+                    metadata = json.loads(encoded)
+                except ValueError:
+                    continue
+                if isinstance(metadata, dict):
+                    metadata = {key: metadata[key] for key in
+                                ('local_cloud_percent', 'lead_model', 'model_stages') if key in metadata}
+                    if isinstance(metadata.get('model_stages'), list):
+                        metadata['model_stages'] = [
+                            {key: stage[key] for key in ('stage', 'model') if key in stage}
+                            for stage in metadata['model_stages'] if isinstance(stage, dict)]
+                elif isinstance(metadata, list) and all(isinstance(item, dict) for item in metadata):
+                    metadata = [_watcher_display(watcher) for watcher in metadata]
+                else:
+                    continue
+                display.append(json.dumps(metadata, separators=(',', ':')))
+            rows.append('\t'.join(display))
+        if 'rows' in value:
+            value['rows'] = ''.join(row + '\n' for row in rows)
+
+
+def row_catalog(source, host):
+    """Project registry identity and legacy membership for the returned live rows."""
+    catalog = source.get('catalog') or {}
+    repositories = [{key: row[key] for key in ('alias', 'repo', 'path') if key in row}
+                    for row in catalog.get('repositories', [])]
+    result = dict(repositories=repositories, conversations=[])
+    scopes = source.get('scopes') or {}
+    missing = {row['repo'] for row in repositories if not scopes.get(row['repo'])}
+    if repositories and not missing:
+        return result
+    local = host['host'] == 'local'
+    normalized = {}
+    def normalize(path):
+        if path not in normalized:
+            normalized[path] = (os.path.realpath(path) if local else path).rstrip('/') or '/'
+        return normalized[path]
+    paths = {parts[1] for line in (host.get('value') or {}).get('rows', '').splitlines()
+             if len(parts := line.split('\t')) >= 7}
+    if not paths:
+        return result
+    ancestors = {}
+    for path in paths:
+        root = normalize(path)
+        while root:
+            ancestors.setdefault(root, set()).add(path)
+            if root == '/':
+                break
+            root = root.rpartition('/')[0] or ('/' if root.startswith('/') else '')
+    matched = {}
+    for record in catalog.get('conversations', []):
+        repo = record.get('repo')
+        if not repo or scopes.get(repo) or (repositories and repo not in missing):
+            continue
+        seen = matched.setdefault(repo, set())
+        if len(seen) == len(paths):
+            continue
+        for association in record.get('associations', []):
+            root = association.get('workspace')
+            if not root:
+                continue
+            matches = ancestors.get(normalize(root), set()) - seen
+            for path in sorted(matches):
+                result['conversations'].append(dict(repo=repo, associations=[dict(workspace=path)]))
+            seen.update(matches)
+            if len(seen) == len(paths):
+                break
+    return result
+
+
 class _Memory:
     """No storage access: all request handlers operate on these dictionaries."""
     def __init__(self, collect=_collect, clock=time.time, persist=lambda: None, submit=None):
@@ -872,6 +952,7 @@ class _Memory:
                 raise ValueError('unknown session cache operation')
             observe = payload.get('observe') is True
             hosts = []
+            row_sources = []
             for spec in payload.get('hosts', []):
                 if not isinstance(spec, dict) or not isinstance(spec.get('target'), str):
                     raise ValueError('invalid discovery host')
@@ -891,7 +972,9 @@ class _Memory:
                         self._overlay(entry)
                         entry['last_used'] = now
                     retry = failure.get('retry_at', 0)
-                    missing = any(field not in entry.get('value', {}) for field in payload.get('fields', []) if field in ('rows', 'resume', 'catalog', 'mcp', 'scopes'))
+                    missing = any(('catalog' if field == 'row_catalog' else field) not in entry.get('value', {})
+                                  for field in payload.get('fields', [])
+                                  if field in ('rows', 'resume', 'catalog', 'mcp', 'scopes', 'row_catalog'))
                     # Live-only commands refresh their own inventory and details.
                     # The unified picker also needs the saved-history collector.
                     force_request = payload.get('refresh') is True and not (
@@ -937,6 +1020,8 @@ class _Memory:
                                       **({'enriched': entry.get('terminals')} if payload.get('live') else {}),
                                       value=copy.deepcopy({k: v for k, v in entry['value'].items()
                                                            if k in payload.get('fields', entry['value'])}) if 'value' in entry else None))
+                    if 'row_catalog' in payload.get('fields', []) and 'catalog' not in payload['fields'] and 'value' in entry:
+                        row_sources.append((hosts[-1], entry['value']))
                 else:
                     hosts.append(dict(host=spec.get('host', spec['target']), target=spec['target'],
                                       checked=0, stale=True, refreshing=False, error='', retry_at=0, value=None,
@@ -948,9 +1033,14 @@ class _Memory:
                             host['live_requested'] = self.inventory.request(explicit=payload.get('live') == 'wait')
                         self.inventory.project(host, host.pop('enriched', None))
                         host['refreshing'] |= host.get('live_pending', False)
+            for host, source in row_sources:
+                host['value']['catalog'] = row_catalog(source, host)
             if payload.get('row_projection') == 'resume':
                 compact_owner_rows(hosts)
-            return dict(hosts=hosts, loading=self.loading, persistence_error=self.persistence_error, instance=self.instance)
+            elif payload.get('row_projection') == 'list':
+                compact_list_rows(hosts)
+            return dict(hosts=hosts, loading=self.loading, persistence_error=self.persistence_error, instance=self.instance,
+                        **({'row_projection': 'list'} if payload.get('row_projection') == 'list' else {}))
 
     def _start(self, key, entry):
         target = entry['spec']['target']
@@ -1632,7 +1722,13 @@ class _Server(socketserver.ThreadingUnixStreamServer):
                                           env=dict(_context_env(identity), T_DISCOVERY_COLLECTOR='1'))
                 if result.returncode:
                     raise ValueError('local session detail collection failed')
-                future.set_result(json.loads(result.stdout))
+                view = json.loads(result.stdout)
+                if payload.get('row_projection') == 'resume':
+                    compact_owner_rows(view.get('hosts', []))
+                elif payload.get('row_projection') == 'list':
+                    compact_list_rows(view.get('hosts', []))
+                    view['row_projection'] = 'list'
+                future.set_result(view)
             except (ValueError, OSError, subprocess.SubprocessError) as error:
                 future.set_exception(error)
             finally:

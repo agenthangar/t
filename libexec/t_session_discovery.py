@@ -89,7 +89,88 @@ def _include_retained_rollouts(cfg, value, fields):
             value.setdefault('resume', []).append(history['resume_candidate'](retained, alias, association, 'local'))
 
 
-def discover(cfg, *, local=False, host=None, fields=('rows', 'resume'), deadline=None, refresh=False, observe=False, live_wait=False):
+def _legacy_row_catalogs(view, specs, options):
+    """Use scope indexes from brokers that ignore the optional row catalog field."""
+    for host in view.get('hosts', []):
+        value = host.get('value')
+        if value is None or 'catalog' in value:
+            continue
+        scopes = value.get('scopes') or {}
+        repositories = [dict(repo=identity, alias=identity, path=paths[0])
+                        for identity, paths in scopes.items() if paths and
+                        (identity.startswith('local:') or re.fullmatch(r'[\w.-]+/[\w.-]+', identity))]
+        if repositories:
+            value['catalog'] = {'repositories': repositories}
+        elif value.get('rows') or (host['host'] == 'local' and len(specs) > 1):
+            # Legacy inventories without identity scopes need repository paths
+            # and workspace associations. Read only that host's retained catalog.
+            spec = next(spec for spec in specs if spec['host'] == host['host'])
+            retained = _picker_cache_request('discover', {'hosts': [spec], 'fields': ['catalog'],
+                                                           'observe': True}, **options)
+            if retained.get('unavailable'):
+                host['error'] = host.get('error') or retained.get('message') or 'Repository scope unavailable'
+                continue
+            for entry in retained.get('hosts', []):
+                if entry['host'] == host['host'] and (entry.get('value') or {}).get('catalog'):
+                    value['catalog'] = _CACHE['row_catalog'](entry['value'], host)
+
+
+_TOO_LARGE = 'Session cache unavailable: session cache response too large'
+
+
+def _legacy_list_scan(target):
+    """Read a complete live inventory when an old broker cannot project its rows."""
+    env = dict(os.environ, T_HOME=str(ROOT), T_DISCOVERY_COLLECTOR='1', T_NO_AUTORELOAD='1',
+               T_NO_UPDATE_CHECK='1', T_REMOTE_QUERY_LOCAL='1')
+    if target == 'local':
+        command = ['zsh', '-lic', 'setopt pipefail; source ' + shlex.quote(str(ROOT / 't.plugin.zsh')) +
+                   '; _dev_session_rows --details']
+    else:
+        # Unprojected --details on an old peer can itself be enormous. The
+        # basic inventory includes live CLI and desktop rows and their titles.
+        command = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', '--', target,
+                   'zsh -lic ' + shlex.quote('_dev_session_rows')]
+    proc = subprocess.run(command, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                          start_new_session=True, env=env, timeout=90 if target == 'local' else 15)
+    if proc.returncode:
+        raise ValueError(proc.stderr.strip().splitlines()[-1][:512] if proc.stderr.strip() else 'Session scan failed')
+    return proc.stdout
+
+
+def _legacy_list_details(view):
+    specs = view['_list_direct_specs']
+    for host in view.get('hosts', []):
+        spec = next(spec for spec in specs if spec['host'] == host['host'])
+        try:
+            if spec['target'] == 'local':
+                raw = _legacy_list_scan('local')
+                host['details_checked'] = time.time()
+            else:
+                cached = _picker_cache_request('discover', dict(hosts=[spec], fields=['rows'], observe=True,
+                                                                 row_projection='list'))
+                if cached.get('message') == _TOO_LARGE:
+                    raw = _legacy_list_scan(spec['target'])
+                elif cached.get('unavailable') or cached.get('instance') != view.get('instance'):
+                    raise ValueError(cached.get('message') or 'Session cache restarted')
+                else:
+                    retained = next((entry.get('value') for entry in cached['hosts'] if entry['host'] == host['host']), None)
+                    if retained is None:
+                        continue
+                    raw = retained.get('rows', '')
+            host['value'] = dict(host.get('value') or {}, rows=raw)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+            host['error'] = str(error)
+            if spec['target'] == 'local':
+                host['details_error'] = str(error)
+            elif not (host.get('value') or {}).get('rows'):
+                host['value'] = None
+    _CACHE['compact_list_rows'](view.get('hosts', []))
+    if view.get('_list_needs_catalog'):
+        _legacy_row_catalogs(view, specs, {})
+
+
+def discover(cfg, *, local=False, host=None, fields=('rows', 'resume'), deadline=None, refresh=False,
+             observe=False, live_wait=False, row_projection=None):
     context = {key: getattr(cfg, key, None) for key in ('repos', 'worktree', 'worktree_root', 'worktree_default')}
     targets = {'local': 'local', **({} if local else cfg.hosts)}
     if os.environ.get('T_SESSION_SOURCE') and os.environ.get('T_DISCOVERY_COLLECTOR') != '1':
@@ -105,7 +186,9 @@ def discover(cfg, *, local=False, host=None, fields=('rows', 'resume'), deadline
     if ('rows' in fields and 'mcp' not in fields and ('resume' not in fields or _unified_browse())
             or observe and not fields and _unified_browse()):
         payload['live'] = 'wait' if live_wait else 'browse'
-    if 'rows' in fields and 'resume' in fields and _unified_browse():
+    if row_projection:
+        payload['row_projection'] = row_projection
+    elif 'rows' in fields and 'resume' in fields and _unified_browse():
         payload['row_projection'] = 'resume'
     if refresh:
         payload['refresh'] = True
@@ -118,18 +201,45 @@ def discover(cfg, *, local=False, host=None, fields=('rows', 'resume'), deadline
         # history refresh first, then let the combined request join it.
         _picker_cache_request('discover', dict(fields=['resume'], refresh=True,
             hosts=[h for h in payload['hosts'] if h['host'] == 'local']), **options)
+    if row_projection == 'list-health':
+        payload.pop('row_projection', None)
+        payload['fields'] = [field for field in fields if field != 'rows']
     view = _picker_cache_request('discover', payload, **options)
+    if (row_projection == 'list' and view.get('unavailable') and
+            view.get('message') == _TOO_LARGE):
+        # Older brokers ignore the list projection. Their owner projection
+        # omits usage and watchers, but keeps the live identities and titles.
+        # Observe the refresh already requested; issuing it twice changes its ticket.
+        fallback = dict(payload, row_projection='resume', observe=True)
+        fallback.pop('refresh', None)
+        view = _picker_cache_request('discover', fallback, **options)
+        if view.get('message') == _TOO_LARGE:
+            # Pre-projection brokers can still serve the scope index and
+            # refresh generations without their full retained row strings.
+            row_projection = 'list-health'
+            health = dict(fallback, fields=[field for field in fields if field != 'rows'])
+            health.pop('row_projection')
+            view = _picker_cache_request('discover', health, **options)
+        if not view.get('unavailable'):
+            view['_list_owner_rows'] = True
+    if row_projection == 'list-health':
+        view['_list_direct_specs'] = payload['hosts']
+        view['_list_needs_catalog'] = 'row_catalog' in fields
+    elif 'row_catalog' in fields and view:
+        _legacy_row_catalogs(view, payload['hosts'], options)
     if legacy and view:
         for entry in view.get('hosts', []):
             if entry['host'] == 'local' and entry.get('value') is not None:
                 _include_retained_rollouts(cfg, entry['value'], fields)
-    if payload.get('row_projection') and view:
+    if payload.get('row_projection') == 'resume' and view:
         # Older running services ignore the optional projection.
         _CACHE['compact_owner_rows'](view.get('hosts', []))
+    elif row_projection == 'list' and view and view.get('row_projection') != 'list' and not view.get('_list_owner_rows'):
+        _CACHE['compact_list_rows'](view.get('hosts', []))
     return view
 
 
-def hydrate_local(cfg, view, roots=None, slot=None):
+def hydrate_local(cfg, view, roots=None, slot=None, row_projection=None):
     local = next((host for host in view.get('hosts', []) if host.get('host') == 'local'
                   or host.get('target') == 'local'), None)
     if local is None:
@@ -142,9 +252,20 @@ def hydrate_local(cfg, view, roots=None, slot=None):
         if key in local:
             scan[key] = local[key]
     with _spinner('Reading session details'):
-        result = _picker_cache_request('hydrate', {'view': {'hosts': [scan]}, 'roots': roots, 'slot': slot})
+        payload = {'view': {'hosts': [scan]}, 'roots': roots, 'slot': slot}
+        if row_projection:
+            payload['row_projection'] = row_projection
+        result = _picker_cache_request('hydrate', payload)
+    if row_projection == 'list' and result.get('message') == _TOO_LARGE:
+        # The retained rows already fit. Verify only the selected local panes
+        # with the worktree scanner and reuse their compact usage metadata.
+        _hydrate_local(cfg, view, roots, slot)
+        _CACHE['compact_list_rows']([local])
+        return view
     if result.get('unavailable'):
         return dict(view, unavailable=True, message=result.get('message'))
+    if row_projection == 'list' and result.get('row_projection') != 'list':
+        _CACHE['compact_list_rows'](result.get('hosts', []))
     details = result['hosts'][0]
     if details.get('details_error'):
         local['details_error'] = details['details_error']
@@ -362,7 +483,7 @@ def _hydrate_local(cfg, view, roots=None, slot=None):
     return view
 
 
-def wait_for_refresh(cfg, view, *, local=False, timeout=30, host=None, fields=None, usable=None):
+def wait_for_refresh(cfg, view, *, local=False, timeout=30, host=None, fields=None, usable=None, row_projection=None):
     """Observe the shared refresh without changing expiry, ownership or workers."""
     deadline = time.monotonic() + timeout if timeout is not None else None
     with _spinner('Refreshing sessions'):
@@ -375,11 +496,17 @@ def wait_for_refresh(cfg, view, *, local=False, timeout=30, host=None, fields=No
             if deadline is not None and time.monotonic() >= deadline:
                 return dict(view, wait_timed_out=True)
             options = {'host': host} if host is not None else {}
+            if row_projection:
+                options['row_projection'] = 'resume' if view.get('_list_owner_rows') else row_projection
+                if view.get('_list_direct_specs'):
+                    options['row_projection'] = 'list-health'
             request_deadline = deadline if deadline is not None else time.monotonic() + 4
             latest = discover(cfg, local=local, fields=fields or ['rows'], deadline=request_deadline, observe=True, **options)
             if latest.get('unavailable') or latest.get('instance') != view.get('instance'):
                 return dict(view, wait_timed_out=True) if deadline is not None and time.monotonic() >= deadline else dict(
                     view, wait_unavailable=True)
+            if view.get('_list_owner_rows'):
+                latest['_list_owner_rows'] = True
             view = latest
             if usable is not None and usable(view):
                 break
@@ -390,6 +517,11 @@ def requested_refresh(view, *, live=False):
     """Pin each target to the attempt the command joined, including failures."""
     tickets = {}
     for host in view.get('hosts', []):
+        if live and view.get('_list_owner_rows') and 'live_revision' in host and 'live_requested' not in host:
+            # The oversized response carried the original ticket. Wait for
+            # the already scheduled inventory (including any queued pass).
+            tickets[host['host']] = ('live_pending', None)
+            continue
         prefix = 'live' if live and 'live_requested' in host else 'refresh'
         tickets[host['host']] = (prefix + '_revision', host.get(prefix + '_requested'))
 
@@ -399,7 +531,7 @@ def requested_refresh(view, *, live=False):
         for host in latest.get('hosts', []):
             revision, ticket = tickets.get(host['host'], ('refresh_revision', None))
             if ticket is None:
-                if host.get('refreshing'):
+                if host.get('live_pending' if revision == 'live_pending' else 'refreshing'):
                     return False
             elif host.get(revision, 0) < ticket and (host.get('refreshing') or not host.get('error')):
                 return False
@@ -423,13 +555,18 @@ def bounded_snapshot(cfg, *, initial=None, explicit=True, usable=None, fresh_loc
             complete = requested_refresh(view, live=live)
             if not complete(view):
                 view = wait_for_refresh(cfg, view, timeout=None, usable=complete, **options)
-        if not _unified_browse() and 'rows' in options['fields'] and any('live_revision' in h for h in view.get('hosts', [])):
-            view = hydrate_local(cfg, view, roots, slot)
+        if view.get('_list_direct_specs') and not view.get('unavailable'):
+            _legacy_list_details(view)
+        elif not _unified_browse() and 'rows' in options['fields'] and any('live_revision' in h for h in view.get('hosts', [])):
+            view = hydrate_local(cfg, view, roots, slot, options.get('row_projection'))
         pending = view.get('loading') or any(host.get('refreshing') for host in view.get('hosts', []))
         if not explicit and pending and not view.get('unavailable') and not is_usable(view):
             latest = wait_for_refresh(cfg, view, usable=is_usable, **options)
-            if latest is not view and live and any('live_revision' in h for h in latest.get('hosts', [])):
-                latest = hydrate_local(cfg, latest, roots, slot)
+            if latest is not view and live:
+                if latest.get('_list_direct_specs') and not latest.get('unavailable'):
+                    _legacy_list_details(latest)
+                elif any('live_revision' in h for h in latest.get('hosts', [])):
+                    latest = hydrate_local(cfg, latest, roots, slot, options.get('row_projection'))
             view = latest
     return view, 'Older or incomplete results, new sessions may be missing' if _partial(view) else ''
 
