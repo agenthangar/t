@@ -69,6 +69,22 @@ def test_unified_focus_updates_actions_without_rebuilding_rows(filters, monkeypa
     assert before == {name: (tmp_path / name).read_bytes() for name in before}
 
 
+def test_unified_wip_uses_the_same_evidence_as_the_status_icon(filters, monkeypatch, tmp_path):
+    rows = unified_snapshot(filters, monkeypatch, tmp_path)
+    preview_row = next(row.split('\t') for row in rows if 'Measure upload latency' in row)
+    preview_row[16] = 'yes'
+    rows = [row if row.split('\t')[2] != preview_row[2] else '\t'.join(preview_row) for row in rows]
+    for name in ('all', 'source'):
+        (tmp_path / name).write_text('\n'.join(rows))
+    filters.render(tmp_path, 'resume', 'wip', 120)
+    visible = (tmp_path / 'current').read_text().splitlines()
+    assert all('↻' in row.split('\t')[-1][:8] for row in visible)
+    assert any(row.split('\t')[2] == preview_row[2] for row in visible)
+    assert 'Polish empty states' not in '\n'.join(visible)
+    filters.render(tmp_path, 'resume', 'reset-filters', 120)
+    assert 'Polish empty states' in (tmp_path / 'current').read_text()
+
+
 @pytest.mark.parametrize('change', ['verified', 'terminal', 'sid', 'agent', 'instance'])
 def test_placeholder_selection_follows_only_a_verified_owner(filters, change):
     before = dict(instance='service', local_owners={
@@ -87,6 +103,31 @@ def test_placeholder_selection_follows_only_a_verified_owner(filters, change):
     ui = filters.unified_picker
     mapping = ui.hydrated_identities(['\t'.join(row)], ['\t'.join(verified)], before, after)
     assert mapping == ({ui.row_key(row): ui.row_key(verified)} if change == 'verified' else {})
+
+
+def test_snapshot_adoption_remaps_hidden_marks_and_drops_missing_targets(filters, t_mod, tmp_path):
+    ui = filters.unified_picker
+    status = json.dumps(dict(instance='service', local_owners={
+        'api-3': dict(terminal='100/$1', cwd='/api', agent='codex')}))
+    before = ['api', '3', '-', '/api', '-', '-', 'here', 'api', '-', 'codex']
+    after = [*before[:2], 'verified', *before[3:]]
+    saved = ['api', '3', 'previous', '/api', '-', 'Saved', '-', '-', 'local', 'codex']
+    missing = [*saved[:2], 'gone', *saved[3:]]
+    old = ['\t'.join(fields) for fields in (before, saved, missing)]
+    new = ['\t'.join(fields) for fields in (after, saved)]
+    (tmp_path / 'discovery-status').write_text(status)
+    (tmp_path / 'source').write_text('\n'.join(old))
+    (tmp_path / 'current').write_text('')  # All marks are hidden by the query.
+    for row in reversed(old):
+        ui.change_mark(tmp_path, row)
+    staged = tmp_path / 'observed'
+    staged.mkdir()
+    for name in ('base', 'discovery-status'):
+        (staged / name).write_text(status)
+    for name in ('all', 'source'):
+        (staged / name).write_text('\n'.join(new))
+    assert t_mod._resume_picker_adopt(tmp_path) == 0
+    assert ui.marked_rows(tmp_path) == list(reversed(new))
 
 
 @pytest.mark.parametrize('broken', ['missing', 'corrupt', 'resized', 'query'])

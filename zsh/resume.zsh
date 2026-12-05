@@ -71,6 +71,24 @@ _t_resume_live_attach() {
   fi
 }
 
+# Build the same exact-owner attach for a new window or a legacy batch tab.
+_t_resume_live_command() {
+  local host=$1 repo=$2 slot=$3 alias=$4 sid=$5 cwd=$6 agent=$7 cmd
+  if [[ $host == fg:* ]]; then
+    cmd="t open ${(q)alias} --cli"
+    [[ $host == fg:here ]] || cmd+=" --host ${(q)${host#fg:}}"
+  elif [[ -n $sid && $sid != - ]]; then
+    cmd="source ${(q)T_HOME}/t.plugin.zsh && _t_resume_live_attach ${(q)host} ${(q)repo}-${(q)slot} ${(q)sid} ${(q)cwd} ${(q)agent}"
+  elif [[ $T_PICKER_UNIFIED == 1 ]]; then
+    cmd="source ${(q)T_HOME}/t.plugin.zsh && _t_resume_idle_attach ${(q)host} ${(q)repo}-${(q)slot} ${(q)cwd}"
+  else
+    cmd="t open ${(q)repo} ${(q)slot} --cli"
+    if [[ $host == here ]]; then cmd+=' --local'
+    else cmd+=" --host ${(q)host}"; fi
+  fi
+  print -r -- "$cmd"
+}
+
 _t_resume_idle_owner() {
   local owner="dev-$1" expected=$2 dir
   dir=$(tmux display-message -p -t "=$owner:" '#{session_path}') || return 1
@@ -712,6 +730,9 @@ _t_resume() {
   local -a _slf
   for _sl in "${(@)sidlive}"; do
     _slf=("${(@ps:\t:)_sl}")
+    # A historical slot may now run in a different worktree. Carry the live
+    # owner's cwd into its selection so a new window can verify the same owner.
+    _slf[3]=${live_sid_cwd[$_slf[2]]:-$_slf[3]}
     _sloc=$_slf[4]; _salias=$_slf[5]; _sslot=$_slf[6]; _ssum=$_slf[7]; _sag=${_slf[8]:-claude}
     if [[ $_sloc == fg:* ]]; then _skey="$_sloc/$_salias"; else _skey="$_sloc/$_salias-$_sslot"; fi
     [[ -n ${live_seen[$_skey]:-} ]] && continue
@@ -859,8 +880,8 @@ _t_resume() {
     f=("${(@ps:\t:)c}")
     if [[ $f[7] != - ]]; then
       if [[ $T_PICKER_UNIFIED == 1 && ( $f[3] == - || $f[5] == - || $f[6] == - ) ]]; then
-        # Provisional owners can acquire two ordinary four-digit PR chips.
-        (( pw < 16 )) && pw=16
+        # Reserve one four-digit PR plus a count as local details arrive.
+        (( pw < 10 )) && pw=10
       fi
       live_host=${${f[7]#app:}#fg:}
       sid=$f[3]
@@ -918,7 +939,12 @@ _t_resume() {
         fi
       fi
     done
-    if (( pr_count > 2 )); then
+    if [[ $T_PICKER_UNIFIED == 1 ]] && (( pr_count > 1 )); then
+      pr_first[i]+=" +$(( pr_count - 1 ))"
+      pr_first_width[i]=${#pr_first[i]}
+      pr_second[i]=''
+      pr_second_width[i]=0
+    elif (( pr_count > 2 )); then
       pr_extras[i]="  +$(( pr_count - 2 ))"
     elif (( ! pr_count )); then
       case $f[13] in
@@ -1048,6 +1074,7 @@ _t_resume() {
   # _t_dev / _dev_remote_attach, both of which need a terminal to attach; fall
   # through to the listing branch so the message matches the multi-candidate
   # no-fzf case instead of failing hard from inside the attach helper.
+  local interactive_pick=0
   if [[ $T_RESUME_LAST == 1 ]]; then
     if (( $#visible != 1 )); then
       print -u2 't resume: last closed selection changed; no conversation was resumed'
@@ -1085,6 +1112,7 @@ _t_resume() {
     fi
     (( picker_rc == 0 )) || return $picker_rc
     [[ -n $pick ]] || return 130
+    interactive_pick=1
     if [[ $pick == last-closed ]]; then
       # The shortcut inherits command scope and destination, not picker filters
       # or marks. Exact selection and writer validation run through --last.
@@ -1141,7 +1169,11 @@ _t_resume() {
     _t_resume_host_check "${f[7]:-}" "$on_host" "$f[1]" "$f[2]" || return 1
   done
   pick=$picks[1]
-  if (( $#picks > 1 )); then
+  local open_windows=0
+  if (( interactive_pick )) && [[ $T_PICKER_UNIFIED == 1 && -z $no_tmux ]]; then
+    if (( $#picks > 1 )) || _dev_window_program >/dev/null; then open_windows=1; fi
+  fi
+  if (( $#picks > 1 || open_windows )); then
     if [[ -n $no_tmux ]]; then
       echo "t resume --fg resumes ONE conversation inline in this terminal — mark a single row (or drop --fg)." >&2
       return 1
@@ -1175,7 +1207,7 @@ _t_resume() {
     local -a mp_owner
     local mp_first_repo= mp_first_slot= mp_first_session= mp_cwd mp_session mp_loc mp_pair mp_agent mp_rc
     local mp_live_first= mp_live_cmd= mp_live_alias= mp_live_repo= mp_live_slot= mp_live_loc=
-    local -a mp_rest mp_live mp_live_fields mp_ready
+    local -a mp_rest mp_live mp_live_fields mp_ready mp_windows
     local mp_index=0 mp_remaining mp_identity mp_retry mp_failure_identity= mp_failure_retry= mp_failure_reason=
     for pick in "${(@)picks}"; do
       f=("${(@ps:\t:)pick}")
@@ -1183,28 +1215,28 @@ _t_resume() {
       (( mp_index++ )); mp_remaining=$(( $#picks - mp_index ))
       mp_identity="$repo slot $slot · $mp_agent $sid"
       mp_retry="t session resume ${(q)repo} ${(q)slot}"
-      if [[ $mp_loc == fg:* ]]; then
-        mp_live+=("$mp_loc"$'\t'"$repo"$'\t'"$slot"$'\t'"${f[8]}")
-        mp_live_cmd="t open ${(q)f[8]} --cli"
-        [[ $mp_loc != fg:here ]] && mp_live_cmd+=" --host ${(q)${mp_loc#fg:}}"
-        mp_ready+=("$mp_live_cmd")
-        continue
-      elif [[ $mp_loc == here ]]; then
-        [[ -n ${f[8]:-} && $f[8] != - ]] && repo=$f[8]
-        owner_dir=$wt
-        [[ $T_PICKER_UNIFIED == 1 ]] || owner_dir=${live_sid_cwd[$sid]:-$wt}
-        mp_live+=("$mp_loc"$'\t'"$repo"$'\t'"$slot"$'\t'-$'\t'"$sid"$'\t'"$owner_dir"$'\t'"$mp_agent")
-        mp_ready+=("t session open ${(q)repo} ${(q)slot} --cli --local")
-        continue
-      elif [[ $mp_loc == app:* ]]; then
+      if [[ $mp_loc == app:* ]]; then
         _t_resume_batch_stop 1 "$mp_identity" "$mp_retry" "desktop app is on ${mp_loc#app:}; open it on that Mac" "$mp_remaining" "${mp_ready[@]}"
         return 1
       elif [[ -n $mp_loc && $mp_loc != - ]]; then
-        [[ -n ${f[8]:-} && $f[8] != - ]] && repo=$f[8]
         owner_dir=$wt
-        [[ $T_PICKER_UNIFIED == 1 ]] || owner_dir=${live_sid_cwd[$sid]:-$wt}
-        mp_live+=("$mp_loc"$'\t'"$repo"$'\t'"$slot"$'\t'-$'\t'"$sid"$'\t'"$owner_dir"$'\t'"$mp_agent")
-        mp_ready+=("t session open ${(q)repo} ${(q)slot} --cli --host ${(q)mp_loc}")
+        if [[ $mp_loc == fg:* ]]; then
+          mp_live_cmd="t open ${(q)f[8]} --cli"
+          [[ $mp_loc == fg:here ]] || mp_live_cmd+=" --host ${(q)${mp_loc#fg:}}"
+        else
+          repo=${${f[8]:#-}:-$repo}
+          [[ $T_PICKER_UNIFIED == 1 ]] || owner_dir=${live_sid_cwd[$sid]:-$wt}
+          mp_live_cmd="t session open ${(q)repo} ${(q)slot} --cli"
+          if [[ $mp_loc == here ]]; then mp_live_cmd+=' --local'
+          else mp_live_cmd+=" --host ${(q)mp_loc}"; fi
+        fi
+        mp_ready+=("$mp_live_cmd")
+        mp_live_fields=("$mp_loc" "$repo" "$slot" "$f[8]" "$sid" "$owner_dir" "$mp_agent")
+        if (( open_windows )); then
+          mp_windows+=("$(_t_resume_live_command "${mp_live_fields[@]}")")
+        else
+          mp_live+=("${(pj:\t:)mp_live_fields}")
+        fi
         continue
       fi
       batch_rc=$(<"$batch_dir/$mp_index.status")
@@ -1235,7 +1267,7 @@ _t_resume() {
         mp_session=$mp_owner[1]
         slot=${mp_session##*-}; repo=${${mp_session#dev-}%-*}
         mp_exact[$repo/$slot]="${mp_session#dev-}"$'\t'"$sid"$'\t'"$mp_owner[2]"$'\t'"$mp_agent"$'\t'"$mp_owner[3]"
-        mp_attach[$repo/$slot]="source ${(q)T_HOME}/t.plugin.zsh; _t_history_attach ${(q)${mp_session#dev-}} ${(q)sid} ${(q)mp_owner[2]} ${(q)mp_agent} ${(q)mp_owner[3]}"
+        mp_attach[$repo/$slot]="source ${(q)T_HOME}/t.plugin.zsh && _t_history_attach ${(q)${mp_session#dev-}} ${(q)sid} ${(q)mp_owner[2]} ${(q)mp_agent} ${(q)mp_owner[3]}"
         mp_ready+=("t session open ${(q)repo} ${(q)slot} --cli --local")
         if ! _t_resume_history_registered "$repo"; then
           if [[ -z $mp_failure_identity ]]; then
@@ -1244,6 +1276,7 @@ _t_resume() {
           fi
           continue
         fi
+        mp_windows+=("${mp_attach[$repo/$slot]}")
         if [[ -z $mp_first_repo ]]; then
           mp_first_repo=$repo; mp_first_slot=$slot
         else
@@ -1259,6 +1292,7 @@ _t_resume() {
       if [[ -n $on_host ]]; then
         mp_session=${mp_session%%$'\t'*}
         mp_ready+=("t session open ${(q)${${mp_session#dev-}%-*}} ${(q)${mp_session##*-}} --cli --host ${(q)on_host}")
+        mp_windows+=("${mp_ready[-1]}")
         if [[ -z $mp_first_repo ]]; then
           mp_first_repo=$repo; mp_first_slot=$slot; mp_first_session=$mp_session
         else
@@ -1268,6 +1302,7 @@ _t_resume() {
       fi
       print -r -- "$repo $slot  Ready"
       mp_ready+=("t session open ${(q)repo} ${(q)slot} --cli --local")
+      mp_windows+=("source ${(q)T_HOME}/t.plugin.zsh && _t_history_attach ${(q)repo}-${(q)slot} ${(q)sid} ${(q)${mp_session#*$'\t'}} ${(q)mp_agent}")
       if [[ -z $mp_first_repo ]]; then
         mp_first_repo=$repo; mp_first_slot=$slot
       else
@@ -1277,6 +1312,12 @@ _t_resume() {
     rm -rf -- "$batch_dir"
     if (( mp_failed )); then
       _t_resume_batch_stop "$mp_failed" "$mp_failure_identity" "$mp_failure_retry" "$mp_failure_reason" 0 "${mp_ready[@]}"
+      return "$mp_failed"
+    fi
+    if (( open_windows )); then
+      for mp_live_cmd in "${mp_windows[@]}"; do
+        _dev_open_window "$mp_live_cmd" || { print -u2 -r -- "Attach with: $mp_live_cmd"; mp_failed=1; }
+      done
       return "$mp_failed"
     fi
     # A live mark gets the same attachment path as a single pick. When no dead
@@ -1292,19 +1333,7 @@ _t_resume() {
     fi
     for mp_pair in "${(@)mp_live}"; do
       mp_live_fields=("${(@ps:\t:)mp_pair}")
-      mp_live_loc=$mp_live_fields[1]; mp_live_repo=$mp_live_fields[2]
-      mp_live_slot=$mp_live_fields[3]; mp_live_alias=$mp_live_fields[4]
-      case $mp_live_loc in
-        fg:*)     mp_live_cmd="t open ${(q)mp_live_alias} --cli"
-                  [[ $mp_live_loc != fg:here ]] && mp_live_cmd+=" --host ${(q)${mp_live_loc#fg:}}" ;;
-        here)     mp_live_cmd="t open ${(q)mp_live_repo} ${(q)mp_live_slot} --cli --local" ;;
-        *)        mp_live_cmd="t open ${(q)mp_live_repo} ${(q)mp_live_slot} --cli --host ${(q)mp_live_loc}" ;;
-      esac
-      if [[ -n ${mp_live_fields[5]:-} && $mp_live_fields[5] != - ]]; then
-        mp_live_cmd="source ${(q)T_HOME}/t.plugin.zsh; _t_resume_live_attach ${(q)mp_live_loc} ${(q)mp_live_repo}-${(q)mp_live_slot} ${(q)mp_live_fields[5]} ${(q)mp_live_fields[6]} ${(q)mp_live_fields[7]}"
-      elif [[ $T_PICKER_UNIFIED == 1 && $mp_live_loc != fg:* ]]; then
-        mp_live_cmd="source ${(q)T_HOME}/t.plugin.zsh; _t_resume_idle_attach ${(q)mp_live_loc} ${(q)mp_live_repo}-${(q)mp_live_slot} ${(q)mp_live_fields[6]}"
-      fi
+      mp_live_cmd=$(_t_resume_live_command "${mp_live_fields[@]}")
       _dev_open_tab "$mp_live_cmd" || {
         _t_resume_batch_stop 1 'terminal tabs' 't session resume' 'could not open selected owner tabs' 0 "${mp_ready[@]}"
         return 1
@@ -1314,7 +1343,7 @@ _t_resume() {
       mp_live_fields=("${(@ps:\t:)mp_live_first}")
       mp_live_loc=$mp_live_fields[1]; mp_live_repo=$mp_live_fields[2]
       mp_live_slot=$mp_live_fields[3]; mp_live_alias=$mp_live_fields[4]
-      if [[ -n ${mp_live_fields[5]:-} && $mp_live_fields[5] != - ]]; then
+      if [[ $mp_live_loc != fg:* && -n ${mp_live_fields[5]:-} && $mp_live_fields[5] != - ]]; then
         _t_resume_live_attach "$mp_live_loc" "$mp_live_repo-$mp_live_slot" "${mp_live_fields[@]:4}"
         batch_rc=$?
         (( batch_rc )) && return "$batch_rc"

@@ -93,7 +93,7 @@ def picker(t_mod):
         env = {k: v for k, v in os.environ.items() if not k.startswith('COV_CORE_')}
         env.update(HOME=directory, ZDOTDIR=directory, XDG_CONFIG_HOME=directory, XDG_CACHE_HOME=directory,
                    XDG_STATE_HOME=directory, TMPDIR=directory, TMUX='', SHELL='/bin/sh',
-                   TERM='xterm-256color', T_HOME=str(ROOT), FZF_DEFAULT_OPTS='', FZF_DEFAULT_OPTS_FILE='/dev/null')
+                   TERM='xterm-256color', TERM_PROGRAM='', T_HOME=str(ROOT), FZF_DEFAULT_OPTS='', FZF_DEFAULT_OPTS_FILE='/dev/null')
 
         cache_processes = []
 
@@ -446,8 +446,9 @@ _t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
                     runpy.run_path(str(ROOT / 'tests/fixtures/picker_live_cache.py'))['install'](root)
                     env['PATH'] = directory + os.pathsep + str(ROOT / 'bin') + os.pathsep + env['PATH']
                     (root / '.zshenv').write_text('export PATH=' + shlex.quote(env['PATH']) + '\n')
-                    prefix += ('_t_history_attach() { print -r -- "ATTACH $1 $2" >> "$HOME/selected"; }\n'
-                               '_dev_open_tab() { print -r -- "TAB $*" >> "$HOME/selected"; }\n')
+                    prefix += ('export TERM_PROGRAM=Apple_Terminal SSH_CONNECTION=""\n'
+                               '_t_history_attach() { print -r -- "ATTACH $1 $2" >> "$HOME/selected"; }\n'
+                               '_dev_open_window() { print -r -- "WINDOW $*" >> "$HOME/selected"; }\n')
                     picker_cmd = 't open -w'
                 if profile == 'public-open-kill':
                     prefix += ('functions[_rows_before_kill]=$functions[_dev_session_rows]\n'
@@ -1295,19 +1296,19 @@ def test_public_open_wait_selects_from_partial_discovery(picker, selection):
     if selection == 'focused':
         keys('Down')
         wait('2/2 (0)', focused='Web live session')
-        assert finish() == ['ATTACH web-6 sid-web']
+        expected = ['web-6 sid-web']
     elif selection == 'marked':
         keys('Tab')
         wait('2/2 (1)', focused='Web live session')
-        assert finish() == ['ATTACH api-4 sid-api']
+        expected = ['api-4 sid-api']
     else:
         keys('Tab', 'Tab')
         wait('2/2 (2)')
-        selected = finish()
-        assert 'ATTACH api-4 sid-api' in selected
-        tabs = [line for line in selected if line.startswith('TAB ')]
-        assert len(selected) == 2 and len(tabs) == 1
-        assert '_t_resume_live_attach here web-6 sid-web' in tabs[0]
+        expected = ['api-4 sid-api', 'web-6 sid-web']
+    selected = finish()
+    assert len(selected) == len(expected)
+    for command, owner in zip(selected, expected):
+        assert command.startswith('WINDOW ') and f'_t_resume_live_attach here {owner}' in command
 
 
 @pytest.mark.fzf_compat
@@ -1583,6 +1584,9 @@ def test_unified_picker_matches_approved_mockup(picker):
     wait('Ctrl-T Unattached', focused='Measure upload latency',
          absent=('Fix token refresh', 'Restore keyboard navigation', 'Rotate signing keys'))
     keys('C-t')
+    wait('Ctrl-T Resume + Unattached', ordered=('Restore keyboard navigation', 'Measure upload latency'),
+         absent=('Fix token refresh',))
+    keys('C-t')
     wait('Ctrl-T Open + Resume', ordered=('Fix token refresh', 'Polish empty states'))
     keys('C-r')
     wait('Repository: api', absent=('Restore keyboard navigation',))
@@ -1628,7 +1632,83 @@ def test_unified_picker_combines_repository_and_unattached(picker, state_first):
     keys('C-r')
     wait('Ctrl-T Unattached', ordered=('Measure upload', 'Review navig'), absent=('Repository:',))
     keys('C-r', 'C-t')
+    wait('Ctrl-T Resume + Unattached', ordered=('Rotate signing', 'Measure upload'), absent=('Fix token',))
+    keys('C-t')
     wait('Repository: api', ordered=('Fix token', 'Measure upload'), absent=('Review navig', 'Ctrl-T Unattached'))
+    assert finish('Escape', status=130) == []
+
+
+@pytest.mark.fzf_compat
+@pytest.mark.parametrize('outcome', ['restore', 'accept-hidden', 'unmark', 'cancel'])
+def test_unified_marks_survive_filters_and_title_search(picker, outcome):
+    start, wait, keys, finish = picker
+    start(profile='unified', mode='resume', width=120, height=36)
+    wait('Fix token refresh', focused='Fix token refresh')
+    keys('Tab', 'C-t')
+    wait('Ctrl-T Resume only', ordered=('1 marked',), absent=('Fix token refresh',))
+    keys('signing')
+    wait('Rotate signing keys', focused='Rotate signing keys')
+    keys('Tab')
+    wait('2 marked')
+    keys('Escape')
+    wait('2 marked', absent=('clear search',))
+    if outcome == 'cancel':
+        assert finish('Escape', status=130) == []
+        return
+    if outcome == 'accept-hidden':
+        keys('zzzz')
+        wait('No matching conversations', ordered=('2 marked',))
+    else:
+        keys('C-f', 'Up', 'Up', 'Up')
+        wait('2 marked', focused='Fix token refresh')
+        keys('Right')
+        wait('Rotate signing keys', focused='Rotate signing keys', ordered=('(2)',))
+        if outcome == 'unmark':
+            keys('Tab')
+            wait('1 marked', ordered=('(1)',))
+            assert [row.split('\t')[2] for row in finish()] == ['live-api']
+            return
+    assert [row.split('\t')[2] for row in finish()] == ['live-api', 'rotate']
+
+
+@pytest.mark.fzf_compat
+def test_unified_wip_composes_with_resume_and_unattached(picker):
+    start, wait, keys, finish = picker
+    start(profile='unified', mode='resume', width=120, height=36)
+    wait('Fix token refresh')
+    keys('C-p', 'C-t', 'C-t', 'C-t', 'C-t', 'C-t')
+    frame = wait('Ctrl-T Resume + Unattached', ordered=('Rotate signing keys', 'Review navigation'),
+                 absent=('Measure upload latency', 'Fix token refresh', 'Polish empty states'))
+    assert 'Ctrl-P WIP' in frame
+    keys('C-r')
+    wait('Repository: api', absent=('Review navigation',), ordered=('Rotate signing keys',))
+    keys('C-p')
+    wait('Measure upload latency', absent=('Fix token refresh', 'Review navigation'))
+    assert finish('Escape', status=130) == []
+
+
+@pytest.mark.fzf_compat
+def test_unified_saved_row_edges_follow_terminal_resize(picker, monkeypatch):
+    original = unified_mockup_rows
+    def long_title(**kwargs):
+        columns, rows = original(**kwargs)
+        return columns, rows.replace('Polish empty states', 'Planning ' + 'next steps ' * 30 + 'tomorrow')
+    monkeypatch.setattr(sys.modules[__name__], 'unified_mockup_rows', long_title)
+    start, wait, keys, finish = picker
+    start(profile='unified', mode='resume', width=66, height=36)
+    lengths = []
+    for width, minimum in ((66, 1), (120, 18), (193, 60)):
+        keys.resize(width, 36)
+        frame = wait('Planning', columns=width, row_pattern=rf'Planning.{{{minimum},}}…\s+Resume\s*│')
+        long = next(line for line in frame.splitlines() if 'Planning' in line)
+        lengths.append(long.index('…') - long.index('Planning'))
+        for line in frame.splitlines():
+            if 'Restore key' in line or 'STATUS' in line:
+                assert not line.rstrip(' │').endswith('>')
+        if folder := os.environ.get('T_PICKER_CAPTURE_DIR'):
+            Path(folder).mkdir(parents=True, exist_ok=True)
+            (Path(folder) / f'unified-edge-{width}.txt').write_text(keys.capture())
+    assert lengths[0] < lengths[1] < lengths[2]
     assert finish('Escape', status=130) == []
 
 

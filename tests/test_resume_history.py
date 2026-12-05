@@ -93,15 +93,16 @@ def test_local_transcripts_use_history_allocation_once_per_conversation(zsh, age
             path.write_text(json.dumps({'type': 'user', 'message': {'content': 'Saved work'}}) + '\n')
             os.utime(path, (1, 1))
             paths.append(str(path))
-    opened = zsh.home / '.cache/claude-sessions/opened'
-    opened.mkdir(parents=True)
     for sid in sids:
         # All conversations share their historical slot, even though current
         # local indexes also attribute copies to slot 57. Last-opened stamps
         # keep these old history records eligible within the default window.
         rows.append(history_row(sid, slot='21', updated=1).removesuffix('codex') + agent)
-        (opened / sid).touch()
+    # The cache service supplies last-opened evidence in a single batch.
+    opened_dump = '\n'.join(f'_OPENED_CACHE+=({sid} {int(time.time())})' for sid in sids)
     setup = shell_candidates(rows + rows) + (
+        'python3() { if [[ $2 == opened-dump ]]; then print -r -- ' + shlex.quote(opened_dump)
+        + '; else command python3 "$@"; fi; }; '
         '_dev_agent_transcripts_for_cwd() { [[ $1 == codex ]] || return; '
         + ('print -rl -- ' + ' '.join(map(shlex.quote, paths)) if agent == 'codex' else ':') + '; }; '
         '_t_fzf_filtered() { print -r -- "$1"; }; '
@@ -149,6 +150,32 @@ def test_resume_history_multiple_conversations_allocate_independent_slots(zsh):
     assert result.returncode == 0, result.stdout
     assert 'already revived' not in result.stdout
     assert ('_t_history_attach api-98' in result.stdout or '_t_history_attach api-99' in result.stdout)
+
+
+@pytest.mark.parametrize('count,in_tmux,fail_first', [(1, False, False), (1, True, False),
+                                                       (2, False, False), (2, True, True)])
+def test_unified_saved_picks_use_separate_windows_with_exact_receipts(zsh, count, in_tmux, fail_first):
+    setup = shell_candidates([history_row(sid) for sid in ('one', 'two')[:count]]) + '''
+      _t_fzf_filtered() { print -r -- "$1"; }
+      _t_resume_history_launch() { [[ $2 == one ]] && _t_sample_receipt 98 || _t_sample_receipt 99; }
+      _t_resume_history_registered() { return 0; }
+      _t_history_attach() { print -u2 'unexpected inline attach'; return 47; }
+      _dev_open_tab() { print -u2 'unexpected tab'; return 47; }
+      _dev_open_window() {
+        print -r -- "WINDOW $*"
+        [[ $FAIL_FIRST != 1 || $* != *api-98* ]]
+      }
+    '''
+    result = zsh(setup + '_T_UNIFIED_REQUEST=1 _t_resume api', _tty=True,
+                 TERM_PROGRAM='Apple_Terminal', SSH_CONNECTION='', TMUX='fixture' if in_tmux else '',
+                 FAIL_FIRST='1' if fail_first else '0')
+    assert result.returncode == int(fail_first), result.stdout
+    commands = [line for line in result.stdout.splitlines() if line.startswith('WINDOW ')]
+    assert len(commands) == count and 'unexpected' not in result.stdout
+    for sid, slot in [('one', 98), ('two', 99)][:count]:
+        assert any(f'_t_history_attach api-{slot} {sid} /sample/api-{slot} codex' in cmd
+                   and f'{slot}:%{slot}' in cmd for cmd in commands)
+    assert ('Attach with:' in result.stdout) == fail_first
 
 
 @pytest.mark.parametrize('failure_at,code', [('a', 1), ('b', 1), ('b', 130)])
@@ -354,7 +381,7 @@ def test_explicit_slot_shared_filters_restore_inactive_and_all_rows(zsh, tmp_pat
     )
     log = tmp_path / 'picker.log'
     result = zsh(setup + 't resume api 3 --days all', _tty=True, FZF_LOG=str(log),
-                 PICK_ACTIONS='on,off', PICK_CANCEL='1',
+                 PICK_ACTIONS='state,off', PICK_CANCEL='1',
                  FAKE_SESSIONS='dev-api-3', FAKE_SESSION_PATH=str(wt))
     assert result.returncode == 130 and 'UNEXPECTED_' not in result.stdout
     initial = log.with_suffix('.log.initial').read_text()

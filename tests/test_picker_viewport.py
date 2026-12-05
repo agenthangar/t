@@ -51,6 +51,28 @@ def test_unified_title_reserves_action_and_reveals_tail_when_panned(tmp_path):
         assert ('title ending' if manual else '…') in line
 
 
+@pytest.mark.parametrize('width', [44, 66, 120, 193])
+@pytest.mark.parametrize('color', [False, True])
+def test_unified_right_edge_ignores_other_titles_and_row_shading(tmp_path, width, color):
+    from t_picker_unified import shade_rows
+    columns = 'PRS  REPO  SLOT  AGENT  HOST   LAST TURN         TITLE'
+    titles = ['Short', 'Long title ' * 30 + 'tail']
+    entries = []
+    for i, title in enumerate(titles):
+        fields = ['api', '3', str(i), '/api', '-', title, '-', ' ' * columns.index('TITLE') + title]
+        entries.append((fields, '', 0, False))
+    (tmp_path / 'all').write_text('\n'.join('\t'.join(fields) for fields, *_ in entries))
+    rendered, start, block = title_rows(entries, columns, color, width - 9, False)
+    rows = [row.rsplit('\t', 1)[0] + '\t' + ' ' * 8 + row.rsplit('\t', 1)[1] for row in rendered]
+    if color:
+        rows = shade_rows(rows, width + 80)
+    shown, heading = viewport.project(tmp_path, rows, 'STATUS  ' + columns, width, 8, (start, block))
+    assert not heading.endswith('>')
+    lines = [viewport.plain(row.rsplit('\t', 1)[1]) for row in shown]
+    assert all(viewport.display_width(line) == width and line.rstrip().endswith('Resume') for line in lines)
+    assert 'Short' in lines[0] and '…' in lines[1]
+
+
 @pytest.mark.parametrize('protocol', ['sgr', 'x10'])
 @pytest.mark.parametrize('code,expected', [(64, -1), (65, 1), (66, -1), (67, 1)])
 def test_mouse_fragments_map_only_unmodified_wheel_in_table(protocol, code, expected):
@@ -208,16 +230,17 @@ def test_native_snapshot_keeps_columns_after_pr_metadata_appears(t_mod, tmp_path
     enriched, rows = stage('enriched', 'fixture/api#81:OPEN fixture/api#612:CLOSED', 'MIXED',
                            'Actual task', '2026-12-04T12:00:00Z')
     assert initial == enriched
-    assert '○ #81' in rows and '× #612' in rows and 'Actual task' in rows and '2026-12-04' in rows
+    assert enriched.index('REPO') == 12
+    assert '○ #81 +1' in rows and 'Actual task' in rows and '2026-12-04' in rows
     wide, rows = stage('wide', 'fixture/api#1234:OPEN fixture/api#5678:CLOSED', 'MIXED',
                        'Actual task', '2026-12-04T12:00:00Z')
-    assert '○ #1234' in rows and '× #5678' in rows
+    assert '○ #1234 +1' in rows and 'fixture/api#5678:CLOSED' in rows
     assert wide == enriched
     shorter, _ = stage('shorter')
     assert shorter == wide
     outlier, rows = stage('outlier', 'fixture/api#123456:OPEN fixture/api#234567:CLOSED', 'MIXED',
                           'Actual task', '2026-12-04T12:00:00Z')
-    assert '○ #123456' in rows and '× #234567' in rows
+    assert '○ #123456 +1' in rows and 'fixture/api#234567:CLOSED' in rows
     assert outlier.index('REPO') > wide.index('REPO')
     (parent / 'columns').unlink()
     compact, _ = stage('known-only', title='Known task', turn='2026-12-04T12:00:00Z')

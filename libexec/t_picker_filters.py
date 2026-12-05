@@ -56,6 +56,8 @@ def metadata(source, profile, *, unified=False):
                 closed=fields[13] if len(fields) > 14 and location == '-' else '-',
                 work=fields[15] if len(fields) > 16 and fields[15] in WORK_STATUS else 'unknown',
                 preview=len(fields) > 17 and fields[16] == 'yes')
+            if unified:
+                result[key]['wip'] = result[key]['work'] == 'unfinished' or result[key]['preview']
         else:
             if len(fields) < 7:
                 continue
@@ -241,13 +243,14 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
               attached=attached_results)) if show_legend else []
     actions = resume_action_rows(width, compact, color, attached_results)
     if unified is not None:
-        focused, query, direction = unified
+        focused, query, direction = unified[:3]
+        marked = unified[3] if len(unified) > 3 else 0
         condensed = compact or int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24') <= 24
         controls = unified_picker.controls(control_rows, width, condensed, color, mask, filters,
                                            enabled, hide_merged, sort, sort_enabled, filters_expanded)
         legend = [style('LEGEND', 'heading')] + resume_legend(width, False, color, attached=attached_results, unified=True)
         enter = ('open' if focused[6] != '-' else 'resume') if focused else None
-        actions = unified_picker.action_rows(pack, width, compact, color, enter, query, direction)
+        actions = unified_picker.action_rows(pack, width, compact, color, enter, query, direction, marked=marked)
         # An update can add history or move focus to a different kind of row.
         # Allow for the live owner's controls before drawing the column headings.
         longest = unified_picker.action_rows(pack, width, compact, False, 'open', 'query', 'collapse')
@@ -426,7 +429,7 @@ def focus_header(directory, facet, width):
         query = query_file.read_text() if query_file.exists() else ''
         if args[-1][1] != query:
             return False
-        args[-1] = [facet.split('\t'), query, direction]
+        args[-1] = [facet.split('\t'), query, direction, len(unified_picker.marked_keys(directory))]
         value = header(*args)
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
         return False
@@ -455,6 +458,11 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
         height, width = map(int, (directory / 'pan-size').read_text().split())
         os.environ['T_PICKER_HEADER_HEIGHT'] = str(height)
     if unified and action == 'focus' and facet and focus_header(directory, facet, width):
+        return
+    if unified and action in ('mark', 'unmark'):
+        if facet:
+            unified_picker.change_mark(directory, facet, remove=action == 'unmark')
+            focus_header(directory, facet, width)
         return
     if unified:
         (directory / 'open-header-context').unlink(missing_ok=True)
@@ -495,6 +503,9 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
         sort_enabled = True
     elif action == 'state':
         mask = (mask + 1) % (len(unified_picker.ACTION_FILTERS) if unified else 3 if profile == 'open' else maximum + 1)
+        enabled = True
+    elif unified and action == 'wip':
+        filters['wip'] = True if not filters.get('wip') else None
         enabled = True
     elif action.startswith('match-') and action[6:] in names:
         name = action[6:]
@@ -567,6 +578,8 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
                 state = unified_picker.session_state(row.split('\t'))
                 if mask == 2:
                     return state != 'saved'
+                if mask == 5:
+                    return state in ('saved', 'detached')
                 return state == {1: 'saved', 3: 'attached', 4: 'detached'}[mask]
             rows = [row for row in rows if included(row)]
     elif not enabled:
@@ -616,7 +629,7 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
                 manual_pan=(directory / 'pan-manual').exists(), closed_parent=closed_parent)
             focus_row, branch, count, opened = projected[position - 1] if projected else ((), '', 0, False)
             direction = 'collapse' if branch or (count and opened) else 'expand' if count else ''
-            unified_context = focus_row, query, direction
+            unified_context = focus_row, query, direction, len(unified_picker.marked_keys(directory))
             (directory / 'open-position').write_text(str(position))
         else:
             selected = matches
@@ -911,7 +924,7 @@ def mark_resume(source, records=None, *, unified=False, latest=...):
                  WORK_STATUS[record.get('work', 'unknown')][0], '↗' if record.get('preview') else ' ')
         if unified:
             work = ' '
-            if record.get('preview') or record.get('work') == 'unfinished':
+            if record.get('wip'):
                 work = '↻'
             elif fields[6] == '-' and record.get('work', 'unknown') == 'unknown':
                 work = '?'
@@ -930,6 +943,15 @@ def mark_resume(source, records=None, *, unified=False, latest=...):
 
 
 if __name__ == '__main__':
+    if sys.argv[1] == '--accepted-marks':
+        directory = Path(os.environ['T_PICKER_VIEWS'])
+        if not unified_picker.marked_keys(directory):
+            sys.exit(3)  # Use the ordinary focused-row result.
+        accepted = unified_picker.marked_rows(directory)
+        if not accepted:
+            sys.exit(1)
+        print('\n'.join(accepted))
+        sys.exit(0)
     if sys.argv[1] == '--resume-details':
         _, _, title, agent, status = sys.argv
         print(f'{title}\n\nAgent  {agent}\nWork status  {WORK_STATUS.get(status, WORK_STATUS["unknown"])[1]}')

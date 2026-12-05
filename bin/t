@@ -634,6 +634,15 @@ def _resume_picker_adopt(directory):
     if not status.is_file():
         return 0
     if (snapshot / 'base').read_text() == (directory / 'discovery-status').read_text():
+        if (directory / 'marked.json').is_file() and (snapshot / 'source').is_file():
+            sys.path.insert(0, str(Path(_t_source_root()) / 'libexec'))
+            from t_picker_unified import hydrated_identities, identity, marked_keys, write_marks
+            rows = (snapshot / 'source').read_text().splitlines()
+            mapping = hydrated_identities((directory / 'source').read_text().splitlines(), rows,
+                                          json.loads((snapshot / 'base').read_text()), json.loads(status.read_text()))
+            available = set(map(identity, rows))
+            keys = (mapping.get(key, key) for key in marked_keys(directory))
+            write_marks(directory, list(dict.fromkeys(key for key in keys if key in available)))
         _resume_picker_publish(directory, snapshot)
         status.replace(directory / 'discovery-status')
     else:
@@ -696,6 +705,10 @@ def _resume_picker_update(directory, picker, status, rebuild=None, *, preserve_m
             time.sleep(.01)
         if restore:
             picker.count = len((directory / 'all').read_text().splitlines()) + 1
+            if unified and (directory / 'marked.json').exists():
+                # The relay restores current marks, including changes since this
+                # refresh began. Only the focused owner needs its old position.
+                before['selected'] = []
             _resume_restore_marks(picker, before, (directory / 'current').read_text(), row_key, enriched_ids)
     finally:
         shutil.rmtree(snapshot, ignore_errors=True)
@@ -14561,6 +14574,7 @@ EXAMPLES
 
 SELECTION
   Enter opens or resumes. Tab marks. Esc clears search, then cancels.
+  Tab marks survive search and filters. Enter opens every marked session.
   Right and Left expand and collapse history under a live worktree.
   Ctrl-K confirms a close. Ctrl-N starts a new local session.
 
@@ -14579,8 +14593,10 @@ SELECTION
   Bare t open browses all repos on local and registered remote hosts,
   even from a worktree. --local limits browsing to this machine.
   t open <repo> scopes the list. Ctrl-F clears filters, Ctrl-X resets them,
-  and Ctrl-T cycles Resume only, Open only, Already open, and back to both. Ctrl-D hides merged PRs.
-  Ctrl-G/O/R matches the focused row's agent, host or repo. Repeat to clear.
+  and Ctrl-T cycles Resume only, Open only, Attached, Unattached, Resume + Unattached, then both.
+  Ctrl-P shows work in progress. Ctrl-D hides merged PRs.
+  Ctrl-G/O/R cycles agent, host or repo independently. Terminal.app and iTerm2
+  open each picker selection in a separate window.
   Ctrl-S pauses sorting. Ctrl-Y cycles last turn, last closed, repository, agent, host and session.
   LAST TURN shows user turn time. Sort: last turn ↓ means newest first; unknown times sort last.
   Local slots show verified details on first display. Ctrl-C cancels a wait.

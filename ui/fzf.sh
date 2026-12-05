@@ -533,7 +533,7 @@ SH
     _t_picker_bind=
     _t_picker_specs='ctrl-a:off ctrl-l:on ctrl-f:toggle-filters ctrl-x:reset-filters ctrl-t:state ctrl-g:match-agent ctrl-o:match-host ctrl-r:match-repo ctrl-s:toggle-sort ctrl-y:next-sort alt-s:toggle-sort'
     if [ "${T_PICKER_UNIFIED:-}" = 1 ]; then
-      _t_picker_specs='ctrl-a:off ctrl-l:on ctrl-f:clear-filters ctrl-x:reset-filters ctrl-t:state ctrl-g:agent ctrl-o:host ctrl-r:repo ctrl-s:toggle-sort ctrl-y:next-sort alt-s:toggle-sort'
+      _t_picker_specs='ctrl-a:off ctrl-l:on ctrl-f:clear-filters ctrl-x:reset-filters ctrl-t:state ctrl-g:agent ctrl-o:host ctrl-r:repo ctrl-p:wip ctrl-s:toggle-sort ctrl-y:next-sort alt-s:toggle-sort'
     fi
     if [ "$T_PICKER_SESSION_FILTERS" = resume ] || [ "$T_PICKER_SESSION_FILTERS" = recovery ]; then
       _t_picker_specs="$_t_picker_specs ctrl-d:merged"
@@ -648,11 +648,21 @@ SH
   if [ "${T_PICKER_UNIFIED:-}" = 1 ]; then
     _t_picker_accept=accept-non-empty
     _t_picker_preview_bind=,ctrl-/:ignore
+    if [ "${T_PICKER_PAN:-}" = 1 ]; then
+      # Keep marks by session identity when a search or filter replaces fzf's input.
+      # shellcheck disable=SC2016
+      _t_picker_mark='execute-silent(sh "$T_PICKER_TOGGLE" mark {})+transform-header(cat "$T_PICKER_CURRENT_HEADER")+toggle'
+      # shellcheck disable=SC2016
+      _t_picker_accept='execute-silent(touch "$T_PICKER_VIEWS/open-accept")+accept'
+      # shellcheck disable=SC2016
+      set -- --bind="tab:${_t_picker_mark}+down,right-click:${_t_picker_mark},double-click:$_t_picker_accept" \
+        --bind='load:execute-silent(touch "$T_PICKER_VIEWS/marks-reload")' "$@"
+    fi
     # shellcheck disable=SC2016
     set -- --bind='focus:execute-silent(sh "$T_PICKER_TOGGLE" focus {})+transform-header(cat "$T_PICKER_CURRENT_HEADER")' "$@"
     if [ -n "${T_PICKER_KILL_CALLBACK:-}" ]; then
       # shellcheck disable=SC2016
-      set -- --bind='ctrl-k:execute(if zsh -f "$T_PICKER_KILL_CALLBACK" {}; then touch "$T_PICKER_VIEWS/refresh-request"; fi; rm -f "$T_PICKER_VIEWS/open-close-pending")' "$@"
+      set -- --bind='ctrl-k:execute(if zsh -f "$T_PICKER_KILL_CALLBACK" {}; then sh "$T_PICKER_TOGGLE" unmark {}; touch "$T_PICKER_VIEWS/refresh-request"; fi; rm -f "$T_PICKER_VIEWS/open-close-pending")+transform-header(cat "$T_PICKER_CURRENT_HEADER")' "$@"
     fi
   fi
   if [ "${T_PICKER_HEADER_HEIGHT:-24}" -le 14 ]; then
@@ -698,6 +708,11 @@ SH
   if [ -f "$_t_picker_dir/last-closed" ]; then
     printf '%s\n' last-closed
     return 0
+  fi
+  if [ -f "$_t_picker_dir/open-accept" ] && [ -f "$_t_picker_dir/marked.json" ]; then
+    python3 "$T_PICKER_FILTER_HELPER" --accepted-marks
+    _t_marks_rc=$?
+    [ "$_t_marks_rc" = 3 ] || return "$_t_marks_rc"
   fi
   if [ "$_t_picker_rc" = 0 ]; then
     if [ "${T_PICKER_PAN:-}" = 1 ]; then

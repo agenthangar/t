@@ -661,12 +661,19 @@ _t_plan() {
 # _dev_open_window <cmd…> — each multi-open selection gets its own GUI window.
 # Never depend on focus or send commands to an existing window. Single opens in
 # the new windows follow the ordinary ownership and local/remote attach paths.
-_dev_open_window() {
-  local cmd="$*" tp=${TERM_PROGRAM:-}
+_dev_window_program() {
+  local tp=${TERM_PROGRAM:-}
   [[ -z ${SSH_CONNECTION:-} ]] || return 1
   if [[ -n ${TMUX:-} && ( -z $tp || $tp == tmux ) ]]; then
     tp=$(tmux show-environment -g TERM_PROGRAM 2>/dev/null); tp=${tp#TERM_PROGRAM=}
   fi
+  [[ $tp == Apple_Terminal || $tp == iTerm.app ]] || return 1
+  print -r -- "$tp"
+}
+
+_dev_open_window() {
+  local cmd="$*" tp
+  tp=$(_dev_window_program) || return 1
   # iTerm's command replaces its profile login shell. Keep the normal t setup,
   # while binding the command to window creation rather than a focused session.
   [[ $tp == iTerm.app ]] && cmd="/bin/zsh -lic ${(qq)cmd}"

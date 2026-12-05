@@ -1124,14 +1124,19 @@ typing searches the full conversation title and reveals matching history.
 When the last verified close is in a collapsed group, ↶ appears beside its
 history count. Expand to see ↶ on the saved conversation. Saved work without a live owner has its own
 row. Esc clears the query before canceling. Enter opens the focused live owner
-or resumes the focused saved conversation. Tab marks action targets.
+or resumes the focused saved conversation. Tab marks or unmarks a session.
+Marks survive searches, filters, collapsed history and refresh. Enter opens
+every marked session in a separate window in Terminal.app or iTerm2, including
+marks outside the current view. A single focused selection also opens in a
+new window in these apps.
 
 Filter, sort and legend share a shaded panel. Ctrl-T cycles from Open + Resume to Resume only, Open only,
-Attached, Unattached, then back to both. Open only includes every live session.
+Attached, Unattached, Resume + Unattached, then back to both. Open only includes every live session.
 Unattached shows live sessions with no attached terminal client, marked ○ in Status.
 Ctrl-R cycles repositories, Ctrl-G cycles agents and Ctrl-O cycles hosts.
 Each shortcut changes only its own filter and wraps back to all values.
 Results must match every active filter. Ctrl-D hides explicitly merged PRs.
+Ctrl-P toggles WIP for sessions showing ↻, including verified previews.
 Ctrl-F clears filters and Ctrl-X resets them. Ctrl-S pauses sorting and
 Ctrl-Y cycles Last turn, Last closed, Repository, Agent, Host and Session.
 The active column shows the sort direction. Last closed displays close times
@@ -1234,7 +1239,8 @@ its direction. STATUS stays fixed while the other columns and their headings
 move together. Title search includes text outside the viewport. Up and Down move focus.
 Left and Right control history disclosure in the shared open picker.
 
-PRS shows up to two associated pull requests with vertically aligned state icons
+The shared open picker shows the first associated PR and a count of additional PRs.
+The standalone resume table shows up to two associated pull requests with vertically aligned state icons
 before their numbers (↴ merged, ○ open, ◌ draft, ! conflict, × closed, ? unknown).
 A count indicates additional PRs. Rows with no recorded PR leave the field empty.
 Colors follow GitHub’s status palette. Symbols remain visible in monochrome.
@@ -1242,7 +1248,8 @@ Ctrl-D toggles hiding merged histories using explicit snapshot metadata.
 For histories with multiple associated PRs, all must be explicitly merged before
 the row is hidden; mixed or unknown states remain visible. Live rows without
 structured PR metadata stay UNKNOWN. A merged PR does not imply completed work.
-The toggle enables filtering, preserves query and sort, and removes hidden marks.
+The toggle enables filtering and preserves query and sort. In the shared open picker
+it also preserves hidden marks.
 Ctrl-A disables it with other filters; Ctrl-L restores it. Reset clears it.
 For example, run `t session resume --all`, then Ctrl-D to hide merged PR histories.
 Every column value comes from raw metadata,

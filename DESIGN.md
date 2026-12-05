@@ -213,7 +213,11 @@ Use ● for attached and ○ for unattached in the first status cell. Use the
 same names in the Ctrl-T filter. Cycle repository, agent and host independently
 with Ctrl-R, Ctrl-G and Ctrl-O, including when the current combination is empty.
 After each filter key, the filter label and visible rows must describe the same
-selection. Loading local session details keeps the picker usable and preserves
+selection. Resume + Unattached includes saved conversations and live owners
+without a client. Ctrl-P filters for the same work signal shown as ↻.
+Tab marks survive title searches, filters, sorting, and collapsed history.
+Return shows how many marked sessions it will open, including hidden marks.
+Loading local session details keeps the picker usable and preserves
 the focused and marked owners when their newly known last turns reorder the list.
 
 Tint the entire resting saved row blue at 30% opacity in previews. Terminals
@@ -221,6 +225,8 @@ approximate the opacity by blending foreground and background colors. Keep a
 regular-weight Resume action at the end of the title. Reserve space for Resume
 and the history count before shortening titles. Manual horizontal scrolling
 reveals the full title. Live rows show a work mark only for known activity.
+Use the right overflow indicator only when that row has more content to pan to.
+Keep PRs compact with the first PR and a count of additional references.
 The legend uses the same swatch. Keep the focus pointer and mark gutter separate.
 Ctrl-N starts a fresh local session and does not occupy a result row.
 

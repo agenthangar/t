@@ -10,7 +10,7 @@ _SGR = re.compile(r'\x1b\[([0-9;]*)m')
 _CONTROLS = {'filter', 'filter-choices', 'filter-options', 'sort', 'sort-options', 'legend'}
 _ROW_FILL = '36;47;62'
 _ROW_EDGE = '65;78;95'
-ACTION_FILTERS = ('Open + Resume', 'Resume only', 'Open only', 'Attached', 'Unattached')
+ACTION_FILTERS = ('Open + Resume', 'Resume only', 'Open only', 'Attached', 'Unattached', 'Resume + Unattached')
 AUTO_TITLE_WIDTH = 28
 
 
@@ -26,6 +26,33 @@ def identity(row):
 
 def row_key(fields):
     return tuple(fields[:4] + fields[6:7] + fields[9:10])
+
+
+def marked_keys(directory):
+    path = directory / 'marked.json'
+    return [tuple(key) for key in json.loads(path.read_text())] if path.exists() else []
+
+
+def write_marks(directory, keys):
+    # The relay can read the selection while fzf handles a key.
+    path = directory / 'marked.tmp'
+    path.write_text(json.dumps(keys))
+    path.replace(directory / 'marked.json')
+
+
+def change_mark(directory, row, *, remove=False):
+    keys = marked_keys(directory)
+    key = identity(row)
+    if key in keys:
+        keys.remove(key)
+    elif not remove:
+        keys.append(key)
+    write_marks(directory, keys)
+
+
+def marked_rows(directory):
+    rows = {identity(row): row for row in (directory / 'all').read_text().splitlines()}
+    return [rows[key] for key in marked_keys(directory) if key in rows]
 
 
 def hydrated_identities(previous, staged, before, after):
@@ -179,6 +206,9 @@ def controls(rows, width, compact, color, mask, filters, enabled, merged, sort, 
               ('Ctrl-D PR', 'Hide merged' if merged else '')]
     labels = [f'{key}: {value}' if value else key for key, value in facets]
     active = [label for (_, value), label in zip(facets, labels) if value and enabled]
+    labels.append('Ctrl-P WIP')
+    if enabled and filters.get('wip'):
+        active.append(labels[-1])
     if enabled and mask:
         active = [action, *active]
     filters_rows = [heading('FILTER')] if not compact else []
@@ -213,10 +243,10 @@ def resume_swatch(color):
     return f'\x1b[38;2;{_ROW_EDGE};48;2;{_ROW_FILL}m▎ \x1b[0m'
 
 
-def action_rows(pack, width, compact, color, enter, query, direction, platform=None):
+def action_rows(pack, width, compact, color, enter, query, direction, platform=None, marked=0):
     actions = []
-    if enter:
-        actions.append(('Enter', enter))
+    if enter or marked:
+        actions.append(('Enter', f'open {marked} marked' if marked else enter))
     if direction:
         actions.append(('→' if direction == 'expand' else '←', direction))
     if enter:

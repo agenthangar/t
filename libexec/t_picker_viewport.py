@@ -98,9 +98,13 @@ def project(directory, rows, columns, width, fixed=0, title=None):
     offset = min(max(0, offset), max(0, widest - size))
     if not path.exists() or path.read_text() != str(offset):
         path.write_text(str(offset))
-    left, right = ('<' if offset else ' '), ('>' if offset + size < widest else ' ')
+    left = '<' if offset else ' '
     def cell(text):
         prefix, body = fixed_prefix(text, fixed)
+        # Automatic layout already ellipsizes each title and reserves its action.
+        # Ignore trailing row paint and other sessions when signaling overflow.
+        extent = display_width(plain(body).rstrip()) if title is not None else widest
+        right = '>' if offset + size < extent else ' '
         if fixed:
             return prefix[:-1] + left + window(body, offset, size) + right
         return left + window(body, offset, size) + right
@@ -174,7 +178,7 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
     from t_picker_filters import render
     unified = os.environ.get('T_PICKER_UNIFIED') == '1'
     if unified:
-        from t_picker_unified import identity
+        from t_picker_unified import identity, marked_keys
     terminal = os.open('/dev/tty', os.O_RDWR)
     saved = termios.tcgetattr(terminal)
     master, slave = os.openpty()
@@ -274,6 +278,15 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
             state = picker.request()
             if (not state['reading'] and state['totalCount'] == len(expected)
                     and [plain(item['text']) for item in state['matches']] == expected):
+                if unified and (directory / 'marked.json').exists():
+                    positions = {identity(item['text']): i for i, item in enumerate(state['matches'], 1)}
+                    visible = [key for key in marked_keys(directory) if key in positions]
+                    if set(visible) != {identity(item['text']) for item in state['selected']}:
+                        actions = ['deselect-all', *(f'pos({positions[key]})+select' for key in visible)]
+                        if state['matches']:
+                            actions.append(f'pos({state["position"] + 1})')
+                        picker.request('+'.join(actions))
+                        continue
                 return True
             time.sleep(.005)
     def barrier():
@@ -387,8 +400,16 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
         pasted = False
         previous_query = ''
         repaint_pending = False
+        last_mark_reload = None
         last_input = time.monotonic()
         while True:
+            reload_signal = directory / 'marks-reload'
+            if unified and not pasted and not pending_close.exists() and reload_signal.exists():
+                generation = reload_signal.stat().st_mtime_ns
+                if generation != last_mark_reload:
+                    last_mark_reload = generation
+                    if (directory / 'marked.json').exists() and not barrier():
+                        break
             if resized:
                 fcntl.ioctl(master, termios.TIOCSWINSZ, fcntl.ioctl(terminal, termios.TIOCGWINSZ, b'\0' * 8))
                 resized = False
@@ -452,7 +473,8 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                         if (not pasted and event and event not in (b'\x03', b'\x1a')
                                 and any(c < 32 or c == 127 for c in event)):
                             if not barrier(): break
-                        if unified and not pasted and event in (b'\r', b'\n') and not (directory / 'current').stat().st_size:
+                        if (unified and not pasted and event in (b'\r', b'\n')
+                                and not (directory / 'current').stat().st_size and not marked_keys(directory)):
                             continue
                         if event == b'\x1b[200~': pasted = True
                         if event == b'\x1f' and not pasted and not unified:
