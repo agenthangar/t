@@ -1424,9 +1424,11 @@ The numbered retry command printed by an interrupted move continues the recorded
 transfer before entering discovery.
 Saved launches bind attachment to the verified tmux session and pane. They wait up to 15 seconds for the exact conversation identity
 before attaching or reporting readiness. This covers Codex registering a resumed
-conversation in a new worktree. A changed or exited owner still fails immediately;
-an identity timeout keeps the launched session and prints `t open api 2` with its
-actual destination for inspection.
+conversation in a new worktree. When the index still points to the original
+worktree, a standalone Codex resume can verify its selected thread through its
+live writer lock, destination and terminal pane. A changed or exited owner fails
+immediately. A timeout identifies the missing client or unconfirmed conversation
+and gives the allocated slot, its open command and its startup log.
 The filtered resume picker launches independent selections in parallel. If a
 worker fails or cancels, the command reports the failed selection and verified
 ready owners before returning. Successful sessions can be attached individually.

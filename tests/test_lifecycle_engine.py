@@ -94,6 +94,40 @@ def test_new_workspace_provenance_rejects_replaced_directory(engine, tmp_path, r
         engine.native_preflight('codex', '', str(workspace), new_workspace=provenance)
 
 
+@pytest.mark.parametrize('conflict', ['other-holder', 'multiple-threads', 'different-thread', 'different-cwd',
+                                      'worktree-override', 'reused-pid', 'replaced-pane', 'unrelated-process'])
+def test_relocated_writer_requires_stable_pane_client_and_exclusive_thread(engine, tmp_path, monkeypatch, conflict):
+    workspace = str(tmp_path.resolve())
+    folder = Path(os.environ['CODEX_HOME']) / 'thread-writer-locks'
+    folder.mkdir()
+    lock = str(folder / (SID + '.lock'))
+    monkeypatch.setitem(engine.OWNERSHIP, '_lock_held', lambda path: path == lock)
+    fds = [{'n': lock}]
+    if conflict == 'multiple-threads':
+        fds.append({'n': str(folder / 'other.lock')})
+    monkeypatch.setitem(engine.OWNERSHIP, '_writer_fds', lambda *args: fds)
+    monkeypatch.setattr(engine, '_fresh_holder', lambda *a, **kw: {
+        'holders': [[11 if conflict == 'other-holder' else 10, 'birth']]})
+    births = iter([1, 2] if conflict == 'reused-pid' else [1, 1])
+    args = ['codex', 'resume', 'another' if conflict == 'different-thread' else SID]
+    if conflict == 'worktree-override':
+        args.append('--worktree')
+    args += ['--cd', '/original' if conflict == 'different-cwd' else workspace, '--no-daemon']
+    def detail(*args_, **kwargs):
+        return dict(argv=args, executable='/bin/codex', cwd=workspace, birth=next(births))
+    monkeypatch.setattr(engine.runpy, 'run_path', lambda *_: {'process_detail': detail})
+    panes = iter(['$1:%2', '$1:%3' if conflict == 'replaced-pane' else '$1:%2'])
+    def run(argv, **kwargs):
+        if argv[0] == 'tmux':
+            output = next(panes) + '|9|/dev/pts/1|' + workspace
+        else:
+            parent = 1 if conflict == 'unrelated-process' else 9
+            output = f'9 1 pts/1\n10 {parent} pts/1\n'
+        return subprocess.CompletedProcess(argv, 0, output, '')
+    monkeypatch.setattr(engine, 'run', run)
+    assert not engine.resumed_pane_writer('dev-repo-1', SID, workspace, '10', '5')
+
+
 @pytest.mark.parametrize('failed', ['preflight', 'resume', 'ready', 'record', None])
 def test_resume_never_records_readiness_before_exact_owner(engine, monkeypatch, tmp_path, failed):
     native = []

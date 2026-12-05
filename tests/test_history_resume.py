@@ -5,6 +5,8 @@ from pathlib import Path
 import shlex
 import sqlite3
 import subprocess
+import tempfile
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -197,12 +199,12 @@ _t_history_attach repo-1 selected /repo/1 codex {expected}
     assert log.read_text().strip() == f'{"switch-client" if inside else "attach-session"} -t {"%11" if pinned else "$7:"}'
 
 
-@pytest.mark.parametrize('outcome', ['ready', 'sid', 'cwd', 'agent', 'recycled', 'exited', 'dead', 'dead-ready', 'dead-missing-agent', 'timeout'])
+@pytest.mark.parametrize('outcome', ['ready', 'sid', 'cwd', 'agent', 'recycled', 'exited', 'dead', 'dead-ready', 'dead-missing-agent', 'timeout', 'no-client'])
 def test_history_owner_waits_for_identity_without_following_replacement(history, tmp_path, outcome):
     tick = tmp_path / 'tick'
     script = f'''
 source {ROOT}/zsh/sessions.zsh
-_dev_session_claude_pid() {{ [[ {outcome} == dead-missing-agent ]] && return 1; print 123; }}
+_dev_session_claude_pid() {{ [[ {outcome} == (dead-missing-agent|no-client) ]] && return 1; print 123; }}
 _dev_session_sid() {{
   [[ {outcome} == dead-ready ]] && {{ print selected; return 0; }}
   [[ -f {tick} && {outcome} != timeout ]] && print {'other' if outcome == 'sid' else 'selected'}
@@ -211,7 +213,7 @@ _dev_session_sid() {{
 _dev_agent_of_session() {{
   if [[ {outcome} == dead-missing-agent || ( -f {tick} && {outcome} == agent ) ]]; then print claude; else print codex; fi
 }}
-sleep() {{ print tick >> {tick}; [[ {outcome} == timeout ]] && SECONDS=15; return 0; }}
+sleep() {{ print tick >> {tick}; [[ {outcome} == (timeout|no-client) ]] && SECONDS=15; return 0; }}
 tmux() {{
   case $1 in
     has-session) return 0 ;;
@@ -236,13 +238,15 @@ _t_history_owner repo-1 selected /repo/1 codex wait
     else:
         assert result.returncode == 1
         assert not result.stdout
-        expected = ('identity is not ready' if outcome == 'timeout' else
+        expected = ('could not verify the selected conversation' if outcome == 'timeout' else
+                    'no codex client detected' if outcome == 'no-client' else
                     'exited' if outcome == 'exited' or outcome.startswith('dead') else
                     'owner changed (' + {'sid': 'conversation', 'cwd': 'workspace',
                                         'agent': 'agent', 'recycled': 'session'}[outcome] + ')')
         assert expected in result.stderr
-    if outcome == 'timeout':
+    if outcome in ('timeout', 'no-client'):
         assert 't open repo 1' in result.stderr
+        assert '.tmux-logs/dev-repo-1.log' in result.stderr
     if outcome.startswith('dead'):
         assert not tick.exists()
     else:
@@ -289,6 +293,81 @@ _t_history_owner repo-1 selected /destination/repo-1 codex wait
     with sqlite3.connect(database) as db:
         assert db.execute('select cwd from threads').fetchone() == ('/destination/repo-1',)
     assert json.loads(source.read_text().splitlines()[0])['payload']['cwd'] == '/original/repo-9'
+
+
+def test_relocated_native_writer_with_stale_index_is_ready_and_rediscovered(tmp_path):
+    # A native fixture holds the same flock as Codex, inside a private tmux pane.
+    sid = '01234567-89ab-4cde-8fab-0123456789ab'
+    home = tmp_path / 'home'
+    destination = tmp_path / 'destination with spaces'
+    destination.mkdir()
+    codex = home / '.codex'
+    locks = codex / 'thread-writer-locks'
+    locks.mkdir(parents=True)
+    rollout = codex / 'sessions/2000/01/01' / f'rollout-fixture-{sid}.jsonl'
+    rollout.parent.mkdir(parents=True)
+    transcript_file(rollout, codex_rows('/original/repo-9', sid=sid))
+    with sqlite3.connect(codex / 'state_5.sqlite') as db:
+        db.execute('create table threads (id, rollout_path, cwd, name, title, updated_at, '
+                   'archived, source, first_user_message)')
+        db.execute('insert into threads values (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                   (sid, str(rollout), '/original/repo-9', 'Fixture', 'Fixture', 1, 0, 'cli', 'test'))
+    executable = tmp_path / 'codex'
+    program = """
+#include <fcntl.h>
+#include <stdlib.h>
+#include <sys/file.h>
+#include <unistd.h>
+int main(void) {
+    int fd = open(getenv("TEST_LOCK"), O_CREAT | O_RDWR, 0600);
+    if (fd < 0 || flock(fd, LOCK_EX | LOCK_NB)) return 1;
+    for (;;) pause();
+}
+"""
+    subprocess.run(['cc', '-x', 'c', '-', '-o', executable], input=program, text=True, check=True)
+    env = dict(os.environ, HOME=str(home), CODEX_HOME=str(codex), XDG_CACHE_HOME=str(home / 'cache'),
+               XDG_CONFIG_HOME=str(home / 'config'), XDG_STATE_HOME=str(home / 'state'),
+               T_HOME=str(ROOT), TEST_LOCK=str(locks / (sid + '.lock')), SID=sid, DEST=str(destination))
+    with tempfile.TemporaryDirectory(dir='/tmp') as private:
+        socket = private + '/tmux'
+        env['TMUX'] = socket + ',0,0'
+        def tmux(*args):
+            return subprocess.check_output(['tmux', '-S', socket, *args], text=True, env=env).strip()
+        try:
+            target = tmux('-f', '/dev/null', 'new-session', '-dP', '-F', '#{session_id}:#{pane_id}',
+                          '-s', 'dev-repo-1', '-c', str(destination), str(executable), 'resume', sid,
+                          '--model', 'fixture', '-c', 'model_reasoning_effort="high"', '--cd', str(destination), '--no-daemon')
+            tmux('set-environment', '-t', '=dev-repo-1', 'CLAUDE_RESUME_ID', sid)
+            tmux('set-environment', '-t', '=dev-repo-1', 'DEV_AGENT', 'codex')
+            deadline = time.monotonic() + 5
+            while not Path(env['TEST_LOCK']).exists() and time.monotonic() < deadline:
+                time.sleep(.02)
+            assert Path(env['TEST_LOCK']).is_file()
+            setup = """
+source "$T_HOME/zsh/agent.zsh"
+source "$T_HOME/zsh/sessions.zsh"
+sleep() { SECONDS=15; }
+"""
+            script = setup + """
+_t_history_owner repo-1 "$SID" "$DEST" codex wait "$1" || exit 1
+_t_history_owner repo-1 "$SID" "$DEST" codex attach "$1" || exit 1
+T_DISCOVERY_LIGHTWEIGHT=1 _dev_ownership_rows_impl
+"""
+            result = subprocess.run(['zsh', '-fc', script, 'zsh', target], env=env,
+                                    capture_output=True, text=True, timeout=30)
+            assert result.returncode == 0, result.stderr
+            ready, attached, owner = result.stdout.splitlines()
+            assert ready == attached == target
+            assert owner.split('\t') == [sid, str(destination.resolve()), 'repo-1', 'detached', 'unknown', '-', 'codex']
+
+            # The writer still exists, but belongs to the sibling pane.
+            tmux('split-window', '-t', target.split(':')[1], '-c', str(destination), 'sleep', '60')
+            result = subprocess.run(['zsh', '-fc', setup +
+                                     '_dev_session_sid dev-repo-1 "$DEST"'], env=env,
+                                    capture_output=True, text=True, timeout=10)
+            assert result.returncode == 0 and not result.stdout, result.stderr
+        finally:
+            subprocess.run(['tmux', '-S', socket, 'kill-server'], capture_output=True, env=env)
 
 
 def test_source_missing_and_identity_changed_preserves_record(app, history, store, tmp_path):

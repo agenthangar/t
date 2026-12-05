@@ -211,18 +211,20 @@ def _fresh_reservation(workspace, token):
         raise LifecycleError('fresh-resume history reservation changed')
 
 
-def _fresh_holder(path):
+def _fresh_holder(path, *, inspect=None):
     """Capture the same held inode and exact stable process births twice."""
+    inspect = inspect or run
+
     def snapshot():
         info = path.lstat()
         if not OWNERSHIP['_lock_held'](str(path)):
             raise LifecycleError('fresh-resume sibling writer changed')
-        result = run(['lsof', '-nP', '-t', str(path)], timeout=5)
+        result = inspect(['lsof', '-nP', '-t', str(path)], timeout=5)
         lines = result.stdout.splitlines()
         if (result.returncode or (result.stderr or '').strip() or not lines or len(lines) > 32 or
                 any(not line.isdecimal() or int(line) <= 0 for line in lines)):
             raise LifecycleError('could not verify fresh-resume sibling writer holders')
-        identity = OWNERSHIP['_holder_identity'](tuple(sorted({int(p) for p in lines})), run)
+        identity = OWNERSHIP['_holder_identity'](tuple(sorted({int(p) for p in lines})), inspect)
         if identity is None:
             raise LifecycleError('could not verify fresh-resume sibling writer process births')
         current = path.lstat()
@@ -237,6 +239,86 @@ def _fresh_holder(path):
         return before
     except (OSError, subprocess.SubprocessError) as error:
         raise LifecycleError('could not verify fresh-resume sibling writer holders') from error
+
+
+def resumed_pane_writer(session, sid, workspace, pid, budget):
+    """Prove the standalone history launch owns the selected thread in this pane."""
+    if not OWNERSHIP['_UUID'].fullmatch(sid) or not pid.isdecimal() or not os.path.isabs(workspace):
+        return False
+    home = os.environ.get('CODEX_HOME') or str(Path.home() / '.codex')
+    folder = OWNERSHIP['_lock_dir'](home)
+    if folder is None:
+        return False
+    lock = Path(folder) / (sid + '.lock')
+    if not OWNERSHIP['_lock_held'](str(lock)):
+        return False
+
+    deadline = time.monotonic() + min(5.0, float(budget))
+
+    def remaining():
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError('writer inspection expired')
+        return seconds
+
+    def inspect(argv, *, timeout):
+        return run(argv, timeout=min(timeout, remaining()))
+
+    workspace = os.path.realpath(workspace)
+    native = runpy.run_path(str(ROOT / 'libexec/t_terminal_close.py'))
+
+    def observe():
+        terminal = inspect(['tmux', 'display-message', '-p', '-t', '=' + session + ':',
+                            '#{session_id}:#{pane_id}|#{pane_pid}|#{pane_tty}|#{session_path}'], timeout=2)
+        fields = terminal.stdout.rstrip('\n').split('|', 3)
+        if (terminal.returncode or len(fields) != 4 or not re.fullmatch(r'\$[0-9]+:%[0-9]+', fields[0])
+                or not fields[1].isdecimal() or os.path.realpath(fields[3]) != workspace):
+            return None
+        # The shell's candidate PID may come from any pane in the session.
+        # Follow only the selected terminal's process tree, including its root.
+        listing = inspect(['ps', '-A', '-o', 'pid=,ppid=,tty='], timeout=2)
+        parents = {}
+        for line in listing.stdout.splitlines():
+            parts = line.split()
+            if len(parts) == 3 and '/dev/' + parts[2] == fields[2]:
+                parents[parts[0]] = parts[1]
+        ancestor = pid
+        while ancestor in parents and ancestor != fields[1]:
+            ancestor = parents.pop(ancestor)
+        if listing.returncode or ancestor != fields[1] or ancestor not in parents:
+            return None
+        detail = native['process_detail'](int(pid), timeout=min(2, remaining()))
+        argv = detail['argv']
+        # The history launcher explicitly supplies the destination to the native
+        # resume command. Read kernel argv so paths containing spaces stay exact.
+        if (not re.fullmatch(r'codex(?:-(?:aarch64|x86_64)-[\w.-]+)?', Path(detail['executable']).name)
+                or argv[1:3] != ['resume', sid] or len(argv) < 6 or argv[-3] != '--cd'
+                or argv[-1] != '--no-daemon' or '--' in argv or not os.path.isabs(argv[-2])
+                or os.path.realpath(argv[-2]) != workspace or os.path.realpath(detail['cwd']) != workspace):
+            return None
+        # Saved workflow overrides emitted between the SID and destination are
+        # option/value pairs. Other modes may route the thread to another root.
+        overrides = argv[3:-3]
+        if (len(overrides) % 2 or any(option not in {'--model', '-c', '--enable', '--sandbox', '--ask-for-approval'}
+                                     for option in overrides[::2])):
+            return None
+        fds = OWNERSHIP['_writer_fds'](int(pid), inspect)
+        if fds is None:
+            return None
+        locks = {fd['n'] for fd in fds if Path(fd.get('n', '')).parent.name == 'thread-writer-locks'}
+        if locks != {str(lock)}:
+            return None
+        return fields, detail['birth']
+
+    before = observe()
+    if before is None:
+        return False
+    receipt = _fresh_holder(lock, inspect=inspect)
+    if [holder[0] for holder in receipt['holders']] != [int(pid)] or observe() != before:
+        return False
+    current = lock.lstat()
+    return ((current.st_dev, current.st_ino) == (receipt['dev'], receipt['ino'])
+            and OWNERSHIP['_lock_held'](str(lock)))
 
 
 def begin_fresh_resume(sid, rollout, workspace, *, token):
@@ -1115,6 +1197,11 @@ def _discovery_changed(targets):
 
 
 def main(argv):
+    if len(argv) == 6 and argv[0] == 'resumed-pane-writer':
+        try:
+            return 0 if resumed_pane_writer(*argv[1:]) else 1
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return 1
     if argv and argv[0] == 'preflight':
         options = {'new_workspace': argv[4]} if len(argv) > 4 else {}
         native_preflight(*argv[1:4], **options)
