@@ -145,8 +145,10 @@ states, runtime choices, and both outcomes.
 ### Managed session statusline
 
 Use the two-row managed tmux layout. The first row carries session identity,
-conversation title, and the lowercase priority control. Align the quieter second
-row with the title. Show the lead and versioned stage models, separate stage/model pairs with thin vertical
+conversation title, and the lowercase priority control. When a PR check is active,
+reserve space for its short label and number before truncating the conversation
+title. Verify the label in the rendered terminal cells across resize. Align the
+quieter second row with the title. Show the lead and versioned stage models, separate stage/model pairs with thin vertical
 dividers, highlight the active pair, and expose overflow through a clickable count.
 Show the recorded lead model and effort. The active stage shows the lead for work
 in the main conversation or the verified worker for delegated work. Use
