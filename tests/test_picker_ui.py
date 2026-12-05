@@ -641,9 +641,9 @@ def test_public_resume_ctrl_u_refreshes_actual_discovery_without_launching(picke
     keys('Down')
     wait('↻ local', focused='First Task')
     keys.release_collector()
-    stable_ids = '--id-nth' in subprocess.check_output(['fzf', '--help'], text=True)
-    screen = wait('New Task', ordered=('3/3 (1)' if stable_ids else '3/3 (0)', 'New Task'),
-                  focused='First Task' if stable_ids else None, timeout=15)
+    screen = wait('New Task', ordered=('3/3 (1)', 'New Task'),
+                  focused='First Task', timeout=15)
+    assert any('✓' in line and 'Second Task' in line for line in screen.splitlines()), screen
     assert 'New Task' in screen
     assert '> Task' in screen and '✓ local' in screen
     assert_compact_host_health(screen, '✓ local')
@@ -687,9 +687,8 @@ def test_resume_adopts_warm_background_discovery_without_a_keypress(picker):
     keys('Tab')
     wait('(1)', focused='First Task')
     keys.release_collector()
-    stable_ids = '--id-nth' in subprocess.check_output(['fzf', '--help'], text=True)
-    screen = wait('3/3 (1)' if stable_ids else '3/3 (0)', focused='First Task' if stable_ids else None,
-                  absent=['↻ local'], timeout=15)
+    screen = wait('3/3 (1)', focused='First Task', absent=['↻ local'], timeout=15)
+    assert any('✓' in line and 'Second Task' in line for line in screen.splitlines()), screen
     assert 'New Task' in screen and '✓ local' in screen and '> Task' in screen
     keys('Escape')
     wait('Esc cancel', absent=('> Task',))
@@ -1509,8 +1508,8 @@ def test_resume_pan_barrier_accepts_background_snapshot_growth(picker):
     keys.release_collector()
     # Every wheel turn runs the input/API barrier while discovery can grow all.
     keys('-l', f'\x1b[<65;12;{row}M' * 8 + f'\x1b[<64;12;{row}M' * 8)
-    modern = '--id-nth' in subprocess.check_output(['fzf', '--help'], text=True)
-    wait('3/3 (1)' if modern else '3/3 (0)', absent=['↻ local'], timeout=15)
+    frame = wait('3/3 (1)', focused='First Task', absent=['↻ local'], timeout=15)
+    assert any('✓' in line and 'Second Task' in line for line in frame.splitlines()), frame
     assert finish('Escape', status=130) == []
 
 
