@@ -260,18 +260,16 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
     # fzf before 0.75 cannot extend its native result counter. Keep its badge on
     # the first header row, directly beneath the counter, including zero.
     badge = [] if hidden_info else [style(f'[{hidden} hidden]', 'warning' if hidden else 'hint')]
-    # Empty-result and authentication/failure notices must survive compact
-    # layouts; losing them hides the reason a saved session is unavailable.
     critical, health = [], []
-    for line in status:
-        plain = re.sub(r'\x1b\[[0-9;]*m', '', line)
-        target = critical if (plain == 'No matching conversations' or
-            plain.startswith('GitHub auth failed:') or '× ' in plain) else health
-        target.append(line)
-    if unified is not None and status:
-        # The unified picker has already fitted its notices to a fixed area.
-        # Give the same space to that area whether hosts succeed or fail.
-        health, critical = status[:1], status[1:]
+    empty = unified is not None and 'No matching conversations' in status
+    if unified is not None:
+        health = [line for line in status if line != 'No matching conversations']
+    else:
+        for line in status:
+            plain = re.sub(r'\x1b\[[0-9;]*m', '', line)
+            target = critical if (plain == 'No matching conversations' or
+                plain.startswith('GitHub auth failed:') or '× ' in plain) else health
+            target.append(line)
     # The terminal frame and focused results keep their space during live resize.
     # Blank separators and explanatory chrome yield before the primary controls.
     height = int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24')
@@ -292,8 +290,11 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
         optional = tuple(name for name in optional if name != 'status')
         if enabled and (mask or hide_merged or any(filters.values())):
             optional = ('filter-choices', *(name for name in optional if name != 'filter'), 'filter')
-    return '\n'.join(picker_section_rows(sections, short=short, budget=budget, breaks=breaks,
-                                          optional=optional, format_group=format_group)) + '\n'
+    rows = picker_section_rows(sections, short=short, budget=budget, breaks=breaks,
+                               optional=optional, format_group=format_group)
+    if empty:
+        rows.append(style(clip_columns('No matching conversations', width)))
+    return '\n'.join(rows) + '\n'
 
 
 def list_header(filters, hidden, columns, width, sort, color=False):
@@ -670,9 +671,11 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
     health = directory / 'discovery-status'
     freshness = json.loads(health.read_text()) if health.exists() and health.stat().st_size else None
     refresh = bool(os.environ.get('T_PICKER_REFRESH_CALLBACK') or os.environ.get('T_OPEN_OBSERVE'))
-    if profile in ('resume', 'open', 'kill', 'move') and (freshness is not None or refresh or os.environ.get('T_OPEN_OBSERVE')):
-        status = resume_health(freshness or {}, width, color, refresh, steady=unified)
-    if notice.exists() and notice.read_text().strip():
+    if unified:
+        status = host_rows(freshness or {}, width, color, refresh)
+    elif profile in ('resume', 'open', 'kill', 'move') and (freshness is not None or refresh):
+        status = resume_health(freshness or {}, width, color, refresh)
+    if not unified and notice.exists() and notice.read_text().strip():
         status.append(clip_columns(notice.read_text().strip(), width))
     if profile == 'resume':
         if freshness is not None:
@@ -680,7 +683,7 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
         else:
             hosts = (directory / 'auth-hosts').read_text().splitlines() if (directory / 'auth-hosts').exists() else []
         hosts = [host for host in hosts if host]
-        if hosts:
+        if hosts and not unified:
             summary = 'GitHub auth failed: ' + ', '.join(hosts)
             summary = clip_columns(summary, width)
             line = paint(summary, 'warning') if color else summary
@@ -691,12 +694,9 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
         if not unified and (directory / 'columns').exists():
             columns = (directory / 'columns').read_text().rstrip('\n')
         if not selected:
-            if int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24') <= 14:
+            if not unified and int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24') <= 14:
                 status = status[:1]
             status.append('No matching conversations')
-        if unified and (freshness is not None or refresh):
-            status = stable_refresh_rows(status, freshness or {}, width,
-                                         notice.read_text().strip() if notice.exists() else '')
         if columns:
             columns = f'{"STATUS":<{RESUME_STATUS_WIDTH}}' + columns
             if os.environ.get('T_PICKER_LEGACY_COLUMNS') == '1':
@@ -813,43 +813,35 @@ def color_resume_prs(display):
     return re.sub(PR_CHIP, lambda chip: pr_color(chip[0], chip[0][0]), leading[0]) + display[leading.end():]
 
 
-def stable_refresh_rows(lines, health, width, notice=''):
-    """Fit changing details to the same space for the life of this terminal geometry."""
-    # Size the area from the host scope and terminal, independent of which hosts
-    # currently have a warning, or whether the local detail scan has finished.
-    height = int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24')
-    expected = ['Last refresh Sep 30 23:59', 'Loading local session details']
-    expected += ['× ' + host['host'] + ' SSH auth failed' for host in health.get('hosts', [])]
-    expected.append('Older or incomplete results, new sessions may be missing')
-    slots = 1 if height <= 24 else min(len(pack(expected, width, '  ')), max(1, height // 5))
-
-    def fit(parts):
-        rows, occupied = [], 0
-        for line in parts:
-            size = display_width(re.sub(r'\x1b\[[0-9;]*m', '', line))
-            if rows and occupied + 2 + size <= width:
-                rows[-1] += '  ' + line
-                occupied += 2 + size
-            else:
-                rows.append(line)
-                occupied = size
-        return rows
-
-    details = fit(lines[1:])
-    if len(details) > slots:
-        def priority(line):
-            plain = re.sub(r'\x1b\[[0-9;]*m', '', line)
-            if ('No matching conversations' in plain or 'unavailable' in plain.lower()
-                    or 'GitHub auth failed' in plain):
-                return 0
-            if '× ' in plain:
-                return 1
-            return 3 if plain == notice else 2
-        details = fit(sorted(lines[1:], key=priority))[:slots]
-    return lines[:1] + details + [''] * (slots - len(details))
+def host_rows(health, width, color, refresh):
+    style = lambda text, role: paint(text, role) if color else text
+    states = {'current': '✓', 'refreshing': '↻', 'not checked': '?', 'retained': '?'}
+    unknown = any(health.get(field) for field in ('unavailable', 'failed', 'cancelled'))
+    labels = []
+    for host in health.get('hosts', []):
+        symbol = '?' if unknown else states.get(host.get('status') or 'not checked', '×')
+        labels.append(symbol + ' ' + host['host'])
+    shortcut = key_labels('Ctrl-U' if width <= 40 else 'Ctrl-U refresh', compact=width <= 40) if refresh else ''
+    prefix = 'Host  '
+    budget = width - len(prefix) - (display_width(shortcut) + 2 if shortcut else 0)
+    if budget < 1:
+        return [style(clip_columns(('Host  ' + shortcut).rstrip(), width), 'heading')]
+    roles = {'✓': 'primary', '↻': 'progress', '?': 'hint'}
+    lines = []
+    for group in pack(labels or ['?'], budget, '  '):
+        outcomes = []
+        for item in group.split('  '):
+            icon, name = item[:1], item[1:]
+            glyph = pr_color('×', '×') if color and icon == '×' else style(icon, roles.get(icon, 'action'))
+            outcomes.append(glyph + style(name, 'action'))
+        line = (style(prefix, 'heading') if not lines else ' ' * len(prefix)) + '  '.join(outcomes)
+        if shortcut and not lines:
+            line += '  ' + style(shortcut, 'primary')
+        lines.append(line)
+    return lines
 
 
-def resume_health(health, width, color, refresh=False, *, steady=False):
+def resume_health(health, width, color, refresh=False):
     short = int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24') <= 14
     hosts = health.get('hosts', [])
     stamp = max((host.get('observed') or host.get('checked') or 0 for host in hosts), default=0)
@@ -880,10 +872,6 @@ def resume_health(health, width, color, refresh=False, *, steady=False):
     title = clip_columns(title, title_width)
     line = style(title, title_role)
     if shortcut:
-        if steady:
-            longest = '⠋ Refreshing ' + (', '.join(host['host'] for host in hosts) or 'sessions')
-            label_width = min(title_width, max(display_width(longest), len('Last refresh Sep 30 23:59')))
-            line += ' ' * max(0, label_width - display_width(title))
         line += '  ' + style(shortcut, 'primary')
     neutral = []
     if health.get('local_details') == 'loading':

@@ -200,6 +200,11 @@ iteration while retaining every project-required rendered check at delivery.
 
 ### Shared open picker
 
+Use a compact Host row for discovery. Show each host with ✓ for current,
+↻ for refreshing, × for a connection failure, or ? for unknown freshness.
+Put Ctrl-U refresh alongside the host names. Show the empty-result message
+under the table headings.
+
 Keep the filter, sort and legend in a shaded panel with result shortcuts below
 it. The Return label follows focus and shows Open or Resume. With a query,
 Esc first clears the search. Right expands earlier

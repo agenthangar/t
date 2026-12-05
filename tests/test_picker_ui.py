@@ -42,6 +42,21 @@ def unified_mockup_rows(*, closed_sid='empty'):
     return headings, '\n'.join(result) + '\n'
 
 
+def assert_compact_host_health(frame, *states, refresh=True):
+    """Unified health stays on one line without discovery narration."""
+    lines = [line for line in frame.splitlines() if line.strip(' │').startswith('Host ')]
+    assert len(lines) == 1, frame
+    line = lines[0]
+    assert all(state in line for state in states), frame
+    if refresh:
+        assert 'Ctrl-U refresh' in line, frame
+    for text in ('Last refresh', 'No refresh yet', 'Refreshing local', 'Loading local',
+                 'details unavailable', 'unreachable', 'timed out', 'stale',
+                 'Session cache temporarily unavailable'):
+        assert text not in frame, frame
+    return line
+
+
 def terminal_state(text, platform=sys.platform):
     """Ignore Darwin's transient input-reprocessing flag, retaining all saved modes."""
     if platform != 'darwin' or not text.startswith('gfmt1:'):
@@ -159,7 +174,8 @@ def picker(t_mod):
                 columns, rows = unified_mockup_rows(closed_sid=closed_sid)
                 default = '\n'.join(row for row in rows.splitlines() if row.split('\t')[6] == '-')
                 env.update(T_PICKER_COLUMNS=columns, T_PICKER_UNIFIED='1', T_PICKER_RESUME_LAST='1',
-                           T_PICKER_NEW_SESSION='1', T_PICKER_NOTICE='Last refresh 09:20')
+                           T_PICKER_NEW_SESSION='1', T_PICKER_DISCOVERY_STATUS=json.dumps(
+                               {'hosts': [{'host': 'local', 'status': 'current'}]}))
             if profile in ('resume-rich', 'resume-merged', 'resume-closed', 'resume-pan'):
                 rows = ('web\t10\tsid1\t/wt\tdate\ttask\t-\t-\tmini\tcodex\t2026-10-22T10:00:00Z\tNewest web\n'
                         'api\t2\tsid2\t/wt\tdate\ttask\t-\t-\t-\tclaude\t2026-10-21T10:00:00Z\tOlder api\n')
@@ -598,11 +614,9 @@ def test_public_resume_ctrl_b_resumes_exact_last_closed(picker, query):
 def test_public_resume_ctrl_u_refreshes_actual_discovery_without_launching(picker):
     start, wait, keys, finish = picker
     start(profile='public-resume-refresh', mode='resume', width=105, height=24)
-    screen = wait('Second Task', absent=['Refreshing local'], focused='Second Task',
-                  ordered=['Last refresh', 'REPO', 'Second Task'])
-    assert 'Ctrl-U refresh' in screen and 'REPO' in screen and 'Last refresh' in screen
-    refresh_line = next(line for line in screen.splitlines() if 'Last refresh' in line)
-    assert 'Ctrl-U refresh now' in refresh_line
+    screen = wait('Second Task', absent=['↻ local'], focused='Second Task',
+                  ordered=['Host', 'REPO', 'Second Task'])
+    assert_compact_host_health(screen, '✓ local')
     assert 'HOTKEYS' not in screen
     assert screen.index('LEGEND') < screen.index('↶ last closed') < screen.index('↴ merged') < screen.index('Tab mark') < screen.index('PRS') < screen.index('Second Task')
     action_line = next(line for line in screen.splitlines() if 'Tab mark' in line)
@@ -619,18 +633,20 @@ def test_public_resume_ctrl_u_refreshes_actual_discovery_without_launching(picke
     keys.hold_collector()
     keys.saved_resume_row(3, 'New Task')
     keys('C-u')
-    screen = wait('Refreshing local', absent=['Skip waiting'], focused='First Task')
+    screen = wait('↻ local', absent=['Skip waiting'], focused='First Task')
     assert '> Task' in screen and '(1)' in screen
+    assert_compact_host_health(screen, '↻ local')
     keys('Up')
-    wait('Refreshing local', absent=['Skip waiting'], focused='Second Task')
+    wait('↻ local', absent=['Skip waiting'], focused='Second Task')
     keys('Down')
-    wait('Refreshing local', focused='First Task')
+    wait('↻ local', focused='First Task')
     keys.release_collector()
     stable_ids = '--id-nth' in subprocess.check_output(['fzf', '--help'], text=True)
     screen = wait('New Task', ordered=('3/3 (1)' if stable_ids else '3/3 (0)', 'New Task'),
                   focused='First Task' if stable_ids else None, timeout=15)
     assert 'New Task' in screen
     assert '> Task' in screen and '✓ local' in screen
+    assert_compact_host_health(screen, '✓ local')
     keys('Escape')
     wait('Esc cancel', absent=('> Task',))
     assert finish('Escape', status=130) == []
@@ -665,18 +681,15 @@ def test_empty_public_resume_can_refresh_in_a_short_terminal(picker):
 def test_resume_adopts_warm_background_discovery_without_a_keypress(picker):
     start, wait, keys, finish = picker
     start(profile='public-resume-refresh', mode='resume', warm_resume=True, width=105, height=24)
-    screen = wait('Refreshing local', focused='Second Task', timeout=15)
-    lines = screen.splitlines()
-    status = next(i for i, line in enumerate(lines) if 'Refreshing local' in line)
-    assert 'Ctrl-U refresh now' in lines[status]
-    assert 'Last refresh' in lines[status + 1]
+    screen = wait('↻ local', focused='Second Task', timeout=15)
+    assert_compact_host_health(screen, '↻ local')
     keys('-l', 'Task')
     keys('Tab')
     wait('(1)', focused='First Task')
     keys.release_collector()
     stable_ids = '--id-nth' in subprocess.check_output(['fzf', '--help'], text=True)
     screen = wait('3/3 (1)' if stable_ids else '3/3 (0)', focused='First Task' if stable_ids else None,
-                  absent=['Refreshing local'], timeout=15)
+                  absent=['↻ local'], timeout=15)
     assert 'New Task' in screen and '✓ local' in screen and '> Task' in screen
     keys('Escape')
     wait('Esc cancel', absent=('> Task',))
@@ -687,7 +700,7 @@ def test_resume_adopts_warm_background_discovery_without_a_keypress(picker):
 def test_resume_backfill_updates_open_picker_with_query_focus_and_marks(picker):
     start, wait, keys, finish = picker
     start(profile='public-resume-refresh', mode='resume', width=105, height=44, warm_history=True)
-    wait('Second Task', absent=['Refreshing local'], focused='Second Task', timeout=45)
+    wait('Second Task', absent=['↻ local'], focused='Second Task', timeout=45)
     keys('-l', 'k')
     wait('> k', focused='Second Task', timeout=20)
     keys('Tab')
@@ -1313,7 +1326,8 @@ def test_open_enter_accepts_multiple_exact_marked_rows(picker):
 def test_public_open_wait_selects_from_partial_discovery(picker, selection):
     start, wait, keys, finish = picker
     start(profile='public-open-wait', mode='resume', width=120, height=44)
-    wait('mini unreachable', focused='API live session')
+    frame = wait('× mini', focused='API live session')
+    assert_compact_host_health(frame, '✓ local', '× mini')
     if selection == 'focused':
         keys('Down')
         wait('2/2 (0)', focused='Web live session')
@@ -1488,7 +1502,7 @@ def test_resume_filter_editor_and_hidden_badge_keep_native_counts(picker, width,
 def test_resume_pan_barrier_accepts_background_snapshot_growth(picker):
     start, wait, keys, finish = picker
     start(profile='public-resume-refresh', mode='resume', warm_resume=True, width=105, height=24)
-    frame = wait('Refreshing local', focused='Second Task', timeout=15)
+    frame = wait('↻ local', focused='Second Task', timeout=15)
     row = next(i for i, line in enumerate(frame.splitlines(), 1) if '▸' in line and 'filters ▸' not in line)
     keys('Tab')
     wait('(1)', focused='First Task')
@@ -1496,7 +1510,7 @@ def test_resume_pan_barrier_accepts_background_snapshot_growth(picker):
     # Every wheel turn runs the input/API barrier while discovery can grow all.
     keys('-l', f'\x1b[<65;12;{row}M' * 8 + f'\x1b[<64;12;{row}M' * 8)
     modern = '--id-nth' in subprocess.check_output(['fzf', '--help'], text=True)
-    wait('3/3 (1)' if modern else '3/3 (0)', absent=['Refreshing local'], timeout=15)
+    wait('3/3 (1)' if modern else '3/3 (0)', absent=['↻ local'], timeout=15)
     assert finish('Escape', status=130) == []
 
 
@@ -1555,6 +1569,7 @@ def test_unified_picker_matches_approved_mockup(picker):
                  ordered=('▸ 2 more', 'Polish empty states'))
     assert 'Restore keyboard navigation' in frame and 'Polish empty states' in frame, frame
     assert '2 more' in frame and 'resume conversation' in frame, frame
+    assert_compact_host_health(frame, '✓ local', refresh=False)
     assert 'Rotate signing keys' not in frame and 'Trace slow requests' not in frame, frame
     assert re.search(r'STATUS +PRS +REPO +SLOT +AGENT +HOST +LAST TURN ↓ +TITLE', frame), frame
     assert '● attached  ○ unattached' in frame and '↻ in progress' in frame, frame
@@ -1883,8 +1898,7 @@ def test_public_open_observer_hydrates_without_losing_filters(picker, legacy):
           mode='resume', width=193, height=80)
     frame = wait('Saved conversation', ordered=('3/3 (0)',),
                  absent=('Hydrated token refresh',))
-    assert 'Loading local session details' in frame
-    assert 'mini unreachable' in frame
+    assert_compact_host_health(frame, '✓ local', '× mini')
     keys('M-h')
     wait('(90d)>', ordered=('3/3 (0)',))
     keys('C-t')
@@ -1916,7 +1930,7 @@ def test_public_open_observer_hydrates_without_losing_filters(picker, legacy):
     keys.release_collector()
     frame = wait('Hydrated token refresh', focused='Hydrated token refresh',
                  timeout=15, ordered=('2/2 (1)', 'Hydrated token refresh', 'Earlier live work'),
-                 absent=('Saved conversation', 'Loading local session details', 'Local session details unavailable'))
+                 absent=('Saved conversation', '↻ local'))
     assert 'Ctrl-T Open only' in frame and 'Repository: api' in frame
     assert '(90d)>' in frame
     heading = next(line for line in frame.splitlines() if 'STATUS' in line)
@@ -1924,7 +1938,7 @@ def test_public_open_observer_hydrates_without_losing_filters(picker, legacy):
     last_turn = live[heading.index('LAST TURN'):heading.index('TITLE')].strip()
     assert last_turn not in ('', '-', '—'), frame
     assert '#81' in live
-    assert 'mini unreachable' in frame
+    assert_compact_host_health(frame, '✓ local', '× mini')
     assert finish('Escape', status=130) == []
 
 
@@ -1932,15 +1946,15 @@ def test_public_open_observer_hydrates_without_losing_filters(picker, legacy):
 def test_public_open_observer_preserves_last_closed_sort_and_focus(picker):
     start, wait, keys, finish = picker
     start(profile='public-delayed-details', mode='resume', width=193, height=80)
-    wait('Loading local session details', ordered=('LAST TURN ↓', 'Earlier live work'))
+    wait('Saved conversation', ordered=('LAST TURN ↓', 'Earlier live work'))
     keys('C-y')
     wait('SORT  Last closed ↓', ordered=('LAST CLOSED ↓', 'Saved conversation', 'Earlier live work'))
     keys('Up', 'Up')
-    wait('Loading local session details', focused='Saved conversation')
+    wait('Saved conversation', focused='Saved conversation')
     keys.release_collector()
     wait('SORT  Last closed ↓', focused='Saved conversation',
          ordered=('LAST CLOSED ↓', 'Saved conversation', 'Hydrated token refresh'),
-         absent=('Loading local session details',))
+         absent=('↻ local',))
     assert finish('Escape', status=130) == []
 
 
@@ -1950,17 +1964,19 @@ def test_public_open_can_refresh_again_after_cache_disconnects(picker):
     start(profile='public-delayed-details', mode='resume', width=193, height=80)
     wait('Saved conversation')
     keys.release_collector()
-    wait('Hydrated token refresh', absent=('Loading local session details',))
+    wait('Hydrated token refresh', absent=('↻ local',))
     keys.fail_next_refresh()
     keys('C-u')
-    wait('Session cache temporarily unavailable')
+    outage = wait('? local', ordered=('? local', 'Hydrated token refresh'))
+    assert_compact_host_health(outage, '? local', '? mini')
     deadline = time.monotonic() + 5
     while keys.observer_running() and time.monotonic() < deadline:
         time.sleep(.025)
     assert not keys.observer_running()
     keys('C-u')
-    wait('mini unreachable', ordered=('mini unreachable', 'Hydrated token refresh'),
-         absent=('Session cache temporarily unavailable', 'Loading local session details', 'Refreshing local'))
+    recovered = wait('✓ local', ordered=('✓ local', 'Hydrated token refresh'),
+                     absent=('? local',))
+    assert_compact_host_health(recovered, '✓ local', '× mini')
     assert keys.observer_running()
     assert finish('Escape', status=130) == []
 
@@ -1985,20 +2001,22 @@ def test_public_open_keeps_layout_fixed_during_refresh_and_hydration(picker):
 
     initial = wait('Saved conversation', ordered=('3/3 (0)',),
                    absent=('Hydrated token refresh',))
-    assert 'Loading local session details' in initial
+    assert_compact_host_health(initial, '✓ local', '× mini')
     expected = layout(initial)
     keys.hold_manual_refresh()
     keys('C-u')
-    refreshing = wait('Refreshing local', absent=('Hydrated token refresh',))
+    refreshing = wait('↻ local', absent=('Hydrated token refresh',))
     deadline = time.monotonic() + 5
     while not keys.manual_refresh_requested() and time.monotonic() < deadline:
         time.sleep(.025)
     assert keys.manual_refresh_requested()
+    assert_compact_host_health(refreshing, '↻ local')
     refreshing_layout = layout(refreshing)
     keys.release_manual_refresh()
     keys.release_collector()
     settled = wait('Hydrated token refresh',
-                   absent=('Loading local session details', 'Refreshing local', 'Local session details unavailable'))
+                   absent=('↻ local',))
+    assert_compact_host_health(settled, '✓ local', '× mini')
     settled_layout = layout(settled)
     assert refreshing_layout == expected and settled_layout == expected, {
         'initial': expected, 'refresh': refreshing_layout, 'settled': settled_layout}
@@ -2028,7 +2046,7 @@ def test_public_open_keeps_last_closed_marker_after_hydration(picker):
     initial = wait('Saved conversation', ordered=('3/3 (0)',))
     assert '↶' in next(line for line in initial.splitlines() if 'Saved conversation' in line), initial
     keys.release_collector()
-    settled = wait('Hydrated token refresh', absent=('Loading local session details',))
+    settled = wait('Hydrated token refresh', absent=('↻ local',))
     assert '↶' in next(line for line in settled.splitlines() if 'Saved conversation' in line), settled
     assert '↶' not in next(line for line in settled.splitlines() if 'Hydrated token refresh' in line), settled
     assert finish('Escape', status=130) == []

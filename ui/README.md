@@ -1177,13 +1177,15 @@ seconds before retaining the final snapshot. This applies to redirected and JSON
 history too; collectors never wait recursively. --days eligibility uses the same
 cutoff before and after observation. --last waits while pending discovery prevents
 a safe unique closure selection, then retains its strict incomplete/tied refusal.
-Timeout never retries or prompts. Incomplete results retain a warning through
-filtering, sorting and history paging. Ctrl-C cancels observation with 130 while
+Timeout never retries or prompts. The shared picker shows each host's status
+as a symbol beside its name. Paged history retains its incomplete-results warning.
+Ctrl-C cancels observation with 130 while
 the shared refresh continues.
 
 Interactive resume uses the same cold discovery and service recovery rail as
 open. In the picker, an in-flight refresh updates results as hosts finish.
-Ctrl-U starts a refresh in the picker header and adopts results as hosts finish.
+Ctrl-U on the Host row refreshes the picker. ✓ marks a current host, ↻ a refresh
+in progress, × a failed connection, and ? unknown freshness.
 The picker keeps watching a running collector through its deadline. Search,
 navigation and selection stay available while it runs. The picker
 keeps the query, filters and sort. With mark tracking, it keeps marks for surviving owners. Ctrl-R filters by repository. A plain slot

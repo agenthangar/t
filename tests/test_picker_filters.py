@@ -1118,6 +1118,31 @@ def test_unified_header_geometry_survives_health_and_notice_changes(filters, mon
         sections = {name: next((y for y, line in enumerate(lines) if line.startswith(name)), None)
                     for name in ('FILTER', 'SORT', 'LEGEND', 'STATUS')}
         action_y = next(y for y, line in enumerate(lines) if re.search(r'\b(?:Enter|Esc)\b', line))
-        layouts.append((shortcut, sections, action_y, len(lines)))
+        if state == 'no matches':
+            assert lines[-1] == 'No matching conversations'
+        layouts.append((shortcut, sections, action_y))
+        assert not any('Loading local' in line or 'Older or incomplete' in line or 'SSH auth failed' in line
+                       or 'Session cache temporarily unavailable' in line for line in lines)
         assert all(filters.display_width(line) <= width for line in lines)
     assert all(layout == layouts[0] for layout in layouts), layouts
+
+
+def test_open_host_row_matches_partial_discovery_on_mac(filters, monkeypatch):
+    import t_picker_theme
+    monkeypatch.setattr(t_picker_theme.sys, 'platform', 'darwin')
+    hosts = [dict(host='local', status='current'), dict(host='mini', status='timed out'),
+             dict(host='mac', status='timed out')]
+    health = dict(hosts=hosts, local_details='loading')
+    assert filters.host_rows(health, 150, False, True) == ['Host  ✓ local  × mini  × mac  ⌃U refresh']
+    hosts[0]['status'] = 'refreshing'
+    hosts[1]['status'] = 'not checked'
+    hosts[2]['status'] = 'retained'
+    assert filters.host_rows(health, 150, False, True) == ['Host  ↻ local  ? mini  ? mac  ⌃U refresh']
+    health['unavailable'] = True
+    assert filters.host_rows(health, 32, False, True) == ['Host  ? local  ? mini  ? mac  ⌃U']
+    assert filters.host_rows({}, 32, False, False) == ['Host  ?']
+    for width in (3, 12, 27):
+        lines = filters.host_rows(health, width, False, True)
+        assert all(filters.display_width(line) <= width for line in lines)
+        if width == 27:
+            assert all(name in ' '.join(lines) for name in ('local', 'mini', 'mac'))
