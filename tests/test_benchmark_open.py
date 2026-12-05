@@ -1,4 +1,6 @@
 """Deterministic checks for the nightly performance decision."""
+import errno
+
 import pytest
 
 from scripts import benchmark_open as perf
@@ -40,6 +42,36 @@ def test_only_repeated_slowdown_fails(confirmation_ns, passed):
                           else 100_000_000) is passed
     assert len(scenarios['picker']['blocks']) == 2
     assert scenarios['picker']['verdict'] == ('pass' if passed else 'regression')
+
+
+@pytest.mark.parametrize(('baseline', 'scenario', 'verdict'), [
+    (perf.V0621_BASELINE, 'picker', 'accepted regression'),
+    (perf.V0621_BASELINE, 'reattach', 'regression'),
+    ('1' * 40, 'picker', 'regression'),
+])
+def test_accepts_only_picker_timing_against_v0621(baseline, scenario, verdict):
+    scenarios = {scenario: {'blocks': []}}
+    passed = perf.benchmark(scenarios, lambda build, _: 175_000_000 if build == 'candidate'
+                            else 100_000_000, baseline=baseline)
+    assert passed is (verdict == 'accepted regression')
+    assert scenarios[scenario]['verdict'] == verdict
+    assert len(scenarios[scenario]['blocks']) == 2
+
+
+def test_scratch_cleanup_retries_only_directory_races(tmp_path, monkeypatch):
+    calls = []
+
+    def remove(path):
+        calls.append(path)
+        if len(calls) == 1:
+            raise OSError(errno.ENOTEMPTY, 'still writing')
+        raise PermissionError(errno.EACCES, 'permission denied')
+
+    monkeypatch.setattr(perf.shutil, 'rmtree', remove)
+    monkeypatch.setattr(perf.time, 'sleep', lambda _: None)
+    with pytest.raises(PermissionError):
+        perf.remove_scratch(tmp_path)
+    assert calls == [tmp_path, tmp_path]
 
 
 @pytest.mark.parametrize('bad', [[], [0] * perf.PAIRS])

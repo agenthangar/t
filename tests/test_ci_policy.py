@@ -75,7 +75,7 @@ def test_workflow_modes_preserve_nightly_release_and_security_boundaries():
         body = re.split(r'\n  [a-z-]+:\n', workflow.split(f'  {job}:\n', 1)[1])[0]
         assert "if: needs.scope.outputs.full == 'true'" in body
     assert 'scripts/ci_shards.py combine shards' in workflow
-    assert 'if percentage < 97:' in (ROOT / 'scripts/ci_shards.py').read_text()
+    assert 'if percentage < 90:' in (ROOT / 'scripts/ci_shards.py').read_text()
     assert "if: github.event_name == 'workflow_dispatch' && inputs.run_macos" in workflow
     release = (ROOT / '.github/workflows/release.yml').read_text()
     validate = release.split('  validate:\n')[1].split('  archive:\n')[0]

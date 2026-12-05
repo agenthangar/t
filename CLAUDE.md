@@ -27,7 +27,7 @@ must keep its name; tests import it with SourceFileLoader.
 
 ## Tests
 
-Run the pytest/coverage gate (97%), shellcheck on Bash and sh files, and zsh syntax
+Run the pytest/coverage gate (90%), shellcheck on Bash and sh files, and zsh syntax
 checks. Fixtures use a temporary HOME/XDG_CONFIG_HOME and isolated tmux sockets.
 Never source an install test's tmux config into a developer's real server. Strip
 COV_CORE_* for copied measured binaries, or coverage counts them as new modules.

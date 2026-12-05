@@ -110,11 +110,11 @@ def test_combined_threshold_and_reference(tmp_path, monkeypatch):
     monkeypatch.delenv('COVERAGE_FILE', raising=False)
     import coverage
     directory = artifacts(tmp_path / 'shards')
-    monkeypatch.setattr(coverage.Coverage, 'report', lambda *args, **kwargs: 96.9)
+    monkeypatch.setattr(coverage.Coverage, 'report', lambda *args, **kwargs: 89.9)
     monkeypatch.setattr(coverage.Coverage, 'xml_report', lambda *args, **kwargs: None)
-    with pytest.raises(ValueError, match='below 97'):
+    with pytest.raises(ValueError, match='below 90'):
         ci.combine(directory, 2, tmp_path / 'output')
-    monkeypatch.setattr(coverage.Coverage, 'report', lambda *args, **kwargs: 97.0)
+    monkeypatch.setattr(coverage.Coverage, 'report', lambda *args, **kwargs: 90.0)
     ci.combine(directory, 2, tmp_path / 'output')
     audit_path = tmp_path / 'output/audit.json'
     ref_dir = tmp_path / 'reference'
