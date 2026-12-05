@@ -14886,6 +14886,7 @@ REPAIR
   Repair refreshes local discovery and retries that exact conversation once,
   with fresh source and ownership checks. It never substitutes a fresh chat.
   Cancel stops the remaining batch. Nonterminal calls never prompt.
+  A startup timeout identifies the destination slot and its startup log.
   Unresolved native writers get a bounded 30-second metadata-settling wait;
   known conflicts still block and healthy ownership checks do not wait.
 

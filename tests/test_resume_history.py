@@ -44,9 +44,9 @@ def test_resume_options_keep_existing_route(zsh, arguments):
     assert result.stdout.strip() == f'RESUME {arguments}'.strip()
 
 
-def history_row(sid='saved', slot='3', workspace='/former/home/trees/old/old-3', updated=None, host='local'):
+def history_row(sid='saved', slot='3', workspace='/former/home/trees/old/old-3', updated=None, host='local', agent='codex'):
     return '\t'.join(map(str, [updated or int(time.time()), 'api', slot, sid, workspace,
-                              'Oct 28 12:00', 'Saved work', host, 'codex']))
+                              'Oct 28 12:00', 'Saved work', host, agent]))
 
 
 def shell_candidates(rows):
@@ -152,7 +152,7 @@ def test_resume_history_multiple_conversations_allocate_independent_slots(zsh):
 
 @pytest.mark.parametrize('failure_at,code', [('a', 1), ('b', 1), ('b', 130)])
 def test_parallel_batch_failure_reports_attempts_and_keeps_ready_hints(zsh, failure_at, code):
-    setup = shell_candidates([history_row(sid) for sid in ('a', 'b', 'c')]) + f'''
+    setup = shell_candidates([history_row('a'), history_row('b'), history_row('c', agent='claude')]) + f'''
       _t_fzf_filtered() {{ print -r -- "$1"; }}
       _t_resume_history_launch() {{
         print -u2 -- "ATTEMPT $2"

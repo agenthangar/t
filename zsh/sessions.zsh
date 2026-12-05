@@ -517,9 +517,17 @@ _dev_session_sid() {
   sid=$(tmux show-environment -t "=$session" CLAUDE_RESUME_ID 2>/dev/null | cut -d= -f2)
   # Claude's path is cwd-keyed; Codex needs an explicit cwd check because its
   # date-keyed rollout can exist even when the stamp belongs to another worktree.
-  if [[ -n $sid ]] && tx=$(_dev_agent_transcript "$agent" "$sid" "$dir") &&
-      { [[ $agent != codex ]] || _codex_sid_in_cwd "$sid" "$dir" "$tx"; }; then
-    print -r -- "$sid"
+  if [[ -n $sid ]] && tx=$(_dev_agent_transcript "$agent" "$sid" "$dir"); then
+    if [[ $agent != codex ]] || _codex_sid_in_cwd "$sid" "$dir" "$tx"; then
+      print -r -- "$sid"
+    elif [[ $cpid == <-> ]]; then
+      # Relocated rollouts can keep the original cwd after the CLI owns the thread.
+      local -F budget=5
+      [[ ${_T_HISTORY_WAITING:-} != wait ]] || budget=$((15 - SECONDS))
+      if (( budget > 0 )) && python3 "$T_HOME/libexec/t_lifecycle.py" resumed-pane-writer "$session" "$sid" "$dir" "$cpid" "$budget"; then
+        print -r -- "$sid"
+      fi
+    fi
   fi
   return 0
 }
@@ -2553,7 +2561,7 @@ _dev_new_session_effect() {
 # never accept the prewritten tmux stamp alone or follow a recycled session name.
 _t_history_owner() {
   local label=$1 sid=$2 dir=${3:A} agent=$4 session="dev-$1" actual_sid actual_dir actual_agent immutable
-  local wait_ready=$5 current owner_pid
+  local wait_ready=$5 _T_HISTORY_WAITING=$5 current owner_pid
   local format='#{session_id}|#{session_path}' expected=${6:-} pane=
   if [[ -n $expected || $wait_ready == receipt || ( $wait_ready == wait && -n ${T_HISTORY_TOKEN:-} ) ]]; then
     format='#{session_id}:#{pane_id}|#{session_path}'
@@ -2600,7 +2608,9 @@ _t_history_owner() {
       print -u2 't resume: selected owner changed; rerun t resume'; return 1
     }
     if (( SECONDS >= 15 )); then
-      print -u2 -- "t resume: resumed conversation identity is not ready; inspect it with: t open ${label%-*} ${label##*-}"
+      local reason="could not verify the selected conversation in $label"
+      [[ -n $owner_pid ]] || reason="no $agent client detected in $label"
+      print -u2 -r -- "t resume: $reason. Inspect with t open ${label%-*} ${label##*-}. Startup log: $HOME/.tmux-logs/$session.log"
       return 1
     fi
     sleep 0.25
