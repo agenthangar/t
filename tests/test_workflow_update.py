@@ -169,6 +169,20 @@ def test_watcher_terminal_pending_stale_and_identity(modules, monkeypatch):
         watch.wait(lambda: {}, timeout=0)
 
 
+@pytest.mark.parametrize('kind,run_id,expected', [
+    ('remote checks', 'owner/repo#659@' + 'a' * 40, 'Checking PR #659'),
+    ('remote checks', 'runner-id', 'Checking job'),
+    ('local tests', 'runner-id', 'Running tests'),
+    ('local worker', 'worker-id', 'Watching worker'),
+    (None, 'old record', 'Watching job'),
+])
+def test_tmux_watcher_names_the_job_and_counts_other_watches(modules, kind, run_id, expected):
+    watch = modules[2]
+    items = [dict(kind=kind, run_id=run_id, active=True), dict(state='stale')]
+    assert watch.pane_label(items) == expected + ' +1'
+    assert watch.pane_label(items, expired=True).startswith('Stale ')
+
+
 def test_speed_storage_and_fallback(modules, monkeypatch, capsys):
     w, _, _, sync = modules
     policy = w.defaults()['workflows']['standard']
@@ -476,12 +490,12 @@ def test_statusline_combines_verified_watch_and_local_model(modules, monkeypatch
     monkeypatch.setattr(status, 'pane_info', lambda *a: [pane, '42', '$1', 'Title | test', '/repo', 'slot'])
     monkeypatch.setattr(status, 'tmux', lambda *a: SimpleNamespace(stdout='CLAUDE_RESUME_ID=' + sid))
     info = {'session_id': sid, 'host': socket.gethostname(), 'socket': transport, 'pane': pane, 'pane_pid': 42}
-    activity = watch.Activity('run', identity=info)
+    activity = watch.Activity('run', 'local tests', identity=info)
     activity.update('watching local tests')
     record = status.record_path(tmp_path, transport, pane)
     record.write_text(json.dumps({'pane_pid': 42, 'updated': time.time(), 'state': 'working', 'model': 'provider/model'}))
     text = status.render('right', tmp_path, transport, pane)
-    assert 'Watching local tests' in text and 'local model' in text
+    assert 'Running tests' in text and 'local model' in text
     activity.finish({'status': 'succeeded'})
     assert 'Result ready' in status.render('right', tmp_path, transport, pane)
     monkeypatch.setattr(status, 'tmux', lambda *a: SimpleNamespace(stdout='CLAUDE_RESUME_ID=other'))

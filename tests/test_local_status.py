@@ -97,7 +97,7 @@ def test_fields_fit_and_preserve_activity(status, tmp_path, monkeypatch, width, 
 def test_watcher_blocks_and_empty_activity(status, tmp_path, monkeypatch):
     pane = info(width=80)
     monkeypatch.setattr(status, 'pane_info', lambda *a: pane)
-    monkeypatch.setattr(status, 'watcher_status', lambda *a: 'Stale · stale watch-123456789abc')
+    monkeypatch.setattr(status, 'watcher_status', lambda *a: 'Stale PR #659')
     alone = status.render('right', tmp_path, '/socket', '%1')
     assert 'Stale' in alone and status.FIELD_STYLES['warning'] in alone
     record = status.record_path(tmp_path, '/socket', '%1')

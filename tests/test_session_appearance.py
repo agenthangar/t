@@ -39,6 +39,35 @@ def server():
             tmux('kill-server')
 
 
+def test_pr_watcher_label_in_managed_bar(appearance, server, tmp_path, monkeypatch):
+    import socket as network
+    socket, tmux = server
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path))
+    watcher = appearance.helper('t_watch')
+    local = appearance.helper('t_local_status')
+    sid = 'fixture-conversation'
+    pane = '%0'
+    session = 'dev-colors-1'
+    tmux('set-environment', '-t', session, 'CLAUDE_RESUME_ID', sid).check_returncode()
+    local['install'](socket, '=' + session + ':')
+    appearance.set_option(tmux, pane, appearance.COMMAND, 'managed')
+    appearance.set_option(tmux, pane, '@t-appearance-stage-label', 'active lead')
+    appearance.install_status_badge(tmux, session, pane)
+    pid = int(tmux('display-message', '-p', '-t', pane, '#{pane_pid}').stdout)
+    identity = dict(session_id=sid, host=network.gethostname(), socket=socket, pane=pane, pane_pid=pid)
+    watch = watcher['Activity']('example/repo#659@' + 'a' * 40, 'remote checks', identity=identity)
+    watch.update('watching remote checks')
+    assert local['watcher_status'](socket, pane, [pane, str(pid), session]) == 'Checking PR #659'
+    template = tmux('show-options', '-Aqv', '-t', session, 'status-format[0]').stdout.strip()
+    rendered = tmux('display-message', '-p', '-t', pane, template.replace('#{client_width}', '95')).stdout
+    plain = re.sub(r'#\[[^\]]*\]', '', rendered)
+    assert all(label in plain for label in ('active lead', 'Checking PR #659', 'priority')), plain
+    assert watch.data['id'] not in plain
+    assert appearance.get(tmux, pane, '@t-watch-expired').strip() == 'Stale PR #659'
+    watch.finish({'status': 'succeeded'})
+    assert appearance.get(tmux, pane, '@t-watch-label').strip() == 'Result ready'
+
+
 def test_apply_restores_local_and_inherited_styles_in_real_tmux(appearance, server):
     _, tmux = server
     assert tmux('set-option', '-w', '-t', 'dev-colors-1:', 'window-style', 'fg=blue,bg=red').returncode == 0
