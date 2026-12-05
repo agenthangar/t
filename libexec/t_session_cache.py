@@ -763,6 +763,19 @@ def _collect(spec, context=None, workers=None):
     return value
 
 
+def _row_scope_catalog(catalog):
+    """Keep repository identity and legacy workspace roots for live row matching."""
+    repositories = [{key: repository[key] for key in ('repo', 'alias', 'path') if key in repository}
+                    for repository in catalog.get('repositories', [])]
+    workspaces = {}
+    for record in catalog.get('conversations', []):
+        for association in record.get('associations', []):
+            workspaces.setdefault(record['repo'], set()).add(association['workspace'])
+    return dict(repositories=repositories, conversations=[
+        dict(repo=repo, associations=[dict(workspace=workspace) for workspace in sorted(roots)])
+        for repo, roots in workspaces.items()])
+
+
 class _Memory:
     """No storage access: all request handlers operate on these dictionaries."""
     def __init__(self, collect=_collect, clock=time.time, persist=lambda: None, submit=None):
@@ -992,6 +1005,7 @@ class _Memory:
             if operation != 'discover':
                 raise ValueError('unknown session cache operation')
             observe = payload.get('observe') is True
+            row_scope = payload.get('row_scope') is True
             hosts = []
             for spec in payload.get('hosts', []):
                 if not isinstance(spec, dict) or not isinstance(spec.get('target'), str):
@@ -1055,8 +1069,9 @@ class _Memory:
                                           bool(entry['refreshing'] or entry.get('pending') or
                                                entry.get('requested') and (force_request or now >= retry))),
                                       **({'enriched': entry.get('terminals')} if payload.get('live') else {}),
-                                      value=copy.deepcopy({k: v for k, v in entry['value'].items()
-                                                           if k in payload.get('fields', entry['value'])}) if 'value' in entry else None))
+                                      value={k: _row_scope_catalog(v) if row_scope and k == 'catalog' else copy.deepcopy(v)
+                                             for k, v in entry['value'].items()
+                                             if k in payload.get('fields', entry['value'])} if 'value' in entry else None))
                 else:
                     hosts.append(dict(host=spec.get('host', spec['target']), target=spec['target'],
                                       checked=0, stale=True, refreshing=False, error='', retry_at=0, value=None,

@@ -40,6 +40,8 @@ def discover(cfg, *, local=False, host=None, fields=('rows', 'resume'), deadline
                                          for host, target in targets.items()]}
     if 'rows' in fields and 'resume' not in fields and 'mcp' not in fields:
         payload['live'] = 'wait' if live_wait else 'browse'
+        if 'scopes' in fields and 'catalog' in fields:
+            payload['row_scope'] = True
     if refresh:
         payload['refresh'] = True
     if observe:

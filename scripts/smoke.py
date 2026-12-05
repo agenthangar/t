@@ -27,6 +27,7 @@ NODES = (
     'tests/test_installed_session_details.py::test_installed_first_list_and_picker_have_metadata',
     'tests/test_session_discovery.py::test_mcp_warm_context_never_scans_and_uses_memory_generation',
     'tests/test_session_discovery.py::test_local_snapshot_includes_unindexed_live_sessions_and_repo_scopes',
+    'tests/test_session_wait.py::test_scoped_list_wait_with_catalog_over_socket_limit',
     'tests/test_picker_ui.py::test_public_open_wait_selects_from_partial_discovery[marked]',
     'tests/test_session_lifecycle.py::test_public_cli_open_and_reattach_keep_one_owner[codex-repo-1]',
     'tests/test_session_lifecycle.py::test_concurrent_alias_opens_keep_one_worktree_owner',
