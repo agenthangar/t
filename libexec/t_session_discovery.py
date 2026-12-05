@@ -114,11 +114,10 @@ def discover(cfg, *, local=False, host=None, fields=('rows', 'resume'), deadline
     installed = _CACHE['_canonical_source']() if 'resume' in fields or 'catalog' in fields else None
     legacy = installed and not (installed / 'libexec/t_transcript_io.py').exists()
     if legacy and refresh and live_wait and payload.get('row_projection') == 'resume' and 'local' in targets:
-        # Older agents give a live wait exclusively to tmux. Request local
-        # inventory first, then let the combined refresh collect history too.
-        _picker_cache_request('discover', dict(fields=['rows'], live='wait',
+        # Older agents give a live wait exclusively to tmux. Start the local
+        # history refresh first, then let the combined request join it.
+        _picker_cache_request('discover', dict(fields=['resume'], refresh=True,
             hosts=[h for h in payload['hosts'] if h['host'] == 'local']), **options)
-        payload['live'] = 'browse'
     view = _picker_cache_request('discover', payload, **options)
     if legacy and view:
         for entry in view.get('hosts', []):

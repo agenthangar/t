@@ -79,10 +79,10 @@ def test_worktree_refreshes_live_and_saved_rows_with_an_older_installed_collecto
         return dict(hosts=[])
     monkeypatch.setattr(adapter, 'request', request)
     adapter.discover(SimpleNamespace(hosts={'mini': 'mini'}), refresh=True, live_wait=True)
-    inventory, combined = calls
-    assert inventory['fields'] == ['rows'] and inventory['live'] == 'wait'
-    assert [host['host'] for host in inventory['hosts']] == ['local']
-    assert combined['fields'] == ['rows', 'resume'] and combined['live'] == 'browse' and combined['refresh']
+    history, combined = calls
+    assert history['fields'] == ['resume'] and history['refresh'] and 'live' not in history
+    assert [host['host'] for host in history['hosts']] == ['local']
+    assert combined['fields'] == ['rows', 'resume'] and combined['live'] == 'wait' and combined['refresh']
     assert [host['host'] for host in combined['hosts']] == ['local', 'mini']
 
 
