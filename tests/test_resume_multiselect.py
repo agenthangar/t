@@ -393,3 +393,75 @@ def test_resume_merged_badge_precedes_long_title_and_toggle_keeps_other_rows(zsh
     assert '\tc2\t' in pathlib.Path(f'{log}.step1').read_text()
     assert 'alt-m:' in pathlib.Path(f'{log}.args').read_text()
     assert 'send-keys' not in (zsh.log.read_text() if zsh.log.exists() else '')
+
+
+@pytest.mark.parametrize('in_tmux', [False, True])
+@pytest.mark.parametrize('saved_first', [False, True])
+def test_unified_mixed_picks_dispatch_to_separate_exact_owner_windows(zsh, tmp_path, in_tmux, saved_first):
+    import shlex
+
+    from test_resume_history import history_row, shell_candidates
+
+    stub = tmp_path / 'stubbin/fzf'
+    stub.write_text(FZF_ALL)
+    stub.chmod(0o755)
+    wt = zsh.home / 'code/.worktrees/api/4'
+    wt.mkdir(parents=True)
+    selection = ['saved', 'live-thread'] if saved_first else ['live-thread', 'saved']
+    picked = tmp_path / 'picked'
+    setup = shell_candidates([history_row('saved'),
+                              history_row('live-thread', slot='4', workspace=str(wt))]) + f'''
+      _dev_session_rows() {{
+        print -r -- 'live-thread\t{wt}\tapi-4\tdetached\tactive\tLive work\tcodex'
+      }}
+      _t_fzf_filtered() {{
+        [[ $T_PICKER_UNIFIED == 1 && $6 == 1 ]] || return 48
+        local sid row
+        local -a fields
+        for sid in {' '.join(selection)}; do
+          for row in "${{(@f)2}}"; do
+            fields=("${{(@ps:\\t:)row}}")
+            [[ $fields[3] == $sid ]] || continue
+            # The observer learned the saved conversation's source after open.
+            if [[ $sid == saved ]]; then fields[19]=mini; fi
+            print -r -- "$fields[3]" >> {shlex.quote(str(picked))}
+            print -r -- "${{(pj:\\t:)fields}}"
+          done
+        done
+      }}
+      _t_resume_history_launch() {{
+        [[ $2 == saved && $3 == codex && $4 == launch && $8 == mini ]] || return 49
+        _t_sample_receipt 98
+      }}
+      _t_resume_history_registered() {{ return 0; }}
+      _t_history_attach() {{ print -u2 'unexpected inline attach'; return 47; }}
+      _t_resume_live_attach() {{ print -u2 'unexpected inline live attach'; return 47; }}
+      _dev_open_tab() {{ print -u2 'unexpected tab'; return 47; }}
+      _dev_open_window() {{ print -r -- "WINDOW $*"; }}
+      caller_pid=$$ caller_dir=$PWD caller_tmux=$TMUX
+    '''
+    result = zsh(setup + '''
+      t session open api
+      launch_rc=$?
+      [[ $$ == $caller_pid && $PWD == $caller_dir && $TMUX == $caller_tmux ]] || exit 46
+      print -r -- "CALLER $launch_rc"
+      exit $launch_rc
+    ''', _tty=True, TERM_PROGRAM='Apple_Terminal', SSH_CONNECTION='', FAKE_SESSIONS='dev-api-4',
+                 FAKE_SESSION_PATH=str(wt),
+                 TMUX='fixture' if in_tmux else '')
+    assert result.returncode == 0, result.stdout
+    assert picked.read_text().splitlines() == selection
+    commands = [shlex.split(line.removeprefix('WINDOW '))
+                for line in result.stdout.splitlines() if line.startswith('WINDOW ')]
+    expected = {
+        'saved': ['_t_history_attach', 'api-98', 'saved', '/sample/api-98', 'codex', '$98:%98'],
+        'live-thread': ['_t_resume_live_attach', 'here', 'api-4', 'live-thread', str(wt), 'codex'],
+    }
+    assert len(commands) == 2, result.stdout
+    assert [command[command.index('&&') + 1:] for command in commands] == [
+        expected[sid] for sid in selection
+    ]
+    assert result.stdout.splitlines()[-1] == 'CALLER 0'
+    assert 'unexpected' not in result.stdout
+    tmux_log = zsh.log.read_text() if zsh.log.exists() else ''
+    assert not any(action in tmux_log for action in ('attach-session', 'switch-client', 'send-keys'))

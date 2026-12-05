@@ -85,6 +85,123 @@ def test_unified_wip_uses_the_same_evidence_as_the_status_icon(filters, monkeypa
     assert 'Polish empty states' in (tmp_path / 'current').read_text()
 
 
+@pytest.mark.parametrize('initial', ['0', '14', '30', 'all'])
+def test_history_period_includes_initial_value_and_wraps(filters, initial):
+    picker = filters.unified_picker
+    seen = []
+    period = initial
+    while period not in seen:
+        seen.append(period)
+        period = picker.next_period(period, initial)
+    assert period == initial
+    assert set(seen) == {'1', '7', '30', '90', 'all', initial}
+
+
+@pytest.fixture
+def dated_unified_snapshot(filters, monkeypatch, tmp_path):
+    rows = unified_snapshot(filters, monkeypatch, tmp_path)
+    now = 10_000_000
+    ages = {'rotate': 14, 'trace': 15, 'navigation': 2, 'empty': 2}
+    dated = {}
+    for row in rows:
+        fields = row.split('\t')
+        sid = fields[2]
+        # Keep each history independent so assertions inspect every scoped row.
+        if fields[6] == '-':
+            fields[1], fields[3] = sid, '/history/' + sid
+        dated[sid] = '\t'.join(fields[:-1] + [
+            'local', str(now - ages.get(sid, 90) * 86400), fields[-1]])
+    for name in ('all', 'source'):
+        (tmp_path / name).write_text('\n'.join(dated.values()) + '\n')
+    monkeypatch.setenv('T_PICKER_PERIOD_DAYS', '14')
+    monkeypatch.setenv('T_PICKER_PERIOD_NOW', str(now))
+    (tmp_path / 'initial-prompt').write_text('Open (14d)> ')
+    return dated
+
+
+def visible_sids(tmp_path):
+    return {row.split('\t')[2] for row in (tmp_path / 'current').read_text().splitlines()}
+
+
+def test_period_scope_is_inclusive_and_keeps_old_live_sessions(filters, tmp_path, dated_unified_snapshot):
+    filters.render(tmp_path, 'resume', 'current', 120)
+    assert visible_sids(tmp_path) == {'live-api', 'rotate', 'navigation', 'empty', 'mini-api', 'live-web'}
+    assert (tmp_path / 'period-prompt').read_text() == 'Open (14d)> '
+    # One second before the boundary must be excluded too.
+    boundary = dated_unified_snapshot['rotate'].split('\t')
+    boundary[19] = str(int(boundary[19]) - 1)
+    for name in ('all', 'source'):
+        path = tmp_path / name
+        path.write_text(path.read_text().replace(dated_unified_snapshot['rotate'], '\t'.join(boundary)))
+    filters.render(tmp_path, 'resume', 'current', 120)
+    assert 'rotate' not in visible_sids(tmp_path)
+
+
+def test_period_scope_composes_with_repo_state_and_wip(filters, tmp_path, dated_unified_snapshot):
+    filters.render(tmp_path, 'resume', 'repo', 120)
+    assert visible_sids(tmp_path) == {'live-api', 'rotate', 'mini-api'}
+    filters.render(tmp_path, 'resume', 'state', 120)
+    assert visible_sids(tmp_path) == {'rotate'}
+    filters.render(tmp_path, 'resume', 'wip', 120)
+    assert visible_sids(tmp_path) == {'rotate'}
+    filters.render(tmp_path, 'resume', 'repo', 120)
+    assert visible_sids(tmp_path) == set()  # web's in-scope histories are not WIP.
+    filters.render(tmp_path, 'resume', 'wip', 120)
+    assert visible_sids(tmp_path) == {'navigation', 'empty'}
+    assert (tmp_path / 'period').read_text() == '14'
+
+
+def test_clear_filters_preserves_period_and_reset_restores_custom_period(filters, tmp_path, dated_unified_snapshot):
+    filters.render(tmp_path, 'resume', 'period', 120)
+    assert (tmp_path / 'period').read_text() == '30'
+    assert 'trace' in visible_sids(tmp_path)
+    filters.render(tmp_path, 'resume', 'repo', 120)
+    assert visible_sids(tmp_path) == {'live-api', 'rotate', 'trace', 'mini-api'}
+    filters.render(tmp_path, 'resume', 'clear-filters', 120)  # Ctrl-F
+    assert visible_sids(tmp_path) == set(dated_unified_snapshot)
+    assert (tmp_path / 'period').read_text() == '30'
+    filters.render(tmp_path, 'resume', 'reset-filters', 120)  # Ctrl-X
+    assert (tmp_path / 'period').read_text() == '14'
+    assert visible_sids(tmp_path) == set(dated_unified_snapshot) - {'trace'}
+
+
+def test_period_retains_hidden_marks_and_refreshes_scoped_candidates(filters, monkeypatch, tmp_path, dated_unified_snapshot):
+    ui = filters.unified_picker
+    old = dated_unified_snapshot['trace']
+    hidden = old.split('\t')
+    hidden[0] = 'old-only'
+    hidden = '\t'.join(hidden)
+    for name in ('all', 'source'):
+        path = tmp_path / name
+        path.write_text(path.read_text().replace(old, hidden))
+    old = hidden
+    ui.change_mark(tmp_path, old)
+    filters.render(tmp_path, 'resume', 'current', 120)
+    assert 'trace' not in visible_sids(tmp_path)
+    assert ui.marked_keys(tmp_path) == [ui.identity(old)]
+    assert ui.marked_rows(tmp_path) == [old]
+    candidates = []
+    monkeypatch.setattr(filters, 'pick_value', lambda directory, name, records, current:
+                        candidates.append({record[name] for record in records.values()}))
+    filters.render(tmp_path, 'resume', 'pick', 120, facet='repo')
+    assert candidates[-1] == {'api', 'web'}
+    filters.render(tmp_path, 'resume', 'period', 120)
+    assert 'trace' in visible_sids(tmp_path)
+    assert ui.marked_keys(tmp_path) == [ui.identity(old)]
+    assert ui.marked_rows(tmp_path) == [old]
+    filters.render(tmp_path, 'resume', 'reset-filters', 120)
+    assert 'trace' not in visible_sids(tmp_path)
+    refreshed = old.split('\t')
+    refreshed[0] = 'new-repo'
+    refreshed[19] = str(10_000_000 - 86400)
+    refreshed = '\t'.join(refreshed)
+    # Simulate adoption of a changed snapshot. Stale source must not supply facets.
+    (tmp_path / 'all').write_text(refreshed + '\n')
+    filters.render(tmp_path, 'resume', 'pick', 120, facet='repo')
+    assert candidates[-1] == {'new-repo'}
+    assert visible_sids(tmp_path) == {'trace'}
+
+
 @pytest.mark.parametrize('change', ['verified', 'terminal', 'sid', 'agent', 'instance'])
 def test_placeholder_selection_follows_only_a_verified_owner(filters, change):
     before = dict(instance='service', local_owners={

@@ -215,7 +215,10 @@ with Ctrl-R, Ctrl-G and Ctrl-O, including when the current combination is empty.
 After each filter key, the filter label and visible rows must describe the same
 selection. Resume + Unattached includes saved conversations and live owners
 without a client. Ctrl-P filters for the same work signal shown as ↻.
+Alt-H changes the saved history period in place. Show its shortcut in Filter
+and its current value in the prompt. Keep live owners visible across periods.
 Tab marks survive title searches, filters, sorting, and collapsed history.
+Resizing redraws the current frame and preserves the query, focus and marks.
 Return shows how many marked sessions it will open, including hidden marks.
 Loading local session details keeps the picker usable and preserves
 the focused and marked owners when their newly known last turns reorder the list.

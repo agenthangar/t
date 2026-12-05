@@ -682,7 +682,7 @@ def _resume_picker_update(directory, picker, status, rebuild=None, *, preserve_m
         (snapshot / 'discovery-status').write_text(json.dumps(status))
         (snapshot / 'base').write_text(base)
         picker.deadline = time.monotonic() + 5
-        restore = reload_rows and (enriched_ids or preserve_marks and os.environ.get('T_PICKER_CLEAR_MARKS'))
+        restore = reload_rows and (unified or enriched_ids or preserve_marks and os.environ.get('T_PICKER_CLEAR_MARKS'))
         if restore:
             picker.count = len((directory / 'all').read_text().splitlines()) + 1
             before = picker.request()
@@ -693,9 +693,15 @@ def _resume_picker_update(directory, picker, status, rebuild=None, *, preserve_m
         action = ('execute-silent(T_PICKER_ADOPT=1 sh -c "$T_PICKER_REFRESH_CALLBACK" && '
                   'sh "$T_PICKER_TOGGLE" current && touch "$T_PICKER_VIEWS/observed/ready")'
                   '+transform-header(cat "$T_PICKER_CURRENT_HEADER")')
+        if unified and reload_rows:
+            # Capture the row in fzf's own action loop, after any navigation
+            # that arrived while the observer was preparing this update.
+            action = 'execute-silent(printf %s {} > "$T_PICKER_VIEWS/observed/focus")+' + action
         if reload_rows:
-            preserve = ('deselect-all+' if enriched_ids else
-                        os.environ.get('T_PICKER_TRACK', '') + os.environ.get('T_PICKER_CLEAR_MARKS', ''))
+            # Native track-current drops input during a reload. The shared
+            # picker restores focus by verified identity on both fzf versions.
+            tracking = '' if unified else os.environ.get('T_PICKER_TRACK', '')
+            preserve = 'deselect-all+' if enriched_ids else tracking + os.environ.get('T_PICKER_CLEAR_MARKS', '')
             action += '+' + preserve + 'reload-sync(cat "$T_PICKER_CURRENT")'
         picker.request(action)
         ready = snapshot / 'ready'
@@ -709,12 +715,15 @@ def _resume_picker_update(directory, picker, status, rebuild=None, *, preserve_m
                 # The relay restores current marks, including changes since this
                 # refresh began. Only the focused owner needs its old position.
                 before['selected'] = []
-            _resume_restore_marks(picker, before, (directory / 'current').read_text(), row_key, enriched_ids)
+            captured = snapshot / 'focus'
+            focused_row = captured.read_text() if captured.exists() else None
+            _resume_restore_marks(picker, before, (directory / 'current').read_text(), row_key, enriched_ids,
+                                  focused_row=focused_row)
     finally:
         shutil.rmtree(snapshot, ignore_errors=True)
 
 
-def _resume_restore_marks(picker, before, rendered, row_key, enriched_ids):
+def _resume_restore_marks(picker, before, rendered, row_key, enriched_ids, *, focused_row=None):
     """Restore marks and focus across a legacy reload or verified SID enrichment."""
     from t_picker_viewport import plain
 
@@ -734,13 +743,23 @@ def _resume_restore_marks(picker, before, rendered, row_key, enriched_ids):
     positions = {key(item): index for index, item in enumerate(after['matches'], 1)}
     marks = [positions[key(item)] for item in before['selected'] if key(item) in positions]
     actions = [f'pos({position})+select' for position in marks]
-    focus = before['position']
-    if 0 <= focus < len(before['matches']):
-        position = positions.get(key(before['matches'][focus]))
-        if position:
-            actions.append(f'pos({position})')
+    old_position = before['position']
+    if focused_row is None and 0 <= old_position < len(before['matches']):
+        focused_row = before['matches'][old_position]['text']
+    target = positions.get(key({'text': focused_row})) if focused_row else None
+    if target:
+        actions.append(f'pos({target})')
     if actions:
         picker.request('+'.join(actions))
+        if target and os.environ.get('T_PICKER_UNIFIED') == '1':
+            # A successful POST queues the action. Keep the publication open
+            # until fzf applies it so it cannot undo the next user key.
+            while True:
+                state = picker.request()
+                if (state['query'] != before['query'] or state['position'] == target - 1
+                        or [plain(item['text']) for item in state['matches']] != expected):
+                    break
+                time.sleep(.005)
 
 
 def _resume_picker_work_rows(directory, cache, view, aliases, slot):
@@ -14576,6 +14595,7 @@ SELECTION
   Enter opens or resumes. Tab marks. Esc clears search, then cancels.
   Tab marks survive search and filters. Enter opens every marked session.
   Right and Left expand and collapse history under a live worktree.
+  Alt-H or F4 changes the saved history period. The prompt shows the current range.
   Ctrl-K confirms a close. Ctrl-N starts a new local session.
 
 """,
@@ -14595,6 +14615,7 @@ SELECTION
   t open <repo> scopes the list. Ctrl-F clears filters, Ctrl-X resets them,
   and Ctrl-T cycles Resume only, Open only, Attached, Unattached, Resume + Unattached, then both.
   Ctrl-P shows work in progress. Ctrl-D hides merged PRs.
+  Alt-H cycles 1, 7, 30, 90 days and all history. Ctrl-X restores the starting period.
   Ctrl-G/O/R cycles agent, host or repo independently. Terminal.app and iTerm2
   open each picker selection in a separate window.
   Ctrl-S pauses sorting. Ctrl-Y cycles last turn, last closed, repository, agent, host and session.

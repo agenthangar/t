@@ -144,7 +144,8 @@ class Mouse:
             if not self.paste and self.pending.startswith(b'\x1b[<'):
                 match = re.match(rb'\x1b\[<(\d+);(\d+);(\d+)([Mm])', self.pending)
                 if not match:
-                    if len(self.pending) < 40 and not re.search(rb'[Mm]', self.pending): break
+                    if len(self.pending) < 40 and re.fullmatch(rb'\d*(?:;\d*){0,2}', self.pending[3:]):
+                        break
                 else:
                     code, x, y = map(int, match.group(1, 2, 3))
                     raw = match[0]; self.pending = self.pending[len(raw):]
@@ -168,6 +169,10 @@ class Mouse:
         return events
 
     def flush(self):
+        # A resize can pause a terminal halfway through a mouse report. Only
+        # ambiguous keyboard escapes need a timeout; wait for the report tail.
+        if self.pending.startswith((b'\x1b[<', b'\x1b[M')):
+            return b''
         value, self.pending = self.pending, b''
         return value
 
@@ -183,9 +188,11 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
     saved = termios.tcgetattr(terminal)
     master, slave = os.openpty()
     directory = Path(os.environ['T_PICKER_VIEWS'])
-    original_height = int(os.environ['T_PICKER_HEADER_HEIGHT'])
-    original_width = int(os.environ['T_PICKER_HEADER_WIDTH'])
-    small = original_height <= 14 or original_width + 12 <= 60
+    def geometry():
+        size = os.get_terminal_size(terminal)
+        return size.lines, size.columns
+    original_height, original_width = geometry()
+    small = original_height <= 14 or original_width <= 60
     inset = 5 if small else 12
     # The child opens /dev/tty, while candidate stdin and selection stdout remain
     # inherited pipes/files, just as with the unwrapped shared picker.
@@ -194,7 +201,7 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
         fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
     process = None
     old_handlers = {}
-    resized = True
+    resized = False
     preview_visible = False
     sync_number = 0
     pending_close = directory / 'open-close-pending'
@@ -221,9 +228,6 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
             try: os.killpg(process.pid, signal.SIGCONT)
             except ProcessLookupError: pass
             on_resize()
-    def geometry():
-        height, width, _, _ = struct.unpack('HHHH', fcntl.ioctl(terminal, termios.TIOCGWINSZ, b'\0' * 8))
-        return height, width
     def in_table(x, y):
         height, width = geometry()
         header = len((directory / 'current-header').read_text().splitlines())
@@ -251,20 +255,29 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
         nonlocal sync_number
         sync_number += 1
         wanted = str(sync_number)
-        (directory / 'pan-sync-request').write_text(wanted)
-        to_child.extend(b'\x1b[23~')
+        # Alternate keys so a delayed retry from the last barrier cannot
+        # acknowledge this one before fzf processes the user's intervening input.
+        slot = sync_number % 2
+        key = b'\x1b[23~' if slot else b'\x1b[24~'
+        (directory / f'pan-sync-request-{slot}').write_text(wanted)
         deadline = time.monotonic() + 5
-        while to_child:
-            try:
-                written = os.write(master, to_child)
-                del to_child[:written]
-            except BlockingIOError:
-                if time.monotonic() >= deadline: raise TimeoutError('picker input timed out')
-                select.select([], [master], [], .01)
+        to_child.extend(key)
+        retry_at = time.monotonic() + .2
         ack = directory / 'pan-sync-ack'
         while not ack.exists() or ack.read_text() != wanted:
             if process.poll() is not None: return False
-            if time.monotonic() >= deadline: raise TimeoutError('picker synchronization timed out')
+            now = time.monotonic()
+            if now >= deadline: raise TimeoutError('picker synchronization timed out')
+            if now >= retry_at and not to_child:
+                # A reload can discard a function key. Replay only the barrier.
+                to_child.extend(key)
+                retry_at = now + .2
+            if to_child:
+                try:
+                    written = os.write(master, to_child)
+                    del to_child[:written]
+                except BlockingIOError:
+                    pass
             time.sleep(.005)
         os.environ['FZF_PORT'] = (directory / 'pan-port').read_text().strip()
         if not check_rows:
@@ -278,6 +291,11 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
             state = picker.request()
             if (not state['reading'] and state['totalCount'] == len(expected)
                     and [plain(item['text']) for item in state['matches']] == expected):
+                # The observer restores focus after publishing. Queue navigation
+                # and mark changes until that position has been applied.
+                if unified and (directory / 'observed' / 'base').exists():
+                    time.sleep(.005)
+                    continue
                 if unified and (directory / 'marked.json').exists():
                     positions = {identity(item['text']): i for i, item in enumerate(state['matches'], 1)}
                     visible = [key for key in marked_keys(directory) if key in positions]
@@ -391,9 +409,13 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
         for signum in (signal.SIGWINCH, signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGTSTP):
             old_handlers[signum] = signal.signal(signum, on_resize if signum == signal.SIGWINCH else suspend if signum == signal.SIGTSTP else forward)
         fcntl.ioctl(slave, termios.TIOCSWINSZ, fcntl.ioctl(terminal, termios.TIOCGWINSZ, b'\0' * 8))
+        tty.setraw(terminal)
+        if unified:
+            # Anchor the full-height fzf frame at the top of its own screen,
+            # even when the caller's cursor was near the bottom of a window.
+            write_all(terminal, b'\x1b[?1049h\x1b[2J\x1b[H')
         process = subprocess.Popen(command, stderr=slave, preexec_fn=child_setup, close_fds=True)
         os.close(slave); slave = -1
-        tty.setraw(terminal)
         os.set_blocking(master, False)
         to_child = bytearray()
         mouse = Mouse()
@@ -402,6 +424,7 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
         repaint_pending = False
         last_mark_reload = None
         last_input = time.monotonic()
+        child_size = (original_height, original_width)
         while True:
             reload_signal = directory / 'marks-reload'
             if unified and not pasted and not pending_close.exists() and reload_signal.exists():
@@ -410,8 +433,12 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                     last_mark_reload = generation
                     if (directory / 'marked.json').exists() and not barrier():
                         break
-            if resized:
-                fcntl.ioctl(master, termios.TIOCSWINSZ, fcntl.ioctl(terminal, termios.TIOCGWINSZ, b'\0' * 8))
+            size = geometry()
+            if resized or child_size != size:
+                if unified and child_size != size:
+                    write_all(terminal, b'\x1b[2J\x1b[H')
+                child_size = size
+                fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', *size, 0, 0))
                 resized = False
                 repaint_pending = True
             # fzf buffers a bracketed paste until its end delimiter. Injecting
@@ -470,7 +497,8 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                             else:
                                 update(operation=operation)
                             continue
-                        if (not pasted and event and event not in (b'\x03', b'\x1a')
+                        if (not pasted and event and not event.startswith((b'\x1b[<', b'\x1b[M'))
+                                and event not in (b'\x03', b'\x1a')
                                 and any(c < 32 or c == 127 for c in event)):
                             if not barrier(): break
                         if (unified and not pasted and event in (b'\r', b'\n')
@@ -510,19 +538,39 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
             return 130
     finally:
         try:
-            termios.tcsetattr(terminal, termios.TCSADRAIN, saved)
-        except termios.error as error:
-            if error.args[0] not in (errno.EIO, errno.ENXIO, errno.ENOTTY):
+            if process is not None:
+                if process.poll() is None:
+                    forward(signal.SIGTERM, None)
+                    try:
+                        process.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        forward(signal.SIGKILL, None)
+                        process.wait()
+                # fzf can exit with its terminal teardown still in the inner pty.
+                while select.select([master], [], [], 0)[0]:
+                    try:
+                        tail = os.read(master, 65536)
+                    except OSError as error:
+                        if error.errno == errno.EIO: break
+                        raise
+                    if not tail: break
+                    write_all(terminal, tail)
+                os.write(terminal, b'\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l')
+            if unified:
+                write_all(terminal, b'\x1b[?1049l')
+        except OSError as error:
+            if error.errno not in (errno.EIO, errno.ENXIO, errno.ENOTTY):
                 raise
-        for signum, handler in old_handlers.items(): signal.signal(signum, handler)
-        if process is not None and process.poll() is None:
-            try: os.killpg(process.pid, signal.SIGTERM)
-            except ProcessLookupError: pass
-            try: process.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL); process.wait()
-        for fd in (terminal, master, slave):
-            if fd >= 0: os.close(fd)
+        finally:
+            try:
+                termios.tcsetattr(terminal, termios.TCSADRAIN, saved)
+            except termios.error as error:
+                if error.args[0] not in (errno.EIO, errno.ENXIO, errno.ENOTTY): raise
+            finally:
+                for signum, handler in old_handlers.items():
+                    signal.signal(signum, handler)
+                for fd in (terminal, master, slave):
+                    if fd >= 0: os.close(fd)
 
 
 if __name__ == '__main__':

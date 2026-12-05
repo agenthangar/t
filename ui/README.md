@@ -1137,12 +1137,18 @@ Ctrl-R cycles repositories, Ctrl-G cycles agents and Ctrl-O cycles hosts.
 Each shortcut changes only its own filter and wraps back to all values.
 Results must match every active filter. Ctrl-D hides explicitly merged PRs.
 Ctrl-P toggles WIP for sessions showing ↻, including verified previews.
+Alt-H cycles the saved history period through 1, 7, 30, 90 days and all history.
+F4 does the same in terminals that use Option for typing special characters.
+The prompt shows the active period. A custom starting value from `--days`
+joins the cycle. Changing the period preserves the search, other filters,
+live sessions and marks. Ctrl-X returns to the starting period.
 Ctrl-F clears filters and Ctrl-X resets them. Ctrl-S pauses sorting and
 Ctrl-Y cycles Last turn, Last closed, Repository, Agent, Host and Session.
 The active column shows the sort direction. Last closed displays close times
 and leaves sessions without a verified close blank. Expanded history indents
 Resume under the disclosure arrow.
 A narrow table brings Title into view, with wheel or Option+arrow panning.
+The picker redraws when the terminal resizes, including while scrolling.
 
 Ctrl-N starts a fresh local session. An unscoped picker asks for a registered
 local repository. Ctrl-K confirms a close for the focused live owner and

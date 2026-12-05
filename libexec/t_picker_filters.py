@@ -85,9 +85,10 @@ def sort_resume(rows, records, mode='turn', *, unified=False):
     return sorted(rows, key=key)
 
 
-def resume_turns(source, home, codex_home, owners=''):
+def resume_turns(source, home, codex_home, owners='', *, dated=False):
     """Enrich one snapshot, honoring exact saved paths and local owner identities."""
     rows = [line.split('\t') for line in source.splitlines() if line]
+    epochs = [row.pop(0) for row in rows] if dated else []
     owner_ids = {}
     owner_turns = {}
     for line in owners.splitlines():
@@ -110,7 +111,7 @@ def resume_turns(source, home, codex_home, owners=''):
     else:
         details = enrich(inputs, home, codex_home)
     result = []
-    for row, detail in zip(rows, details):
+    for i, (row, detail) in enumerate(zip(rows, details)):
         turn = detail.split('\t')[-1]
         if row[6] != '-':
             host = row[6].removeprefix('fg:').removeprefix('app:')
@@ -122,7 +123,7 @@ def resume_turns(source, home, codex_home, owners=''):
         pr = row[13] if len(row) > 13 and row[13] in PR_STATES else 'UNKNOWN'
         result.append('\t'.join(row[:10] + [turn, row[12] if len(row) > 12 else '-', pr,
             row[14] if len(row) > 14 and row[6] == '-' else '-', row[15] if len(row) > 15 else '-',
-            row[16] if len(row) > 16 else '-']))
+            row[16] if len(row) > 16 else '-'] + ([epochs[i]] if dated else [])))
     records = metadata('\n'.join(row + '\t' for row in result), 'resume')
     return sort_resume(result, records, 'closed' if any(r['closed'] != '-' for r in records.values()) else 'turn')
 
@@ -416,6 +417,27 @@ def write_changed(path, text):
     path.write_text(text)
 
 
+def period_rows(directory, snapshot, initial, action):
+    """Apply the saved-history window without dropping rows from the mark ledger."""
+    initial = 'all' if initial == 'all' else str(int(initial))
+    period_file = directory / 'period'
+    period = period_file.read_text() if period_file.exists() else initial
+    if action == 'period':
+        period = unified_picker.next_period(period, initial)
+    elif action == 'reset-filters':
+        period = initial
+    write_changed(period_file, period)
+    prompt = directory / 'initial-prompt'
+    if prompt.exists():
+        label = 'all' if period == 'all' else period + 'd'
+        write_changed(directory / 'period-prompt',
+                      re.sub(r'\((?:\d+d|all)\)> $', f'({label})> ', prompt.read_text()))
+    if period == 'all':
+        return snapshot
+    cutoff = int(os.environ['T_PICKER_PERIOD_NOW']) - int(period) * 86400
+    return [row for row in snapshot if unified_picker.within_period(row, cutoff)]
+
+
 def focus_header(directory, facet, width):
     """Update focused actions from the last complete frame without filtering rows."""
     try:
@@ -466,7 +488,11 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
         return
     if unified:
         (directory / 'open-header-context').unlink(missing_ok=True)
-    records = metadata((directory / 'source').read_text(), profile, unified=unified)
+    snapshot = [row for row in (directory / 'all').read_text().splitlines() if row]
+    initial_period = os.environ.get('T_PICKER_PERIOD_DAYS') if unified else None
+    scoped_rows = period_rows(directory, snapshot, initial_period, action) if initial_period else snapshot
+    source = '\n'.join(scoped_rows) if initial_period else (directory / 'source').read_text()
+    records = metadata(source, profile, unified=unified)
     last_closed = latest_closed(records) if profile == 'resume' else None
     names = list(OPEN_FACETS) if profile == 'open' else [
         name for name in FACETS if profile != 'resume' or name != 'interface']
@@ -566,13 +592,12 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
     elif unified and action in ('focus', 'expand', 'collapse'):
         if facet:
             focus_file.write_text(json.dumps(unified_picker.identity(facet)))
-    elif action != 'current':
+    elif action != 'current' and not (initial_period and action == 'period'):
         raise ValueError('unknown picker filter: ' + action)
     if mask > (len(unified_picker.ACTION_FILTERS) - 1 if unified else 2 if profile == 'open' else maximum):
         raise ValueError('unsupported state filter')
-    snapshot = [row for row in (directory / 'all').read_text().splitlines() if row]
     if unified:
-        rows = snapshot
+        rows = scoped_rows
         if enabled and mask:
             def included(row):
                 state = unified_picker.session_state(row.split('\t'))
@@ -962,7 +987,8 @@ if __name__ == '__main__':
     if sys.argv[1] == '--resume-turns':
         print('\n'.join(resume_turns(sys.stdin.read(), os.environ['HOME'],
             os.environ.get('CODEX_HOME', str(Path.home() / '.codex')),
-            Path(sys.argv[2]).read_text() if len(sys.argv) > 2 else '')))
+            Path(sys.argv[2]).read_text() if len(sys.argv) > 2 else '',
+            dated=bool(os.environ.get('T_PICKER_PERIOD_DAYS')))))
         sys.exit(0)
     render(os.environ['T_PICKER_VIEWS'], os.environ['T_PICKER_SESSION_FILTERS'], sys.argv[1],
            int(os.environ['T_PICKER_HEADER_WIDTH']), os.environ.get('T_PICKER_COLUMNS', ''),

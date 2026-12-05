@@ -110,7 +110,7 @@ def picker(t_mod):
                      timestamp=f'2026-11-{number + 10}T10:00:00Z',
                      message=dict(role='user', content=title))) + '\n')
 
-        def start(empty=False, width=90, height=26, mode='open', shell='/bin/sh', *, hostile_opts=False, profile='filtered', monochrome=False, auth_warning=False, close_rc=0, slow_update=False, discovery_notice=False, warm_resume=False, warm_history=False, new_session=False, closed_sid='empty'):
+        def start(empty=False, width=90, height=26, mode='open', shell='/bin/sh', *, hostile_opts=False, profile='filtered', monochrome=False, auth_warning=False, close_rc=0, slow_update=False, discovery_notice=False, warm_resume=False, warm_history=False, new_session=False, closed_sid='empty', prefill_terminal=False):
             env['T_HOME'] = str(ROOT)
             env.pop('T_PICKER_NEW_SESSION', None)
             env.pop('T_PICKER_UNIFIED', None)
@@ -463,11 +463,17 @@ _t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
                     prefix += 'cd "$HOME"\n_dev_kill_completed_labels() { print -rl api-4 web-6; }\n'
                     picker_cmd = '_dev_kill_pick'
                 redirect = ''  # Public dispatch must see a real terminal on stdout.
+            screen_check = ''
+            if prefill_terminal:
+                prefix += 'printf "caller output\\n"\n' * height
+                private_tmux = shlex.join(['tmux', '-S', socket])
+                screen_check = (private_tmux + ' display-message -p "#{alternate_on}:#{mouse_any_flag}:#{mouse_sgr_flag}" > "$HOME/screen-modes"\n'
+                                + private_tmux + ' capture-pane -p > "$HOME/restored-screen"\n')
             script = (prefix + 'stty -g > "$HOME/terminal-before"\n'
                       + picker_cmd + redirect + '\n'
                       'printf "%s" "$?" > "$HOME/status"\n'
                       'stty -g > "$HOME/terminal-after"\n'
-                      'printf done > "$HOME/done"\n')
+                      + screen_check + 'printf done > "$HOME/done"\n')
             if profile.startswith('public-unified-invalidated'):
                 script += 'sleep 30\n'
             (root / 'run.sh').write_text(script)
@@ -515,6 +521,11 @@ _t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
             before = (root / 'terminal-before').read_text()
             after = (root / 'terminal-after').read_text()
             assert terminal_state(before) == terminal_state(after), (before, after)
+            if (root / 'screen-modes').exists():
+                assert (root / 'screen-modes').read_text().strip() == '0:0:0'
+                restored = (root / 'restored-screen').read_text()
+                assert 'caller output' in restored
+                assert 'open (30d)>' not in restored and '<64;66;12M' not in restored
             assert not list(root.glob('t-picker.*'))
             return (root / 'selected').read_text().splitlines()
 
@@ -522,7 +533,17 @@ _t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
             return tmux('send-keys', *values)
         keys.capture = lambda: tmux('capture-pane', '-p').stdout
         keys.styled = lambda: tmux('capture-pane', '-ep').stdout
-        keys.has_pan_barrier = lambda: any(root.glob('t-picker.*/pan-sync-request'))
+        keys.has_pan_barrier = lambda: any(root.glob('t-picker.*/pan-sync-request-*'))
+        def enable_ack_drop():
+            shim = root / 'cp'
+            shim.write_text('#!/bin/sh\n'
+                            'if [ "${2##*/}" = pan-sync-ack ] && [ -f "$HOME/drop-ack" ]; then\n'
+                            '  rm "$HOME/drop-ack"; exit 0\n'
+                            'fi\nexec /bin/cp "$@"\n')
+            shim.chmod(0o700)
+            env['PATH'] = directory + os.pathsep + env['PATH']
+            return root / 'drop-ack'
+        keys.enable_ack_drop = enable_ack_drop
         keys.resize = lambda width, height: tmux('resize-window', '-x', str(width), '-y', str(height))
         keys.saved_resume_row = saved_resume_row
         keys.hold_collector = lambda: (root / 'hold-collector').touch()
@@ -1713,6 +1734,49 @@ def test_unified_saved_row_edges_follow_terminal_resize(picker, monkeypatch):
 
 
 @pytest.mark.fzf_compat
+@pytest.mark.parametrize('exit_key', ['Enter', 'C-c'])
+def test_unified_resize_with_wheel_input_keeps_marks_and_accepts_return(picker, exit_key):
+    start, wait, keys, finish = picker
+    drop_ack = keys.enable_ack_drop()
+    start(profile='unified', mode='resume', width=154, height=46, prefill_terminal=True)
+    wait('Fix token refresh', focused='Fix token refresh')
+    keys('Fix')
+    wait('open (30d)> Fix', focused='Fix token refresh')
+    keys('Tab')
+    wait('1 marked')
+    drop_ack.touch()
+    for width, height in [(80, 24), (193, 80), (44, 12), (154, 46)]:
+        keys.resize(width, height)
+        keys('-l', '\x1b[<64;66;12M' * 50)
+        wait('STATUS', columns=width, absent=('<64;66;12M',))
+    frame = wait('open (30d)> Fix', focused='Fix token refresh', ordered=('1 marked',))
+    assert frame.count('open (30d)>') == frame.count('STATUS') == 1
+    selected = finish(exit_key, status=0 if exit_key == 'Enter' else 130)
+    assert [row.split('\t')[2] for row in selected] == (['live-api'] if exit_key == 'Enter' else [])
+    assert not drop_ack.exists()
+
+
+@pytest.mark.fzf_compat
+def test_open_changes_history_period_with_query_and_hidden_mark(picker):
+    start, wait, keys, finish = picker
+    start(profile='public-unified-open', mode='resume', width=154, height=46)
+    wait('open api (30d)>', ordered=('Alt-H History period', 'Retained at cutoff'), absent=('Older than cutoff',))
+    keys('Older')
+    wait('No matching conversations', absent=('Older than cutoff',))
+    keys('M-h')
+    wait('open api (90d)> Older', focused='Older than cutoff', absent=('Fix token refresh',))
+    keys('Tab', 'F4')
+    wait('open api (all)> Older', ordered=('1 marked', 'Older than cutoff'))
+    keys('M-h')
+    wait('open api (1d)> Older', ordered=('1 marked',), absent=('Older than cutoff',))
+    keys('Escape')
+    wait('open api (1d)>', focused='Fix token refresh', absent=('Retained at cutoff',))
+    keys('C-x')
+    wait('open api (30d)>', ordered=('1 marked', 'Retained at cutoff'), absent=('Older than cutoff',))
+    assert finish('Enter', status=99) == ['RESUME api old']
+
+
+@pytest.mark.fzf_compat
 def test_unified_picker_edits_filters_with_no_matching_rows(picker):
     start, wait, keys, finish = picker
     start(profile='unified', mode='resume', width=120, height=36)
@@ -1821,6 +1885,8 @@ def test_public_open_observer_hydrates_without_losing_filters(picker, legacy):
                  absent=('Hydrated token refresh',))
     assert 'Loading local session details' in frame
     assert 'mini unreachable' in frame
+    keys('M-h')
+    wait('(90d)>', ordered=('3/3 (0)',))
     keys('C-t')
     frame = wait('Ctrl-T Resume only', focused='Saved conversation', ordered=('1/1 (0)',))
     assert '1/1 (0)' in frame
@@ -1852,12 +1918,29 @@ def test_public_open_observer_hydrates_without_losing_filters(picker, legacy):
                  timeout=15, ordered=('2/2 (1)', 'Hydrated token refresh', 'Earlier live work'),
                  absent=('Saved conversation', 'Loading local session details', 'Local session details unavailable'))
     assert 'Ctrl-T Open only' in frame and 'Repository: api' in frame
+    assert '(90d)>' in frame
     heading = next(line for line in frame.splitlines() if 'STATUS' in line)
     live = next(line for line in frame.splitlines() if 'Hydrated token refresh' in line)
     last_turn = live[heading.index('LAST TURN'):heading.index('TITLE')].strip()
     assert last_turn not in ('', '-', '—'), frame
     assert '#81' in live
     assert 'mini unreachable' in frame
+    assert finish('Escape', status=130) == []
+
+
+@pytest.mark.fzf_compat
+def test_public_open_observer_preserves_last_closed_sort_and_focus(picker):
+    start, wait, keys, finish = picker
+    start(profile='public-delayed-details', mode='resume', width=193, height=80)
+    wait('Loading local session details', ordered=('LAST TURN ↓', 'Earlier live work'))
+    keys('C-y')
+    wait('SORT  Last closed ↓', ordered=('LAST CLOSED ↓', 'Saved conversation', 'Earlier live work'))
+    keys('Up', 'Up')
+    wait('Loading local session details', focused='Saved conversation')
+    keys.release_collector()
+    wait('SORT  Last closed ↓', focused='Saved conversation',
+         ordered=('LAST CLOSED ↓', 'Saved conversation', 'Hydrated token refresh'),
+         absent=('Loading local session details',))
     assert finish('Escape', status=130) == []
 
 

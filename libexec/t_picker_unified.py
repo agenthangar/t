@@ -1,6 +1,7 @@
 """Layout and disclosure for the shared open and resume session picker."""
 
 import json
+import os
 import re
 
 from t_picker_theme import key_labels, paint
@@ -12,6 +13,19 @@ _ROW_FILL = '36;47;62'
 _ROW_EDGE = '65;78;95'
 ACTION_FILTERS = ('Open + Resume', 'Resume only', 'Open only', 'Attached', 'Unattached', 'Resume + Unattached')
 AUTO_TITLE_WIDTH = 28
+
+
+def next_period(current, initial):
+    days = sorted({1, 7, 30, 90} | ({int(initial)} if initial != 'all' else set()))
+    choices = [*map(str, days), 'all']
+    return choices[(choices.index(current) + 1) % len(choices)]
+
+
+def within_period(row, cutoff):
+    fields = row.split('\t', 20)
+    # Older picker rows already went through the launcher's date cutoff.
+    return (len(fields) < 21 or fields[6] != '-' or
+            (fields[19].isdigit() and int(fields[19]) >= cutoff))
 
 
 def session_state(fields):
@@ -209,6 +223,8 @@ def controls(rows, width, compact, color, mask, filters, enabled, merged, sort, 
     labels.append('Ctrl-P WIP')
     if enabled and filters.get('wip'):
         active.append(labels[-1])
+    if os.environ.get('T_PICKER_PERIOD_DAYS'):
+        labels.append('Alt-H History period')
     if enabled and mask:
         active = [action, *active]
     filters_rows = [heading('FILTER')] if not compact else []

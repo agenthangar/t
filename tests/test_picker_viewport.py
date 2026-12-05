@@ -98,6 +98,14 @@ def test_mouse_preserves_query_keys_modifiers_paste_and_releases():
     assert decoder.flush() == b'\x1b'
 
 
+@pytest.mark.parametrize('report,split', [(b'\x1b[<64;66;12M', 7), (b'\x1b[M\x60\x62\x2c', 4)])
+def test_slow_mouse_report_stays_together_across_resize(report, split):
+    mouse = viewport.Mouse()
+    assert mouse.feed(report[:split], lambda *_: False) == []
+    assert mouse.flush() == b''
+    assert mouse.feed(report[split:], lambda *_: False) == [report]
+
+
 @pytest.mark.fzf_compat
 @pytest.mark.parametrize('text,query,matched', [('Café', 'cafe', True), ('Straße', 'strasse', False), ('ΟΣ', 'ος', False)])
 def test_search_uses_native_fzf_case_and_accent_semantics(text, query, matched):

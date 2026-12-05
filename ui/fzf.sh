@@ -22,7 +22,7 @@ _t_fzf_worker() {
     for _t_fzf_name in COLUMNS LINES TMPDIR NO_COLOR T_HOME PATH \
       T_PICKER_COLUMNS T_PICKER_SOURCE_ROWS T_PICKER_SESSION_FILTERS T_PICKER_KILL_CALLBACK T_PICKER_NOTICE \
       T_OPEN_OBSERVE T_OPEN_REPO T_OPEN_REMOTE T_PICKER_NEW_SESSION T_PICKER_WITH_ATTACHED T_PICKER_WITH_PENDING T_PICKER_ALL_LABEL T_PICKER_AUTH_HOSTS \
-      T_PICKER_DISCOVERY_STATUS T_PICKER_REFRESH_CALLBACK T_PICKER_UNIFIED T_PICKER_RESUME_LAST; do
+      T_PICKER_DISCOVERY_STATUS T_PICKER_REFRESH_CALLBACK T_PICKER_UNIFIED T_PICKER_RESUME_LAST T_PICKER_PERIOD_DAYS T_PICKER_PERIOD_NOW; do
       [[ -v $_t_fzf_name ]] && _t_fzf_inputs+=("$_t_fzf_name")
     done
     # Keep large prefix-assigned inputs out of the environment of exec itself.
@@ -253,6 +253,11 @@ _t_fzf_filtered() (
   fi
   umask 077
   _t_picker_dir=$(mktemp -d "${TMPDIR:-/tmp}/t-picker.XXXXXX") || return 1
+  if [ -n "${T_PICKER_PERIOD_DAYS:-}" ]; then
+    for _t_picker_option do
+      case $_t_picker_option in --prompt=*) printf '%s' "${_t_picker_option#--prompt=}" > "$_t_picker_dir/initial-prompt" ;; esac
+    done
+  fi
   # shellcheck disable=SC2329
   _t_picker_cleanup() {
     for _t_picker_pid_file in "$_t_picker_dir/update.pid" "$_t_picker_dir/observe.pid"; do
@@ -436,7 +441,7 @@ Tab mark ✓"
       # shellcheck disable=SC2016
       _t_picker_start='execute-silent(printf "%s" "$FZF_PORT" > "$T_PICKER_VIEWS/pan-port")'
       # shellcheck disable=SC2016
-      set -- --disabled --listen=127.0.0.1:0 --bind='f11:execute-silent(cp "$T_PICKER_VIEWS/pan-sync-request" "$T_PICKER_VIEWS/pan-sync-ack")' --bind='change:execute-silent(sh "$T_PICKER_TOGGLE" search {q})+transform-header(cat "$T_PICKER_CURRENT_HEADER")+reload-sync(cat "$T_PICKER_CURRENT")' "$@"
+      set -- --disabled --listen=127.0.0.1:0 --bind='f11:execute-silent(cp "$T_PICKER_VIEWS/pan-sync-request-1" "$T_PICKER_VIEWS/pan-sync-ack"),f12:execute-silent(cp "$T_PICKER_VIEWS/pan-sync-request-0" "$T_PICKER_VIEWS/pan-sync-ack")' --bind='change:execute-silent(sh "$T_PICKER_TOGGLE" search {q})+transform-header(cat "$T_PICKER_CURRENT_HEADER")+reload-sync(cat "$T_PICKER_CURRENT")' "$@"
     fi
     if { [ "${T_PICKER_SESSION_FILTERS:-}" = resume ] || [ "${T_PICKER_SESSION_FILTERS:-}" = recovery ]; } && [ -n "$_t_picker_terminal" ] && [ "${_t_picker_size#* }" -gt 40 ] && [ "${_t_picker_size%% *}" -gt 14 ]; then
       case $_t_picker_fzf_help in
@@ -534,6 +539,7 @@ SH
     _t_picker_specs='ctrl-a:off ctrl-l:on ctrl-f:toggle-filters ctrl-x:reset-filters ctrl-t:state ctrl-g:match-agent ctrl-o:match-host ctrl-r:match-repo ctrl-s:toggle-sort ctrl-y:next-sort alt-s:toggle-sort'
     if [ "${T_PICKER_UNIFIED:-}" = 1 ]; then
       _t_picker_specs='ctrl-a:off ctrl-l:on ctrl-f:clear-filters ctrl-x:reset-filters ctrl-t:state ctrl-g:agent ctrl-o:host ctrl-r:repo ctrl-p:wip ctrl-s:toggle-sort ctrl-y:next-sort alt-s:toggle-sort'
+      [ -z "${T_PICKER_PERIOD_DAYS:-}" ] || _t_picker_specs="$_t_picker_specs alt-h:period f4:period"
     fi
     if [ "$T_PICKER_SESSION_FILTERS" = resume ] || [ "$T_PICKER_SESSION_FILTERS" = recovery ]; then
       _t_picker_specs="$_t_picker_specs ctrl-d:merged"
@@ -559,7 +565,12 @@ SH
         settings|interface) _t_picker_execute=execute ;;
         agent|host|repo) [ "${T_PICKER_UNIFIED:-}" = 1 ] || _t_picker_execute=execute ;;
       esac
-      _t_picker_bind="${_t_picker_bind}${_t_picker_bind:+,}${_t_picker_key}:${T_PICKER_CLEAR_MARKS}${_t_picker_execute}(sh \"\$T_PICKER_TOGGLE\" $_t_picker_action$_t_picker_args)+transform-header(cat \"\$T_PICKER_CURRENT_HEADER\")+reload-sync(cat \"\$T_PICKER_CURRENT\")"
+      _t_period_prompt=
+      if [ -s "$_t_picker_dir/initial-prompt" ]; then
+        # shellcheck disable=SC2016
+        case $_t_picker_action in period|reset-filters) _t_period_prompt='+transform-prompt(cat "$T_PICKER_VIEWS/period-prompt")' ;; esac
+      fi
+      _t_picker_bind="${_t_picker_bind}${_t_picker_bind:+,}${_t_picker_key}:${T_PICKER_CLEAR_MARKS}${_t_picker_execute}(sh \"\$T_PICKER_TOGGLE\" $_t_picker_action$_t_picker_args)${_t_period_prompt}+transform-header(cat \"\$T_PICKER_CURRENT_HEADER\")+reload-sync(cat \"\$T_PICKER_CURRENT\")"
     done
   fi
   if [ -n "${T_PICKER_FILTER_HELPER:-}" ]; then

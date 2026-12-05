@@ -359,8 +359,14 @@ _t_resume() {
     return 1
   fi
 
-  local -x T_RESUME_CUTOFF=0
-  [[ $days != all ]] && T_RESUME_CUTOFF=$(( EPOCHSECONDS - days * 86400 ))
+  local -x T_RESUME_CUTOFF=0 T_PICKER_PERIOD_DAYS=
+  local -x T_PICKER_PERIOD_NOW=${T_PICKER_PERIOD_NOW:-$EPOCHSECONDS}
+  [[ $days != all ]] && T_RESUME_CUTOFF=$(( T_PICKER_PERIOD_NOW - days * 86400 ))
+  if [[ $T_PICKER_UNIFIED == 1 && $T_RESUME_LAST != 1 ]]; then
+    if [[ -n ${_T_RESUME_PICKER_SNAPSHOT:-} ]] || { [[ -t 0 && -t 1 ]] && command -v fzf >/dev/null; }; then
+      T_PICKER_PERIOD_DAYS=$days
+    fi
+  fi
   local -A resume_hosts
   local history_rows history_rc=0 history_row history_key
   local -a history_fields history_keep
@@ -535,6 +541,9 @@ _t_resume() {
   # Recency window (--days, default 30; 'all' disables) + this machine's short
   # hostname, to blank the origin column for locally-run conversations.
   local cutoff=$T_RESUME_CUTOFF selfhost=$(hostname -s 2>/dev/null)
+  # Keep the original cutoff for the discovery wait. The interactive picker
+  # applies its current period to the retained snapshot on each render.
+  [[ -z $T_PICKER_PERIOD_DAYS ]] || cutoff=0
   # origin → friendly $REMOTE_HOSTS key, via the hostname cache the -r pull
   # populates (~/.cache/t/hostnames/<alias> = that host's `hostname -s`).
   local -A host_alias; local _hcf
@@ -819,7 +828,7 @@ _t_resume() {
 
   # Resolve actual turn evidence once for this snapshot, then sort before any
   # automatic choice or noninteractive listing. Mtime remains the --days gate.
-  cands=("${(@)cands#*$'\t'}")
+  [[ -n $T_PICKER_PERIOD_DAYS ]] || cands=("${(@)cands#*$'\t'}")
   if (( $#cands )); then
     local turn_rows
     turn_rows=$(print -rl -- "${(@)cands}" | T_RESUME_CACHED=$([[ ${T_DISCOVERY_COLLECTOR:-} == 1 ]] && print 0 || print 1) python3 "$T_HOME/libexec/t_picker_filters.py" --resume-turns <(print -r -- "$live_all")) || return $?
@@ -855,7 +864,7 @@ _t_resume() {
   # column. Keep the verified merged aggregate in the private selection fields.
   local pick c fprompt columns row_format pr_ref pr_key pr_number pr_state pr_symbol pr_count pr_aggregate pr_display pr_width slot_display agent_glyph agent_display pr_index
   local REPLY_PR_BADGE REPLY_PR_PREVIEW
-  local -a f cells pr_first pr_second pr_first_width pr_second_width pr_extras pr_widths host_cells
+  local -a f cells pr_first pr_second pr_first_width pr_second_width pr_extras pr_widths host_cells recency
   local rw=4 sw=4 ow=0 aw=5 tw=9 pw=3 first_width=0 second_width=0 i=1
   if [[ $T_PICKER_UNIFIED == 1 ]]; then
     tw=16
@@ -887,6 +896,9 @@ _t_resume() {
       sid=$f[3]
       if [[ $sid == - ]]; then
         sid=${live_owner_sid[$live_host/${${f[8]:#-}:-$f[1]}-$f[2]]:--}
+        if [[ $T_PICKER_UNIFIED == 1 && $sid != - && ${live_sid_cwd[$sid]} == $f[4] && ${live_sid_agent[$sid]} == $f[10] ]]; then
+          f[3]=$sid
+        fi
       fi
       live_identity="$f[10]/$sid"
       if [[ -n ${live_titles[$live_identity]:-} ]]; then
@@ -904,6 +916,7 @@ _t_resume() {
     pr_first[i]='' pr_second[i]='' pr_extras[i]=''
     pr_first_width[i]=0 pr_second_width[i]=0
     pr_count=0 pr_aggregate=
+    [[ -z $T_PICKER_PERIOD_DAYS ]] || recency[i]=$f[17]
     f[17]=-
     for pr_ref in ${=f[15]}; do
       [[ $pr_ref =~ '^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+#[1-9][0-9]*:(OPEN|MERGED|CLOSED|UNKNOWN)$' ]] || continue
@@ -1036,6 +1049,7 @@ _t_resume() {
       if [[ $f[7] == fg:* ]]; then owner_label=$f[8]
       else owner_label="${${f[8]:#-}:-$f[1]}-$f[2]"; fi
       cands[$i]+=$'\t'"${live_owner_state[$f[7]/$owner_label]:--}"$'\t'"${resume_hosts[$f[1]/$agent/$f[3]/$f[4]]:--}"
+      [[ -z $T_PICKER_PERIOD_DAYS ]] || cands[$i]+=$'\t'"${recency[i]}"
     fi
     printf -v pr_display "$row_format" "${cells[@]}"
     cands[$i]+=$'\t'"$pr_display"
@@ -1162,6 +1176,9 @@ _t_resume() {
   # Check the whole selection before the first revive or attachment.
   for pick in "${(@)picks}"; do
     f=("${(@ps:\t:)pick}")
+    if [[ $T_PICKER_UNIFIED == 1 && $f[8] == history && $#f -ge 20 && -n $f[19] ]]; then
+      resume_hosts[$f[1]/$f[10]/$f[3]/$f[4]]=$f[19]
+    fi
     if [[ ${_T_OPEN_SAVED_ONLY:-} == 1 && $f[7] != - ]]; then
       print -u2 't open: the selected conversation is live; retry t session open to attach'
       return 1

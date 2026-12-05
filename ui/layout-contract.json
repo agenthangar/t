@@ -37,6 +37,7 @@
         "tests/test_recovery_run.py::test_recovery_picker_keyboard_and_resize",
         "tests/test_picker_ui.py::test_unified_picker_matches_approved_mockup",
         "tests/test_picker_ui.py::test_unified_saved_row_edges_follow_terminal_resize",
+        "tests/test_picker_ui.py::test_unified_resize_with_wheel_input_keeps_marks_and_accepts_return",
         "tests/test_picker_ui.py::test_public_session_picker_defaults_and_actions"
       ],
       "renderers": [
