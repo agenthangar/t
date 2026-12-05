@@ -1,6 +1,8 @@
 """Explicit refresh observation never changes the ordinary list or worker lifetime."""
 import copy
 from contextlib import contextmanager
+import json
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -189,6 +191,49 @@ def test_list_wait_completion(zsh):
     result = zsh('_values() { print -l -- "$@"; }; words=(t session list --); CURRENT=4; _t')
     assert result.returncode == 0
     assert {'-w', '--wait'} <= set(result.stdout.splitlines())
+
+
+def test_scoped_list_wait_with_catalog_over_socket_limit(t_mod, adapter, cache, monkeypatch, capsys):
+    monkeypatch.delenv('T_DISCOVERY_COLLECTOR')
+    monkeypatch.delenv('T_SESSION_SOURCE', raising=False)
+    monkeypatch.setattr(cache, 'LIMIT', 8192)
+    monkeypatch.setitem(adapter._CACHE, 'request', cache.request)
+    monkeypatch.setattr(t_mod, '_session_discovery', lambda: vars(adapter))
+    cfg = SimpleNamespace(repos={'api': '/work/api'}, hosts={'mini': 'mini'}, worktree_root='/trees')
+
+    def row(label, cwd):
+        return f'{label}\t{cwd}\t{label}\tdetached\tactive\tTask\tcodex\n'
+
+    local = dict(rows=row('api-1', '/work/api'), resume=[], scopes={'org/api': ['/work/api']},
+                 catalog={'repositories': [dict(repo='org/api', alias='api', path='/work/api')],
+                          'conversations': []})
+    # A legacy peer has no scope index. Keep its associated workspace and use
+    # the local canonical repository identity to reject the colliding alias.
+    remote = dict(rows=row('api-2', '/legacy/api/subdir') + row('api-3', '/other/api'), resume=[],
+                  catalog={'repositories': [dict(repo='other/api', alias='api', path='/other/api')],
+                           'conversations': [dict(repo='org/api', agent='codex', sid=str(i),
+                                                  title='x' * 1024, associations=[dict(workspace='/legacy/api')])
+                                             for i in range(24)]})
+    assert len(json.dumps(remote).encode()) > cache.LIMIT
+    memory = cache._Memory(collect=lambda spec: {'local': local, 'mini': remote}[spec['target']],
+                           submit=lambda work, *args: work(*args))
+    memory.restore({})
+    cache._private(cache._runtime())
+    with cache._Server(str(cache._runtime() / 'service.sock'), cache._Handler) as server:
+        server.configure()
+        server.memories[tuple(cache._client_context())] = memory
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            args = t_mod.build_parser().parse_args(['ls', 'api', '-w'])
+            assert t_mod.cmd_ls(cfg, args) == 0
+        finally:
+            server.shutdown()
+            worker.join(2)
+
+    out, err = capsys.readouterr()
+    assert 'api-1' in out and 'api-2' in out and 'api-3' not in out
+    assert 'unavailable' not in err
 
 
 @pytest.mark.parametrize('missing', [False, True])
