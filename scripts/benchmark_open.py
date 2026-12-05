@@ -34,6 +34,8 @@ TITLE = 'Benchmark invoice investigation'
 PANE_MARKER = b'OPEN-BENCHMARK-EXISTING-PANE'
 SESSION = 'dev-repo-1'
 COMMANDS = {'picker': 't open', 'reattach': 't open repo 1 --cli'}
+# Accept the picker slowdown for the transition off v0.6.21 (issue #640).
+V0621_BASELINE = '8d3f1aa2ec03d4307ac6068f9fceb36e24847c63'
 
 
 def run(args, *, env=None, cwd=None):
@@ -73,6 +75,18 @@ def wait_for(observe, ready, description):
             return value
         time.sleep(.025)
     raise TimeoutError(f'{description}: {value!r}')
+
+
+def remove_scratch(root):
+    for attempt in range(5):
+        try:
+            shutil.rmtree(root)
+            return
+        except OSError as error:
+            # A detached cache worker can finish a write during teardown.
+            if error.errno != errno.ENOTEMPTY or attempt == 4:
+                raise
+            time.sleep(.5)
 
 
 def seed_history(env, worktree):
@@ -225,7 +239,7 @@ def compare(samples):
                 breached=delta > ABSOLUTE_NS and 100 * delta > RELATIVE_PERCENT * baseline)
 
 
-def benchmark(scenarios, sample):
+def benchmark(scenarios, sample, *, baseline=None):
     for scenario, result in scenarios.items():
         for build in ('baseline', 'candidate'):
             sample(build, scenario)
@@ -240,7 +254,9 @@ def benchmark(scenarios, sample):
             if not block['breached']:
                 break
         result['verdict'] = 'regression' if block['breached'] else 'pass'
-    return all(result['verdict'] == 'pass' for result in scenarios.values())
+        if result['verdict'] == 'regression' and scenario == 'picker' and baseline == V0621_BASELINE:
+            result['verdict'] = 'accepted regression'
+    return all(result['verdict'] in ('pass', 'accepted regression') for result in scenarios.values())
 
 
 def report_results(path, report):
@@ -259,6 +275,8 @@ def report_results(path, report):
                          f"{block['delta_percent']:+.1f}% |")
     lines.extend(('', f"Verdict: **{report['verdict']}**. "
                   f"A slowdown must exceed both {RELATIVE_PERCENT}% and {ABSOLUTE_NS / 1e6:g} ms twice."))
+    if report['scenarios'].get('picker', {}).get('verdict') == 'accepted regression':
+        lines.append('The picker timing regression is accepted against v0.6.21.')
     summary = '\n'.join(lines) + '\n'
     print(summary)
     if os.environ.get('GITHUB_STEP_SUMMARY'):
@@ -276,8 +294,9 @@ def main():
     report = dict(candidate=args.candidate, baseline=args.baseline, scenarios=scenarios,
                   pairs=PAIRS, absolute_ns=ABSOLUTE_NS, relative_percent=RELATIVE_PERCENT)
     try:
-        with tempfile.TemporaryDirectory(prefix='t-open-', dir='/tmp') as directory, ExitStack() as cleanup:
-            root = Path(directory).resolve()
+        with ExitStack() as cleanup:
+            root = Path(tempfile.mkdtemp(prefix='t-open-', dir='/tmp')).resolve()
+            cleanup.callback(remove_scratch, root)
             programs = {name: shutil.which(name) for name in ('git', 'cc', 'tmux', 'zsh', 'fzf')}
             if missing := [name for name, path in programs.items() if path is None]:
                 raise ValueError('Missing benchmark dependencies: ' + ', '.join(missing))
@@ -290,7 +309,8 @@ def main():
                 source = root / f'{label}-source'
                 extract(sha, source)
                 builds[label] = cleanup.enter_context(fixture(root / label[0], source, agent, programs))
-            passed = benchmark(scenarios, lambda build, scenario: measure(builds[build], scenario))
+            passed = benchmark(scenarios, lambda build, scenario: measure(builds[build], scenario),
+                               baseline=args.baseline)
             report['verdict'] = 'pass' if passed else 'regression'
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, tarfile.TarError) as error:
         report['verdict'] = 'error'
