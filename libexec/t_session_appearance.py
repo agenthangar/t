@@ -158,12 +158,22 @@ PREVIOUS_MODELS = (
 )
 # Recognize the exact previous release's fragments when upgrading an existing session.
 PREVIOUS_TRAILING = TRAILING_STYLE + PREVIOUS_ACTION
-MANAGED_TRAILING = TRAILING_STYLE + PRIORITY_ACTION
+PREVIOUS_STAGE_TRAILING = TRAILING_STYLE + PRIORITY_ACTION
 EARLIER_LEADING = PREVIOUS_LEADING.replace(status_style('session_ink', 'session', 'bold'),
                                            '#[fg=#09232c bg=#9de6f5 bold]').replace(ACTION_SPACE, '14')
 STAGE_HINT = '#{?#{&&:#{e|>=:#{client_width},64},#{@t-appearance-stage-label}},│ #{@t-appearance-stage-label} ,}'
-MANAGED_LEADING = EARLIER_LEADING.replace('14,' + TAB_SPACE, '#{e|+:14,#{w:' + STAGE_HINT + '}},' + TAB_SPACE)
-MANAGED_LEADING = MANAGED_LEADING.removesuffix(EXTRA_LEFT) + status_style('muted', 'identity', 'nobold') + STAGE_HINT + EXTRA_LEFT
+PREVIOUS_STAGE_LEADING = EARLIER_LEADING.replace('14,' + TAB_SPACE, '#{e|+:14,#{w:' + STAGE_HINT + '}},' + TAB_SPACE)
+PREVIOUS_STAGE_LEADING = PREVIOUS_STAGE_LEADING.removesuffix(EXTRA_LEFT) + status_style('muted', 'identity', 'nobold') + STAGE_HINT + EXTRA_LEFT
+# The managed title row needs space for tmux's window list and both field gaps.
+# At compact widths keep a short watcher label intact before clipping the title.
+WATCH_OWNER = '#{&&:#{==:#{pane_pid},#{@t-watch-pid}},#{==:#{CLAUDE_RESUME_ID},#{@t-watch-sid}}}'
+COMPACT_RIGHT_LIMIT = f'#{{?{WATCH_OWNER},24,16}}'
+ROW_RIGHT_LIMIT = ('#{?#{e|<:#{client_width},64},0,'
+                   f'#{{?#{{&&:#{{e|<:#{{client_width}},88}},#{{e|>:#{{status-right-length}},{COMPACT_RIGHT_LIMIT}}}}},'
+                   f'{COMPACT_RIGHT_LIMIT},#{{status-right-length}}}}}}')
+MANAGED_LEADING = (PREVIOUS_STAGE_LEADING.replace(RIGHT_LIMIT, ROW_RIGHT_LIMIT)
+                   .replace('#{e|+:14,#{w:' + STAGE_HINT, '#{e|+:18,#{w:' + STAGE_HINT))
+MANAGED_TRAILING = PREVIOUS_STAGE_TRAILING.replace(RIGHT_LIMIT, ROW_RIGHT_LIMIT)
 NARROW_STATUS = '#{e|<:#{client_width},48}'
 STATUS_MODELS = '#{?#{@t-appearance-command},#[align=left]#{E:@t-appearance-workflow},}'
 STAGE_NAMES = {'planning': 'plan', 'implementation': 'build', 'review': 'review', 'delivery': 'ship'}
@@ -693,7 +703,8 @@ def sync_controls(tmux, socket, pane, target):
     callback = [sys.executable, str(Path(__file__).resolve())]
     signed = [socket, pane, target['sid'], target['start']]
     setting_command = shlex.join([*callback, 'setting', *signed])
-    if get(tmux, pane, '@t-appearance-setting') == setting_command:
+    if (get(tmux, pane, '@t-appearance-setting') == setting_command
+            and get(tmux, pane, '@t-appearance-row-layout') == '1'):
         return
     # A stage report can arrive before SessionStart refresh on an existing pane.
     # Upgrade its owned layout and mouse binding before publishing new ranges.
@@ -706,6 +717,7 @@ def sync_controls(tmux, socket, pane, target):
             install_status_badge(tmux, target['session'], pane)
     set_option(tmux, pane, '@t-appearance-menu', shlex.join([*callback, 'stages', *signed]))
     set_option(tmux, pane, '@t-appearance-setting', setting_command)
+    set_option(tmux, pane, '@t-appearance-row-layout', '1')
 
 
 def refresh(recovery, socket, pane, sid=None, agent_pid=None):
@@ -800,7 +812,8 @@ def install_status_badge(tmux, session, pane):
     default_second = second.startswith(('#[align=left]#{R:', '#[align=centre]#{P:#{?pane_active,'))
     if second and not owned_second and (current(secondary, False) or not default_second):
         return
-    updated = template.replace(EARLIER_LEADING, MANAGED_LEADING, 1).replace(PREVIOUS_LEADING, MANAGED_LEADING, 1).replace(PREVIOUS_TRAILING, MANAGED_TRAILING, 1)
+    updated = template.replace(PREVIOUS_STAGE_LEADING, MANAGED_LEADING, 1).replace(PREVIOUS_STAGE_TRAILING, MANAGED_TRAILING, 1)
+    updated = updated.replace(EARLIER_LEADING, MANAGED_LEADING, 1).replace(PREVIOUS_LEADING, MANAGED_LEADING, 1).replace(PREVIOUS_TRAILING, MANAGED_TRAILING, 1)
     if PRIORITY_ACTION not in updated:
         old_trailing = f'#{{?#{{@t-appearance-command}},{MANAGED_RIGHT},{STATUS_RIGHT}}}'
         updated = updated.replace(CLOCK_RIGHT_CONTENT, RIGHT_CONTENT).replace(OLD_RIGHT_CONTENT, RIGHT_CONTENT)

@@ -2147,8 +2147,10 @@ ownership hides the indicator; records expire after twelve seconds and the bar
 refreshes at least every two seconds.
 No prompts or credentials are stored. Outside tmux inference is unchanged.
 
-The session name and worktree sit at the left; existing custom tmux content is
-retained. Codex's native model, effort and context footer remains unchanged.
+The session name and worktree sit at the left. The watcher shows a short task
+label such as `Checking PR #123`. Concurrent watchers add a count such as `+1`.
+Session inventory and watcher details include the watcher IDs. The bar retains
+existing custom tmux content. Codex's native model, effort and context footer remains unchanged.
 Use the Field blocks presentation: a bold cyan name and active local activity,
 light text on dark cyan for worktree, watcher and idle context, amber for queued,
 waiting, cancelling or stale activity, and a light red failure block. Each block

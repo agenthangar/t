@@ -18,6 +18,7 @@ import time
 import uuid
 
 TTL = 15
+PR_RUN = re.compile(r'([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([1-9][0-9]*)@([0-9a-f]{40})')
 TERMINAL = {'succeeded', 'failed', 'timed_out', 'cancelled', 'error', 'completed', 'inactivity_timed_out', 'output_limit', 'busy'}
 
 
@@ -98,6 +99,24 @@ def label(items):
     return ('active ' if first.get('active') else 'stale ') + first['id'] + (f' +{len(visible)-1}' if len(visible) > 1 else '')
 
 
+def pane_label(visible, *, expired=False):
+    """Name the observed task in the status bar. Records put live watchers first."""
+    first = visible[0]
+    pr = PR_RUN.fullmatch(str(first.get('run_id', '')))
+    if pr:
+        subject = 'PR #' + pr[2]
+        text = 'Checking ' + subject
+    else:
+        subject, text = {
+            'local tests': ('tests', 'Running tests'),
+            'remote checks': ('checks', 'Checking job'),
+            'local worker': ('worker', 'Watching worker'),
+        }.get(str(first.get('kind')), ('job', 'Watching job'))
+    if expired or first.get('state') == 'stale':
+        text = 'Stale ' + subject
+    return text + (f' +{len(visible)-1}' if len(visible) > 1 else '')
+
+
 class Activity:
     def __init__(self, run_id, kind='runner', next_step='', identity=None):
         try:
@@ -147,8 +166,8 @@ class Activity:
             self.local['publish'](self.data['socket'], self.data['pane'], {
                 '@t-watch-pid': self.data['pane_pid'], '@t-watch-sid': self.data['session_id'],
                 '@t-watch-until': int(first['updated']) + TTL,
-                '@t-watch-label': (' ' + first['state'].capitalize() + ' ' + label(items) + ' ') if visible else ' Result ready ',
-                '@t-watch-expired': (' stale ' + first['id'] + ' ') if visible else '',
+                '@t-watch-label': (' ' + pane_label(visible) + ' ') if visible else ' Result ready ',
+                '@t-watch-expired': (' ' + pane_label(visible, expired=True) + ' ') if visible else '',
             })
         else:
             self.local['publish'](self.data['socket'], self.data['pane'], {'@t-watch-sid': ''})
@@ -205,7 +224,7 @@ def wait(read, timeout=60, progress=None, activity=None, interval=1):
 
 
 def runner(job_id, timeout=60, progress=None, next_step=''):
-    remote = re.fullmatch(r'([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([1-9][0-9]*)@([0-9a-f]{40})', job_id)
+    remote = PR_RUN.fullmatch(job_id)
     if remote:
         return github(remote[1], int(remote[2]), remote[3], timeout, progress, next_step)
     runners = helper('t_runners')

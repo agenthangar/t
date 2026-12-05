@@ -85,10 +85,9 @@ def watcher_status(socket, pane, info):
     sid = value.removeprefix('CLAUDE_RESUME_ID=')
     items = [item for item in watches['records'](sid) if item.get('socket') == socket and
              item.get('pane') == pane and item.get('pane_pid') == int(info[1])]
-    text = watches['label'](items)
-    if text != '—':
-        visible = next(item for item in items if item.get('active') or item.get('state') == 'stale')
-        return visible['state'].capitalize() + ' · ' + text
+    visible = [item for item in items if item.get('active') or item.get('state') == 'stale']
+    if visible:
+        return watches['pane_label'](visible)
     ready = [item for item in items if item.get('state') == 'result ready' and 0 <= time.time() - item['updated'] <= watches['TTL']]
     return 'Result ready' if ready else ''
 

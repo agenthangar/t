@@ -4,10 +4,12 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
 import tempfile
+import time
 
 import pytest
 
@@ -37,6 +39,60 @@ def server():
             yield socket, tmux
         finally:
             tmux('kill-server')
+
+
+def test_pr_watcher_label_in_managed_bar(appearance, server, tmp_path, monkeypatch):
+    import socket as network
+    socket, tmux = server
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path))
+    watcher = appearance.helper('t_watch')
+    local = appearance.helper('t_local_status')
+    sid = 'fixture-conversation'
+    pane = '%0'
+    session = 'dev-colors-1'
+    tmux('set-environment', '-t', session, 'CLAUDE_RESUME_ID', sid).check_returncode()
+    local['install'](socket, '=' + session + ':')
+    appearance.set_option(tmux, pane, appearance.COMMAND, 'managed')
+    appearance.set_option(tmux, pane, '@t-appearance-stage-label', 'active lead')
+    appearance.install_status_badge(tmux, session, pane)
+    pid = int(tmux('display-message', '-p', '-t', pane, '#{pane_pid}').stdout)
+    identity = dict(session_id=sid, host=network.gethostname(), socket=socket, pane=pane, pane_pid=pid)
+    watch = watcher['Activity']('example/repo#659@' + 'a' * 40, 'remote checks', identity=identity)
+    watch.update('watching remote checks')
+    assert local['watcher_status'](socket, pane, [pane, str(pid), session]) == 'Checking PR #659'
+    # Capture the cells drawn by a real client. An expanded status-format can
+    # contain the entire label even when the left and right fields overlap.
+    tmux('select-pane', '-t', pane, '-T', 'Investigate saved conversations in a relocated workspace | colors-1')
+    grid_socket = str(Path(socket).with_name('grid'))
+    env = dict(os.environ, HOME=str(tmp_path), TERM='xterm-256color', SHELL='/bin/sh')
+    for key in ('TMUX', 'TMUX_PANE'):
+        env.pop(key, None)
+
+    def grid(*args):
+        return subprocess.run(['tmux', '-f', '/dev/null', '-S', grid_socket, *args],
+                              env=env, text=True, capture_output=True, timeout=5)
+
+    attach = shlex.join(['env', '-u', 'TMUX', '-u', 'TMUX_PANE', 'tmux', '-S', socket, 'attach', '-t', session])
+    try:
+        grid('new-session', '-d', '-x', '95', '-y', '24', '-s', 'display', attach).check_returncode()
+        for width in (95, 86, 110):
+            grid('resize-window', '-t', 'display', '-x', str(width), '-y', '24').check_returncode()
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline:
+                cells = grid('capture-pane', '-pN', '-t', 'display').stdout.splitlines()
+                if tmux('list-clients', '-F', '#{client_width}').stdout.strip() == str(width) and len(cells) >= 2:
+                    line = cells[-2]
+                    if len(line) == width and all(label in line for label in ('active lead', 'Checking PR #659', 'priority')):
+                        assert watch.data['id'] not in line
+                        break
+                time.sleep(.05)
+            else:
+                pytest.fail(f'Missing watcher or stage at {width} columns: {cells[-2:]}')
+    finally:
+        grid('kill-server')
+    assert appearance.get(tmux, pane, '@t-watch-expired').strip() == 'Stale PR #659'
+    watch.finish({'status': 'succeeded'})
+    assert appearance.get(tmux, pane, '@t-watch-label').strip() == 'Result ready'
 
 
 def test_apply_restores_local_and_inherited_styles_in_real_tmux(appearance, server):
@@ -161,6 +217,11 @@ def test_status_badge_is_idempotent_and_preserves_status_controls(appearance, se
     assert tmux('show-options', '-qv', '-t', 'dev-colors-1:', 'status').stdout.strip() == '2'
     assert tmux('show-options', '-gv', 'status').stdout.strip() == 'on'
     assert tmux('show-options', '-qv', '-t', 'dev-colors-1:', 'status-format[1]').stdout.strip() == appearance.STATUS_MODELS
+    old_widths = configured.replace(appearance.MANAGED_LEADING, appearance.PREVIOUS_STAGE_LEADING).replace(
+        appearance.MANAGED_TRAILING, appearance.PREVIOUS_STAGE_TRAILING)
+    tmux('set-option', '-t', 'dev-colors-1:', option, old_widths).check_returncode()
+    appearance.install(recovery, socket, 'dev-colors-1')
+    assert tmux('show-options', '-v', '-t', 'dev-colors-1:', option).stdout.rstrip('\n') == configured
     # Recreate the old session-local layout, including the previous clock filter.
     for badge, hint in ((appearance.LEGACY_CLICK_BADGE, appearance.LEGACY_HINT),
                         (appearance.LEGACY_PANE_BADGE, appearance.STATUS_HINT)):
