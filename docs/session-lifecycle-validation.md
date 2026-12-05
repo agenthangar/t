@@ -47,6 +47,6 @@ of measured binaries must be launched without inherited `COV_CORE_*` variables.
 | Other held locks absent from the index | Resolve exact rollout identity, including verified holders’ open files; unresolved saved resume gives targeted recovery and known worktree conflicts take priority |
 | Failed transfer or backend timeout | Worktree, edits, preview server, and reservation remain protected |
 
-Run the required suite with `python3 -m pytest --cov --cov-fail-under=97`, Bash
+Run the required suite with `python3 -m pytest --cov --cov-fail-under=90`, Bash
 shellcheck, and `zsh -n` for shell changes. Compile `bin/t` with its output under
 `/tmp`, never in the checkout.

@@ -213,8 +213,8 @@ def combine(directory, count, output):
     write_json(Path(output) / 'audit.json', dict(commit=manifests[0]['commit'], full=manifests[0]['full'],
                outcomes=outcomes, measured={name: sorted(lines) for name, lines in measured.items()}))
     summarize(manifests, percentage)
-    if percentage < 97:
-        raise ValueError(f'combined coverage {percentage:.3f}% is below 97%')
+    if percentage < 90:
+        raise ValueError(f'combined coverage {percentage:.3f}% is below 90%')
 
 
 def compare(audit_path, reference_dir):

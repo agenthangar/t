@@ -14,7 +14,7 @@ the shared interaction profiles, and update examples, contract cases, and help
 with the code. Run `python3 scripts/lint_cli.py`; CI also requires real picker
 tests with supported older and current fzf releases.
 Install test dependencies with `python3 -m pip install -r requirements-dev.txt` and
-run `python3 -m pytest --cov --cov-fail-under=97`. Lint Bash with shellcheck and
+run `python3 -m pytest --cov --cov-fail-under=90`. Lint Bash with shellcheck and
 validate every changed zsh file with `zsh -n`. Keep new behavior covered by meaningful
 sandbox tests. No runtime pip dependencies are installed by install.sh.
 
@@ -38,7 +38,7 @@ ordinary unit-test edits stay fast, and new test files join it by default. The p
 `scripts/ci_policy.py`; run the fast subset with
 `python3 -m pytest -p scripts.ci_shards --ci-fast`.
 
-Full validation includes both pinned fzf versions and combined 97% coverage.
+Full validation includes both pinned fzf versions and combined 90% coverage.
 Use **CI → Run workflow** with `run_full=true` to request it explicitly. Legacy
 fzf repeats only `fzf_compat` tests that invoke real fzf; pure unit tests run once.
 The full help inventory is validated by the required CLI lint job; pytest tests

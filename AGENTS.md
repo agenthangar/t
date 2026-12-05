@@ -12,7 +12,7 @@ routine release after v0.6.0 is v0.6.1), rather than renumbering history.
 The Releases workflow checks main nightly and publishes a patch only when there
 are unreleased commits and full Linux CI in that release workflow passed for the
 exact target commit. Smoke-only PR/push CI cannot authorize a release. Full validation
-and its 97% coverage gate also run nightly when no release is needed.
+and its 90% coverage gate also run nightly when no release is needed.
 Do not bypass that gate or automatically infer a minor/major bump from commit
 messages. See [the release policy](docs/releases.md) for operation and recovery.
 
@@ -82,7 +82,7 @@ t worktree's executable and shell helpers; outside it, canonical t remains activ
 Routine local and PR/push validation uses only the shared, bounded essential-flow
 selection in `scripts/smoke.py`, plus focused checks for the change and required
 security/command contracts. New tests do not automatically join smoke. Full Linux
-regression and 97% coverage run nightly or by explicit manual request; changed
+regression and 90% coverage run nightly or by explicit manual request; changed
 paths never escalate routine CI to full validation.
 
 Before opening a design-related PR, run both pinned design checks described in

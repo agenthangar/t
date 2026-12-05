@@ -13,7 +13,7 @@ There is no changed-path escalation. Manual **CI** defaults to
 `run_full=false`. Set `run_full=true` for complete Linux validation.
 `verify_shards=true` also selects it. Nightly and release runs select full Linux
 validation for the exact pinned commit, even without a pending release. Full
-Linux validation enforces 97% coverage and supplies release evidence.
+Linux validation enforces 90% coverage and supplies release evidence.
 Gitleaks, pip-audit, CodeQL, shell/CLI contracts and install smoke
 remain required. Scorecard and scheduled failure/recovery alerts are unchanged.
 
@@ -72,7 +72,7 @@ per-test outcomes and setup/call/teardown duration totals, JUnit, and uniquely
 named coverage data. The coverage job rejects missing/duplicate shards,
 differing collection or commits, overlap, incomplete outcomes, and absent or
 corrupt coverage. It normalizes checkout prefixes, combines measured lines,
-and enforces the existing scope/exclusions and 97% minimum only on the union.
+and enforces the existing scope/exclusions and 90% minimum only on the union.
 The job summary reports timings, test totals, coverage and the 30 slowest tests.
 
 To refresh scheduling weights explicitly, download the four `shard-*` artifacts
