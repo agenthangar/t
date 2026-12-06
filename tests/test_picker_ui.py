@@ -578,7 +578,7 @@ _pr_state_flush() { :; }
                         break
                     cursor = position + len(value)
                 has_focus = focused is None or any(
-                    '▸' in line and focused in line for line in screen.splitlines())
+                    re.match(r'^[\s│┃]*▸', line) and focused in line for line in screen.splitlines())
                 if (text in screen and (row_pattern is None or re.search(row_pattern, screen, re.MULTILINE))
                         and not any(value in screen for value in absent) and not any(value in results for value in absent_rows)
                         and in_order and has_focus
@@ -1638,8 +1638,8 @@ def test_unified_picker_searches_titles_only_and_keeps_saved_parent(picker):
                       'Restore keyboard navigation', 'Polish empty states'))
     keys('Escape')
     wait('Fix token refresh', focused='Fix token refresh', absent_rows=('Trace slow requests',))
-    keys('-l', 'Trace')
-    frame = wait('Trace slow requests', focused='Trace slow requests',
+    keys('-l', 'Trace slow requests')
+    frame = wait('open> Trace slow requests', focused='Trace slow requests',
                  ordered=('Fix token refresh', 'Trace slow requests'),
                  absent=('Rotate signing keys',))
     assert '▾ 1 more' in frame
@@ -1776,6 +1776,8 @@ def test_unified_marks_survive_filters_and_title_search(picker, outcome):
     wait('Rotate signing keys', focused='Rotate signing keys')
     keys('Tab')
     wait('2 marked')
+    keys('-l', ' keys')
+    wait('open> signing keys', focused='Rotate signing keys', ordered=('1/1 (1)', '2 marked'))
     keys('Escape')
     wait('2 marked', absent=('clear search',))
     if outcome == 'cancel':

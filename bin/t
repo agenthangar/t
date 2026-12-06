@@ -698,7 +698,8 @@ def _resume_picker_update(directory, picker, status, rebuild=None, *, preserve_m
             # picker restores focus by verified identity on both fzf versions.
             tracking = '' if unified else os.environ.get('T_PICKER_TRACK', '')
             preserve = 'deselect-all+' if enriched_ids else tracking + os.environ.get('T_PICKER_CLEAR_MARKS', '')
-            action += '+' + preserve + 'reload-sync(cat "$T_PICKER_CURRENT")'
+            reload = os.environ.get('T_PICKER_RELOAD', 'reload-sync(cat "$T_PICKER_CURRENT")')
+            action += '+' + preserve + reload
         picker.request(action)
         ready = snapshot / 'ready'
         while not ready.exists():

@@ -363,6 +363,8 @@ Tab mark ✓"
   # New fzf versions retain marks for identities still visible after reload.
   # Older versions clear marks explicitly so a hidden target cannot be accepted.
   export T_PICKER_CLEAR_MARKS='deselect-all+'
+  # shellcheck disable=SC2016
+  export T_PICKER_RELOAD='reload-sync(cat "$T_PICKER_CURRENT")'
   _t_picker_fzf_help=$(command fzf --help </dev/null 2>/dev/null)
   unset T_PICKER_NATIVE_FOOTER T_PICKER_PAN
   if [ "${T_PICKER_SESSION_FILTERS:-}" = open ]; then
@@ -435,8 +437,14 @@ Tab mark ✓"
       # One start binding combines viewport registration and live refresh.
       # shellcheck disable=SC2016
       _t_picker_start='execute-silent(printf "%s" "$FZF_PORT" > "$T_PICKER_VIEWS/pan-port")'
+      if [ "${T_PICKER_UNIFIED:-}" = 1 ] && [ -n "$T_PICKER_CLEAR_MARKS" ]; then
+        # Legacy fzf can deadlock when load and keystrokes share its event queue.
+        # Signal mark restoration from the reload command on those versions.
+        # shellcheck disable=SC2016
+        T_PICKER_RELOAD='reload-sync(cat "$T_PICKER_CURRENT" && touch "$T_PICKER_VIEWS/marks-reload")'
+      fi
       # shellcheck disable=SC2016
-      set -- --disabled --listen=127.0.0.1:0 --bind='f11:execute-silent(cp "$T_PICKER_VIEWS/pan-sync-request-1" "$T_PICKER_VIEWS/pan-sync-ack"),f12:execute-silent(cp "$T_PICKER_VIEWS/pan-sync-request-0" "$T_PICKER_VIEWS/pan-sync-ack")' --bind='change:execute-silent(sh "$T_PICKER_TOGGLE" search {q})+transform-header(cat "$T_PICKER_CURRENT_HEADER")+reload-sync(cat "$T_PICKER_CURRENT")' "$@"
+      set -- --disabled --listen=127.0.0.1:0 --bind='f11:execute-silent(cp "$T_PICKER_VIEWS/pan-sync-request-1" "$T_PICKER_VIEWS/pan-sync-ack"),f12:execute-silent(cp "$T_PICKER_VIEWS/pan-sync-request-0" "$T_PICKER_VIEWS/pan-sync-ack")' --bind='change:execute-silent(sh "$T_PICKER_TOGGLE" search {q})+transform-header(cat "$T_PICKER_CURRENT_HEADER")+'"$T_PICKER_RELOAD" "$@"
     fi
     if { [ "${T_PICKER_SESSION_FILTERS:-}" = resume ] || [ "${T_PICKER_SESSION_FILTERS:-}" = recovery ]; } && [ -n "$_t_picker_terminal" ] && [ "${_t_picker_size#* }" -gt 40 ] && [ "${_t_picker_size%% *}" -gt 14 ]; then
       case $_t_picker_fzf_help in
@@ -510,7 +518,7 @@ SH
   # reload, which may supersede the remaining actions in a binding.
   # Expanded by fzf's action shell, not by this shell.
   # shellcheck disable=SC2016
-  _t_picker_bind="ctrl-a:${T_PICKER_CLEAR_MARKS}"'execute-silent(sh "$T_PICKER_TOGGLE" all)+transform-header(cat "$T_PICKER_CURRENT_HEADER")+reload-sync(cat "$T_PICKER_CURRENT"),ctrl-f:'"${T_PICKER_CLEAR_MARKS}"'execute-silent(sh "$T_PICKER_TOGGLE" default)+transform-header(cat "$T_PICKER_CURRENT_HEADER")+reload-sync(cat "$T_PICKER_CURRENT")'
+  _t_picker_bind="ctrl-a:${T_PICKER_CLEAR_MARKS}"'execute-silent(sh "$T_PICKER_TOGGLE" all)+transform-header(cat "$T_PICKER_CURRENT_HEADER")+'"$T_PICKER_RELOAD"',ctrl-f:'"${T_PICKER_CLEAR_MARKS}"'execute-silent(sh "$T_PICKER_TOGGLE" default)+transform-header(cat "$T_PICKER_CURRENT_HEADER")+'"$T_PICKER_RELOAD"
   if [ -n "$T_PICKER_SESSION_MASK" ]; then
     _t_picker_bind=
     _t_picker_second_key=
@@ -526,7 +534,7 @@ SH
     for _t_picker_spec in ctrl-a:all ctrl-f:default "$_t_picker_first_key" "$_t_picker_second_key"; do
       [ -n "$_t_picker_spec" ] || continue
       _t_picker_key=${_t_picker_spec%:*} _t_picker_action=${_t_picker_spec#*:}
-      _t_picker_bind="${_t_picker_bind}${_t_picker_bind:+,}${_t_picker_key}:${T_PICKER_CLEAR_MARKS}execute-silent(sh \"\$T_PICKER_TOGGLE\" $_t_picker_action)+transform-header(cat \"\$T_PICKER_CURRENT_HEADER\")+reload-sync(cat \"\$T_PICKER_CURRENT\")"
+      _t_picker_bind="${_t_picker_bind}${_t_picker_bind:+,}${_t_picker_key}:${T_PICKER_CLEAR_MARKS}execute-silent(sh \"\$T_PICKER_TOGGLE\" $_t_picker_action)+transform-header(cat \"\$T_PICKER_CURRENT_HEADER\")+$T_PICKER_RELOAD"
     done
   fi
   if [ -n "${T_PICKER_FILTER_HELPER:-}" ]; then
@@ -560,7 +568,7 @@ SH
         settings|interface) _t_picker_execute=execute ;;
         agent|host|repo) [ "${T_PICKER_UNIFIED:-}" = 1 ] || _t_picker_execute=execute ;;
       esac
-      _t_picker_bind="${_t_picker_bind}${_t_picker_bind:+,}${_t_picker_key}:${T_PICKER_CLEAR_MARKS}${_t_picker_execute}(sh \"\$T_PICKER_TOGGLE\" $_t_picker_action$_t_picker_args)+transform-header(cat \"\$T_PICKER_CURRENT_HEADER\")+reload-sync(cat \"\$T_PICKER_CURRENT\")"
+      _t_picker_bind="${_t_picker_bind}${_t_picker_bind:+,}${_t_picker_key}:${T_PICKER_CLEAR_MARKS}${_t_picker_execute}(sh \"\$T_PICKER_TOGGLE\" $_t_picker_action$_t_picker_args)+transform-header(cat \"\$T_PICKER_CURRENT_HEADER\")+$T_PICKER_RELOAD"
     done
   fi
   if [ -n "${T_PICKER_FILTER_HELPER:-}" ]; then
@@ -571,7 +579,7 @@ SH
       # shellcheck disable=SC2016
       _t_picker_bind="$_t_picker_bind,"'alt-f:execute-silent(sh "$T_PICKER_TOGGLE" edit-filters)+transform-header(cat "$T_PICKER_CURRENT_HEADER")'
       fi
-      _t_picker_bind="${_t_picker_bind},alt-m:${T_PICKER_CLEAR_MARKS}execute-silent(sh \"\$T_PICKER_TOGGLE\" merged)+transform-header(cat \"\$T_PICKER_CURRENT_HEADER\")+reload-sync(cat \"\$T_PICKER_CURRENT\")"
+      _t_picker_bind="${_t_picker_bind},alt-m:${T_PICKER_CLEAR_MARKS}execute-silent(sh \"\$T_PICKER_TOGGLE\" merged)+transform-header(cat \"\$T_PICKER_CURRENT_HEADER\")+$T_PICKER_RELOAD"
       if [ "${T_PICKER_RESUME_LAST:-}" = 1 ]; then
         if [ "${T_PICKER_UNIFIED:-}" != 1 ]; then
           # The legacy resume picker still uses strict explicit discovery.
@@ -596,7 +604,7 @@ SH
         if [ "$T_PICKER_SESSION_FILTERS" = recovery ]; then
           # Recovery refresh reads a local snapshot without waiting for hosts.
           # shellcheck disable=SC2016
-          _t_picker_bind="${_t_picker_bind},ctrl-u:${_t_picker_track}${T_PICKER_CLEAR_MARKS}"'execute-silent(sh -c "$T_PICKER_REFRESH_CALLBACK")+execute-silent(sh "$T_PICKER_TOGGLE" current)+transform-header(cat "$T_PICKER_CURRENT_HEADER")+reload-sync(cat "$T_PICKER_CURRENT")'
+          _t_picker_bind="${_t_picker_bind},ctrl-u:${_t_picker_track}${T_PICKER_CLEAR_MARKS}"'execute-silent(sh -c "$T_PICKER_REFRESH_CALLBACK")+execute-silent(sh "$T_PICKER_TOGGLE" current)+transform-header(cat "$T_PICKER_CURRENT_HEADER")+'"$T_PICKER_RELOAD"
         elif [ -n "$_t_picker_viewport" ]; then
           export FZF_API_KEY T_PICKER_TRACK="$_t_picker_track"
           [ "${T_PICKER_PAN:-}" = 1 ] || FZF_API_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
@@ -624,7 +632,7 @@ SH
         case $T_PICKER_SESSION_FILTERS in open|kill) continue ;; esac
       fi
       _t_picker_key=${_t_picker_spec%:*} _t_picker_action=${_t_picker_spec#*:}
-      _t_picker_bind="${_t_picker_bind},${_t_picker_key}:${T_PICKER_CLEAR_MARKS}execute-silent(sh \"\$T_PICKER_TOGGLE\" sort-$_t_picker_action)+transform-header(cat \"\$T_PICKER_CURRENT_HEADER\")+reload-sync(cat \"\$T_PICKER_CURRENT\")"
+      _t_picker_bind="${_t_picker_bind},${_t_picker_key}:${T_PICKER_CLEAR_MARKS}execute-silent(sh \"\$T_PICKER_TOGGLE\" sort-$_t_picker_action)+transform-header(cat \"\$T_PICKER_CURRENT_HEADER\")+$T_PICKER_RELOAD"
     done
   fi
   if [ -n "${T_OPEN_OBSERVE:-}" ] || { [ "${T_PICKER_SESSION_FILTERS:-}" = open ] && [ -n "${T_PICKER_KILL_CALLBACK:-}" ]; }; then
@@ -674,8 +682,9 @@ SH
       # shellcheck disable=SC2016
       _t_picker_accept='execute-silent(touch "$T_PICKER_VIEWS/open-accept")+accept'
       # shellcheck disable=SC2016
-      set -- --bind="tab:${_t_picker_mark}+down,right-click:${_t_picker_mark},double-click:$_t_picker_accept" \
-        --bind='load:execute-silent(touch "$T_PICKER_VIEWS/marks-reload")' "$@"
+      set -- --bind="tab:${_t_picker_mark}+down,right-click:${_t_picker_mark},double-click:$_t_picker_accept" "$@"
+      # shellcheck disable=SC2016
+      [ -n "$T_PICKER_CLEAR_MARKS" ] || set -- --bind='load:execute-silent(touch "$T_PICKER_VIEWS/marks-reload")' "$@"
     fi
     # shellcheck disable=SC2016
     set -- --bind='focus:execute-silent(sh "$T_PICKER_TOGGLE" focus {})+transform-header(cat "$T_PICKER_CURRENT_HEADER")' "$@"
