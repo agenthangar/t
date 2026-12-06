@@ -15,11 +15,12 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'libexec'))
 
 
 def unified_mockup_rows(*, closed_sid='empty'):
-    layout = '{:<8}  {:<4}  {:<4}  {:<5}  {:<5}  {:<16}  {}'
-    headings = layout.format('PRS', 'REPO', 'SLOT', 'AGENT', 'HOST', 'LAST TURN', 'TITLE')
+    from t_picker_unified import format_columns
+
     fixtures = (
         ('api', '3', 'live-api', '/local/api/3', 'Fix token refresh', 'here', '-', 'attached', '○ #81', '26'),
         ('api', '3', 'rotate', '/local/api/3', 'Rotate signing keys', '-', 'local', '-', '↴ #79', '21'),
@@ -31,15 +32,14 @@ def unified_mockup_rows(*, closed_sid='empty'):
     )
     result = []
     for repo, slot, sid, path, title, loc, origin, state, pr, day in fixtures:
-        host = 'local' if loc in ('-', 'here') else loc
         turn = f'2026-11-{day} 12:00'
-        display = layout.format(pr, repo, slot, '>_', host, turn, title)
         work = {'empty': 'complete', 'mini-api': 'unknown', 'navigation': 'unknown'}.get(sid, 'unfinished')
         closed = '2026-11-28T12:00:00Z' if sid == closed_sid else '-'
         fields = [repo, slot, sid, path, turn, title, loc, '-', origin, 'codex',
-                  f'2026-11-{day}T12:00:00Z', '-', 'UNKNOWN', closed, '-', work, '-', state, display]
+                  f'2026-11-{day}T12:00:00Z', '-', 'UNKNOWN', closed, '-', work, '-', state, pr]
         result.append('\t'.join(fields))
-    return headings, '\n'.join(result) + '\n'
+    headings, rows = format_columns(result, ['mini'])
+    return headings, '\n'.join(rows) + '\n'
 
 
 def assert_compact_host_health(frame, *states, refresh=True):
@@ -218,7 +218,7 @@ def picker(t_mod):
             picker_cmd = (mode_env + '_t_fzf_filtered "$(cat "$HOME/default")" "$(cat "$HOME/all")" '
                           + mode + ' unattached "⬡ codex · ✱ claude" "" --prompt="' + mode + ' > "')
             if profile == 'unified':
-                picker_cmd += ' --prompt="open (30d)> "'
+                picker_cmd += ' --prompt="open> "'
             if profile == 'list-rich':
                 picker_cmd += " --with-nth=5,4 --preview='printf \"%s\\n\" {4}'"
             if profile == 'single':
@@ -359,7 +359,7 @@ esac
                                '}\n')
                     picker_cmd = 't session resume repo --days all'
             if profile in ('public-unified-open', 'public-unified-resume', 'public-unified-all', 'public-unified-invalidated',
-                           'public-unified-invalidated-resume'):
+                           'public-unified-invalidated-resume', 'public-unified-facets'):
                 shell = 'zsh -f'
                 env.update(T_NO_UPDATE_CHECK='1', T_NO_AUTORELOAD='1', T_DISCOVERY_COLLECTOR='1',
                            T_LOCAL_RC=str(root / 'local.zsh'))
@@ -379,6 +379,21 @@ _t_resume_history_candidates() {
     printf '%s\tapi\t5\t%s\t%s/oldtree\tNov 26 12:00\t%s\tlocal\tcodex\t2026-11-26T12:00:00Z\tlocal:api\tNONE\t-\t-\tunknown\trecorded\tlocal\n' \
       "$((${T_RESUME_CUTOFF:-0} ? T_RESUME_CUTOFF - age : EPOCHSECONDS - (30 + age) * 86400))" "$sid" "$HOME" "$label"
   done
+  if [[ ${T_PICKER_FACET_FIXTURE:-} == 1 ]]; then
+    local slot tree state closed refs
+    for slot tree sid label state closed refs in \
+      3 tree closed-child 'Revisit closed child' NONE 2026-11-29T12:00:00Z - \
+      3 tree sibling 'Review sibling' NONE - - \
+      6 pr-open open-pr 'Open pull request' OPEN - 'fixture/api#81:OPEN' \
+      7 pr-draft draft-pr 'Draft pull request' OPEN - 'fixture/api#82:OPEN' \
+      8 pr-conflict conflict-pr 'Conflicted pull request' OPEN - 'fixture/api#83:OPEN' \
+      9 pr-closed closed-pr 'Closed pull request' CLOSED - 'fixture/api#84:CLOSED' \
+      10 pr-unknown unknown-pr 'Unknown pull request' UNKNOWN - 'fixture/api#85:UNKNOWN' \
+      11 pr-mixed mixed-pr 'Two pull requests' MIXED - 'fixture/api#93:OPEN fixture/api#94:MERGED'; do
+      printf '%s\tapi\t%s\t%s\t%s/%s\tNov 25 12:00\t%s\tlocal\tcodex\t2026-11-25T12:00:00Z\tlocal:api\t%s\t%s\t%s\tunknown\trecorded\tlocal\n' \
+        "$((EPOCHSECONDS - 100))" "$slot" "$sid" "$HOME" "$tree" "$label" "$state" "$closed" "$refs"
+    done
+  fi
 }
 _t_with_progress() { shift; "$@"; }
 _t_history_attach() { print -r -- "OPEN $1 $2" >> "$HOME/selected"; }
@@ -387,6 +402,18 @@ _t_resume_close_owner() { print -r -- "CLOSE $1 $3" >> "$HOME/selected"; }
 _t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
 : > "$HOME/selected"
 ''')
+                if profile == 'public-unified-facets':
+                    env['T_PICKER_FACET_FIXTURE'] = '1'
+                    prefix += r'''
+_pr_state_tag() {
+  REPLY_PR_STATE=UNKNOWN REPLY_PR_BADGE= REPLY_PR_PREVIEW=
+  case $1 in
+    */82) REPLY_PR_STATE=OPEN REPLY_PR_BADGE=DRAFT ;;
+    */83) REPLY_PR_STATE=OPEN REPLY_PR_BADGE=CONFLICT ;;
+  esac
+}
+_pr_state_flush() { :; }
+'''
                 if profile.startswith('public-unified-invalidated'):
                     (root / 'loaded-fzf.sh').write_text((ROOT / 'ui/fzf.sh').read_text())
                     (root / 'invalid-fzf.sh').write_text('\n' * 720 + 'e\n_t_fzf_single|_t_fzf_multi) "$@" ;;\n')
@@ -395,6 +422,7 @@ _t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
                 picker_cmd = {'public-unified-open': 't session open api --local',
                               'public-unified-resume': 't session resume api',
                               'public-unified-all': 't session open api --local --days all',
+                              'public-unified-facets': 't session open api --local',
                               'public-unified-invalidated': 't session open api --local',
                               'public-unified-invalidated-resume': 't session resume api'}[profile]
                 redirect = ''
@@ -541,7 +569,7 @@ _t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
                 assert (root / 'screen-modes').read_text().strip() == '0:0:0'
                 restored = (root / 'restored-screen').read_text()
                 assert 'caller output' in restored
-                assert 'open (30d)>' not in restored and '<64;66;12M' not in restored
+                assert 'open>' not in restored and '<64;66;12M' not in restored
             assert not list(root.glob('t-picker.*'))
             return (root / 'selected').read_text().splitlines()
 
@@ -614,7 +642,7 @@ def test_public_resume_ctrl_b_resumes_exact_last_closed(picker, query):
 def test_public_resume_ctrl_u_refreshes_actual_discovery_without_launching(picker):
     start, wait, keys, finish = picker
     start(profile='public-resume-refresh', mode='resume', width=105, height=24)
-    screen = wait('Second Task', absent=['↻ local'], focused='Second Task',
+    screen = wait('Second Task', absent=['… local'], focused='Second Task',
                   ordered=['Host', 'REPO', 'Second Task'])
     assert_compact_host_health(screen, '✓ local')
     assert 'HOTKEYS' not in screen
@@ -633,13 +661,13 @@ def test_public_resume_ctrl_u_refreshes_actual_discovery_without_launching(picke
     keys.hold_collector()
     keys.saved_resume_row(3, 'New Task')
     keys('C-u')
-    screen = wait('↻ local', absent=['Skip waiting'], focused='First Task')
-    assert '> Task' in screen and '(1)' in screen
-    assert_compact_host_health(screen, '↻ local')
+    screen = wait('… local', absent=['Skip waiting'], focused='First Task')
+    assert '> Task' in screen and '(1)' in screen, screen
+    assert_compact_host_health(screen, '… local')
     keys('Up')
-    wait('↻ local', absent=['Skip waiting'], focused='Second Task')
+    wait('… local', absent=['Skip waiting'], focused='Second Task')
     keys('Down')
-    wait('↻ local', focused='First Task')
+    wait('… local', focused='First Task')
     keys.release_collector()
     screen = wait('New Task', ordered=('3/3 (1)', 'New Task'),
                   focused='First Task', timeout=15)
@@ -681,15 +709,16 @@ def test_empty_public_resume_can_refresh_in_a_short_terminal(picker):
 def test_resume_adopts_warm_background_discovery_without_a_keypress(picker):
     start, wait, keys, finish = picker
     start(profile='public-resume-refresh', mode='resume', warm_resume=True, width=105, height=24)
-    screen = wait('↻ local', focused='Second Task', timeout=15)
-    assert_compact_host_health(screen, '↻ local')
+    screen = wait('… local', focused='Second Task', timeout=15)
+    assert_compact_host_health(screen, '… local')
     keys('-l', 'Task')
+    wait('> Task', focused='Second Task', ordered=('2/2 (0)', 'Esc clear search'))
     keys('Tab')
     wait('(1)', focused='First Task')
     keys.release_collector()
-    screen = wait('3/3 (1)', focused='First Task', absent=['↻ local'], timeout=15)
+    screen = wait('New Task', focused='First Task', ordered=('> Task', '3/3 (1)', '✓ local', 'New Task'),
+                  absent=('… local',), timeout=15)
     assert any('✓' in line and 'Second Task' in line for line in screen.splitlines()), screen
-    assert 'New Task' in screen and '✓ local' in screen and '> Task' in screen
     keys('Escape')
     wait('Esc cancel', absent=('> Task',))
     assert finish('Escape', status=130) == []
@@ -699,7 +728,7 @@ def test_resume_adopts_warm_background_discovery_without_a_keypress(picker):
 def test_resume_backfill_updates_open_picker_with_query_focus_and_marks(picker):
     start, wait, keys, finish = picker
     start(profile='public-resume-refresh', mode='resume', width=105, height=44, warm_history=True)
-    wait('Second Task', absent=['↻ local'], focused='Second Task', timeout=45)
+    wait('Second Task', absent=['… local'], focused='Second Task', timeout=45)
     keys('-l', 'k')
     wait('> k', focused='Second Task', timeout=20)
     keys('Tab')
@@ -1501,14 +1530,14 @@ def test_resume_filter_editor_and_hidden_badge_keep_native_counts(picker, width,
 def test_resume_pan_barrier_accepts_background_snapshot_growth(picker):
     start, wait, keys, finish = picker
     start(profile='public-resume-refresh', mode='resume', warm_resume=True, width=105, height=24)
-    frame = wait('↻ local', focused='Second Task', timeout=15)
+    frame = wait('… local', focused='Second Task', timeout=15)
     row = next(i for i, line in enumerate(frame.splitlines(), 1) if '▸' in line and 'filters ▸' not in line)
     keys('Tab')
     wait('(1)', focused='First Task')
     keys.release_collector()
     # Every wheel turn runs the input/API barrier while discovery can grow all.
     keys('-l', f'\x1b[<65;12;{row}M' * 8 + f'\x1b[<64;12;{row}M' * 8)
-    frame = wait('3/3 (1)', focused='First Task', absent=['↻ local'], timeout=15)
+    frame = wait('3/3 (1)', focused='First Task', absent=['… local'], timeout=15)
     assert any('✓' in line and 'Second Task' in line for line in frame.splitlines()), frame
     assert finish('Escape', status=130) == []
 
@@ -1629,14 +1658,15 @@ def test_unified_picker_matches_approved_mockup(picker):
     wait('Repository: web', absent=('Fix token refresh',))
     keys('C-r')
     wait('Fix token refresh', ordered=('Fix token refresh', 'Polish empty states'), absent=('Repository:',))
-    keys('C-y')
-    frame = wait('SORT  Last closed ↓', ordered=('LAST CLOSED ↓', 'Polish empty states', 'Fix token refresh'))
-    assert '2026-11-28' in next(line for line in frame.splitlines() if 'Polish empty states' in line)
-    assert '2026-11-26' not in next(line for line in frame.splitlines() if 'Fix token refresh' in line)
-    keys('C-y')
-    wait('SORT  Repository ↑', ordered=('REPO↑', 'Fix token refresh', 'Measure upload latency', 'Polish empty states'))
+    for sort, heading in (('Repository ↑', 'REPO'), ('Agent ↑', 'AGENT'), ('Host ↑', 'HOST'),
+                          ('Session ↑', 'SLOT'), ('Last turn ↓', 'LAST TURN')):
+        keys('C-y')
+        arrow = sort[-1]
+        ordered = ('Fix token refresh', 'Measure upload latency', 'Polish empty states') if heading == 'REPO' else ()
+        wait('SORT  ' + sort, row_pattern=rf'\b{heading} ?{arrow}',
+             ordered=ordered, absent=('LAST CLOSED',))
     keys('C-s')
-    wait('SORT  Snapshot order', absent=('REPO↑', 'LAST TURN ↓', 'LAST CLOSED'))
+    wait('SORT  Snapshot order', absent=('REPO↑', 'LAST TURN ↓'))
     assert finish('C-n', status=3) == []
 
 
@@ -1714,7 +1744,7 @@ def test_unified_wip_composes_with_resume_and_unattached(picker):
     keys('C-p', 'C-t', 'C-t', 'C-t', 'C-t', 'C-t')
     frame = wait('Ctrl-T Resume + Unattached', ordered=('Rotate signing keys', 'Review navigation'),
                  absent=('Measure upload latency', 'Fix token refresh', 'Polish empty states'))
-    assert 'Ctrl-P WIP' in frame
+    assert 'Ctrl-P In progress' in frame
     keys('C-r')
     wait('Repository: api', absent=('Review navigation',), ordered=('Rotate signing keys',))
     keys('C-p')
@@ -1755,7 +1785,7 @@ def test_unified_resize_with_wheel_input_keeps_marks_and_accepts_return(picker, 
     start(profile='unified', mode='resume', width=154, height=46, prefill_terminal=True)
     wait('Fix token refresh', focused='Fix token refresh')
     keys('Fix')
-    wait('open (30d)> Fix', focused='Fix token refresh')
+    wait('open> Fix', focused='Fix token refresh')
     keys('Tab')
     wait('1 marked')
     drop_ack.touch()
@@ -1763,8 +1793,8 @@ def test_unified_resize_with_wheel_input_keeps_marks_and_accepts_return(picker, 
         keys.resize(width, height)
         keys('-l', '\x1b[<64;66;12M' * 50)
         wait('STATUS', columns=width, absent=('<64;66;12M',))
-    frame = wait('open (30d)> Fix', focused='Fix token refresh', ordered=('1 marked',))
-    assert frame.count('open (30d)>') == frame.count('STATUS') == 1
+    frame = wait('open> Fix', focused='Fix token refresh', ordered=('1 marked',))
+    assert frame.count('open>') == frame.count('STATUS') == 1
     selected = finish(exit_key, status=0 if exit_key == 'Enter' else 130)
     assert [row.split('\t')[2] for row in selected] == (['live-api'] if exit_key == 'Enter' else [])
     assert not drop_ack.exists()
@@ -1774,20 +1804,76 @@ def test_unified_resize_with_wheel_input_keeps_marks_and_accepts_return(picker, 
 def test_open_changes_history_period_with_query_and_hidden_mark(picker):
     start, wait, keys, finish = picker
     start(profile='public-unified-open', mode='resume', width=154, height=46)
-    wait('open api (30d)>', ordered=('Alt-H History period', 'Retained at cutoff'), absent=('Older than cutoff',))
+    wait('open api>', ordered=('FILTER', 'HISTORY PERIOD  30 days', 'Alt-H Change', 'SORT', 'Retained at cutoff'),
+         absent=('Older than cutoff', '(30d)>'))
     keys('Older')
     wait('No matching conversations', absent=('Older than cutoff',))
     keys('M-h')
-    wait('open api (90d)> Older', focused='Older than cutoff', absent=('Fix token refresh',))
+    wait('open api> Older', focused='Older than cutoff', ordered=('HISTORY PERIOD  90 days',),
+         absent=('Fix token refresh',))
     keys('Tab', 'F4')
-    wait('open api (all)> Older', ordered=('1 marked', 'Older than cutoff'))
+    wait('open api> Older', ordered=('HISTORY PERIOD  All history', '1 marked', 'Older than cutoff'))
     keys('M-h')
-    wait('open api (1d)> Older', ordered=('1 marked',), absent=('Older than cutoff',))
+    wait('open api> Older', ordered=('HISTORY PERIOD  1 day', '1 marked'), absent=('Older than cutoff',))
     keys('Escape')
-    wait('open api (1d)>', focused='Fix token refresh', absent=('Retained at cutoff',))
+    wait('open api>', focused='Fix token refresh', ordered=('HISTORY PERIOD  1 day',), absent=('Retained at cutoff',))
     keys('C-x')
-    wait('open api (30d)>', ordered=('1 marked', 'Retained at cutoff'), absent=('Older than cutoff',))
+    wait('open api>', ordered=('HISTORY PERIOD  30 days', '1 marked', 'Retained at cutoff'), absent=('Older than cutoff',))
     assert finish('Enter', status=99) == ['RESUME api old']
+
+
+@pytest.mark.fzf_compat
+def test_public_open_filters_exact_last_closed_child(picker):
+    start, wait, keys, finish = picker
+    start(profile='public-unified-facets', mode='resume', width=154, height=46)
+    frame = wait('Alt-C Last closed', focused='Fix token refresh',
+                 absent=('Revisit closed child', 'Review sibling'))
+    assert '▸ 2 more ↶' in next(line for line in frame.splitlines() if 'Fix token refresh' in line), frame
+    keys('M-c')
+    frame = wait('Revisit closed child', focused='Revisit closed child', ordered=('1/1 (0)',),
+                 absent=('Fix token refresh', 'Review sibling', 'Retained at cutoff', 'LAST CLOSED'))
+    assert '↶' in next(line for line in frame.splitlines() if 'Revisit closed child' in line), frame
+    assert 'LAST TURN ↓' in frame and 'Enter resume' in frame
+    keys('-l', 'Review')
+    wait('open api> Review', ordered=('No matching conversations',), absent=('Review sibling',))
+    keys('F5')
+    wait('open api> Review', ordered=('Fix token refresh', 'Review sibling'), absent=('Revisit closed child',))
+    keys('Down')
+    wait('Review sibling', focused='Review sibling')
+    keys('Escape')
+    wait('▸ 2 more ↶', focused='Fix token refresh', absent=('Revisit closed child', 'Review sibling'))
+    keys('F5')
+    wait('Revisit closed child', focused='Revisit closed child', absent=('Fix token refresh',))
+    keys('C-x')
+    wait('▸ 2 more ↶', focused='Fix token refresh', absent=('Revisit closed child', 'Review sibling'))
+    keys('M-c')
+    wait('Enter resume', focused='Revisit closed child', absent=('Fix token refresh',))
+    assert finish('Enter', status=99) == ['RESUME api closed-child']
+
+
+@pytest.mark.fzf_compat
+def test_public_open_cycles_actual_pr_states(picker):
+    start, wait, keys, finish = picker
+    start(profile='public-unified-facets', mode='resume', width=154, height=46)
+    frame = wait('Ctrl-D PR', ordered=('Fix token refresh', 'Two pull requests'))
+    mixed = next(line for line in frame.splitlines() if 'Two pull requests' in line)
+    assert '○ #93 +1' in mixed and '#94' not in mixed, frame
+    states = {
+        'Open': ('Two pull requests', 'Open pull request'),
+        'Draft': ('Draft pull request',),
+        'Conflict': ('Conflicted pull request',),
+        'Merged': ('Two pull requests',),
+        'Closed': ('Closed pull request',),
+        'Unknown': ('Unknown pull request',),
+        'No PR': ('Fix token refresh', 'Retained at cutoff'),
+    }
+    titles = set().union(*states.values())
+    for state, expected in states.items():
+        keys('C-d')
+        wait('Ctrl-D PR: ' + state, ordered=expected, absent=titles.difference(expected))
+    keys('C-d')
+    wait('Ctrl-D PR', ordered=('Fix token refresh', 'Two pull requests'), absent=('Ctrl-D PR:',))
+    assert finish('Escape', status=130) == []
 
 
 @pytest.mark.fzf_compat
@@ -1850,14 +1936,14 @@ def test_public_session_picker_defaults_and_actions(picker, profile):
     start(profile=profile, mode='resume', width=120, height=36)
     if profile == 'public-unified-all':
         frame = wait('Older than cutoff', focused='Fix token refresh')
-        assert 'Retained at cutoff' in frame and 'open api (all)' in frame, frame
+        assert 'Retained at cutoff' in frame and 'open api>' in frame and 'HISTORY PERIOD  All history' in frame, frame
         assert finish('Escape', status=130) == []
         return
     frame = wait('Enter open', focused='Fix token refresh', absent=('Older than cutoff',))
     heading = next(line for line in frame.splitlines() if 'STATUS' in line)
     live = next(line for line in frame.splitlines() if 'Fix token refresh' in line)
     assert not live[heading.index('PRS'):heading.index('REPO')].strip(), frame
-    assert 'Retained at cutoff' in frame and 'open api (30d)' in frame, frame
+    assert 'Retained at cutoff' in frame and 'open api>' in frame and 'HISTORY PERIOD  30 days' in frame, frame
     keys('C-k')
     wait('Close live session?')
     keys('Enter')
@@ -1899,7 +1985,7 @@ def test_public_open_observer_hydrates_without_losing_filters(picker, legacy):
                  absent=('Hydrated token refresh',))
     assert_compact_host_health(frame, '✓ local', '× mini')
     keys('M-h')
-    wait('(90d)>', ordered=('3/3 (0)',))
+    wait('HISTORY PERIOD  90 days', ordered=('3/3 (0)',))
     keys('C-t')
     frame = wait('Ctrl-T Resume only', focused='Saved conversation', ordered=('1/1 (0)',))
     assert '1/1 (0)' in frame
@@ -1929,9 +2015,9 @@ def test_public_open_observer_hydrates_without_losing_filters(picker, legacy):
     keys.release_collector()
     frame = wait('Hydrated token refresh', focused='Hydrated token refresh',
                  timeout=15, ordered=('2/2 (1)', 'Hydrated token refresh', 'Earlier live work'),
-                 absent=('Saved conversation', '↻ local'))
+                 absent=('Saved conversation', '… local'))
     assert 'Ctrl-T Open only' in frame and 'Repository: api' in frame
-    assert '(90d)>' in frame
+    assert 'HISTORY PERIOD  90 days' in frame
     heading = next(line for line in frame.splitlines() if 'STATUS' in line)
     live = next(line for line in frame.splitlines() if 'Hydrated token refresh' in line)
     last_turn = live[heading.index('LAST TURN'):heading.index('TITLE')].strip()
@@ -1942,18 +2028,18 @@ def test_public_open_observer_hydrates_without_losing_filters(picker, legacy):
 
 
 @pytest.mark.fzf_compat
-def test_public_open_observer_preserves_last_closed_sort_and_focus(picker):
+def test_public_open_observer_preserves_repository_sort_and_focus(picker):
     start, wait, keys, finish = picker
     start(profile='public-delayed-details', mode='resume', width=193, height=80)
     wait('Saved conversation', ordered=('LAST TURN ↓', 'Earlier live work'))
     keys('C-y')
-    wait('SORT  Last closed ↓', ordered=('LAST CLOSED ↓', 'Saved conversation', 'Earlier live work'))
-    keys('Up', 'Up')
+    wait('SORT  Repository ↑', ordered=('Earlier live work', 'Saved conversation'), row_pattern=r'\bREPO ?↑')
+    keys('Up', 'Up', 'Down')
     wait('Saved conversation', focused='Saved conversation')
     keys.release_collector()
-    wait('SORT  Last closed ↓', focused='Saved conversation',
-         ordered=('LAST CLOSED ↓', 'Saved conversation', 'Hydrated token refresh'),
-         absent=('↻ local',))
+    wait('SORT  Repository ↑', focused='Saved conversation',
+         ordered=('Hydrated token refresh', 'Earlier live work', 'Saved conversation'),
+         absent=('… local',), row_pattern=r'\bREPO ?↑')
     assert finish('Escape', status=130) == []
 
 
@@ -1963,7 +2049,7 @@ def test_public_open_can_refresh_again_after_cache_disconnects(picker):
     start(profile='public-delayed-details', mode='resume', width=193, height=80)
     wait('Saved conversation')
     keys.release_collector()
-    wait('Hydrated token refresh', absent=('↻ local',))
+    wait('Hydrated token refresh', absent=('… local',))
     keys.fail_next_refresh()
     keys('C-u')
     outage = wait('? local', ordered=('? local', 'Hydrated token refresh'))
@@ -1991,7 +2077,7 @@ def test_public_open_keeps_layout_fixed_during_refresh_and_hydration(picker):
         table = lines[table_y]
         sections = {name: next(y for y, line in enumerate(lines)
                                if line.strip(' │').startswith(name))
-                    for name in ('FILTER', 'SORT', 'LEGEND')}
+                    for name in ('FILTER', 'HISTORY PERIOD', 'SORT', 'LEGEND')}
         columns = {name: table.index(name) for name in
                    ('STATUS', 'PRS', 'REPO', 'SLOT', 'AGENT', 'HOST', 'LAST TURN', 'TITLE') if name in table}
         first_result_y = next(y for y in range(table_y + 1, len(lines))
@@ -2004,17 +2090,17 @@ def test_public_open_keeps_layout_fixed_during_refresh_and_hydration(picker):
     expected = layout(initial)
     keys.hold_manual_refresh()
     keys('C-u')
-    refreshing = wait('↻ local', absent=('Hydrated token refresh',))
+    refreshing = wait('… local', absent=('Hydrated token refresh',))
     deadline = time.monotonic() + 5
     while not keys.manual_refresh_requested() and time.monotonic() < deadline:
         time.sleep(.025)
     assert keys.manual_refresh_requested()
-    assert_compact_host_health(refreshing, '↻ local')
+    assert '↻ local' not in assert_compact_host_health(refreshing, '… local')
     refreshing_layout = layout(refreshing)
     keys.release_manual_refresh()
     keys.release_collector()
     settled = wait('Hydrated token refresh',
-                   absent=('↻ local',))
+                   absent=('… local',))
     assert_compact_host_health(settled, '✓ local', '× mini')
     settled_layout = layout(settled)
     assert refreshing_layout == expected and settled_layout == expected, {
@@ -2045,7 +2131,7 @@ def test_public_open_keeps_last_closed_marker_after_hydration(picker):
     initial = wait('Saved conversation', ordered=('3/3 (0)',))
     assert '↶' in next(line for line in initial.splitlines() if 'Saved conversation' in line), initial
     keys.release_collector()
-    settled = wait('Hydrated token refresh', absent=('↻ local',))
+    settled = wait('Hydrated token refresh', absent=('… local',))
     assert '↶' in next(line for line in settled.splitlines() if 'Saved conversation' in line), settled
     assert '↶' not in next(line for line in settled.splitlines() if 'Hydrated token refresh' in line), settled
     assert finish('Escape', status=130) == []

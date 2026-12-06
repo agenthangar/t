@@ -202,27 +202,30 @@ iteration while retaining every project-required rendered check at delivery.
 ### Shared open picker
 
 Use a compact Host row for discovery. Show each host with ✓ for current,
-↻ for refreshing, × for a connection failure, or ? for unknown freshness.
+… for refreshing, × for a connection failure, or ? for unknown freshness.
 Put Ctrl-U refresh alongside the host names. Show the empty-result message
 under the table headings.
 
-Keep the filter, sort and legend in a shaded panel with result shortcuts below
-it. The Return label follows focus and shows Open or Resume. With a query,
+Give Filter, History period, Sort and Legend separate shaded sections.
+Show the active period and Alt-H Change together. Keep result shortcuts below the sections. The Return label follows focus and shows Open or Resume. With a query,
 Esc first clears the search. Right expands earlier
 conversations below a live owner, and Left collapses them. Search automatically
 expands matching groups.
 
-Show the active sort and mark its table heading with a direction arrow. Last
-closed shows verified close times in the date column. Indent a nested Resume
+Show the active sort and mark its table heading with a direction arrow.
+The date column always shows Last turn. Indent a nested Resume
 action two cells beneath its parent's disclosure arrow.
 Use ● for attached and ○ for unattached in the first status cell. Use the
 same names in the Ctrl-T filter. Cycle repository, agent and host independently
 with Ctrl-R, Ctrl-G and Ctrl-O, including when the current combination is empty.
 After each filter key, the filter label and visible rows must describe the same
 selection. Resume + Unattached includes saved conversations and live owners
-without a client. Ctrl-P filters for the same work signal shown as ↻.
-Alt-H changes the saved history period in place. Show its shortcut in Filter
-and its current value in the prompt. Keep live owners visible across periods.
+without a client. Label the Ctrl-P work filter In progress. Alt-C or F5 shows
+the one saved session marked ↶, including a child of a collapsed live owner.
+A missing or tied latest close leaves this filter empty. Ctrl-D cycles PR states
+and matches every associated PR. Use green for merged, amber for open and red
+for conflict in the table and legend. Alt-H or F4 changes History period.
+Keep live owners visible across periods.
 Tab marks survive title searches, filters, sorting, and collapsed history.
 Resizing redraws the current frame and preserves the query, focus and marks.
 Return shows how many marked sessions it will open, including hidden marks.
@@ -235,7 +238,9 @@ regular-weight Resume action at the end of the title. Reserve space for Resume
 and the history count before shortening titles. Manual horizontal scrolling
 reveals the full title. Live rows show a work mark only for known activity.
 Use the right overflow indicator only when that row has more content to pan to.
-Keep PRs compact with the first PR and a count of additional references.
+Fix Status at 8 cells, Slot at 5, Agent at 6 and Last turn at 16.
+Fit PRs to 3–12 cells, Repo and Host to 5–16 and visible title text to 12–72.
+Separate Repo from Slot with one cell. Keep PRs compact with the first PR and a count of additional references.
 The legend uses the same swatch. Keep the focus pointer and mark gutter separate.
 Ctrl-N starts a fresh local session and does not occupy a result row.
 

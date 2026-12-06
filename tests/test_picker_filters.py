@@ -85,6 +85,69 @@ def test_unified_wip_uses_the_same_evidence_as_the_status_icon(filters, monkeypa
     assert 'Polish empty states' in (tmp_path / 'current').read_text()
 
 
+def test_unified_pr_filter_cycles_and_matches_every_associated_pr(filters, monkeypatch, tmp_path):
+    rows = unified_snapshot(filters, monkeypatch, tmp_path)
+    evidence = {
+        'live-api': ('OPEN', '-', ''),
+        'rotate': ('MERGED', 'org/api#79:OPEN', ''),
+        'trace': ('NONE', '-', ''),
+        'navigation': ('MIXED', 'org/web#33:CLOSED org/web#34:OPEN', 'CLOSED,DRAFT'),
+        'empty': ('MIXED', '-', ''),
+        'mini-api': ('OPEN', 'org/api#25:OPEN', 'CONFLICT'),
+        'live-web': ('MIXED', 'org/web#12:OPEN org/web#15:MERGED', ''),
+    }
+    snapshot_rows = {}
+    for row in rows:
+        fields = row.split('\t')
+        sid = fields[2]
+        fields[3] += '/' + sid  # Keep saved rows independent of live worktrees.
+        fields[12], fields[14], states = evidence[sid]
+        if states:
+            fields.insert(-1, 'local')  # Verified resume host.
+            if sid == 'navigation':
+                fields.insert(-1, '2999999')  # Recency stays before new PR metadata.
+            fields.insert(-1, f'pr-states={states}')
+        snapshot_rows[sid] = '\t'.join(fields)
+    for name in ('all', 'source'):
+        (tmp_path / name).write_text('\n'.join(snapshot_rows.values()))
+    monkeypatch.setenv('T_PICKER_PERIOD_DAYS', '30')
+    monkeypatch.setenv('T_PICKER_PERIOD_NOW', '3000000')
+
+    def render(action, facet=None):
+        filters.render(tmp_path, 'resume', action, 120, facet=facet)
+        return visible_sids(tmp_path)
+
+    assert render('current') == set(snapshot_rows)
+    assert render('search', 'keyboard') == set(snapshot_rows)
+    filters.unified_picker.change_mark(tmp_path, snapshot_rows['rotate'])
+    for state, expected in [
+        ('OPEN', {'live-api', 'live-web'}),
+        ('DRAFT', {'navigation'}),
+        ('CONFLICT', {'mini-api'}),
+        ('MERGED', {'rotate', 'live-web'}),
+        ('CLOSED', {'navigation'}),
+        ('UNKNOWN', {'empty'}),
+        ('NONE', {'trace'}),
+        (None, set(snapshot_rows)),
+    ]:
+        assert render('merged') == expected
+        assert json.loads((tmp_path / 'facets.json').read_text())['pr'] == state
+        assert (tmp_path / 'pan-query').read_text() == 'keyboard'
+        assert filters.unified_picker.marked_rows(tmp_path) == [snapshot_rows['rotate']]
+
+    assert render('merged') == {'live-api', 'live-web'}
+    assert render('repo') == {'live-api'}
+    assert render('merged') == set()  # No api draft.
+    assert render('merged') == {'mini-api'}  # Cycling works from an empty result.
+    assert render('sort-repo') == {'mini-api'}
+    assert render('off') == set(snapshot_rows)
+    assert render('on') == {'mini-api'}
+    assert render('clear-filters') == set(snapshot_rows)
+    assert render('merged') == {'live-api', 'live-web'}
+    assert render('reset-filters') == set(snapshot_rows)
+    assert (tmp_path / 'sort').read_text() == 'repo'
+
+
 @pytest.mark.parametrize('initial', ['0', '14', '30', 'all'])
 def test_history_period_includes_initial_value_and_wraps(filters, initial):
     picker = filters.unified_picker
@@ -115,7 +178,6 @@ def dated_unified_snapshot(filters, monkeypatch, tmp_path):
         (tmp_path / name).write_text('\n'.join(dated.values()) + '\n')
     monkeypatch.setenv('T_PICKER_PERIOD_DAYS', '14')
     monkeypatch.setenv('T_PICKER_PERIOD_NOW', str(now))
-    (tmp_path / 'initial-prompt').write_text('Open (14d)> ')
     return dated
 
 
@@ -123,10 +185,31 @@ def visible_sids(tmp_path):
     return {row.split('\t')[2] for row in (tmp_path / 'current').read_text().splitlines()}
 
 
+@pytest.mark.parametrize('closed_ids', [('rotate',), ('rotate', 'navigation'), ()])
+def test_last_closed_filter_requires_a_unique_close_in_scope(filters, monkeypatch, tmp_path, closed_ids):
+    rows = unified_snapshot(filters, monkeypatch, tmp_path)
+    records = []
+    for row in rows:
+        fields = row.split('\t')
+        fields[13] = '2026-12-05T12:00:00Z' if fields[2] in closed_ids else '-'
+        records.append('\t'.join(fields))
+    for name in ('all', 'source'):
+        (tmp_path / name).write_text('\n'.join(records) + '\n')
+    (tmp_path / 'sort').write_text('closed')
+    filters.render(tmp_path, 'resume', 'last-closed-filter', 120)
+    assert (tmp_path / 'sort').read_text() == 'turn'
+    assert visible_sids(tmp_path) == (set(closed_ids) if len(closed_ids) == 1 else set())
+    filters.render(tmp_path, 'resume', 'state', 120)  # Resume only
+    filters.render(tmp_path, 'resume', 'state', 120)  # Open only
+    assert not visible_sids(tmp_path)
+    filters.render(tmp_path, 'resume', 'reset-filters', 120)
+    assert 'live-api' in visible_sids(tmp_path)
+
+
 def test_period_scope_is_inclusive_and_keeps_old_live_sessions(filters, tmp_path, dated_unified_snapshot):
     filters.render(tmp_path, 'resume', 'current', 120)
     assert visible_sids(tmp_path) == {'live-api', 'rotate', 'navigation', 'empty', 'mini-api', 'live-web'}
-    assert (tmp_path / 'period-prompt').read_text() == 'Open (14d)> '
+    assert 'HISTORY PERIOD  14 days' in (tmp_path / 'current-header').read_text()
     # One second before the boundary must be excluded too.
     boundary = dated_unified_snapshot['rotate'].split('\t')
     boundary[19] = str(int(boundary[19]) - 1)
@@ -689,7 +772,7 @@ def test_resume_pr_badges_color_only_the_leading_labels(filters, monkeypatch):
     monkeypatch.setenv('TERM', 'xterm-256color')
     display = '! #42  ◌ #47  api  A title that mentions #23 ○'
     assert filters.color_resume_prs(display) == (
-        '\x1b[33m! #42\x1b[0m  \x1b[37m◌ #47\x1b[0m'
+        '\x1b[91m! #42\x1b[0m  \x1b[37m◌ #47\x1b[0m'
         '  api  A title that mentions #23 ○'
     )
     monkeypatch.setenv('NO_COLOR', '1')
@@ -713,8 +796,8 @@ def test_resume_legend_matches_row_colors(filters, monkeypatch):
     for symbol, label, code, display in [
         ('↶', 'last closed', '36', saved), ('↻', 'work in progress', '33', saved),
         ('●', 'attached', '92', attached), ('?', 'work unknown', '37', attached),
-        ('!', 'conflict', '33', saved),
-        ('↗', 'preview', '1;96', saved), ('↴', 'merged', '95', saved),
+        ('!', 'conflict', '91', saved),
+        ('↗', 'preview', '1;96', saved), ('↴', 'merged', '92', saved),
         ('-', 'no PR', '37', attached),
     ]:
         assert f'\x1b[{code}m{symbol} {label}\x1b[0m' in legend
@@ -1137,7 +1220,7 @@ def test_open_host_row_matches_partial_discovery_on_mac(filters, monkeypatch):
     hosts[0]['status'] = 'refreshing'
     hosts[1]['status'] = 'not checked'
     hosts[2]['status'] = 'retained'
-    assert filters.host_rows(health, 150, False, True) == ['Host  ↻ local  ? mini  ? mac  ⌃U refresh']
+    assert filters.host_rows(health, 150, False, True) == ['Host  … local  ? mini  ? mac  ⌃U refresh']
     health['unavailable'] = True
     assert filters.host_rows(health, 32, False, True) == ['Host  ? local  ? mini  ? mac  ⌃U']
     assert filters.host_rows({}, 32, False, False) == ['Host  ?']

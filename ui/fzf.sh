@@ -253,11 +253,6 @@ _t_fzf_filtered() (
   fi
   umask 077
   _t_picker_dir=$(mktemp -d "${TMPDIR:-/tmp}/t-picker.XXXXXX") || return 1
-  if [ -n "${T_PICKER_PERIOD_DAYS:-}" ]; then
-    for _t_picker_option do
-      case $_t_picker_option in --prompt=*) printf '%s' "${_t_picker_option#--prompt=}" > "$_t_picker_dir/initial-prompt" ;; esac
-    done
-  fi
   # shellcheck disable=SC2329
   _t_picker_cleanup() {
     for _t_picker_pid_file in "$_t_picker_dir/update.pid" "$_t_picker_dir/observe.pid"; do
@@ -538,7 +533,7 @@ SH
     _t_picker_bind=
     _t_picker_specs='ctrl-a:off ctrl-l:on ctrl-f:toggle-filters ctrl-x:reset-filters ctrl-t:state ctrl-g:match-agent ctrl-o:match-host ctrl-r:match-repo ctrl-s:toggle-sort ctrl-y:next-sort alt-s:toggle-sort'
     if [ "${T_PICKER_UNIFIED:-}" = 1 ]; then
-      _t_picker_specs='ctrl-a:off ctrl-l:on ctrl-f:clear-filters ctrl-x:reset-filters ctrl-t:state ctrl-g:agent ctrl-o:host ctrl-r:repo ctrl-p:wip ctrl-s:toggle-sort ctrl-y:next-sort alt-s:toggle-sort'
+      _t_picker_specs='ctrl-a:off ctrl-l:on ctrl-f:clear-filters ctrl-x:reset-filters ctrl-t:state ctrl-g:agent ctrl-o:host ctrl-r:repo ctrl-p:wip alt-c:last-closed-filter f5:last-closed-filter ctrl-s:toggle-sort ctrl-y:next-sort alt-s:toggle-sort'
       [ -z "${T_PICKER_PERIOD_DAYS:-}" ] || _t_picker_specs="$_t_picker_specs alt-h:period f4:period"
     fi
     if [ "$T_PICKER_SESSION_FILTERS" = resume ] || [ "$T_PICKER_SESSION_FILTERS" = recovery ]; then
@@ -565,12 +560,7 @@ SH
         settings|interface) _t_picker_execute=execute ;;
         agent|host|repo) [ "${T_PICKER_UNIFIED:-}" = 1 ] || _t_picker_execute=execute ;;
       esac
-      _t_period_prompt=
-      if [ -s "$_t_picker_dir/initial-prompt" ]; then
-        # shellcheck disable=SC2016
-        case $_t_picker_action in period|reset-filters) _t_period_prompt='+transform-prompt(cat "$T_PICKER_VIEWS/period-prompt")' ;; esac
-      fi
-      _t_picker_bind="${_t_picker_bind}${_t_picker_bind:+,}${_t_picker_key}:${T_PICKER_CLEAR_MARKS}${_t_picker_execute}(sh \"\$T_PICKER_TOGGLE\" $_t_picker_action$_t_picker_args)${_t_period_prompt}+transform-header(cat \"\$T_PICKER_CURRENT_HEADER\")+reload-sync(cat \"\$T_PICKER_CURRENT\")"
+      _t_picker_bind="${_t_picker_bind}${_t_picker_bind:+,}${_t_picker_key}:${T_PICKER_CLEAR_MARKS}${_t_picker_execute}(sh \"\$T_PICKER_TOGGLE\" $_t_picker_action$_t_picker_args)+transform-header(cat \"\$T_PICKER_CURRENT_HEADER\")+reload-sync(cat \"\$T_PICKER_CURRENT\")"
     done
   fi
   if [ -n "${T_PICKER_FILTER_HELPER:-}" ]; then
@@ -645,7 +635,7 @@ SH
     fi
     # The fzf action shell expands these variables when the key is pressed.
     # shellcheck disable=SC2016
-    set -- --listen=127.0.0.1:0 --bind='change:transform-query(cat "$T_PICKER_VIEWS/action-query-locked"),ctrl-k:rebind(change)+unbind(ctrl-n)+unbind(enter)+unbind(ctrl-k)+unbind(space)+unbind(tab)+unbind(ctrl-a)+unbind(ctrl-f)+unbind(ctrl-l)+unbind(ctrl-x)+unbind(ctrl-t)+unbind(ctrl-g)+unbind(ctrl-d)+unbind(ctrl-o)+unbind(ctrl-r)+unbind(ctrl-p)+unbind(ctrl-b)+unbind(ctrl-v)+unbind(ctrl-e)+unbind(ctrl-w)+unbind(ctrl-s)+unbind(ctrl-y)+unbind(alt-s)+unbind(alt-t)+unbind(alt-r)+unbind(alt-g)+unbind(alt-o)+unbind(alt-v)+execute(python3 "$T_HOME/libexec/t_picker_close.py" close {} {q})' "$@"
+    set -- --listen=127.0.0.1:0 --bind='change:transform-query(cat "$T_PICKER_VIEWS/action-query-locked"),ctrl-k:rebind(change)+unbind(ctrl-n)+unbind(enter)+unbind(ctrl-k)+unbind(space)+unbind(tab)+unbind(ctrl-a)+unbind(ctrl-f)+unbind(ctrl-l)+unbind(ctrl-x)+unbind(ctrl-t)+unbind(ctrl-g)+unbind(ctrl-d)+unbind(ctrl-o)+unbind(ctrl-r)+unbind(ctrl-p)+unbind(ctrl-b)+unbind(ctrl-v)+unbind(ctrl-e)+unbind(ctrl-w)+unbind(ctrl-s)+unbind(ctrl-y)+unbind(alt-s)+unbind(alt-c)+unbind(f5)+unbind(alt-h)+unbind(f4)+unbind(alt-t)+unbind(alt-r)+unbind(alt-g)+unbind(alt-o)+unbind(alt-v)+execute(python3 "$T_HOME/libexec/t_picker_close.py" close {} {q})' "$@"
   fi
   if [ "${T_PICKER_SESSION_FILTERS:-}" != open ] && [ "${T_PICKER_UNIFIED:-}" != 1 ] && [ -n "${T_OPEN_OBSERVE:-}" ]; then
     set -- --bind='ctrl-k:ignore' "$@"

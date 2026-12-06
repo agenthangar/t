@@ -1137,17 +1137,20 @@ Attached, Unattached, Resume + Unattached, then back to both. Open only includes
 Unattached shows live sessions with no attached terminal client, marked ○ in Status.
 Ctrl-R cycles repositories, Ctrl-G cycles agents and Ctrl-O cycles hosts.
 Each shortcut changes only its own filter and wraps back to all values.
-Results must match every active filter. Ctrl-D hides explicitly merged PRs.
-Ctrl-P toggles WIP for sessions showing ↻, including verified previews.
+Results must match every active filter. Ctrl-D cycles through Open, Draft,
+Conflict, Merged, Closed, Unknown, No PR and back to all. Any associated PR
+can match, including one represented by +N. Ctrl-P toggles In progress for
+sessions showing ↻, including verified previews. Alt-C or F5 filters to the
+unique verified last close in the current period. A tied or missing close leaves
+this filter empty.
 Alt-H cycles the saved history period through 1, 7, 30, 90 days and all history.
 F4 does the same in terminals that use Option for typing special characters.
-The prompt shows the active period. A custom starting value from `--days`
+The History period section shows the active value and shortcut. A custom starting value from `--days`
 joins the cycle. Changing the period preserves the search, other filters,
 live sessions and marks. Ctrl-X returns to the starting period.
 Ctrl-F clears filters and Ctrl-X resets them. Ctrl-S pauses sorting and
-Ctrl-Y cycles Last turn, Last closed, Repository, Agent, Host and Session.
-The active column shows the sort direction. Last closed displays close times
-and leaves sessions without a verified close blank. Expanded history indents
+Ctrl-Y cycles Last turn, Repository, Agent, Host and Session.
+The active column shows the sort direction. Expanded history indents
 Resume under the disclosure arrow.
 A narrow table brings Title into view, with wheel or Option+arrow panning.
 The picker redraws when the terminal resizes, including while scrolling.
@@ -1186,7 +1189,7 @@ the shared refresh continues.
 
 Interactive resume uses the same cold discovery and service recovery rail as
 open. In the picker, an in-flight refresh updates results as hosts finish.
-Ctrl-U on the Host row refreshes the picker. ✓ marks a current host, ↻ a refresh
+Ctrl-U on the Host row refreshes the picker. ✓ marks a current host, … a refresh
 in progress, × a failed connection, and ? unknown freshness.
 The picker keeps watching a running collector through its deadline. Search,
 navigation and selection stay available while it runs. The picker
@@ -1254,14 +1257,14 @@ The standalone resume table shows up to two associated pull requests with vertic
 before their numbers (↴ merged, ○ open, ◌ draft, ! conflict, × closed, ? unknown).
 A count indicates additional PRs. Rows with no recorded PR leave the field empty.
 Colors follow GitHub’s status palette. Symbols remain visible in monochrome.
-Ctrl-D toggles hiding merged histories using explicit snapshot metadata.
+In the standalone saved-history picker, Ctrl-D toggles hiding merged histories using explicit snapshot metadata.
 For histories with multiple associated PRs, all must be explicitly merged before
 the row is hidden; mixed or unknown states remain visible. Live rows without
 structured PR metadata stay UNKNOWN. A merged PR does not imply completed work.
-The toggle enables filtering and preserves query and sort. In the shared open picker
-it also preserves hidden marks.
+The toggle enables filtering and preserves query and sort. The shared open picker
+cycles individual PR states and preserves hidden marks.
 Ctrl-A disables it with other filters; Ctrl-L restores it. Reset clears it.
-For example, run `t session resume --all`, then Ctrl-D to hide merged PR histories.
+In the shared picker, press Ctrl-D until Merged appears to show sessions with a merged PR.
 Every column value comes from raw metadata,
 not truncated display text. The progress value exactly follows the ↻ marker:
 work continued after a merged PR; its absence is not completion evidence.

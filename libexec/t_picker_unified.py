@@ -1,18 +1,71 @@
 """Layout and disclosure for the shared open and resume session picker."""
 
 import json
-import os
 import re
+import sys
 
 from t_picker_theme import key_labels, paint
-from t_session_details import clip_columns, display_width, format_last_turn
+from t_picker_viewport import fixed_prefix
+from t_session_details import clip_columns, display_width
 
 _SGR = re.compile(r'\x1b\[([0-9;]*)m')
-_CONTROLS = {'filter', 'filter-choices', 'filter-options', 'sort', 'sort-options', 'legend'}
+_CONTROLS = {'filter', 'filter-choices', 'filter-options', 'history-period', 'sort', 'sort-options', 'legend'}
 _ROW_FILL = '36;47;62'
 _ROW_EDGE = '65;78;95'
 ACTION_FILTERS = ('Open + Resume', 'Resume only', 'Open only', 'Attached', 'Unattached', 'Resume + Unattached')
 AUTO_TITLE_WIDTH = 28
+MIN_TITLE_WIDTH = 12
+MAX_TITLE_WIDTH = 72
+_TABLE_COLUMNS = (('PRS', 3, 12, 2), ('REPO', 5, 16, 1), ('SLOT', 5, 5, 2),
+                  ('AGENT', 6, 6, 2), ('HOST', 5, 16, 2), ('LAST TURN', 16, 16, 2))
+RESUME_AGENTS = {'codex': ('>_', 'agent-codex'), 'claude': ('*', 'agent-claude'),
+                 'cursor': ('<>', 'key')}
+
+
+def format_columns(rows, hosts=(), previous='', min_pr=3):
+    """Align the presentation field without changing the private row metadata."""
+    def cells(fields):
+        host = fields[8] if fields[6] == '-' else fields[6].removeprefix('app:').removeprefix('fg:')
+        host = '' if host in ('-', 'here') else host
+        glyph, _ = RESUME_AGENTS.get(fields[9], ('?', 'action'))
+        return fields[-1], fields[0], fields[1], glyph, host, fields[4]
+
+    def pad(value, width, name):
+        if name == 'HOST' and not value:
+            value = 'local'
+        if name == 'PRS' and display_width(value) > width:
+            first, separator, count = value.rpartition(' +')
+            if separator and (first_width := width - display_width(separator + count)) > 0:
+                value = clip_columns(first, first_width) + separator + count
+        clipped = clip_columns(value, width)
+        return clipped + ' ' * (width - display_width(clipped))
+
+    fields = [row.split('\t') for row in rows]
+    values = [cells(row) for row in fields]
+    positions = [(match[0], match.start()) for match in
+                 re.finditer(r'PRS|REPO|SLOT|AGENT|HOST|LAST TURN|TITLE', previous)]
+    previous_spans = {name: end - start for (name, start), (_, end) in zip(positions, positions[1:])}
+    widths = []
+    for index, (name, minimum, maximum, gap) in enumerate(_TABLE_COLUMNS):
+        width = max((display_width(row[index]) for row in values), default=0)
+        if name == 'HOST':
+            width = max(width, max(map(display_width, hosts), default=0))
+            if not width and name not in previous_spans:
+                widths.append(0)
+                continue
+        if name == 'PRS':
+            width = max(width, min_pr)
+        width = max(width, previous_spans.get(name, 0) - gap)
+        widths.append(min(maximum, max(minimum, width)))
+
+    def prefix(values):
+        return ''.join(pad(value, width, name) + ' ' * gap
+                       for value, width, (name, _, _, gap) in zip(values, widths, _TABLE_COLUMNS) if width)
+
+    headings = prefix([name for name, *_ in _TABLE_COLUMNS]) + 'TITLE'
+    output = ['\t'.join(row[:-1] + [prefix(value) + clip_columns(row[5], MAX_TITLE_WIDTH)])
+              for row, value in zip(fields, values)]
+    return headings, output
 
 
 def next_period(current, initial):
@@ -23,8 +76,8 @@ def next_period(current, initial):
 
 def within_period(row, cutoff):
     fields = row.split('\t', 20)
-    # Older picker rows already went through the launcher's date cutoff.
-    return (len(fields) < 21 or fields[6] != '-' or
+    # Rows without a private recency field already passed the launcher's cutoff.
+    return (len(fields) < 21 or fields[6] != '-' or fields[19].startswith('pr-states=') or
             (fields[19].isdigit() and int(fields[19]) >= cutoff))
 
 
@@ -150,27 +203,10 @@ def project_history(rows, matches, directory, query, action='current', focused=(
 
 
 def sort_columns(rows, columns, sort):
-    headings = {'turn': 'LAST TURN', 'closed': 'LAST CLOSED', 'repo': 'REPO',
-                'session': 'SLOT', 'agent': 'AGENT', 'host': 'HOST'}
-    if sort == 'closed' and 'LAST TURN' in columns and 'TITLE' in columns:
-        start, end = columns.index('LAST TURN'), columns.index('TITLE')
-        old_width = end - start
-        width = max(old_width, 18)  # A local timestamp and the column gap.
-        columns = columns[:start] + 'LAST CLOSED'.ljust(width) + columns[end:]
-        updated = []
-        for fields, branch, count, expanded in rows:
-            fields = fields.copy()
-            # The fixed-width time cell immediately precedes the presentation title.
-            title = fields[5]
-            prefix = fields[-1][:len(fields[-1]) - len(title) - old_width]
-            closed = fields[13] if len(fields) > 14 and fields[6] == '-' else '-'
-            stamp = format_last_turn(closed, '%Y-%m-%d %H:%M') if closed != '-' else ''
-            fields[-1] = prefix + stamp.ljust(width) + title
-            updated.append((fields, branch, count, expanded))
-        rows = updated
+    headings = {'turn': 'LAST TURN', 'repo': 'REPO', 'session': 'SLOT', 'agent': 'AGENT', 'host': 'HOST'}
     label = headings.get(sort)
     if label and label in columns:
-        arrow = '↓' if sort in ('turn', 'closed') else '↑'
+        arrow = '↓' if sort == 'turn' else '↑'
         # Use the existing gutter so every heading keeps its column position.
         end = columns.index(label) + len(label)
         pos = end + 1 if columns[end:].startswith('   ') else end
@@ -186,14 +222,15 @@ def title_rows(rows, columns, color, width, manual_pan, closed_parent=None):
     for index, (fields, _, count, expanded) in enumerate(rows):
         if count and not expanded and row_key(fields) == closed_parent:
             actions[index] += ' ↶'
-    title_width = max([5] + [display_width(title) for title in titles])
+    title_width = max([MIN_TITLE_WIDTH] + [display_width(title) for title in titles])
     action_width = max((display_width(action) + (2 if branch else 0)
                         for action, (_, branch, _, _) in zip(actions, rows)), default=0)
     suffix_width = action_width + 2 if action_width else 0
     if not manual_pan:
         # Use the same viewport budget for short placeholders and hydrated titles.
         available = max(width - title_start, min(width, AUTO_TITLE_WIDTH))
-        title_width = min(title_width, max(1, available - suffix_width))
+        # In a compact viewport only part of the title cell may fit beside its action.
+        title_width = min(MAX_TITLE_WIDTH, title_width, max(1, available - suffix_width))
     output = []
     for (fields, branch, _, _), title, action in zip(rows, titles, actions):
         title = clip_columns(title, title_width)
@@ -202,12 +239,13 @@ def title_rows(rows, columns, color, width, manual_pan, closed_parent=None):
             suffix = ' ' * (title_width - display_width(title) + 2 + (2 if branch else 0))
             suffix += paint(action, 'action' if action == 'Resume' else 'heading') if color else action
         fields = list(fields)
-        fields[-1] = fields[-1][:-len(fields[5])] + title + suffix if fields[5] else fields[-1] + title + suffix
+        prefix, _ = fixed_prefix(fields[-1], title_start)
+        fields[-1] = prefix + title + suffix
         output.append('\t'.join(fields))
     return output, title_start, title_width + suffix_width
 
 
-def controls(rows, width, compact, color, mask, filters, enabled, merged, sort, sorting, expanded):
+def controls(rows, width, compact, color, mask, filters, enabled, merged, sort, sorting, expanded, period=None):
     def keys(labels, active=()):
         return rows(labels, width, active, compact, color, 'current', '  ')
 
@@ -217,14 +255,13 @@ def controls(rows, width, compact, color, mask, filters, enabled, merged, sort, 
     action = 'Ctrl-T ' + ACTION_FILTERS[mask]
     facets = [('Ctrl-G Agent', filters.get('agent')),
               ('Ctrl-O Host', filters.get('host')), ('Ctrl-R Repository', filters.get('repo')),
-              ('Ctrl-D PR', 'Hide merged' if merged else '')]
+              ('Ctrl-D PR', 'No PR' if filters.get('pr') == 'NONE' else (filters.get('pr') or '').title())]
     labels = [f'{key}: {value}' if value else key for key, value in facets]
     active = [label for (_, value), label in zip(facets, labels) if value and enabled]
-    labels.append('Ctrl-P WIP')
-    if enabled and filters.get('wip'):
-        active.append(labels[-1])
-    if os.environ.get('T_PICKER_PERIOD_DAYS'):
-        labels.append('Alt-H History period')
+    for label, name in [('Ctrl-P In progress', 'wip'), ('Alt-C Last closed', 'last_closed')]:
+        labels.append(label)
+        if enabled and filters.get(name):
+            active.append(label)
     if enabled and mask:
         active = [action, *active]
     filters_rows = [heading('FILTER')] if not compact else []
@@ -235,12 +272,29 @@ def controls(rows, width, compact, color, mask, filters, enabled, merged, sort, 
         choices_rows = keys([label for label in visible if label not in active])
     else:
         filters_rows += keys(visible)
-    choices = dict(turn='Last turn ↓', closed='Last closed ↓', repo='Repository ↑',
+    choices = dict(turn='Last turn ↓', repo='Repository ↑',
                    agent='Agent ↑', host='Host ↑', session='Session ↑')
     sort_label = choices[sort] if sorting else 'Snapshot order'
     sort_header = [heading('SORT') + '  ' + sort_label]
+    history = []
+    if period is not None:
+        value = 'All history' if period == 'all' else '1 day' if period == '1' else period + ' days'
+        name = 'HISTORY PERIOD'
+        key = key_labels('Alt-H', compact=compact)
+        if display_width(f'{name}  {value}  {key} Change') <= width:
+            key += ' Change'
+        history = [heading(name)]
+        length = len(name)
+        for label in (value, key):
+            if length + 2 + display_width(label) <= width:
+                history[-1] += '  ' + label
+                length += 2 + display_width(label)
+            else:
+                history.append(label)
+                length = display_width(label)
     return {'filter': filters_rows, 'filter-choices': choices_rows,
             'filter-options': keys(['Ctrl-F Clear filters', 'Ctrl-X Reset filters']),
+            'history-period': history,
             'sort': sort_header, 'sort-options': keys(['Ctrl-Y Next sort', 'Ctrl-S Pause sort' if sorting else 'Ctrl-S Resume sort'])}
 
 
@@ -308,3 +362,12 @@ def shade_rows(rows, width):
                           + ' ' * max(0, width - size) + '\x1b[0m')
         output.append('\t'.join(fields))
     return output
+
+
+if __name__ == '__main__':
+    previous, min_pr = sys.argv[1:]
+    hosts = sys.stdin.readline().rstrip('\n').split('\t')
+    headings, rows = format_columns((row.rstrip('\n') for row in sys.stdin), hosts, previous, int(min_pr))
+    print(headings)
+    for row in rows:
+        print(row)

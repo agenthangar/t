@@ -8,7 +8,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'libexec'))
 import t_picker_viewport as viewport
-from t_picker_unified import title_rows
+from t_picker_unified import format_columns, sort_columns, title_rows
 
 
 def test_viewport_preserves_canonical_rows_and_clamps_boundaries(tmp_path):
@@ -31,9 +31,56 @@ def test_slice_keeps_wide_and_combining_cells_aligned():
     assert viewport.search(['id\tCafé hidden NEEDLE'], 'cafe hidden needle')
 
 
+def test_unified_column_bounds_preserve_full_aliases_and_titles(monkeypatch):
+    from t_picker_filters import mark_resume
+
+    repo = '界' * 15 + ' repo ending'
+    host = 'a' + '機' * 12 + ' host ending'
+    title = '界' * 40 + 'searchable ending'
+    date = '2026-12-05 10:15'
+    fields = [repo, '123456', 'sid', '/repo', date, title, 'fg:' + host, '-', '-', 'codex',
+              '-', '-', 'OPEN', '-', 'example/t#123456789012:OPEN', 'unknown', '-', 'attached',
+              host, 'pr-states=OPEN', '○ #123456789012']
+    columns, rows = format_columns(['\t'.join(fields)])
+    assert [columns.index(name) for name in ('PRS', 'REPO', 'SLOT', 'AGENT', 'HOST', 'LAST TURN', 'TITLE')] == [
+        0, 14, 31, 38, 46, 64, 82]
+    row = rows[0].split('\t')
+    assert row[:-1] == fields[:-1]
+    display = row[-1]
+    assert viewport.window(display, 0, 14) == '○ #12345678…  '
+    assert viewport.window(display, 14, 17) == '界' * 7 + '…  '
+    assert viewport.window(display, 31, 7) == '1234…  '
+    assert viewport.window(display, 38, 8) == '>_      '
+    assert viewport.window(display, 46, 18) == 'a' + '機' * 7 + '…  '
+    assert viewport.window(display, 64, 18) == date + '  '
+    assert viewport.window(display, 82, 72) == '界' * 35 + '… '
+
+    monkeypatch.setenv('T_PICKER_COLOR', '1')
+    monkeypatch.setenv('TERM', 'xterm-256color')
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    colored = mark_resume(rows[0], unified=True, columns=columns).rsplit('\t', 1)[1]
+    assert viewport.plain(colored)[0] == '●'
+    assert '\x1b[94m>_\x1b[0m' in colored
+    assert viewport.window(viewport.plain(colored), 46, 2) == '>_'
+
+
+def test_unified_small_columns_and_title_cell_use_minimums():
+    fields = ['api', '2', 'sid', '/repo', '-', 'task', '-', '-', '-', 'codex',
+              '-', '-', 'NONE', '2026-12-05T10:15:00Z', '-', 'unknown', '-', '-', '-', '']
+    columns, [row] = format_columns(['\t'.join(fields)])
+    assert columns == 'PRS  REPO  SLOT   AGENT   LAST TURN         TITLE'
+    project = [(row.split('\t'), '', 0, False)]
+    sorted_rows, sorted_columns = sort_columns(project, columns, 'repo')
+    assert sorted_columns.index('TITLE') == columns.index('TITLE')
+    [row], start, block = title_rows(sorted_rows, sorted_columns, False, 120, False)
+    assert block == 12 + 2 + len('Resume')
+    assert row.rsplit('\t', 1)[1][start:] == 'task          Resume'
+    assert row.split('\t')[5] == 'task'
+
+
 def test_unified_title_reserves_action_and_reveals_tail_when_panned(tmp_path):
     prefix = 'repo'.ljust(30)
-    title = '界' * 20 + ' title ending'
+    title = '界' * 50 + ' title ending'
     fields = ['repo', '2', 'sid', '-', '-', title, '-', prefix + title]
     rows = [(fields, '', 0, False)]
     columns = prefix + 'TITLE'
@@ -212,6 +259,7 @@ def test_native_snapshot_keeps_columns_after_pr_metadata_appears(t_mod, tmp_path
     monkeypatch.setenv('T_LOCAL_RC', str(home / 'local.zsh'))
     (home / 'local.zsh').write_text('REMOTE_HOSTS[mini]=test@example.invalid\n')
     monkeypatch.setenv('T_REMOTE_QUERY_LOCAL', '0')
+    monkeypatch.setenv('TMUX_TMPDIR', str(home))
     monkeypatch.delenv('TMUX', raising=False)
     monkeypatch.delenv('TMUX_PANE', raising=False)
     worktree = home / 'api'
@@ -246,10 +294,10 @@ def test_native_snapshot_keeps_columns_after_pr_metadata_appears(t_mod, tmp_path
     assert wide == enriched
     shorter, _ = stage('shorter')
     assert shorter == wide
-    outlier, rows = stage('outlier', 'fixture/api#123456:OPEN fixture/api#234567:CLOSED', 'MIXED',
+    outlier, rows = stage('outlier', 'fixture/api#12345678:OPEN fixture/api#23456789:CLOSED', 'MIXED',
                           'Actual task', '2026-12-04T12:00:00Z')
-    assert '○ #123456 +1' in rows and 'fixture/api#234567:CLOSED' in rows
-    assert outlier.index('REPO') > wide.index('REPO')
+    assert '○ #12345… +1' in rows and 'fixture/api#23456789:CLOSED' in rows
+    assert outlier.index('REPO') == 14
     (parent / 'columns').unlink()
     compact, _ = stage('known-only', title='Known task', turn='2026-12-04T12:00:00Z')
     assert compact.index('REPO') == 5

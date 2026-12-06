@@ -861,29 +861,14 @@ _t_resume() {
   fi
 
   # Measure display widths from the full snapshot so filtering cannot move a
-  # column. Keep the verified merged aggregate in the private selection fields.
-  local pick c fprompt columns row_format pr_ref pr_key pr_number pr_state pr_symbol pr_count pr_aggregate pr_display pr_width slot_display agent_glyph agent_display pr_index
+  # column. Retain the aggregate for standalone resume and every badge state
+  # for the shared picker's PR filter.
+  local pick c fprompt columns row_format pr_ref pr_key pr_number pr_state pr_filter_state pr_symbol pr_count pr_aggregate pr_display pr_width slot_display agent_glyph agent_display pr_index
   local REPLY_PR_BADGE REPLY_PR_PREVIEW
-  local -a f cells pr_first pr_second pr_first_width pr_second_width pr_extras pr_widths host_cells recency
+  local -a f cells pr_first pr_second pr_first_width pr_second_width pr_extras pr_widths host_cells recency column_hosts pr_states row_pr_states
   local rw=4 sw=4 ow=0 aw=5 tw=9 pw=3 first_width=0 second_width=0 i=1
-  if [[ $T_PICKER_UNIFIED == 1 ]]; then
-    tw=16
-    if [[ ${T_REMOTE_QUERY_LOCAL:-0} != 1 ]] && (( ${#REMOTE_HOSTS} )); then
-      local host_name
-      for host_name in ${(k)REMOTE_HOSTS}; do
-        (( ${#host_name} > ow )) && ow=${#host_name}
-      done
-    fi
-    # Keep the widths measured earlier in this picker while details arrive.
-    local -a minimum_widths=("${(@s:,:)T_PICKER_COLUMN_WIDTHS}")
-    if (( $#minimum_widths == 6 )); then
-      (( pw < minimum_widths[1] )) && pw=$minimum_widths[1]
-      (( rw < minimum_widths[2] )) && rw=$minimum_widths[2]
-      (( sw < minimum_widths[3] )) && sw=$minimum_widths[3]
-      (( aw < minimum_widths[4] )) && aw=$minimum_widths[4]
-      (( ow < minimum_widths[5] )) && ow=$minimum_widths[5]
-      (( tw < minimum_widths[6] )) && tw=$minimum_widths[6]
-    fi
+  if [[ $T_PICKER_UNIFIED == 1 && ${T_REMOTE_QUERY_LOCAL:-0} != 1 ]]; then
+    column_hosts=("${(@k)REMOTE_HOSTS}")
   fi
   for c in "${(@)cands}"; do
     f=("${(@ps:\t:)c}")
@@ -916,6 +901,7 @@ _t_resume() {
     pr_first[i]='' pr_second[i]='' pr_extras[i]=''
     pr_first_width[i]=0 pr_second_width[i]=0
     pr_count=0 pr_aggregate=
+    row_pr_states=()
     [[ -z $T_PICKER_PERIOD_DAYS ]] || recency[i]=$f[17]
     f[17]=-
     for pr_ref in ${=f[15]}; do
@@ -934,13 +920,18 @@ _t_resume() {
       if [[ $pr_state == OPEN && ${REPLY_PR_PREVIEW:-} == 1 ]]; then
         f[17]=yes
       fi
+      pr_filter_state=$pr_state
+      if [[ $pr_state == OPEN && $REPLY_PR_BADGE == (DRAFT|CONFLICT) ]]; then
+        pr_filter_state=$REPLY_PR_BADGE
+      fi
+      [[ $T_PICKER_UNIFIED != 1 ]] || row_pr_states+=("$pr_filter_state")
       if (( ++pr_count <= 2 )); then
-        case $pr_state/${REPLY_PR_BADGE:-} in
-          MERGED/*) pr_symbol=↴ ;;
-          OPEN/DRAFT) pr_symbol=◌ ;;
-          OPEN/CONFLICT) pr_symbol='!' ;;
-          OPEN/*) pr_symbol=○ ;;
-          CLOSED/*) pr_symbol=× ;;
+        case $pr_filter_state in
+          MERGED) pr_symbol=↴ ;;
+          DRAFT) pr_symbol=◌ ;;
+          CONFLICT) pr_symbol='!' ;;
+          OPEN) pr_symbol=○ ;;
+          CLOSED) pr_symbol=× ;;
           *) pr_symbol='?' ;;
         esac
         if (( pr_count == 1 )); then
@@ -971,7 +962,12 @@ _t_resume() {
     if [[ -n $pr_aggregate ]]; then
       f[13]=$pr_aggregate
     fi
+    [[ $T_PICKER_UNIFIED != 1 ]] || pr_states[i]="${(j:,:)${(@u)row_pr_states}}"
     cands[$i]="${(pj:\t:)f}"
+    if [[ $T_PICKER_UNIFIED == 1 ]]; then
+      (( i++ ))
+      continue
+    fi
     (( pr_first_width[i] <= first_width )) || first_width=$pr_first_width[i]
     (( pr_second_width[i] <= second_width )) || second_width=$pr_second_width[i]
 
@@ -987,74 +983,87 @@ _t_resume() {
     (( ${#host_cells[-1]} > ow )) && ow=${#host_cells[-1]}
     (( i++ ))
   done
-  for (( pr_index=1; pr_index <= $#cands; pr_index++ )); do
-    pr_width=$pr_first_width[pr_index]
-    if [[ -n ${pr_second[pr_index]} ]]; then
-      pr_width=$(( first_width + 2 + second_width + ${#pr_extras[pr_index]} ))
-    fi
-    pr_widths+=("$pr_width")
-    (( pr_width <= pw )) || pw=$pr_width
-  done
   _pr_state_flush
-  row_format="%s  %-${rw}s  "
-  printf -v pr_display "%-${pw}s" PRS
-  cells=("$pr_display" REPO)
   local period=$days
   [[ $days == all ]] || period+="d"
   if [[ $T_PICKER_UNIFIED == 1 ]]; then
-    if [[ -n $all_mode ]]; then fprompt="open ($period)> "
-    else fprompt="open $repo ($period)> "; fi
+    if [[ -n $all_mode ]]; then fprompt="open> "
+    else fprompt="open $repo> "; fi
   elif [[ -n $all_mode ]]; then
     fprompt="resume ($period)> "
   else
     fprompt="resume $repo ($period)> "
   fi
-  row_format+='%s  %s  '
-  printf -v slot_display "%-${sw}s" SLOT
-  printf -v agent_display "%-${aw}s" AGENT
-  cells+=("$slot_display" "$agent_display")
-  if (( ow )); then
-    (( ow < 5 )) && ow=5
-    row_format+="%-${ow}s  "
-    cells+=(HOST)
+  if [[ $T_PICKER_UNIFIED != 1 ]]; then
+    for (( pr_index=1; pr_index <= $#cands; pr_index++ )); do
+      pr_width=$pr_first_width[pr_index]
+      if [[ -n ${pr_second[pr_index]} ]]; then
+        pr_width=$(( first_width + 2 + second_width + ${#pr_extras[pr_index]} ))
+      fi
+      pr_widths+=("$pr_width")
+      (( pr_width <= pw )) || pw=$pr_width
+    done
+    row_format="%s  %-${rw}s  %s  %s  "
+    printf -v pr_display "%-${pw}s" PRS
+    printf -v slot_display "%-${sw}s" SLOT
+    printf -v agent_display "%-${aw}s" AGENT
+    cells=("$pr_display" REPO "$slot_display" "$agent_display")
+    if (( ow )); then
+      (( ow < 5 )) && ow=5
+      row_format+="%-${ow}s  "
+      cells+=(HOST)
+    fi
+    row_format+="%-${tw}s  %s"
+    cells+=('LAST TURN' TITLE)
+    columns=$(printf "$row_format" "${cells[@]}")
   fi
-  row_format+="%-${tw}s  %s"
-  cells+=('LAST TURN' TITLE)
-  columns=$(printf "$row_format" "${cells[@]}")
 
   local legend owner_label; legend=$(_dev_agent_legend)
   i=1
   for c in "${(@)cands}"; do
     f=("${(@ps:\t:)c}")
     agent=${f[10]:-claude}
-    case $agent in
-      codex) agent_glyph='>_' ;;
-      claude) agent_glyph='*' ;;
-      cursor) agent_glyph='<>' ;;
-      *) agent_glyph='?' ;;
-    esac
-    printf -v agent_display '%s%*s' "$agent_glyph" $(( aw - ${#agent_glyph} )) ''
     pr_display=${pr_first[i]}
-    if [[ -n ${pr_second[i]} ]]; then
-      printf -v pr_display '%s%*s  %s%*s%s' "$pr_display" $(( first_width - pr_first_width[i] )) '' \
-        "${pr_second[i]}" $(( second_width - pr_second_width[i] )) '' "${pr_extras[i]}"
-    fi
-    printf -v pr_display '%s%*s' "$pr_display" $(( pw - pr_widths[i] )) ''
-    cells=("$pr_display" "$f[1]")
-    printf -v slot_display "%-${sw}s" "$f[2]"
-    cells+=("$slot_display" "$agent_display")
-    (( ow )) && cells+=("${host_cells[$i]:-local}")
-    cells+=("$f[5]" "$f[6]")
     if [[ $T_PICKER_UNIFIED == 1 ]]; then
       if [[ $f[7] == fg:* ]]; then owner_label=$f[8]
       else owner_label="${${f[8]:#-}:-$f[1]}-$f[2]"; fi
       cands[$i]+=$'\t'"${live_owner_state[$f[7]/$owner_label]:--}"$'\t'"${resume_hosts[$f[1]/$agent/$f[3]/$f[4]]:--}"
       [[ -z $T_PICKER_PERIOD_DAYS ]] || cands[$i]+=$'\t'"${recency[i]}"
+      [[ -z ${pr_states[i]} ]] || cands[$i]+=$'\t'"pr-states=${pr_states[i]}"
+    else
+      case $agent in
+        codex) agent_glyph='>_' ;;
+        claude) agent_glyph='*' ;;
+        cursor) agent_glyph='<>' ;;
+        *) agent_glyph='?' ;;
+      esac
+      printf -v agent_display '%s%*s' "$agent_glyph" $(( aw - ${#agent_glyph} )) ''
+      if [[ -n ${pr_second[i]} ]]; then
+        printf -v pr_display '%s%*s  %s%*s%s' "$pr_display" $(( first_width - pr_first_width[i] )) '' \
+          "${pr_second[i]}" $(( second_width - pr_second_width[i] )) '' "${pr_extras[i]}"
+      fi
+      printf -v pr_display '%s%*s' "$pr_display" $(( pw - pr_widths[i] )) ''
+      cells=("$pr_display" "$f[1]")
+      printf -v slot_display "%-${sw}s" "$f[2]"
+      cells+=("$slot_display" "$agent_display")
+      (( ow )) && cells+=("${host_cells[$i]:-local}")
+      cells+=("$f[5]" "$f[6]")
+      printf -v pr_display "$row_format" "${cells[@]}"
     fi
-    printf -v pr_display "$row_format" "${cells[@]}"
     cands[$i]+=$'\t'"$pr_display"
     (( i++ ))
   done
+  if [[ $T_PICKER_UNIFIED == 1 ]]; then
+    local formatted
+    local -a formatted_rows
+    formatted=$({
+      print -r -- "${(pj:\t:)column_hosts}"
+      (( ! $#cands )) || print -rl -- "${(@)cands}"
+    } | python3 "$T_HOME/libexec/t_picker_unified.py" "${T_PICKER_PREVIOUS_COLUMNS:-}" "$pw") || return $?
+    formatted_rows=("${(@f)formatted}")
+    columns=$formatted_rows[1]
+    cands=("${(@)formatted_rows[2,-1]}")
+  fi
   # The picker marks the latest verified closure in its full snapshot.
   # Keep the inactive set separate from the initial view so Ctrl-F can always
   # restore it, even when --live (or an explicit slot) starts with all rows.

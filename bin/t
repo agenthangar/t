@@ -607,11 +607,7 @@ def _resume_picker_stage(snapshot, cache, view, aliases, slot, shell_args):
     env.update(T_NO_AUTORELOAD='1', T_NO_UPDATE_CHECK='1')
     previous_columns = snapshot.parent / 'columns'
     if os.environ.get('T_PICKER_UNIFIED') == '1' and previous_columns.is_file():
-        headings = list(re.finditer(r'LAST TURN|PRS|REPO|SLOT|AGENT|HOST|TITLE', previous_columns.read_text()))
-        widths = {heading[0]: headings[index + 1].start() - heading.start() - 2
-                  for index, heading in enumerate(headings[:-1])}
-        env['T_PICKER_COLUMN_WIDTHS'] = ','.join(str(widths.get(name, 0))
-            for name in ('PRS', 'REPO', 'SLOT', 'AGENT', 'HOST', 'LAST TURN'))
+        env['T_PICKER_PREVIOUS_COLUMNS'] = previous_columns.read_text().rstrip('\n')
     rebuilt = subprocess.run(['zsh', '-lic', snippet], env=env, start_new_session=True,
                              stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
     if rebuilt.returncode or not all((snapshot / name).is_file() for name in ('source', 'rows-0', 'columns')):
@@ -14595,7 +14591,7 @@ SELECTION
   Enter opens or resumes. Tab marks. Esc clears search, then cancels.
   Tab marks survive search and filters. Enter opens every marked session.
   Right and Left expand and collapse history under a live worktree.
-  Alt-H or F4 changes the saved history period. The prompt shows the current range.
+  Alt-H or F4 changes the range shown in History period.
   Ctrl-K confirms a close. Ctrl-N starts a new local session.
 
 """,
@@ -14614,11 +14610,11 @@ SELECTION
   even from a worktree. --local limits browsing to this machine.
   t open <repo> scopes the list. Ctrl-F clears filters, Ctrl-X resets them,
   and Ctrl-T cycles Resume only, Open only, Attached, Unattached, Resume + Unattached, then both.
-  Ctrl-P shows work in progress. Ctrl-D hides merged PRs.
+  Ctrl-P toggles In progress. Ctrl-D cycles PR states. Alt-C or F5 filters to the last closed conversation.
   Alt-H cycles 1, 7, 30, 90 days and all history. Ctrl-X restores the starting period.
   Ctrl-G/O/R cycles agent, host or repo independently. Terminal.app and iTerm2
   open each picker selection in a separate window.
-  Ctrl-S pauses sorting. Ctrl-Y cycles last turn, last closed, repository, agent, host and session.
+  Ctrl-S pauses sorting. Ctrl-Y cycles last turn, repository, agent, host and session.
   LAST TURN shows user turn time. Sort: last turn ↓ means newest first; unknown times sort last.
   Local slots show verified details on first display. Ctrl-C cancels a wait.
   Closing the last terminal stops verified empty or completed sessions.
@@ -14927,7 +14923,7 @@ REMOTE SESSIONS
   %(prog)s                   Browse sessions across repositories
   %(prog)s api 2             Open conversation history for api slot 2
   %(prog)s --last -w        Resume the most recently closed conversation
-  In the repository resume picker, Ctrl-D hides/shows merged PR sessions.""",
+  In the shared picker, Ctrl-D cycles PR states and Alt-C shows the last closed conversation.""",
         help_details=f"""DETAILS
   Browsing requires no arguments. --repo, --all, --source and --wait are optional.
   A lone slot requires a current repository.
@@ -14975,8 +14971,9 @@ PICKER CONTROLS
   matches. Esc clears search before canceling. Wheel over the table to pan.
   Ctrl-U refreshes. Ctrl-B resumes the last verified close.
   Ctrl-K confirms close for the focused live session. Ctrl-N starts fresh.
-  Ctrl-F clears filters, Ctrl-X resets them, and Ctrl-T cycles Resume only, Open only, Already open, and back to both.
-  Ctrl-D toggles hiding merged PRs. Ctrl-G/O/R filters by agent, host or repo.
+  Ctrl-F clears filters, Ctrl-X resets them, and Ctrl-T cycles session states.
+  Ctrl-D cycles PR states. Ctrl-G/O/R filters by agent, host or repo. Ctrl-P toggles In progress.
+  Alt-C or F5 filters to the last closed conversation. Alt-H or F4 changes History period.
   Ctrl-S pauses sorting. Ctrl-Y cycles sort choices. Last turn is the default.
 
   Batch failures identify the failed selection and list any ready sessions.
