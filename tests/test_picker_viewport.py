@@ -8,7 +8,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'libexec'))
 import t_picker_viewport as viewport
-from t_picker_unified import format_columns, sort_columns, title_rows
+from t_picker_unified import format_columns, sort_columns, title_rows, visible_columns
 
 
 def test_viewport_preserves_canonical_rows_and_clamps_boundaries(tmp_path):
@@ -43,17 +43,17 @@ def test_unified_column_bounds_preserve_full_aliases_and_titles(monkeypatch):
               host, 'pr-states=OPEN', '○ #123456789012']
     columns, rows = format_columns(['\t'.join(fields)])
     assert [columns.index(name) for name in ('PRS', 'REPO', 'SLOT', 'AGENT', 'HOST', 'LAST TURN', 'TITLE')] == [
-        0, 14, 31, 38, 46, 64, 82]
+        0, 13, 30, 37, 45, 63, 81]
     row = rows[0].split('\t')
     assert row[:-1] == fields[:-1]
     display = row[-1]
-    assert viewport.window(display, 0, 14) == '○ #12345678…  '
-    assert viewport.window(display, 14, 17) == '界' * 7 + '…  '
-    assert viewport.window(display, 31, 7) == '1234…  '
-    assert viewport.window(display, 38, 8) == '>_      '
-    assert viewport.window(display, 46, 18) == 'a' + '機' * 7 + '…  '
-    assert viewport.window(display, 64, 18) == date + '  '
-    assert viewport.window(display, 82, 72) == '界' * 35 + '… '
+    assert viewport.window(display, 0, 13) == '○ #12345678… '
+    assert viewport.window(display, 13, 17) == '界' * 7 + '…  '
+    assert viewport.window(display, 30, 7) == '1234…  '
+    assert viewport.window(display, 37, 8) == '>_      '
+    assert viewport.window(display, 45, 18) == 'a' + '機' * 7 + '…  '
+    assert viewport.window(display, 63, 18) == date + '  '
+    assert viewport.window(display, 81, 72) == '界' * 35 + '… '
 
     monkeypatch.setenv('T_PICKER_COLOR', '1')
     monkeypatch.setenv('TERM', 'xterm-256color')
@@ -61,21 +61,47 @@ def test_unified_column_bounds_preserve_full_aliases_and_titles(monkeypatch):
     colored = mark_resume(rows[0], unified=True, columns=columns).rsplit('\t', 1)[1]
     assert viewport.plain(colored)[0] == '●'
     assert '\x1b[94m>_\x1b[0m' in colored
-    assert viewport.window(viewport.plain(colored), 46, 2) == '>_'
+    assert viewport.window(viewport.plain(colored), 45, 2) == '>_'
 
 
 def test_unified_small_columns_and_title_cell_use_minimums():
     fields = ['api', '2', 'sid', '/repo', '-', 'task', '-', '-', '-', 'codex',
               '-', '-', 'NONE', '2026-12-05T10:15:00Z', '-', 'unknown', '-', '-', '-', '']
     columns, [row] = format_columns(['\t'.join(fields)])
-    assert columns == 'PRS  REPO  SLOT   AGENT   LAST TURN         TITLE'
+    assert columns == 'PRS REPO  SLOT   AGENT   LAST TURN         TITLE'
     project = [(row.split('\t'), '', 0, False)]
     sorted_rows, sorted_columns = sort_columns(project, columns, 'repo')
     assert sorted_columns.index('TITLE') == columns.index('TITLE')
     [row], start, block = title_rows(sorted_rows, sorted_columns, False, 120, False)
-    assert block == 12 + 2 + len('Resume')
-    assert row.rsplit('\t', 1)[1][start:] == 'task          Resume'
+    assert block == 120 - start
+    assert row.rsplit('\t', 1)[1][start:] == 'task' + ' ' * (block - 10) + 'Resume'
     assert row.split('\t')[5] == 'task'
+
+
+def test_visible_widths_follow_scope_and_keep_unfiltered_metadata(tmp_path):
+    refs = 'org/repo#563:MERGED org/repo#555:OPEN org/repo#777:DRAFT org/repo#81:CONFLICT'
+    saved = ['t', '1', 'old', '/t', '-', 'saved title', '-', '-', 'local', 'codex',
+             '-', '-', 'NONE', '-', '-', 'unknown', '-', '-', 'local', '']
+    live = ['long-repository-alias', '2', 'now', '/repo', '2026-12-05 11:15', 'A' * 105,
+            'long-host-alias', '-', '-', 'codex', '-', '-', 'MIXED', '-', refs, 'unknown', '-',
+            'attached', 'long-host-alias', '↴ #563 +3']
+    source, canonical = format_columns(['\t'.join(row) for row in (live, saved)])
+    rows = [(row.split('\t'), '', 0, False) for row in canonical]
+    full, headings = visible_columns(rows, source, 220, tmp_path, [''], False)
+    shown = full[0][0][-1]
+    assert shown.startswith('↴ #563 ○ #555 ◌ #777 ! #81')
+    rendered, start, _ = title_rows(full, headings, False, 220, False)
+    assert rendered[0].split('\t')[-1][start:] == live[5]
+    assert rendered[1].split('\t')[-1].endswith('Resume')
+    assert viewport.display_width(rendered[1].split('\t')[-1]) == 220
+
+    filtered, narrow = visible_columns(rows[1:], source, 220, tmp_path, ['saved'], False)
+    assert narrow.index('REPO') == 4
+    assert narrow.index('SLOT') - narrow.index('REPO') == 6
+    assert narrow.index('LAST TURN') - narrow.index('HOST') == 7
+    assert filtered[0][0][:-1] == saved[:-1]
+    assert headings.index('TITLE') > narrow.index('TITLE')
+    assert full[0][0][14] == refs
 
 
 def test_unified_title_reserves_action_and_reveals_tail_when_panned(tmp_path):
@@ -286,7 +312,7 @@ def test_native_snapshot_keeps_columns_after_pr_metadata_appears(t_mod, tmp_path
     enriched, rows = stage('enriched', 'fixture/api#81:OPEN fixture/api#612:CLOSED', 'MIXED',
                            'Actual task', '2026-12-04T12:00:00Z')
     assert initial == enriched
-    assert enriched.index('REPO') == 12
+    assert enriched.index('REPO') == 11
     assert '○ #81 +1' in rows and 'Actual task' in rows and '2026-12-04' in rows
     wide, rows = stage('wide', 'fixture/api#1234:OPEN fixture/api#5678:CLOSED', 'MIXED',
                        'Actual task', '2026-12-04T12:00:00Z')
@@ -297,10 +323,10 @@ def test_native_snapshot_keeps_columns_after_pr_metadata_appears(t_mod, tmp_path
     outlier, rows = stage('outlier', 'fixture/api#12345678:OPEN fixture/api#23456789:CLOSED', 'MIXED',
                           'Actual task', '2026-12-04T12:00:00Z')
     assert '○ #12345… +1' in rows and 'fixture/api#23456789:CLOSED' in rows
-    assert outlier.index('REPO') == 14
+    assert outlier.index('REPO') == 13
     (parent / 'columns').unlink()
     compact, _ = stage('known-only', title='Known task', turn='2026-12-04T12:00:00Z')
-    assert compact.index('REPO') == 5
+    assert compact.index('REPO') == 4
 
 
 @pytest.mark.parametrize('width', [44, 66, 120])

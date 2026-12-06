@@ -29,7 +29,6 @@ OPEN_FACETS = {'agent': ('Ctrl-G', 'agent'), 'progress': ('Ctrl-P', 'progress'),
 
 PR_STATES = {'MERGED', 'OPEN', 'CLOSED', 'NONE', 'UNKNOWN', 'MIXED'}
 PR_FILTER_VALUES = (None, 'OPEN', 'DRAFT', 'CONFLICT', 'MERGED', 'CLOSED', 'UNKNOWN', 'NONE')
-PR_REFERENCE = re.compile(r'[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+#[1-9][0-9]*:(OPEN|MERGED|CLOSED|UNKNOWN)')
 PR_COLORS = {'↴': '92', '○': '33', '◌': '37', '!': '91', '×': '91', '↗': '96',
              '?': '37', '-': '37', '—': '37'}
 PR_CHIP = r'[↴○◌!×?] #\d+'
@@ -44,11 +43,10 @@ def pr_filter_states(fields, aggregate):
     """Find per-PR states in the private snapshot, including undisplayed PRs."""
     if len(fields) > 20 and fields[-2].startswith('pr-states='):
         return set(fields[-2].removeprefix('pr-states=').split(',')) & set(PR_FILTER_VALUES[1:-1]) or {'UNKNOWN'}
-    if aggregate != 'MIXED':
-        return {aggregate}
-    # Legacy rows report a mix without modeling draft or conflict badges.
-    refs = fields[14].split() if len(fields) > 15 else ()
-    return {ref[1] for value in refs if (ref := PR_REFERENCE.fullmatch(value))} or {'UNKNOWN'}
+    states = {state for _, state in unified_picker.pull_requests(fields)}
+    if aggregate == 'MIXED' or states.intersection(('DRAFT', 'CONFLICT')):
+        return states or {'UNKNOWN'}
+    return {aggregate}
 
 
 def metadata(source, profile, *, unified=False):
@@ -261,6 +259,7 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
     legend = ([style('LEGEND', 'heading')] + resume_legend(width, short, color,
               attached=attached_results)) if show_legend else []
     actions = resume_action_rows(width, compact, color, attached_results)
+    preview_open = False
     if unified is not None:
         focused, query, direction = unified[:3]
         marked = unified[3] if len(unified) > 3 else 0
@@ -270,11 +269,16 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
                                            enabled, hide_merged, sort, sort_enabled, filters_expanded, period)
         legend = [style('LEGEND', 'heading')] + resume_legend(width, False, color, attached=attached_results, unified=True)
         enter = ('open' if focused[6] != '-' else 'resume') if focused else None
-        actions = unified_picker.action_rows(pack, width, compact, color, enter, query, direction, marked=marked)
+        pr_preview = os.environ.get('T_PICKER_PAN') == '1'
+        views = os.environ.get('T_PICKER_VIEWS')
+        preview_open = pr_preview and views and (Path(views) / unified_picker.PR_PREVIEW).exists()
+        actions = unified_picker.action_rows(pack, width, compact, color, enter, query, direction,
+                                            marked=marked, prs=pr_preview and len(unified_picker.pull_requests(focused)) > 1)
         # An update can add history or move focus to a different kind of row.
         # Allow for the live owner's controls before drawing the column headings.
-        longest = unified_picker.action_rows(pack, width, compact, False, 'open', 'query', 'collapse')
-        actions += [''] * (len(longest) - len(actions))
+        if not preview_open:
+            longest = unified_picker.action_rows(pack, width, compact, False, 'open', 'query', 'collapse', prs=pr_preview)
+            actions += [''] * (len(longest) - len(actions))
     columns_rows = [style(clip_columns(columns, width))] if columns else []
     # fzf before 0.75 cannot extend its native result counter. Keep its badge on
     # the first header row, directly beneath the counter, including zero.
@@ -295,6 +299,8 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
     frame = int(os.environ.get('T_PICKER_PAN_FRAME_ROWS') or ('2' if short else '8'))
     reserve = 3 if unified is not None else 1 if filters_expanded or (short and critical) else 3
     budget = max(3, height - frame - reserve)
+    if preview_open:
+        budget = max(1, height - frame - int(height * .4))
     sections = {
         'badge': badge, 'status': health[:1], 'alerts': critical, 'status-detail': health[1:],
         **controls, 'legend': [] if short else legend,
@@ -311,6 +317,8 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
         optional = tuple(name for name in optional if name != 'status')
         if enabled and (mask or hide_merged or any(filters.values())):
             optional = ('filter-choices', *(name for name in optional if name != 'filter'), 'filter')
+        if preview_open:
+            optional += ('history-period', 'status', 'badge', 'actions')
     rows = picker_section_rows(sections, short=short, budget=budget, breaks=breaks,
                                optional=optional, format_group=format_group)
     if empty:
@@ -671,14 +679,18 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
             focused = tuple(json.loads(focus_file.read_text())) if focus_file.exists() else ()
             projected, position, closed_parent = unified_picker.project_history(
                 selected, matches, directory, query, action, focused, last_closed)
-            projected, columns = unified_picker.sort_columns(projected, columns, sort if sort_enabled else None)
             pad = int(os.environ.get('T_PICKER_PAN_HEADER_PAD', '0'))
+            period = (directory / 'period').read_text() if initial_period else None
+            viewport = width - RESUME_STATUS_WIDTH - pad - 1
+            scope = [query, mask if enabled else 0, filters if enabled else {}, period]
+            projected, columns = unified_picker.visible_columns(projected, columns, viewport, directory, scope,
+                                                                 disclosure_changed=action in ('expand', 'collapse'))
+            projected, columns = unified_picker.sort_columns(projected, columns, sort if sort_enabled else None)
             selected, title_start, title_width = unified_picker.title_rows(projected, columns,
-                os.environ.get('T_PICKER_COLOR') == '1', width - RESUME_STATUS_WIDTH - pad - 1,
+                os.environ.get('T_PICKER_COLOR') == '1', viewport,
                 manual_pan=(directory / 'pan-manual').exists(), closed_parent=closed_parent)
             focus_row, branch, count, opened = projected[position - 1] if projected else ((), '', 0, False)
             direction = 'collapse' if branch or (count and opened) else 'expand' if count else ''
-            period = (directory / 'period').read_text() if initial_period else None
             unified_context = focus_row, query, direction, len(unified_picker.marked_keys(directory)), period
             (directory / 'open-position').write_text(str(position))
         else:
@@ -829,8 +841,20 @@ def pr_color(text, symbol):
     return f'\033[{PR_COLORS[symbol]}m{text}\033[0m' if symbol in PR_COLORS else text
 
 
+def pr_details(fields):
+    refs = unified_picker.pull_requests(fields)
+    title = f'PRs  Shift-↑/↓  {key_labels("Esc", compact=True)} back'
+    color = os.environ.get('T_PICKER_COLOR') == '1'
+    rows = [paint(title, 'heading') if color else title]
+    for reference, state in refs:
+        symbol = unified_picker.PR_SYMBOLS[state]
+        label = f'{symbol} {state.lower()}'
+        rows.append(f'{pr_color(label, symbol) if color else label}  {reference}')
+    return '\n'.join(rows if refs else [*rows, 'No recorded PRs'])
+
+
 def color_resume_prs(display):
-    leading = re.match(rf'^(?:{PR_CHIP})(?: +{PR_CHIP})?', display)
+    leading = re.match(rf'^{PR_CHIP}(?: +{PR_CHIP})*', display)
     if leading:
         return re.sub(PR_CHIP, lambda chip: pr_color(chip[0], chip[0][0]), leading[0]) + display[leading.end():]
     if display.startswith(('- ', '— ', '? ')):
@@ -841,10 +865,14 @@ def color_resume_prs(display):
 def host_rows(health, width, color, refresh):
     style = lambda text, role: paint(text, role) if color else text
     states = {'current': '✓', 'refreshing': '…', 'not checked': '?', 'retained': '?'}
-    unknown = any(health.get(field) for field in ('unavailable', 'failed', 'cancelled'))
     labels = []
     for host in health.get('hosts', []):
-        symbol = '?' if unknown else states.get(host.get('status') or 'not checked', '×')
+        if host['host'] == 'local':
+            symbol = '✓'
+        elif health.get('unavailable'):
+            symbol = '?'
+        else:
+            symbol = states.get(host.get('status') or 'not checked', '×')
         labels.append(symbol + ' ' + host['host'])
     shortcut = key_labels('Ctrl-U' if width <= 40 else 'Ctrl-U refresh', compact=width <= 40) if refresh else ''
     prefix = 'Host  '
@@ -998,6 +1026,9 @@ if __name__ == '__main__':
     if sys.argv[1] == '--resume-details':
         _, _, title, agent, status = sys.argv
         print(f'{title}\n\nAgent  {agent}\nWork status  {WORK_STATUS.get(status, WORK_STATUS["unknown"])[1]}')
+        sys.exit(0)
+    if sys.argv[1] == '--unified-pr-details':
+        print(pr_details(sys.argv[2].split('\t')))
         sys.exit(0)
     if sys.argv[1] == '--resume-mark':
         print(mark_resume(sys.stdin.read()))

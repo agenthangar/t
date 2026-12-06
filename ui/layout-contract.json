@@ -36,6 +36,11 @@
         "tests/test_recovery_run.py::test_picker_filters_and_sort",
         "tests/test_recovery_run.py::test_recovery_picker_keyboard_and_resize",
         "tests/test_picker_ui.py::test_unified_picker_matches_approved_mockup",
+        "tests/test_picker_ui.py::test_public_open_aligns_title_actions_and_resizes_visible_columns",
+        "tests/test_picker_ui.py::test_public_open_keeps_layout_fixed_during_refresh_and_hydration",
+        "tests/test_picker_ui.py::test_public_open_reveals_and_scrolls_associated_prs",
+        "tests/test_picker_ui.py::test_open_changes_history_period_with_query_and_hidden_mark",
+        "tests/test_picker_ui.py::test_public_open_observes_idle_host_changes_with_unchanged_rows",
         "tests/test_picker_ui.py::test_unified_saved_row_edges_follow_terminal_resize",
         "tests/test_picker_ui.py::test_unified_resize_with_wheel_input_keeps_marks_and_accepts_return",
         "tests/test_picker_ui.py::test_public_session_picker_defaults_and_actions"

@@ -80,21 +80,22 @@ def project(directory, rows, columns, width, fixed=0, title=None):
     # A right overflow cell remains outside the scrolling table text.
     fixed = min(fixed, max(0, width - 3))
     size = max(1, width - fixed - (1 if fixed else 2))
-    canonical = (directory / 'all').exists()
-    snapshot = (directory / 'all').read_text().splitlines() if canonical else rows
-    widest = max([max(0, display_width(plain(columns)) - fixed)] +
-                  [max(0, display_width(plain(row.rsplit('\t', 1)[-1])) - (0 if canonical else fixed))
-                   for row in snapshot])
     path = directory / 'pan-offset'
     offset = int(path.read_text()) if path.exists() else 0
     if title is not None:
         start, length = title
-        widest = max(widest, start + length)
+        widest = start + length
         if not (directory / 'pan-manual').exists():
             from t_picker_unified import AUTO_TITLE_WIDTH
             visible_title = min(size, AUTO_TITLE_WIDTH)
             offset = max(0, start + visible_title - size)
             widest = max(widest, start + visible_title)
+    else:
+        canonical = (directory / 'all').exists()
+        snapshot = (directory / 'all').read_text().splitlines() if canonical else rows
+        widest = max([max(0, display_width(plain(columns)) - fixed)] +
+                     [max(0, display_width(plain(row.rsplit('\t', 1)[-1])) - (0 if canonical else fixed))
+                      for row in snapshot])
     offset = min(max(0, offset), max(0, widest - size))
     if not path.exists() or path.read_text() != str(offset):
         path.write_text(str(offset))
@@ -183,7 +184,7 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
     from t_picker_filters import render
     unified = os.environ.get('T_PICKER_UNIFIED') == '1'
     if unified:
-        from t_picker_unified import identity, marked_keys
+        from t_picker_unified import PR_PREVIEW, identity, marked_keys, pull_requests
     terminal = os.open('/dev/tty', os.O_RDWR)
     saved = termios.tcgetattr(terminal)
     master, slave = os.openpty()
@@ -315,6 +316,18 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
             return synchronize()
         finally:
             stopped.set(); reader.join()
+    def show_pr_preview(picker, focused_row, show):
+        nonlocal preview_visible
+        path = directory / PR_PREVIEW
+        if show:
+            path.touch()
+        else:
+            path.unlink(missing_ok=True)
+        render(directory, 'resume', 'focus', int(os.environ['T_PICKER_HEADER_WIDTH']),
+               os.environ.get('T_PICKER_COLUMNS', ''), focused_row)
+        preview_action = 'show-preview+preview-top' if show else 'hide-preview'
+        picker.request('transform-header(cat "$T_PICKER_CURRENT_HEADER")+' + preview_action)
+        preview_visible = show
     def update(direction=0, operation='current'):
         if not (directory / 'pan-port').exists():
             return
@@ -338,16 +351,23 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
             os.environ['FZF_PORT'] = (directory / 'pan-port').read_text().strip()
             picker = Picker(count + 1)
             before = picker.request()
+            marks = [identity(item['text']) for item in before['selected']]
+            matches = before['matches']
+            position = before['position']
+            focused_row = matches[position]['text'] if 0 <= position < len(matches) else ''
+            if preview_visible and operation in ('escape', 'pull-requests'):
+                show_pr_preview(picker, focused_row, False)
+                return
+            if operation == 'pull-requests':
+                if len(pull_requests(focused_row.split('\t'))) > 1:
+                    show_pr_preview(picker, focused_row, True)
+                return
             if operation == 'escape':
                 if not before['query']:
                     picker.request('abort')
                     return
                 before['query'] = ''
                 operation = 'clear-search'
-            marks = [identity(item['text']) for item in before['selected']]
-            matches = before['matches']
-            position = before['position']
-            focused_row = matches[position]['text'] if 0 <= position < len(matches) else ''
             focus = identity(focused_row) if focused_row else None
             path = directory / 'pan-offset'
             previous = (directory / 'current').read_text()
@@ -489,6 +509,9 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                             continue
                         if pending_close.exists():
                             to_child.extend(event)
+                            continue
+                        if unified and not pasted and event == b'\x16':
+                            update(operation='pull-requests')
                             continue
                         if unified and not pasted and event in HORIZONTAL_KEYS:
                             operation = HORIZONTAL_KEYS[event]

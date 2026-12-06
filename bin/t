@@ -801,7 +801,7 @@ def _resume_picker_observe(directory, aliases, slot, shell_args):
     if work_revisions:
         cache['request']('migration-priority', {'aliases': aliases, 'slot': slot},
                          deadline=time.monotonic() + 1)
-    next_work_check = 0
+    next_idle_check = 0
     next_progress_frame = 0
     work_seen = status.get('work_revisions', {})
     picker = Picker(0)
@@ -823,6 +823,9 @@ def _resume_picker_observe(directory, aliases, slot, shell_args):
         return cache['discover'](cfg, **options, **scope,
                                  fields=['rows', 'resume', 'catalog'] if slot else ['rows', 'resume'],
                                  deadline=time.monotonic() + 1)
+
+    def remote_health(health):
+        return [host for host in health['hosts'] if host['host'] != 'local']
 
     def repaint_work(view, current):
         nonlocal work_seen
@@ -856,25 +859,32 @@ def _resume_picker_observe(directory, aliases, slot, shell_args):
                     pending = {host['host'] for host in status['hosts']}
                     status['hosts'] = [{**host, 'status': 'refreshing'} for host in status['hosts']]
                     _resume_picker_update(directory, picker, status)
-            check_work = work_revisions and time.monotonic() >= next_work_check
-            if check_work:
-                next_work_check = time.monotonic() + 1
+            check_idle = (unified or work_revisions) and time.monotonic() >= next_idle_check
+            if check_idle:
+                next_idle_check = time.monotonic() + 1
+            refresh_hosts = False
             if not pending and not manual and not refresh_local:
-                if check_work:
+                if check_idle:
                     health = cache['discover'](cfg, observe=True, fields=[], **scope, deadline=time.monotonic() + 1)
-                    checked = next((h.get('checked') for h in health.get('hosts', []) if h['host'] == 'local'), None)
-                    if unified and not health.get('unavailable') and (
-                            checked != local_checked or cache['resume_local_inventory'](health) != local_owners):
-                        refresh_local = True
-                        deadline = time.monotonic() + observe_timeout
-                        continue
-                    if not health.get('unavailable') and work_revisions(health) != work_seen:
+                    if unified and not health.get('unavailable'):
+                        observed = cache['resume_health'](health)
+                        checked = next((h.get('checked') for h in observed['hosts'] if h['host'] == 'local'), None)
+                        refresh_local = checked != local_checked or observed.get('local_owners', {}) != local_owners
+                        current = json.loads(status_file.read_text())
+                        # A peer can finish an entire refresh between idle probes.
+                        refresh_hosts = remote_health(observed) != remote_health(current)
+                        if refresh_hosts or refresh_local:
+                            started = time.monotonic()
+                            deadline = started + observe_timeout
+                    if (work_revisions and not (refresh_hosts or refresh_local or health.get('unavailable'))
+                            and work_revisions(health) != work_seen):
                         view = cache['discover'](cfg, observe=True, fields=['resume', 'catalog'], **scope,
                                                  deadline=time.monotonic() + 1)
                         if not view.get('unavailable'):
                             repaint_work(view, json.loads(status_file.read_text()))
-                time.sleep(.15)
-                continue
+                if not refresh_hosts and not refresh_local:
+                    time.sleep(.15)
+                    continue
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 status = json.loads(status_file.read_text())
@@ -901,6 +911,12 @@ def _resume_picker_observe(directory, aliases, slot, shell_args):
                 completion = cache['requested_refresh'](view)
             force = False
             if view.get('loading'):
+                if unified:
+                    current = json.loads(status_file.read_text())
+                    hosts = cache['resume_health'](view)['hosts']
+                    if hosts != current['hosts']:
+                        _resume_picker_update(directory, picker, {**current, 'hosts': hosts})
+                    pending.update(host['host'] for host in hosts if host['status'] == 'refreshing')
                 time.sleep(.25)
                 continue
             if details:
@@ -911,17 +927,22 @@ def _resume_picker_observe(directory, aliases, slot, shell_args):
             local_owners = updated.get('local_owners', {})
             if details and details.missing(view):
                 updated['local_details'] = 'loading' if details.pending is not None else 'unavailable'
-            if not manual:
-                previous = {host['host']: host for host in json.loads(status_file.read_text())['hosts']}
+            current = json.loads(status_file.read_text())
+            if not (manual or unified):
+                previous = {host['host']: host for host in current['hosts']}
                 # Other hosts can start an unrelated refresh while we observe.
                 updated['hosts'] = [previous.get(host['host'], host)
                                     if host['status'] == 'refreshing' and host['host'] not in pending else host
                                     for host in updated['hosts']]
             refreshing = {host['host'] for host in updated['hosts'] if host['status'] == 'refreshing'}
             if refreshing:
+                if unified and not pending:
+                    started = time.monotonic()
                 deadline = float('inf') if manual else started + observe_timeout
             finished = bool(manual and completion and completion(view))
-            if pending - refreshing or finished or refresh_local:
+            settled_remote = refresh_hosts and any(
+                host['status'] == 'current' and host not in remote_health(current) for host in remote_health(updated))
+            if pending - refreshing or finished or refresh_local or settled_remote:
                 options = {}
                 if work_revisions and work_revisions(view) != work_seen and (
                         _resume_picker_work_rows(directory, cache, view, aliases, slot)):
@@ -931,19 +952,22 @@ def _resume_picker_observe(directory, aliases, slot, shell_args):
                 refresh_local = False
                 if work_revisions:
                     work_seen = work_revisions(view)
-            elif refreshing:
-                if work_revisions and work_revisions(view) != work_seen and repaint_work(view, updated):
-                    next_progress_frame = time.monotonic() + 1
-                elif time.monotonic() >= next_progress_frame:
-                    # Header rendering shares fzf's input loop. Leave time for
-                    # query changes, navigation and preview updates between frames.
-                    _resume_picker_update(directory, picker, updated)
-                    next_progress_frame = time.monotonic() + 1
+            elif refreshing and work_revisions and work_revisions(view) != work_seen and repaint_work(view, updated):
+                next_progress_frame = time.monotonic() + 1
+            elif unified and updated['hosts'] != current['hosts']:
+                _resume_picker_update(directory, picker, updated)
+            elif refreshing and not unified and time.monotonic() >= next_progress_frame:
+                # Header rendering shares fzf's input loop. Leave time for
+                # query changes, navigation and preview updates between frames.
+                _resume_picker_update(directory, picker, updated)
+                next_progress_frame = time.monotonic() + 1
             if manual:
                 pending = refreshing
                 manual = not finished
                 if finished:
                     pending.clear()
+            elif unified:
+                pending = refreshing
             else:
                 pending &= refreshing
             if pending:
@@ -14588,10 +14612,10 @@ EXAMPLES
   %(prog)s --last              Resume the most recently verified close
 
 SELECTION
-  Enter opens or resumes. Tab marks. Esc clears search, then cancels.
+  Enter opens or resumes. Tab marks. Esc closes PR details, clears search, or cancels.
   Tab marks survive search and filters. Enter opens every marked session.
   Right and Left expand and collapse history under a live worktree.
-  Alt-H or F4 changes the range shown in History period.
+  Ctrl-E changes History period. Ctrl-V shows details for a row with multiple PRs.
   Ctrl-K confirms a close. Ctrl-N starts a new local session.
 
 """,
@@ -14611,7 +14635,9 @@ SELECTION
   t open <repo> scopes the list. Ctrl-F clears filters, Ctrl-X resets them,
   and Ctrl-T cycles Resume only, Open only, Attached, Unattached, Resume + Unattached, then both.
   Ctrl-P toggles In progress. Ctrl-D cycles PR states. Alt-C or F5 filters to the last closed conversation.
-  Alt-H cycles 1, 7, 30, 90 days and all history. Ctrl-X restores the starting period.
+  Ctrl-E cycles 1, 7, 30, 90 days and all history. Alt-H and F4 also change the period.
+  Ctrl-X restores the starting period. Ctrl-V shows all associated PRs for the focused
+  multi-PR row. Shift-Up and Shift-Down scroll the PR list. Esc closes it.
   Ctrl-G/O/R cycles agent, host or repo independently. Terminal.app and iTerm2
   open each picker selection in a separate window.
   Ctrl-S pauses sorting. Ctrl-Y cycles last turn, repository, agent, host and session.
@@ -14619,8 +14645,9 @@ SELECTION
   Local slots show verified details on first display. Ctrl-C cancels a wait.
   Closing the last terminal stops verified empty or completed sessions.
   Explicit tmux detach keeps them running.
-  An empty scope waits up to 30 seconds automatically. Ctrl-U refreshes an open picker. Failed hosts pause retries for
-  an hour; use `t hosts reset HOST` to retry earlier.
+  An empty scope waits up to 30 seconds automatically. Ctrl-U refreshes the picker.
+  The Host row shows current remote connection status. Failed hosts pause retries for an hour.
+  Use `t hosts reset HOST` to retry earlier.
   Inventory is retained with a 24-hour reconciliation interval; activity refreshes separately.
   Turning filters or sorting off preserves their choices. Search stays in place.
   Headers use native Mac labels, or Ctrl and Alt elsewhere.
@@ -14923,7 +14950,7 @@ REMOTE SESSIONS
   %(prog)s                   Browse sessions across repositories
   %(prog)s api 2             Open conversation history for api slot 2
   %(prog)s --last -w        Resume the most recently closed conversation
-  In the shared picker, Ctrl-D cycles PR states and Alt-C shows the last closed conversation.""",
+  In the picker, Ctrl-E changes the history period and Ctrl-V shows a session's PRs.""",
         help_details=f"""DETAILS
   Browsing requires no arguments. --repo, --all, --source and --wait are optional.
   A lone slot requires a current repository.
@@ -14968,12 +14995,14 @@ REMOTE SESSIONS
 PICKER CONTROLS
   Return opens the focused live session or resumes a saved conversation.
   Tab marks rows. Right expands history, Left collapses it, and search expands
-  matches. Esc clears search before canceling. Wheel over the table to pan.
+  matches. Esc closes PR details, clears search, then cancels. Wheel over the table to pan.
   Ctrl-U refreshes. Ctrl-B resumes the last verified close.
   Ctrl-K confirms close for the focused live session. Ctrl-N starts fresh.
   Ctrl-F clears filters, Ctrl-X resets them, and Ctrl-T cycles session states.
   Ctrl-D cycles PR states. Ctrl-G/O/R filters by agent, host or repo. Ctrl-P toggles In progress.
-  Alt-C or F5 filters to the last closed conversation. Alt-H or F4 changes History period.
+  Alt-C or F5 filters to the last closed conversation. Ctrl-E changes History period.
+  Alt-H and F4 also change the period. Ctrl-V shows all PRs for the focused multi-PR row.
+  Shift-Up and Shift-Down scroll the PR list. Esc closes it.
   Ctrl-S pauses sorting. Ctrl-Y cycles sort choices. Last turn is the default.
 
   Batch failures identify the failed selection and list any ready sessions.

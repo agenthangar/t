@@ -1124,16 +1124,18 @@ Earlier conversations group under a live session only when their worktree
 identity matches. They start collapsed. Right expands, Left collapses, and
 typing searches the full conversation title and reveals matching history.
 When the last verified close is in a collapsed group, ↶ appears beside its
-history count. Expand to see ↶ on the saved conversation. Saved work without a live owner has its own
-row. Esc clears the query before canceling. Enter opens the focused live owner
-or resumes the focused saved conversation. Tab marks or unmarks a session.
+history count. Expand to see ↶ on the saved conversation. Saved work without a
+live owner has its own row. Esc closes PR details first and clears the query
+before canceling. Enter opens the focused live owner or resumes the focused
+saved conversation. Tab marks or unmarks a session.
 Marks survive searches, filters, collapsed history and refresh. Enter opens
 every marked session in a separate window in Terminal.app or iTerm2, including
 marks outside the current view. A single focused selection also opens in a
 new window in these apps.
 
-Filter, sort and legend share a shaded panel. Ctrl-T cycles from Open + Resume to Resume only, Open only,
-Attached, Unattached, Resume + Unattached, then back to both. Open only includes every live session.
+Filter, History period, Sort and Legend each have a shaded section. Ctrl-T cycles
+from Open + Resume to Resume only, Open only, Attached, Unattached, Resume +
+Unattached, then back to both. Open only includes every live session.
 Unattached shows live sessions with no attached terminal client, marked ○ in Status.
 Ctrl-R cycles repositories, Ctrl-G cycles agents and Ctrl-O cycles hosts.
 Each shortcut changes only its own filter and wraps back to all values.
@@ -1143,15 +1145,15 @@ can match, including one represented by +N. Ctrl-P toggles In progress for
 sessions showing ↻, including verified previews. Alt-C or F5 filters to the
 unique verified last close in the current period. A tied or missing close leaves
 this filter empty.
-Alt-H cycles the saved history period through 1, 7, 30, 90 days and all history.
-F4 does the same in terminals that use Option for typing special characters.
+Ctrl-E cycles the saved history period through 1, 7, 30, 90 days and all history.
+Alt-H and F4 also change the period.
 The History period section shows the active value and shortcut. A custom starting value from `--days`
 joins the cycle. Changing the period preserves the search, other filters,
 live sessions and marks. Ctrl-X returns to the starting period.
 Ctrl-F clears filters and Ctrl-X resets them. Ctrl-S pauses sorting and
 Ctrl-Y cycles Last turn, Repository, Agent, Host and Session.
-The active column shows the sort direction. Expanded history indents
-Resume under the disclosure arrow.
+The active column shows the sort direction. Expanded history indents the saved
+titles. Each row's Resume or history action aligns at the right edge.
 A narrow table brings Title into view, with wheel or Option+arrow panning.
 The picker redraws when the terminal resizes, including while scrolling.
 
@@ -1188,9 +1190,11 @@ Ctrl-C cancels observation with 130 while
 the shared refresh continues.
 
 Interactive resume uses the same cold discovery and service recovery rail as
-open. In the picker, an in-flight refresh updates results as hosts finish.
-Ctrl-U on the Host row refreshes the picker. ✓ marks a current host, … a refresh
-in progress, × a failed connection, and ? unknown freshness.
+open. In the shared picker, ✓ local appears when this machine is in scope.
+Remote host indicators update while the picker is open, including when the
+result rows stay the same. ✓ marks a current remote host, … a refresh in
+progress, × a failed connection, and ? unknown freshness. An in-flight refresh
+updates results as hosts finish. Ctrl-U on the Host row refreshes the picker.
 The picker keeps watching a running collector through its deadline. Search,
 navigation and selection stay available while it runs. The picker
 keeps the query, filters and sort. With mark tracking, it keeps marks for surviving owners. Ctrl-R filters by repository. A plain slot
@@ -1224,16 +1228,17 @@ an opening prompt used as a fallback. `Saved label:` identifies older display
 text whose source cannot be verified.
 A bare interactive command browses all repositories. HOST appears when the scope includes remote hosts.
 LAST TURN shows the local date and time to the minute. Green Ctrl-U sits next
-to the refresh status. During an active refresh, show the previous refresh time when space permits.
-Hosts use a green ✓ for current, cyan … for refreshing, and a red × for failed
-connections, with the reason in amber. The hidden count belongs beside the
-result count. Older fzf versions show it on the first header line below the count.
+to the refresh status. Paged history shows the previous refresh time when space
+permits and uses amber for connection failure reasons. The hidden count belongs
+beside the result count. Older fzf versions show it on the first header line below
+the count.
 Active filters show their selected value alongside the shortcut. The inline
 filter editor can be toggled with Alt-F (⌥F on macOS).
 
-Leave one blank row between refresh, filters, sort, legend, result shortcuts,
-and column headings. The first result follows the headings immediately. Reclaim
-these blank rows first on short screens. The legend follows the table order: Status, PRs, Agent.
+Leave one blank row between refresh, filters, History period when shown, sort,
+legend, result shortcuts, and column headings. The first result follows the
+headings immediately. Reclaim these blank rows first on short screens. The legend
+follows the table order: Status, PRs, Agent.
 Status uses ● for attached, ○ for unattached, ↶ for the last verified close, and ↻ for in progress.
 Show ? for unknown saved work or PR state and explain it on a separate legend line.
 Leave the work cell blank for a live session without a work report.
@@ -1244,15 +1249,19 @@ Background discovery fills missing PR links when a captured branch and commit
 match a PR head.
 Matching legend entries and row icons use the same colors. The AGENT column
 shows terminal glyphs. Ctrl-G filters by agent.
-During refresh, reserve room for status messages, timestamps, and PR details so
-controls and table headings retain their positions. Sorting can reorder rows
-as turn times arrive. Column widths remain stable while filtering and sorting. Over the table,
-wheel up pans left and wheel down pans right. Horizontal wheel input follows
+During refresh, keep the controls and table on the same screen rows. Sorting can
+reorder results as turn times arrive. The shared picker fits Repo, Host, and PRs
+to the current view. The title uses the available space beside its row action.
+Over the table, wheel up pans left and wheel down pans right. Horizontal wheel input follows
 its direction. STATUS stays fixed while the other columns and their headings
 move together. Title search includes text outside the viewport. Up and Down move focus.
 Left and Right control history disclosure in the shared open picker.
 
-The shared open picker shows the first associated PR and a count of additional PRs.
+The shared open picker fits associated PR chips into a column of up to 28 cells.
+A `+N` count shows how many PRs are hidden. With a multi-PR row focused, press
+Ctrl-V to see every associated repository, PR number, and state in order.
+Shift-Up and Shift-Down scroll the list. Esc closes it and returns to the same
+query and focused row.
 The standalone resume table shows up to two associated pull requests with vertically aligned state icons
 before their numbers (↴ merged, ○ open, ◌ draft, ! conflict, × closed, ? unknown).
 A count indicates additional PRs. Rows with no recorded PR leave the field empty.

@@ -534,7 +534,7 @@ SH
     _t_picker_specs='ctrl-a:off ctrl-l:on ctrl-f:toggle-filters ctrl-x:reset-filters ctrl-t:state ctrl-g:match-agent ctrl-o:match-host ctrl-r:match-repo ctrl-s:toggle-sort ctrl-y:next-sort alt-s:toggle-sort'
     if [ "${T_PICKER_UNIFIED:-}" = 1 ]; then
       _t_picker_specs='ctrl-a:off ctrl-l:on ctrl-f:clear-filters ctrl-x:reset-filters ctrl-t:state ctrl-g:agent ctrl-o:host ctrl-r:repo ctrl-p:wip alt-c:last-closed-filter f5:last-closed-filter ctrl-s:toggle-sort ctrl-y:next-sort alt-s:toggle-sort'
-      [ -z "${T_PICKER_PERIOD_DAYS:-}" ] || _t_picker_specs="$_t_picker_specs alt-h:period f4:period"
+      [ -z "${T_PICKER_PERIOD_DAYS:-}" ] || _t_picker_specs="$_t_picker_specs ctrl-e:period alt-h:period f4:period"
     fi
     if [ "$T_PICKER_SESSION_FILTERS" = resume ] || [ "$T_PICKER_SESSION_FILTERS" = recovery ]; then
       _t_picker_specs="$_t_picker_specs ctrl-d:merged"
@@ -650,6 +650,11 @@ SH
     _t_picker_accept=accept-non-empty
     _t_picker_preview_bind=,ctrl-/:ignore
     if [ "${T_PICKER_PAN:-}" = 1 ]; then
+      # The viewport opens this preview only for focused rows with hidden PRs.
+      # shellcheck disable=SC2016
+      set -- --preview='python3 "$T_PICKER_FILTER_HELPER" --unified-pr-details {}' \
+        --preview-window='hidden:wrap:down:40%:border-top:~1' \
+        --bind='shift-up:preview-up,shift-down:preview-down' "$@"
       # Keep marks by session identity when a search or filter replaces fzf's input.
       # shellcheck disable=SC2016
       _t_picker_mark='execute-silent(sh "$T_PICKER_TOGGLE" mark {})+transform-header(cat "$T_PICKER_CURRENT_HEADER")+toggle'

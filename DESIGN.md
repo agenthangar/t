@@ -92,12 +92,12 @@ together while STATUS stays fixed. An empty FILTER section shows its available
 controls without a placeholder value.
 
 Start with the query, count, and refresh row. Follow with the filter summary
-and editor, sort summary and shortcuts, legend, result shortcuts, column
-headings, and results in that order. In the full layout, leave exactly one blank
-row between refresh and filters, filters and sort, sort and legend, legend and
-result shortcuts, and shortcuts and columns. Keep headings immediately above the first result and keep
-individual rows contiguous. Omit a section's dedicated gap when the section is
-absent. Use one terminal line height for each full-size gap in HTML. On a short
+and editor, History period when present, sort summary and shortcuts, legend,
+result shortcuts, column headings, and results in that order. In the full layout,
+leave one blank row before each control section and the column headings. Keep
+headings immediately above the first result and result rows contiguous. Omit a
+section's dedicated gap when the section is absent. Use one terminal line height
+for each full-size gap in HTML. On a short
 screen, give space back in the resume renderer's priority order before dropping
 useful controls. Narrow widths wrap within a section while keeping its breaks
 when height permits.
@@ -106,8 +106,8 @@ Put the green Ctrl-U refresh action next to refresh status in resume. Active
 refresh stays in the picker header and uses bright cyan. Keep search, navigation
 and selection available while results update. Use the compact Host row in the
 shared open picker. Paged history shows the refresh time when space permits.
-Keep the controls, headings, and first
-result at the same screen positions through refresh and metadata updates.
+Keep the controls, headings, and first result on the same screen rows through
+refresh and metadata updates.
 Current hosts use a green ✓, failed
 connections a red ×, and paged history shows failure reasons in amber. Retain a legacy result-count
 fallback for older fzf.
@@ -201,20 +201,23 @@ iteration while retaining every project-required rendered check at delivery.
 
 ### Shared open picker
 
-Use a compact Host row for discovery. Show each host with ✓ for current,
-… for refreshing, × for a connection failure, or ? for unknown freshness.
-Put Ctrl-U refresh alongside the host names. Show the empty-result message
-under the table headings.
+Use a compact Host row for discovery. Show ✓ local when the scope includes this
+machine. Remote hosts use ✓ for current, … for refreshing, × for a connection
+failure, and ? for unknown freshness. Update remote indicators as their state
+changes, including while the picker is idle and the results stay the same.
+Put Ctrl-U refresh alongside the host names. Show the empty-result message under
+the table headings.
 
 Give Filter, History period, Sort and Legend separate shaded sections.
-Show the active period and Alt-H Change together. Keep result shortcuts below the sections. The Return label follows focus and shows Open or Resume. With a query,
-Esc first clears the search. Right expands earlier
-conversations below a live owner, and Left collapses them. Search automatically
-expands matching groups.
+Show the active period and Ctrl-E Change together. Alt-H and F4 also change
+the period. Keep result shortcuts below the sections. The Return label follows
+focus and shows Open or Resume. Esc closes PR details, clears a query, or
+cancels the picker in that order. Right expands earlier conversations below a
+live owner, and Left collapses them. Search automatically expands matching groups.
 
 Show the active sort and mark its table heading with a direction arrow.
-The date column always shows Last turn. Indent a nested Resume
-action two cells beneath its parent's disclosure arrow.
+The date column always shows Last turn. Indent nested conversation titles.
+Keep their Resume actions in the same right-aligned rail as other row actions.
 Use ● for attached and ○ for unattached in the first status cell. Use the
 same names in the Ctrl-T filter. Cycle repository, agent and host independently
 with Ctrl-R, Ctrl-G and Ctrl-O, including when the current combination is empty.
@@ -224,8 +227,12 @@ without a client. Label the Ctrl-P work filter In progress. Alt-C or F5 shows
 the one saved session marked ↶, including a child of a collapsed live owner.
 A missing or tied latest close leaves this filter empty. Ctrl-D cycles PR states
 and matches every associated PR. Use green for merged, amber for open and red
-for conflict in the table and legend. Alt-H or F4 changes History period.
-Keep live owners visible across periods.
+for conflict in the table and legend. Show Ctrl-V PRs in the focused shortcuts
+when the row has multiple associated PRs. The preview lists full repository and
+PR numbers in association order with each PR's state, using the table's icon and
+color. Shift-Up and Shift-Down scroll. Esc closes the preview and restores the
+table with its query, focus, and marks. Keep live owners visible across history
+periods.
 Tab marks survive title searches, filters, sorting, and collapsed history.
 Resizing redraws the current frame and preserves the query, focus and marks.
 Return shows how many marked sessions it will open, including hidden marks.
@@ -234,13 +241,15 @@ the focused and marked owners when their newly known last turns reorder the list
 
 Tint the entire resting saved row blue at 30% opacity in previews. Terminals
 approximate the opacity by blending foreground and background colors. Keep a
-regular-weight Resume action at the end of the title. Reserve space for Resume
-and the history count before shortening titles. Manual horizontal scrolling
-reveals the full title. Live rows show a work mark only for known activity.
+regular-weight Resume action. Right-align each row's action at the table edge
+and give the title its available space. Reserve space for Resume and the history
+count before shortening titles. Manual horizontal scrolling reveals the full
+title. Live rows show a work mark only for known activity.
 Use the right overflow indicator only when that row has more content to pan to.
 Fix Status at 8 cells, Slot at 5, Agent at 6 and Last turn at 16.
-Fit PRs to 3–12 cells, Repo and Host to 5–16 and visible title text to 12–72.
-Separate Repo from Slot with one cell. Keep PRs compact with the first PR and a count of additional references.
+Fit Repo and Host to 5–16 cells based on the visible rows. Fit PRs to the current
+view and terminal width, from 3 to 28 cells. Show as many PR chips as fit with
+`+N` for the rest. Separate Repo from Slot with one cell.
 The legend uses the same swatch. Keep the focus pointer and mark gutter separate.
 Ctrl-N starts a fresh local session and does not occupy a result row.
 

@@ -860,12 +860,11 @@ _t_resume() {
     return 1
   fi
 
-  # Measure display widths from the full snapshot so filtering cannot move a
-  # column. Retain the aggregate for standalone resume and every badge state
-  # for the shared picker's PR filter.
+  # Keep the aggregate for standalone resume and each reference's effective
+  # state for the unified picker's visible columns, filter, and PR inspector.
   local pick c fprompt columns row_format pr_ref pr_key pr_number pr_state pr_filter_state pr_symbol pr_count pr_aggregate pr_display pr_width slot_display agent_glyph agent_display pr_index
   local REPLY_PR_BADGE REPLY_PR_PREVIEW
-  local -a f cells pr_first pr_second pr_first_width pr_second_width pr_extras pr_widths host_cells recency column_hosts pr_states row_pr_states
+  local -a f cells pr_first pr_second pr_first_width pr_second_width pr_extras pr_widths host_cells recency column_hosts row_pr_refs
   local rw=4 sw=4 ow=0 aw=5 tw=9 pw=3 first_width=0 second_width=0 i=1
   if [[ $T_PICKER_UNIFIED == 1 && ${T_REMOTE_QUERY_LOCAL:-0} != 1 ]]; then
     column_hosts=("${(@k)REMOTE_HOSTS}")
@@ -873,10 +872,6 @@ _t_resume() {
   for c in "${(@)cands}"; do
     f=("${(@ps:\t:)c}")
     if [[ $f[7] != - ]]; then
-      if [[ $T_PICKER_UNIFIED == 1 && ( $f[3] == - || $f[5] == - || $f[6] == - ) ]]; then
-        # Reserve one four-digit PR plus a count as local details arrive.
-        (( pw < 10 )) && pw=10
-      fi
       live_host=${${f[7]#app:}#fg:}
       sid=$f[3]
       if [[ $sid == - ]]; then
@@ -901,7 +896,7 @@ _t_resume() {
     pr_first[i]='' pr_second[i]='' pr_extras[i]=''
     pr_first_width[i]=0 pr_second_width[i]=0
     pr_count=0 pr_aggregate=
-    row_pr_states=()
+    row_pr_refs=()
     [[ -z $T_PICKER_PERIOD_DAYS ]] || recency[i]=$f[17]
     f[17]=-
     for pr_ref in ${=f[15]}; do
@@ -924,7 +919,7 @@ _t_resume() {
       if [[ $pr_state == OPEN && $REPLY_PR_BADGE == (DRAFT|CONFLICT) ]]; then
         pr_filter_state=$REPLY_PR_BADGE
       fi
-      [[ $T_PICKER_UNIFIED != 1 ]] || row_pr_states+=("$pr_filter_state")
+      [[ $T_PICKER_UNIFIED != 1 ]] || row_pr_refs+=("$pr_key:$pr_filter_state")
       if (( ++pr_count <= 2 )); then
         case $pr_filter_state in
           MERGED) pr_symbol=↴ ;;
@@ -962,7 +957,9 @@ _t_resume() {
     if [[ -n $pr_aggregate ]]; then
       f[13]=$pr_aggregate
     fi
-    [[ $T_PICKER_UNIFIED != 1 ]] || pr_states[i]="${(j:,:)${(@u)row_pr_states}}"
+    if [[ $T_PICKER_UNIFIED == 1 ]] && (( pr_count )); then
+      f[15]=${(j: :)row_pr_refs}
+    fi
     cands[$i]="${(pj:\t:)f}"
     if [[ $T_PICKER_UNIFIED == 1 ]]; then
       (( i++ ))
@@ -1029,7 +1026,6 @@ _t_resume() {
       else owner_label="${${f[8]:#-}:-$f[1]}-$f[2]"; fi
       cands[$i]+=$'\t'"${live_owner_state[$f[7]/$owner_label]:--}"$'\t'"${resume_hosts[$f[1]/$agent/$f[3]/$f[4]]:--}"
       [[ -z $T_PICKER_PERIOD_DAYS ]] || cands[$i]+=$'\t'"${recency[i]}"
-      [[ -z ${pr_states[i]} ]] || cands[$i]+=$'\t'"pr-states=${pr_states[i]}"
     else
       case $agent in
         codex) agent_glyph='>_' ;;
@@ -1059,7 +1055,7 @@ _t_resume() {
     formatted=$({
       print -r -- "${(pj:\t:)column_hosts}"
       (( ! $#cands )) || print -rl -- "${(@)cands}"
-    } | python3 "$T_HOME/libexec/t_picker_unified.py" "${T_PICKER_PREVIOUS_COLUMNS:-}" "$pw") || return $?
+    } | python3 "$T_HOME/libexec/t_picker_unified.py" "${T_PICKER_PREVIOUS_COLUMNS:-}") || return $?
     formatted_rows=("${(@f)formatted}")
     columns=$formatted_rows[1]
     cands=("${(@)formatted_rows[2,-1]}")

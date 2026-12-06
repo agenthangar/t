@@ -14,8 +14,11 @@ import sys
 def install_transport():
     original = runpy.run_path
     home = Path(os.environ['HOME'])
+    scenario = os.environ.get('T_PICKER_CACHE_FIXTURE')
     existing = '\t'.join(['existing', str(home / 'api/other'), 'api-4', 'attached', 'active',
                           'Earlier live work', 'codex', '-', '2026-11-26T12:00:00Z']) + '\n'
+    hydrated_rows = '\t'.join(['live', str(home / 'api'), 'api-3', 'attached', 'active',
+                                'Hydrated token refresh', 'codex', '-', '2026-11-27T12:00:00Z']) + '\n' + existing
     def partial_view():
         owners = [('api', '4', 'sid-api', 'API live session', '2026-11-27T12:00:00Z'),
                   ('web', '6', 'sid-web', 'Web live session', '2026-11-26T12:00:00Z')]
@@ -36,16 +39,14 @@ def install_transport():
                          error_kind='transport', value=dict(rows='', resume=[]))])
 
     def request(operation, payload=None, **kwargs):
-        if os.environ.get('T_PICKER_CACHE_FIXTURE') == 'partial' and operation == 'discover':
+        if scenario == 'partial' and operation == 'discover':
             return partial_view()
         if operation == 'hydrate':
             (home / 'hydrate-started').touch()
             while (home / 'hold-collector').exists():
                 time.sleep(.025)
             result = copy.deepcopy(payload['view'])
-            result['hosts'][0]['value']['rows'] = '\t'.join([
-                'live', str(home / 'api'), 'api-3', 'attached', 'active',
-                'Hydrated token refresh', 'codex', '-', '2026-11-27T12:00:00Z']) + '\n' + existing
+            result['hosts'][0]['value']['rows'] = hydrated_rows
             result['hosts'][0]['details_checked'] = time.time()
             return result
         if operation == 'discover':
@@ -57,11 +58,12 @@ def install_transport():
                 if outage.exists():
                     outage.unlink()
                     return {'unavailable': True, 'message': 'Session cache temporarily unavailable'}
-            saved = '\t'.join([str(int(time.time())), 'api', '5', 'saved', str(home / 'oldtree'),
+            recent = str(int((home / 'local.zsh').stat().st_mtime))
+            saved = '\t'.join([recent, 'api', '5', 'saved', str(home / 'oldtree'),
                                'Nov 26 12:00', 'Saved conversation', 'local', 'codex',
                                '2026-11-26T12:00:00Z', 'local:api', 'NONE', '2026-11-28T12:00:00Z', '-',
                                'unknown', 'recorded', 'local'])
-            live = '\t'.join([str(int(time.time())), 'api', '3', 'live', str(home / 'api'),
+            live = '\t'.join([recent, 'api', '3', 'live', str(home / 'api'),
                               'Nov 27 12:00', 'Hydrated token refresh', 'local', 'codex',
                               '2026-11-27T12:00:00Z', 'local:api', 'OPEN', '-', 'fixture/api#81:OPEN',
                               'unknown', 'recorded', 'local'])
@@ -77,11 +79,26 @@ def install_transport():
                                              state='attached', agent='codex', stamp='existing')}
             inventory.checked = 1795780800
             inventory.revision = 1
-            inventory.project(local, enriched={'api-4': '123/$4'})
-            return {'instance': 'fixture', 'hosts': [local,
-                {'host': 'mini', 'target': 'mini', 'checked': 1795780800,
-                 'error': 'fixture transport failure', 'error_kind': 'transport',
-                 'value': {'rows': '', 'resume': []}}]}
+            peer = {'host': 'mini', 'target': 'mini', 'checked': 1795780800,
+                    'error': 'fixture transport failure', 'error_kind': 'transport',
+                    'value': {'rows': '', 'resume': []}}
+            if scenario == 'host-health':
+                local['value'] = {'rows': hydrated_rows, 'resume': [saved]}
+                if payload.get('observe') and not payload['fields']:
+                    (home / 'idle-host-probe').touch()
+                status = (home / 'peer-health').read_text()
+                if status != 'failed':
+                    peer.update(error='', error_kind='')
+                if status == 'pending':
+                    peer['refreshing'] = True
+                if status == 'unknown':
+                    peer['checked'] = 0
+                peer['value']['resume'] = [saved.replace('Saved conversation', 'Peer conversation')]
+                inventory.project(local, enriched=inventory.terminals())
+            else:
+                inventory.project(local, enriched={'api-4': '123/$4'})
+            hosts = {spec['host'] for spec in payload['hosts']}
+            return {'instance': 'fixture', 'hosts': [host for host in (local, peer) if host['host'] in hosts]}
         return {}
     def patched(path, *args, **kwargs):
         result = original(path, *args, **kwargs)

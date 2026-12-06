@@ -16,56 +16,115 @@ ACTION_FILTERS = ('Open + Resume', 'Resume only', 'Open only', 'Attached', 'Unat
 AUTO_TITLE_WIDTH = 28
 MIN_TITLE_WIDTH = 12
 MAX_TITLE_WIDTH = 72
-_TABLE_COLUMNS = (('PRS', 3, 12, 2), ('REPO', 5, 16, 1), ('SLOT', 5, 5, 2),
+_TABLE_COLUMNS = (('PRS', 3, 28, 1), ('REPO', 5, 16, 1), ('SLOT', 5, 5, 2),
                   ('AGENT', 6, 6, 2), ('HOST', 5, 16, 2), ('LAST TURN', 16, 16, 2))
 RESUME_AGENTS = {'codex': ('>_', 'agent-codex'), 'claude': ('*', 'agent-claude'),
                  'cursor': ('<>', 'key')}
+PR_SYMBOLS = {'OPEN': '○', 'DRAFT': '◌', 'CONFLICT': '!', 'MERGED': '↴', 'CLOSED': '×', 'UNKNOWN': '?'}
+PR_PREVIEW = 'pr-preview-visible'
+_PR_REFERENCE = re.compile(r'([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+#[1-9][0-9]*):(' + '|'.join(PR_SYMBOLS) + ')')
 
 
-def format_columns(rows, hosts=(), previous='', min_pr=3):
-    """Align the presentation field without changing the private row metadata."""
-    def cells(fields):
+def pull_requests(fields):
+    """Return ordered PR identities and effective badge states from a picker row."""
+    values = fields[14].split() if len(fields) > 15 else ()
+    return [ref.groups() for value in values if (ref := _PR_REFERENCE.fullmatch(value))]
+
+
+def pr_summary(fields, fallback, width, first_only=False):
+    refs = pull_requests(fields)
+    chips = [PR_SYMBOLS[state] + ' #' + ref.rsplit('#', 1)[1] for ref, state in refs]
+    if not chips:
+        return clip_columns(fallback, width)
+    used = []
+    for chip in chips:
+        remaining = len(chips) - len(used) - 1
+        suffix = f' +{remaining}' if remaining else ''
+        candidate = ' '.join([*used, chip]) + suffix
+        if display_width(candidate) > width:
+            if not used:
+                if width <= len(suffix) + 1:
+                    return clip_columns(f'+{len(chips)}', width)
+                return clip_columns(chip, width - len(suffix)) + suffix
+            break
+        used.append(chip)
+        if first_only:
+            break
+    remaining = len(chips) - len(used)
+    return ' '.join(used) + (f' +{remaining}' if remaining else '')
+
+
+def _table_layout(records, prs, include_host, viewport=None, held_widths=None, previous_pr=0):
+    """Size flexible tracks to this frame, keeping the fixed tracks in terminal cells."""
+    cells = []
+    for fields, pr in zip(records, prs):
         host = fields[8] if fields[6] == '-' else fields[6].removeprefix('app:').removeprefix('fg:')
-        host = '' if host in ('-', 'here') else host
+        host = 'local' if host in ('-', 'here', '') else host
         glyph, _ = RESUME_AGENTS.get(fields[9], ('?', 'action'))
-        return fields[-1], fields[0], fields[1], glyph, host, fields[4]
+        cells.append([pr, fields[0], fields[1], glyph, host, fields[4]])
+    if held_widths:
+        widths = held_widths
+        pr_limit = widths[0]
+    else:
+        widths = []
+        for index, (_, minimum, maximum, _) in enumerate(_TABLE_COLUMNS):
+            width = max((display_width(row[index]) for row in cells), default=0)
+            widths.append(min(maximum, max(minimum, width)))
+        if not include_host:
+            widths[4] = 0
+        other_tracks = sum(width + gap for width, (_, _, _, gap) in zip(widths[1:], _TABLE_COLUMNS[1:]) if width)
+        # Leave room for a readable title and its disclosure label before
+        # displaying extra PR chips on wider screens.
+        pr_limit = 12
+        if viewport is not None:
+            pr_limit = min(_TABLE_COLUMNS[0][2], max(pr_limit, viewport - other_tracks - AUTO_TITLE_WIDTH - 10))
+    for fields, row in zip(records, cells):
+        row[0] = pr_summary(fields, row[0], pr_limit, first_only=viewport is None)
+    if not held_widths:
+        # A provisional live session can acquire its PR when details arrive.
+        pending = any(f[6] != '-' and '-' in (f[2], f[4], f[5]) for f in records)
+        widths[0] = max([10 if pending else 3, min(previous_pr, pr_limit)] +
+                        [display_width(row[0]) for row in cells])
+    def prefix(row):
+        result = []
+        for value, width, (_, _, _, gap) in zip(row, widths, _TABLE_COLUMNS):
+            if width:
+                value = clip_columns(value, width)
+                result.append(value + ' ' * (width - display_width(value) + gap))
+        return ''.join(result)
+    return prefix([name for name, *_ in _TABLE_COLUMNS]) + 'TITLE', [prefix(row) for row in cells], widths
 
-    def pad(value, width, name):
-        if name == 'HOST' and not value:
-            value = 'local'
-        if name == 'PRS' and display_width(value) > width:
-            first, separator, count = value.rpartition(' +')
-            if separator and (first_width := width - display_width(separator + count)) > 0:
-                value = clip_columns(first, first_width) + separator + count
-        clipped = clip_columns(value, width)
-        return clipped + ' ' * (width - display_width(clipped))
 
-    fields = [row.split('\t') for row in rows]
-    values = [cells(row) for row in fields]
-    positions = [(match[0], match.start()) for match in
-                 re.finditer(r'PRS|REPO|SLOT|AGENT|HOST|LAST TURN|TITLE', previous)]
-    previous_spans = {name: end - start for (name, start), (_, end) in zip(positions, positions[1:])}
-    widths = []
-    for index, (name, minimum, maximum, gap) in enumerate(_TABLE_COLUMNS):
-        width = max((display_width(row[index]) for row in values), default=0)
-        if name == 'HOST':
-            width = max(width, max(map(display_width, hosts), default=0))
-            if not width and name not in previous_spans:
-                widths.append(0)
-                continue
-        if name == 'PRS':
-            width = max(width, min_pr)
-        width = max(width, previous_spans.get(name, 0) - gap)
-        widths.append(min(maximum, max(minimum, width)))
+def format_columns(rows, hosts=(), previous=''):
+    records = [row.split('\t') for row in rows]
+    local = ('', '-', 'here', 'local')
+    include_host = any(hosts) or any(fields[6].removeprefix('app:').removeprefix('fg:') not in local
+                                      or fields[8] not in local for fields in records)
+    headings, prefixes, _ = _table_layout(records, [row[-1] for row in records], include_host,
+                                          previous_pr=previous.find('REPO') - _TABLE_COLUMNS[0][3])
+    return headings, ['\t'.join(row[:-1] + [prefix + clip_columns(row[5], MAX_TITLE_WIDTH)])
+                      for row, prefix in zip(records, prefixes)]
 
-    def prefix(values):
-        return ''.join(pad(value, width, name) + ' ' * gap
-                       for value, width, (name, _, _, gap) in zip(values, widths, _TABLE_COLUMNS) if width)
 
-    headings = prefix([name for name, *_ in _TABLE_COLUMNS]) + 'TITLE'
-    output = ['\t'.join(row[:-1] + [prefix(value) + clip_columns(row[5], MAX_TITLE_WIDTH)])
-              for row, value in zip(fields, values)]
-    return headings, output
+def visible_columns(projected, original, viewport, directory, view, disclosure_changed):
+    if not original.startswith('PRS') or 'REPO' not in original:
+        return projected, original
+    records = [fields for fields, *_ in projected]
+    pr_end = original.index('REPO')
+    prs = [fixed_prefix(row[-1], pr_end)[0].strip() for row in records]
+    include_host = 'HOST' in original.split()
+    # Hold the current view's tracks through background updates. A user change
+    # to the visible scope or terminal size measures the displayed rows again.
+    geometry = directory / 'open-column-widths'
+    scope = [viewport, include_host, *view]
+    previous = json.loads(geometry.read_text()) if geometry.exists() else {}
+    held = previous.get('widths') if previous.get('scope') == scope and not disclosure_changed else None
+    headings, prefixes, widths = _table_layout(records, prs, include_host, viewport, held)
+    current = dict(scope=scope, widths=widths if records else None)
+    if current != previous:
+        geometry.write_text(json.dumps(current))
+    return [(fields[:-1] + [prefix + fields[5]], branch, count, expanded)
+            for (fields, branch, count, expanded), prefix in zip(projected, prefixes)], headings
 
 
 def next_period(current, initial):
@@ -222,27 +281,24 @@ def title_rows(rows, columns, color, width, manual_pan, closed_parent=None):
     for index, (fields, _, count, expanded) in enumerate(rows):
         if count and not expanded and row_key(fields) == closed_parent:
             actions[index] += ' ↶'
-    title_width = max([MIN_TITLE_WIDTH] + [display_width(title) for title in titles])
-    action_width = max((display_width(action) + (2 if branch else 0)
-                        for action, (_, branch, _, _) in zip(actions, rows)), default=0)
-    suffix_width = action_width + 2 if action_width else 0
-    if not manual_pan:
-        # Use the same viewport budget for short placeholders and hydrated titles.
-        available = max(width - title_start, min(width, AUTO_TITLE_WIDTH))
-        # In a compact viewport only part of the title cell may fit beside its action.
-        title_width = min(MAX_TITLE_WIDTH, title_width, max(1, available - suffix_width))
+    # Automatic pan reserves a usable title area on narrow screens. On a wide
+    # screen use all remaining cells, including space unused by short titles.
+    block = max(width - title_start, min(width, AUTO_TITLE_WIDTH))
+    if manual_pan:
+        block = max(block, max((display_width(title) + (2 + display_width(action) if action else 0)
+                                for title, action in zip(titles, actions)), default=MIN_TITLE_WIDTH))
     output = []
-    for (fields, branch, _, _), title, action in zip(rows, titles, actions):
-        title = clip_columns(title, title_width)
+    for (fields, _, _, _), title, action in zip(rows, titles, actions):
+        action = clip_columns(action, block)
+        reserved = display_width(action) + 2 if action else 0
+        title = clip_columns(title, max(0, block - reserved))
         suffix = ''
         if action:
-            suffix = ' ' * (title_width - display_width(title) + 2 + (2 if branch else 0))
-            suffix += paint(action, 'action' if action == 'Resume' else 'heading') if color else action
-        fields = list(fields)
+            gap = block - display_width(title) - display_width(action)
+            suffix = ' ' * max(0, gap) + (paint(action, 'action' if action == 'Resume' else 'heading') if color else action)
         prefix, _ = fixed_prefix(fields[-1], title_start)
-        fields[-1] = prefix + title + suffix
-        output.append('\t'.join(fields))
-    return output, title_start, title_width + suffix_width
+        output.append('\t'.join(fields[:-1] + [prefix + title + suffix]))
+    return output, title_start, block
 
 
 def controls(rows, width, compact, color, mask, filters, enabled, merged, sort, sorting, expanded, period=None):
@@ -280,7 +336,7 @@ def controls(rows, width, compact, color, mask, filters, enabled, merged, sort, 
     if period is not None:
         value = 'All history' if period == 'all' else '1 day' if period == '1' else period + ' days'
         name = 'HISTORY PERIOD'
-        key = key_labels('Alt-H', compact=compact)
+        key = key_labels('Ctrl-E', compact=compact)
         if display_width(f'{name}  {value}  {key} Change') <= width:
             key += ' Change'
         history = [heading(name)]
@@ -313,12 +369,14 @@ def resume_swatch(color):
     return f'\x1b[38;2;{_ROW_EDGE};48;2;{_ROW_FILL}m▎ \x1b[0m'
 
 
-def action_rows(pack, width, compact, color, enter, query, direction, platform=None, marked=0):
+def action_rows(pack, width, compact, color, enter, query, direction, platform=None, marked=0, prs=False):
     actions = []
     if enter or marked:
         actions.append(('Enter', f'open {marked} marked' if marked else enter))
     if direction:
         actions.append(('→' if direction == 'expand' else '←', direction))
+    if prs:
+        actions.append(('Ctrl-V', 'PRs'))
     if enter:
         actions.append(('Tab', 'mark'))
     actions.append(('Esc', 'clear search' if query else 'cancel'))
@@ -365,9 +423,8 @@ def shade_rows(rows, width):
 
 
 if __name__ == '__main__':
-    previous, min_pr = sys.argv[1:]
     hosts = sys.stdin.readline().rstrip('\n').split('\t')
-    headings, rows = format_columns((row.rstrip('\n') for row in sys.stdin), hosts, previous, int(min_pr))
+    headings, rows = format_columns((row.rstrip('\n') for row in sys.stdin), hosts, sys.argv[1] if len(sys.argv) > 1 else '')
     print(headings)
     for row in rows:
         print(row)

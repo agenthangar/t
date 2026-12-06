@@ -1220,10 +1220,11 @@ def test_open_host_row_matches_partial_discovery_on_mac(filters, monkeypatch):
     hosts[0]['status'] = 'refreshing'
     hosts[1]['status'] = 'not checked'
     hosts[2]['status'] = 'retained'
-    assert filters.host_rows(health, 150, False, True) == ['Host  … local  ? mini  ? mac  ⌃U refresh']
+    assert filters.host_rows(health, 150, False, True) == ['Host  ✓ local  ? mini  ? mac  ⌃U refresh']
     health['unavailable'] = True
-    assert filters.host_rows(health, 32, False, True) == ['Host  ? local  ? mini  ? mac  ⌃U']
+    assert filters.host_rows(health, 32, False, True) == ['Host  ✓ local  ? mini  ? mac  ⌃U']
     assert filters.host_rows({}, 32, False, False) == ['Host  ?']
+    assert filters.host_rows({'hosts': hosts[1:]}, 32, False, False) == ['Host  ? mini  ? mac']
     for width in (3, 12, 27):
         lines = filters.host_rows(health, width, False, True)
         assert all(filters.display_width(line) <= width for line in lines)
