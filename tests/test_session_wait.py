@@ -202,7 +202,7 @@ def test_scoped_list_wait_with_catalog_over_socket_limit(t_mod, adapter, cache, 
     cfg = SimpleNamespace(repos={'api': '/work/api'}, hosts={'mini': 'mini'}, worktree_root='/trees')
 
     def row(label, cwd):
-        return f'{label}\t{cwd}\t{label}\tdetached\tactive\tTask\tcodex\n'
+        return f'{label}\t{cwd}\t{label}\tdetached\tactive\tTask {label}\tcodex\n'
 
     local = dict(rows=row('api-1', '/work/api'), resume=[], scopes={'org/api': ['/work/api']},
                  catalog={'repositories': [dict(repo='org/api', alias='api', path='/work/api')],
@@ -218,22 +218,45 @@ def test_scoped_list_wait_with_catalog_over_socket_limit(t_mod, adapter, cache, 
     memory = cache._Memory(collect=lambda spec: {'local': local, 'mini': remote}[spec['target']],
                            submit=lambda work, *args: work(*args))
     memory.restore({})
+    inventory = cache._LIVE['Inventory'](lambda status: None)
+    inventory.slots = {
+        'api-1': dict(cwd='/work/api', terminal='3/$1', state='detached', agent='codex'),
+        'other-1': dict(cwd='/other/repo', terminal='3/$2', state='detached', agent='codex'),
+    }
+    monkeypatch.setattr(inventory, 'request', lambda **options: inventory.revision)
+    memory.inventory = inventory
     cache._private(cache._runtime())
     with cache._Server(str(cache._runtime() / 'service.sock'), cache._Handler) as server:
         server.configure()
         server.memories[tuple(cache._client_context())] = memory
+        detail_reads = []
+
+        def hydrate(identity, payload):
+            detail_reads.append(payload)
+            return payload['view']
+
+        monkeypatch.setattr(server, 'hydrate', hydrate)
         worker = threading.Thread(target=server.serve_forever)
         worker.start()
         try:
             args = t_mod.build_parser().parse_args(['ls', 'api', '-w'])
             assert t_mod.cmd_ls(cfg, args) == 0
+            out, err = capsys.readouterr()
+            assert 'api-1' in out and 'api-2' in out and 'api-3' not in out
+            assert 'unavailable' not in err
+            assert len(detail_reads) == 1
+
+            args.wait = False
+            assert t_mod.cmd_ls(cfg, args) == 0
+            assert 'Task api-1' in capsys.readouterr().out
+            assert len(detail_reads) == 1
+
+            inventory.slots['api-1']['terminal'] = '3/$3'
+            assert t_mod.cmd_ls(cfg, args) == 0
+            assert len(detail_reads) == 2
         finally:
             server.shutdown()
             worker.join(2)
-
-    out, err = capsys.readouterr()
-    assert 'api-1' in out and 'api-2' in out and 'api-3' not in out
-    assert 'unavailable' not in err
 
 
 @pytest.mark.parametrize('missing', [False, True])

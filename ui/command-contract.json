@@ -997,7 +997,8 @@
           "read_only": true,
           "tests": [
             "tests/test_t.py::test_ls_scope_defaults_to_current_repo",
-            "tests/test_command_behavior.py::test_readonly_commands_never_offer_updates"
+            "tests/test_command_behavior.py::test_readonly_commands_never_offer_updates",
+            "tests/test_session_wait.py::test_scoped_list_wait_with_catalog_over_socket_limit"
           ],
           "notes": "Include local and registered remote hosts by default; repository scope and --all remain independent. One line per session, showing Lead and recorded stage models when space permits. Unavailable hosts warn; lists never prompt. The first display includes verified local session details.",
           "terminal": false,

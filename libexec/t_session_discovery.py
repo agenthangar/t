@@ -49,10 +49,19 @@ def discover(cfg, *, local=False, host=None, fields=('rows', 'resume'), deadline
     return request('discover', payload, **options)
 
 
-def hydrate_local(cfg, view, roots=None, slot=None):
+def _in_local_scope(label, cwd, roots, slot):
+    return (not slot or label.endswith('-' + str(slot))) and (
+        not roots or any(cwd == str(root) or cwd.startswith(str(root).rstrip('/') + '/') for root in roots))
+
+
+def hydrate_local(cfg, view, roots=None, slot=None, *, prefer_cached=False):
     local = next((host for host in view.get('hosts', []) if host.get('host') == 'local'
                   or host.get('target') == 'local'), None)
     if local is None:
+        return view
+    missing = local.get('live_missing_details')
+    if prefer_cached and missing is not None and not any(
+            _in_local_scope(label, cwd, roots, slot) for label, cwd in missing.items()):
         return view
     # Avoid round-tripping remote rows, catalog records and health timestamps
     # on every local detail request. Matching callers can share the same scan.
@@ -93,15 +102,11 @@ def _hydrate_local(cfg, view, roots=None, slot=None):
                        T_DISCOVERY_SCOPE_SLOT=str(slot or ''))
     command = 'setopt pipefail; source ' + shlex.quote(str(ROOT / 't.plugin.zsh'))
     command += '; _dev_session_rows --lightweight'
-    def in_scope(label, cwd):
-        return (not slot or label.endswith('-' + str(slot))) and (
-            not roots or any(cwd == str(root) or cwd.startswith(str(root).rstrip('/') + '/') for root in roots))
-
     inventory = runpy.run_path(str(ROOT / 'libexec/t_live_inventory.py'))
     try:
         _, before = inventory['scan']()
         after, output = before, ''
-        if any(in_scope(label, owner['cwd']) for label, owner in before.items()):
+        if any(_in_local_scope(label, owner['cwd'], roots, slot) for label, owner in before.items()):
             with _spinner('Reading session details'):
                 result = subprocess.run(['zsh', '-lic', command], capture_output=True,
                                         text=True, stdin=subprocess.DEVNULL, env=environment,
@@ -120,13 +125,13 @@ def _hydrate_local(cfg, view, roots=None, slot=None):
     for line in previous:
         fields = line.split('\t')
         if (len(fields) >= 7 and fields[3] in ('attached', 'detached')
-                and re.fullmatch(r'.+-[0-9]+', fields[2]) and in_scope(fields[2], fields[1])):
+                and re.fullmatch(r'.+-[0-9]+', fields[2]) and _in_local_scope(fields[2], fields[1], roots, slot)):
             old[fields[2]] = fields
         else:
             rows.append(line)
     details = {fields[2]: fields for line in output.splitlines() if len(fields := line.split('\t')) >= 9}
     for label, current in after.items():
-        if not in_scope(label, current['cwd']):
+        if not _in_local_scope(label, current['cwd'], roots, slot):
             continue
         fields = details.get(label)
         prior = before.get(label)
@@ -200,10 +205,11 @@ def requested_refresh(view, *, live=False):
 
 
 def bounded_snapshot(cfg, *, initial=None, explicit=True, usable=None, fresh_local=False,
-                     roots=None, slot=None, **options):
+                     roots=None, slot=None, prefer_cached_local=False, **options):
     """Read verified local details and observe the requested remote or history work."""
     options.setdefault('fields', ['rows', 'resume'])
     live = 'rows' in options['fields'] and 'resume' not in options['fields'] and 'mcp' not in options['fields']
+    prefer_cached = prefer_cached_local and not explicit
     with _spinner('Reading session details'):
         demand = dict(refresh=True) if explicit else {}
         if explicit and live:
@@ -215,12 +221,12 @@ def bounded_snapshot(cfg, *, initial=None, explicit=True, usable=None, fresh_loc
             if not complete(view):
                 view = wait_for_refresh(cfg, view, timeout=None, usable=complete, **options)
         if 'rows' in options['fields'] and any('live_revision' in h for h in view.get('hosts', [])):
-            view = hydrate_local(cfg, view, roots, slot)
+            view = hydrate_local(cfg, view, roots, slot, prefer_cached=prefer_cached)
         pending = view.get('loading') or any(host.get('refreshing') for host in view.get('hosts', []))
         if not explicit and pending and not view.get('unavailable') and not is_usable(view):
             latest = wait_for_refresh(cfg, view, usable=is_usable, **options)
             if latest is not view and live and any('live_revision' in h for h in latest.get('hosts', [])):
-                latest = hydrate_local(cfg, latest, roots, slot)
+                latest = hydrate_local(cfg, latest, roots, slot, prefer_cached=prefer_cached)
             view = latest
     return view, 'Older or incomplete results, new sessions may be missing' if _partial(view) else ''
 

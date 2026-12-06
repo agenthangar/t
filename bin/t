@@ -910,7 +910,7 @@ def cmd_ls(cfg, args):
         label = messages.get(source, 'Checking sessions on ' + source.removeprefix('host:'))
         with _spinner(label):
             view, _ = cache['bounded_snapshot'](cfg, explicit=getattr(args, 'wait', False), usable=usable,
-                                               fresh_local=True, local=not include_remote, roots=roots,
+                                               prefer_cached_local=True, local=not include_remote, roots=roots,
                                                fields=['rows', 'scopes', 'catalog'] if scope else ['rows'])
         cache['announce'](view)
         if not any(h.get('value') is not None for h in view.get('hosts', [])):

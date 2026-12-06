@@ -132,13 +132,16 @@ class Inventory:
                     numbered[fields[2]] = fields
                 else:
                     rows.append(line)
+            missing_details = {}
             for label, slot in self.slots.items():
                 fields = numbered.get(label)
                 if not (fields and fields[1] == slot['cwd']
                         and (enriched or {}).get(label) == slot['terminal']):
+                    missing_details[label] = slot['cwd']
                     fields = ['-', slot['cwd'], label, slot['state'], 'unknown', '-', slot['agent']]
                 fields[3] = slot['state']
                 rows.append('\t'.join(fields))
             host['value'] = dict(value, rows=''.join(row+'\n' for row in rows))
             host['terminals'] = self.terminals()
+            host['live_missing_details'] = missing_details
             host['live_checked'] = self.checked
