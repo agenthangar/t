@@ -2270,7 +2270,7 @@ def test_public_open_keeps_layout_fixed_during_refresh_and_hydration(picker):
         table = lines[table_y]
         sections = {name: next(y for y, line in enumerate(lines)
                                if line.strip(' │').startswith(name))
-                    for name in ('FILTER', 'HISTORY PERIOD', 'SORT', 'LEGEND')}
+                   for name in ('FILTER', 'HISTORY PERIOD', 'SORT', 'LEGEND', 'SESSION ACTIONS')}
         columns = {name: table.index(name) for name in
                    ('STATUS', 'PRS', 'REPO', 'SLOT', 'AGENT', 'HOST', 'LAST TURN', 'TITLE') if name in table}
         first_result_y = next(y for y in range(table_y + 1, len(lines))
@@ -2278,12 +2278,12 @@ def test_public_open_keeps_layout_fixed_during_refresh_and_hydration(picker):
         return dict(sections=sections, table_y=table_y, columns=columns, first_result_y=first_result_y)
 
     initial = wait('Saved conversation', ordered=('3/3 (0)',),
-                   absent=('Hydrated token refresh',))
+                   row_pattern=r'\bapi\s+[345]\b.*Saved conversation', absent=('Hydrated token refresh',))
     assert_compact_host_health(initial, '✓ local', '× mini')
     expected = layout(initial)
     keys.hold_manual_refresh()
     keys('C-u')
-    refreshing = wait('… mini', absent=('Hydrated token refresh',))
+    refreshing = wait('… mini', row_pattern=r'\bapi\s+[345]\b.*Saved conversation', absent=('Hydrated token refresh',))
     deadline = time.monotonic() + 5
     while not keys.manual_refresh_requested() and time.monotonic() < deadline:
         time.sleep(.025)

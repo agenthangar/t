@@ -41,6 +41,7 @@
         "tests/test_picker_ui.py::test_public_open_reveals_and_scrolls_associated_prs",
         "tests/test_picker_ui.py::test_open_changes_history_period_with_query_and_hidden_mark",
         "tests/test_picker_ui.py::test_public_open_filters_exact_last_closed_child",
+        "tests/test_picker_ui.py::test_unified_picker_combines_repository_and_unattached",
         "tests/test_picker_ui.py::test_public_resume_ctrl_b_resumes_exact_last_closed",
         "tests/test_picker_ui.py::test_public_resume_ctrl_b_keeps_picker_open_without_unique_close",
         "tests/test_picker_ui.py::test_public_open_cycles_actual_pr_states",

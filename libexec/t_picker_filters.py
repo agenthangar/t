@@ -277,13 +277,13 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
         actions = unified_picker.action_rows(pack, width, compact, color, enter, query, direction,
                                             marked=marked, prs=pr_preview and len(unified_picker.pull_requests(focused)) > 1)
         closed_title = unified[5] if len(unified) > 5 else ''
-        session_commands = unified_picker.session_actions(pack, width, compact, color, enter == 'open', closed_title)
+        session_commands = unified_picker.session_actions(pack, width, condensed, color, enter == 'open', closed_title)
         # An update can add history or move focus to a different kind of row.
         # Allow for the live owner's controls before drawing the column headings.
         if not preview_open:
             longest = unified_picker.action_rows(pack, width, compact, False, 'open', 'query', 'collapse', prs=pr_preview)
             actions += [''] * (len(longest) - len(actions))
-            live_commands = unified_picker.session_actions(pack, width, compact, False, True, closed_title)
+            live_commands = unified_picker.session_actions(pack, width, condensed, False, True, closed_title)
             session_commands += [''] * (len(live_commands) - len(session_commands))
     columns_rows = [style(clip_columns(columns, width))] if columns else []
     # fzf before 0.75 cannot extend its native result counter. Keep its badge on

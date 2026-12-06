@@ -391,7 +391,7 @@ def action_rows(pack, width, compact, color, enter, query, direction, platform=N
 
 def session_actions(pack, width, compact, color, live, closed_title):
     """Keep session commands and the exact Ctrl-B target together."""
-    short = compact and width < 60
+    short = compact and width < 76
     commands = [('Ctrl-K', 'Close' if short else 'Close session')] if live else []
     commands += [('Ctrl-N', 'New' if short else 'New session'),
                  ('Ctrl-B', 'Last closed' if short else 'Resume last closed')]
