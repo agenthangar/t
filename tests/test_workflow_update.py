@@ -327,9 +327,9 @@ def test_text_submenu_undo_and_speed_edits_preserve_settings(modules, monkeypatc
     doc['workflows']['standard']['instructions'] = 'keep this exact text'
     cfg = SimpleNamespace(repos={}, _workflow_document=doc)
     original = copy.deepcopy(doc)
-    api._workflow_policy_menu(Menu(['instructions', 'clear', 'instructions', 'undo', 'back']), cfg, vars(w), name='standard')
+    api._workflow_policy_menu(Menu(['instructions', 'clear', 'back', 'instructions', 'undo', 'back', 'back']), cfg, vars(w), name='standard')
     assert cfg._workflow_document == original
-    api._workflow_policy_menu(Menu(['instructions', 'clear', 'back']), cfg, vars(w), name='standard')
+    api._workflow_policy_menu(Menu(['instructions', 'clear', 'back', 'back']), cfg, vars(w), name='standard')
     assert cfg._workflow_document['workflows']['standard']['instructions'] == ''
     policy = original['workflows']['standard']
     policy['session_defaults']['codex']['speed'] = 'ultrafast'

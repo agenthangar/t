@@ -126,7 +126,7 @@ def test_clear_text_instructions_is_staged_and_preserves_policy(workflow, t_mod,
     cfg = SimpleNamespace(repos={'api': '/repo'}, _workflow_document=document)
     initial = copy.deepcopy(document)
     target = {'name': 'standard'} if scope == 'named' else {'repository': '/repo'}
-    ui = InspectMenu(['instructions', 'clear', 'back'])
+    ui = InspectMenu(['instructions', 'clear', 'back', 'back'])
     t_mod._workflow_policy_menu(ui, cfg, vars(workflow), **target)
     actual = (cfg._workflow_document['workflows']['standard'] if scope == 'named' else
               workflow.effective(cfg._workflow_document, '/repo'))
@@ -150,7 +150,7 @@ def test_text_instruction_menu_empty_or_cancel_is_noop(workflow, t_mod, action):
     document['workflows']['standard']['instructions'] = ''
     cfg = SimpleNamespace(repos={'api': '/repo'}, _workflow_document=document)
     initial = copy.deepcopy(document)
-    ui = InspectMenu(['instructions', action, 'back'])
+    ui = InspectMenu(['instructions', action, 'back', *(['back'] if action == 'clear' else [])])
     t_mod._workflow_policy_menu(ui, cfg, vars(workflow), repository='/repo')
     assert cfg._workflow_document == initial
     assert ui.views[1][2]['values']['clear'] == 'Already empty'
@@ -166,7 +166,7 @@ def test_text_editor_cancel_or_unchanged_keeps_instructions(workflow, t_mod, mon
     initial = copy.deepcopy(document)
     monkeypatch.setattr(workflow, 'edit_instructions', lambda *args: (130 if cancelled else 0, document))
     target = {'name': 'standard'} if scope == 'named' else {'repository': '/repo'}
-    t_mod._workflow_policy_menu(Menu(['instructions', 'edit', 'back']), cfg, vars(workflow), **target)
+    t_mod._workflow_policy_menu(Menu(['instructions', 'edit', 'back', 'back']), cfg, vars(workflow), **target)
     assert cfg._workflow_document == initial
     assert not workflow.config_path().exists()
 

@@ -217,7 +217,7 @@ def test_workflow_tui_save_discard(workflow, t_mod, monkeypatch, tmp_path, save,
         Path(argv[-1]).write_text('Try it locally before opening a PR.\n')
         return 0
     monkeypatch.setattr(workflow.subprocess, 'call', editor)
-    picks = ([] if direct else ['workflow']) + ['codex', 'customize', 'instructions', 'edit', 'back']
+    picks = ([] if direct else ['workflow']) + ['codex', 'customize', 'instructions', 'edit', 'back', 'back']
     picks += ['save'] if save else ['back', 'back', *([] if direct else ['cancel']), 'discard']
     ui = Menu(picks)
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
@@ -246,7 +246,7 @@ def test_workflow_tui_route_and_nonterminal(workflow, t_mod, monkeypatch, tmp_pa
 @pytest.mark.parametrize('save', [False, True])
 def test_text_instruction_page_clear_save_or_discard(workflow, t_mod, monkeypatch, tmp_path, save):
     cfg, local = config(workflow, t_mod, monkeypatch, tmp_path)
-    picks = ['codex', 'customize', 'instructions', 'clear', 'back']
+    picks = ['codex', 'customize', 'instructions', 'clear', 'back', 'back']
     picks += ['save'] if save else ['back', 'back', 'discard']
     ui = Menu(picks)
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)

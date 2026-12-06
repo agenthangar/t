@@ -580,6 +580,20 @@ def test_canonical_workflow_completion_and_dispatch(tmp_path):
     ]
 
 
+@pytest.mark.skipif(not shutil.which("zsh"), reason="zsh is required")
+def test_named_workflow_section_completion(tmp_path, t_mod):
+    result = shell(tmp_path, '''
+        _values() { print -r -- "values:${(j:,:)argv[2,-1]}"; }
+        local -a words
+        words=(t workflow open standard '') CURRENT=5; _t
+        words=(t config workflow standard '') CURRENT=5; _t
+        words=(t workflow open --tool codex standard '') CURRENT=7; _t
+    ''')
+    assert result.returncode == 0, result.stderr
+    expected = 'values:' + ','.join(t_mod._WORKFLOW_OPEN_SECTIONS)
+    assert result.stdout.splitlines() == [expected] * 3
+
+
 @pytest.mark.parametrize('command', ['session list', 'session ls', 'list', 'ls'])
 def test_list_scope_completion_offers_sources_and_repositories(tmp_path, command):
     result = shell(tmp_path, f'''

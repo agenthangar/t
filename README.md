@@ -1407,16 +1407,22 @@ workflow, custom Markdown takes precedence over behavior preferences, which take
 precedence over generic model-stage guidance. `t` preserves Markdown as written;
 it does not try to interpret or detect conflicting prose.
 
-Use **Text instructions → Edit text instructions** inside a workflow to write
-ordinary headings, bullets and prose in your editor. Choose **Clear text instructions**
-on that same page to remove the text without opening an editor. No JSON is needed.
-The equivalent editing commands are:
+Open **Text instructions** inside a workflow to see its named instructions in
+Markdown order. Choose **Add instruction** to create one, or select an existing
+entry to read, edit, rename, or remove it. Existing level-two headings become
+entry titles, and prose before the first heading appears as **Untitled instruction**.
+**Edit full Markdown** opens the combined text. Changes stay pending until save.
 
 ```sh
+t workflow open standard text
+t workflow open standard test-runners
 t workflow instructions edit careful
 t workflow instructions show careful
 t workflow instructions edit --repo api
 ```
+
+The optional section shortcut also works with `t workflow standard text` and
+`t config workflow standard text`. Run `t help workflow open` for section names.
 
 Omitting both `NAME` and `--repo` selects the current global default. `show` prints
 only the original Markdown, including for an excluded repository. Editing with

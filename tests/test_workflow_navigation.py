@@ -1,5 +1,6 @@
 """Named editor entry, safe deletion, and retained nested workflow choices."""
 import copy
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -51,6 +52,73 @@ def test_named_open_errors_and_collision(workflow, t_mod, monkeypatch, tmp_path,
     assert parser.parse_args(['workflow', 'list']).workflow_action == 'list'
     assert not t_mod._command_readonly(['workflow', 'standard'])
     assert t_mod._command_readonly(['workflow', 'list'])
+
+
+@pytest.mark.parametrize('words', [
+    ['workflow', 'open', 'standard'],
+    ['workflow', 'standard'],
+    ['config', 'workflow', 'standard'],
+])
+def test_named_open_section_transaction(workflow, t_mod, monkeypatch, tmp_path, words):
+    cfg, _ = config(workflow, t_mod, monkeypatch, tmp_path)
+    document = workflow.defaults()
+    old = '## Browser use\n\nExisting.\n\n## Test runner outages\n\nContinue locally.\n'
+    document['workflows']['standard']['instructions'] = old
+    workflow.save(document, None)
+
+    ui = HubMenu(['back', 'back', 'back', 'back'])
+    monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
+    argv = [*words, 'text', '--tool', 'codex']
+    assert t_mod._canonical_error(argv) is None
+    assert t_mod.cmd_config(cfg, t_mod.build_parser().parse_args(argv)) == 130
+    assert ui.views[0][0] == 'Text instructions'
+    assert ui.views[0][1][:2] == [(0, 'Browser use'), (1, 'Test runner outages')]
+    _, parent_rows, parent_args = ui.views[1]
+    assert parent_rows[parent_args['default']][0] == 'instructions'
+    assert workflow.instructions(workflow.load()[0]) == old
+
+
+def test_named_open_nested_section_back_and_unavailable(workflow, t_mod, monkeypatch, tmp_path, capsys):
+    cfg, _ = config(workflow, t_mod, monkeypatch, tmp_path)
+    ui = HubMenu(['back'] * 6)
+    monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
+    parser = t_mod.build_parser()
+    args = parser.parse_args(['workflow', 'open', 'standard', 'test-runners', '--tool', 'codex'])
+    assert t_mod.cmd_config(cfg, args) == 130
+    assert [view[0] for view in ui.views[:4]] == [
+        'Test runners · standard', 'Tests', 'PRs, previews & tests', 'Workflow · standard']
+    assert [rows[kwargs['default']][0] for _, rows, kwargs in ui.views[1:4]] == ['runners', 'tests', 'behaviors']
+    args = parser.parse_args(['workflow', 'open', 'standard', 'inference', '--tool', 'cursor'])
+    assert t_mod.cmd_config(cfg, args) == 1
+    assert 'section is unavailable' in capsys.readouterr().err
+    args = parser.parse_args(['workflow', 'open', 'standard', 'typo'])
+    assert t_mod.cmd_config(cfg, args) == 1
+    assert 't help workflow open' in capsys.readouterr().err
+    assert not workflow.config_path().exists()
+
+
+def test_named_instruction_edits_preserve_markdown_and_stage_transaction(workflow, t_mod, monkeypatch, tmp_path):
+    cfg, _ = config(workflow, t_mod, monkeypatch, tmp_path)
+    document = workflow.defaults()
+    existing = 'Legacy prose.\n\n## Browser use\n\nOriginal.\n\n```md\n## Sample heading\n```\n\n'
+    outage = '## Test runner outages\n\nContinue locally.\n'
+    document['workflows']['standard']['instructions'] = existing + outage
+    workflow.save(document, None)
+    bodies = iter(['First new instruction.', 'Second new instruction.', 'Notify me first.'])
+
+    def editor(argv):
+        Path(argv[-1]).write_text(next(bodies))
+        return 0
+
+    monkeypatch.setattr(workflow.subprocess, 'call', editor)
+    ui = HubMenu(['add', 'add', 2, 'body', 'rename', 'back', 3, 'remove', 'back', 'back', 'save'])
+    ui.inputs = iter(['First', 'Second', 'Runner fallback'])
+    monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
+    args = t_mod.build_parser().parse_args(['config', 'workflow', 'standard', 'text', '--tool', 'codex'])
+    assert t_mod.cmd_config(cfg, args) == 0
+    assert ui.views[0][1][:3] == [(0, 'Untitled instruction'), (1, 'Browser use'), (2, 'Test runner outages')]
+    text = workflow.instructions(workflow.load()[0])
+    assert text == existing + '## Runner fallback\nNotify me first.\n\n## Second\n\nSecond new instruction.\n'
 
 
 @pytest.mark.parametrize('tool', ['codex', 'claude', 'cursor'])

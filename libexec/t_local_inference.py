@@ -858,8 +858,12 @@ def cloud_failure_menu(ui, current):
                 current.update(result)
 
 
-def workflow_menu(ui, value=None):
+def workflow_menu(ui, value=None, entry=None):
     current, focus = policy(value), 'mode'
+    if entry == 'time-limits':
+        focus, entry = next(iter(TIME_LIMITS)), None
+    if entry == 'on_cloud_failure' and current['mode'] == 'local-only':
+        raise ValueError('cloud-failure is unavailable in a local-only workflow')
     try:
         while True:
             rows = [('mode', 'Routing'), ('model', 'Local model'),
@@ -867,7 +871,7 @@ def workflow_menu(ui, value=None):
                     ('context_tokens', 'Context'), *TIME_LIMITS.items(),
                     ('reset_time', 'Reset time limits to defaults'),
                     ('reset', 'Reset to defaults'), ('back', 'Back')]
-            choice = ui.pick('Inference & routing', rows,
+            choice = entry or ui.pick('Inference & routing', rows,
                             default=next(i for i, row in enumerate(rows) if row[0] == focus),
                             sections={'on_cloud_failure': 'Connection recovery', 'context_tokens': 'Local inference', 'timeout_seconds': 'Time limits', 'reset_time': 'Manage'},
                             disabled={'on_cloud_failure': 'Local-only workflow · No cloud connection'} if current['mode'] == 'local-only' else {},
@@ -875,6 +879,7 @@ def workflow_menu(ui, value=None):
                                     'reset_time': '15 / 30 / 5 / 5 min', 'on_cloud_failure':
                                     retry_label(current['cloud_retry_seconds']) + ' → ' + {'local': 'Continue locally', 'ask': 'Ask which local model', 'pause': 'Pause'}[current['on_cloud_failure']],
                                     'reset': 'Already at defaults' if current == DEFAULT else 'Routing settings'})
+            entry = None
             if choice in (None, 'back'):
                 return current
             focus = choice

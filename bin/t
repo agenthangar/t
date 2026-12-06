@@ -2953,7 +2953,15 @@ def _workflow_reset_behaviors(helper, policy, section):
     return helper['reset_behaviors'](policy, keys, runners='tests' in sections)
 
 
-def _workflow_behaviors_menu(ui, helper, policy, runners=None):
+def _workflow_pick_entry(ui, entry, title, rows, **kwargs):
+    if not entry:
+        return ui.pick(title, rows, **kwargs)
+    if entry not in dict(rows) or entry in kwargs.get('disabled', {}):
+        raise ValueError(f'section is unavailable in {title} for this workflow')
+    return entry
+
+
+def _workflow_behaviors_menu(ui, helper, policy, runners=None, entry=()):
     changed = copy.deepcopy(policy)
     focus = 0
     try:
@@ -2966,11 +2974,14 @@ def _workflow_behaviors_menu(ui, helper, policy, runners=None):
                 values["tests"] = (values["tests"] + "; " if values["tests"] != "Defaults" else "") + "Test runners: " + helper["runners_summary"](changed)
             reset = _workflow_reset_behaviors(helper, changed, 'all')
             values['reset'] = _workflow_reset_value(changed, reset)
-            section = ui.pick("PRs, previews & tests", rows, values=values, default=focus, sections={'reset': 'Manage'})
+            section = _workflow_pick_entry(ui, entry[0] if entry else None, "PRs, previews & tests",
+                                           rows, values=values, default=focus, sections={'reset': 'Manage'})
+            child_entry, entry = entry[1:], ()
             if section in (None, "back"):
                 return changed
             focus = next(i for i, row in enumerate(rows) if row[0] == section)
-            changed = reset if section == 'reset' else _workflow_behavior_section(ui, helper, changed, section, runners=runners)
+            changed = reset if section == 'reset' else _workflow_behavior_section(
+                ui, helper, changed, section, runners=runners, entry=child_entry)
 
     except KeyboardInterrupt as exc:
         if not hasattr(exc, "workflow_policy"):
@@ -2978,7 +2989,7 @@ def _workflow_behaviors_menu(ui, helper, policy, runners=None):
         raise
 
 
-def _workflow_behavior_section(ui, helper, policy, section, runners=None):
+def _workflow_behavior_section(ui, helper, policy, section, runners=None, entry=()):
     changed, focus = copy.deepcopy(policy), 0
     try:
         while True:
@@ -2997,8 +3008,10 @@ def _workflow_behavior_section(ui, helper, policy, section, runners=None):
             reset = _workflow_reset_behaviors(helper, changed, section)
             values['reset'] = _workflow_reset_value(changed, reset)
             groups = {"local_preview": "Global", "frontend": "Preview types"} if section == "local_preview" else {}
-            choice = ui.pick(_workflow_section_spec(section)[0], rows, values=values, default=min(focus, len(rows) - 1),
-                             sections={**groups, 'reset': 'Manage'})
+            choice = _workflow_pick_entry(ui, entry[0] if entry else None, _workflow_section_spec(section)[0],
+                                          rows, values=values, default=min(focus, len(rows) - 1),
+                                          sections={**groups, 'reset': 'Manage'})
+            child_entry, entry = entry[1:], ()
             if choice in (None, "back"):
                 return changed
             focus = next(i for i, row in enumerate(rows) if row[0] == choice)
@@ -3006,7 +3019,7 @@ def _workflow_behavior_section(ui, helper, policy, section, runners=None):
                 changed = reset
                 continue
             if choice in children:
-                changed = _workflow_behavior_section(ui, helper, changed, choice, runners=runners)
+                changed = _workflow_behavior_section(ui, helper, changed, choice, runners=runners, entry=child_entry)
                 continue
             if choice == "runners":
                 if runners:
@@ -3228,11 +3241,139 @@ def _workflow_session_backgrounds(ui, helper, policy):
         raise
 
 
-def _workflow_policy_menu(ui, cfg, helper, repository=None, name=None):
+def _workflow_text_instructions_menu(ui, cfg, helper, repository, name, undo_clear):
+    selection = None
+    focus, item_focus = 0, 'body'
+    while True:
+        document = cfg._workflow_document
+        original = helper['instructions'](document, repository, name)
+        entries = helper['instruction_sections'](original)
+        # Markdown is user-supplied. Keep terminal control bytes out of menu labels and previews.
+        display = lambda line: ''.join(char if char.isprintable() else ' ' for char in line)
+        if selection is None:
+            rows = [(i, display(title or 'Untitled instruction')) for i, (title, *_span) in enumerate(entries)]
+            rows += [('add', '+ Add instruction'), ('edit', 'Edit full Markdown'), ('clear', 'Clear text instructions')]
+            if undo_clear:
+                rows.append(('undo', 'Undo clear'))
+            rows.append(('back', 'Back'))
+            choice = ui.pick('Text instructions', rows, default=next(
+                (i for i, (key, _) in enumerate(rows) if key == focus), 0),
+                values={'clear': 'Remove all text' if original else 'Already empty'},
+                accents={'add': 'g', 'clear': 'w'}, disabled={} if original else {'clear': 'Already empty'},
+                sections={**({'add': ''} if entries else {}), 'edit': 'Manage', 'back': 'Navigation'})
+            if choice in (None, 'back'):
+                return
+            focus = choice
+            if isinstance(choice, int):
+                selection, item_focus = choice, 'body'
+                continue
+        else:
+            title, _, start, end = entries[selection]
+            rows = [('body', 'Edit instruction'), ('rename', 'Rename instruction'),
+                    ('remove', 'Remove instruction'), ('back', 'Back')]
+            choice = ui.pick(display(title or 'Untitled instruction'), rows,
+                             default=next(i for i, (key, _) in enumerate(rows) if key == item_focus),
+                             context=[display(line.expandtabs()) for line in original[start:end].strip().splitlines()],
+                             sections={'remove': 'Manage', 'back': 'Navigation'}, accents={'remove': 'w'})
+            if choice in (None, 'back'):
+                selection = None
+                continue
+            item_focus = choice
+
+        text = original
+        try:
+            if choice == 'clear':
+                if original:
+                    text = ''
+            elif choice == 'undo':
+                text = undo_clear[0]
+            elif choice == 'remove':
+                text = helper['change_instruction'](original, selection)
+            elif choice == 'rename':
+                title = _config_input(ui, 'Instruction title', current=title or '')
+                if title is not None:
+                    text = helper['change_instruction'](original, selection, title=title.strip())
+            else:
+                if choice == 'add':
+                    title = _config_input(ui, 'Instruction title')
+                    if not title:
+                        continue
+                ui.restore()
+                try:
+                    if choice == 'edit':
+                        rc, after = helper['edit_instructions'](document, repository, name)
+                        text = helper['instructions'](after, repository, name)
+                    else:
+                        rc, body = helper['edit_instruction_text'](original[start:end] if choice == 'body' else '')
+                        if not rc:
+                            text = helper['change_instruction'](
+                                original, selection, body=body, title=title.strip() if choice == 'add' else None)
+                finally:
+                    ui.raw()
+                if rc:
+                    ui.done('editor', f'Editor exited with status {rc}.')
+
+            if text == original:
+                continue
+            if choice == 'edit':
+                cfg._workflow_document = after
+            else:
+                policy = helper['scoped'](document, repository, name) or helper['resolved'](document, repository)
+                policy['instructions'] = text
+                cfg._workflow_document = helper['update'](document, policy, repository, name)
+        except (OSError, ValueError) as exc:
+            ui.done('invalid', str(exc))
+            continue
+
+        undo_clear[:] = [original] if choice == 'clear' else []
+        count = len(helper['instruction_sections'](text))
+        if choice == 'add':
+            focus = count - 1
+        elif choice == 'remove' or count < len(entries):
+            focus = min(selection if selection is not None else 0, count - 1) if count else 'add'
+            selection = None
+        elif choice in ('edit', 'clear', 'undo'):
+            focus = 0 if count else 'add'
+
+
+_WORKFLOW_OPEN_SECTIONS = {
+    'repositories': ('repositories',),
+    'planning': ('planning',),
+    'implementation': ('implementation',),
+    'review': ('review',),
+    'session-colors': ('session_backgrounds',),
+    'inference': ('inference',),
+    'local-model': ('inference', 'model'),
+    'cloud-failure': ('inference', 'on_cloud_failure'),
+    'time-limits': ('inference', 'time-limits'),
+    'frontend-design': ('frontend_design',),
+    'design-approach': ('frontend_design', 'approach'),
+    'design-systems': ('frontend_design', 'systems'),
+    'behavior': ('behaviors',),
+    'pull-requests': ('behaviors', 'pull_requests'),
+    'previews': ('behaviors', 'local_preview'),
+    'frontend-preview': ('behaviors', 'local_preview', 'frontend'),
+    'cli-preview': ('behaviors', 'local_preview', 'cli'),
+    'tests': ('behaviors', 'tests'),
+    'test-runners': ('behaviors', 'tests', 'runners'),
+    'job-watching': ('job_watching',),
+    'permissions': ('permissions',),
+    'mcp': ('mcp',),
+    'text': ('instructions',),
+    'stages': ('stages_enabled',),
+    'lead-model': ('main_model',),
+    'lead-effort': ('main_effort',),
+    'lead-speed': ('main_speed',),
+    'models': ('models',),
+    'manage': ('manage',),
+}
+
+
+def _workflow_policy_menu(ui, cfg, helper, repository=None, name=None, entry=()):
     title = f"Workflow · {name}" if name else "Customize only this repository"
     focus = 'enabled'
     expanded_stage = None
-    cleared_text = None
+    undo_clear = []
     try:
         while True:
             document = cfg._workflow_document
@@ -3249,6 +3390,10 @@ def _workflow_policy_menu(ui, cfg, helper, repository=None, name=None):
             if name:
                 rows.append(('repositories', 'Repositories ›'))
             palette_stages = _workflow_palette_stages(helper, policy)
+            first = entry[0] if entry else None
+            if first in stages and first in dict(palette_stages):
+                expanded_stage = ('palette_stage', 'workflow', first)
+                first = ('stage_model', first)
             stage_rows, swatches = _workflow_background_rows(helper, policy, palette_stages, 'workflow', expanded_stage)
             rows.extend(stage_rows)
             if expanded_stage and expanded_stage[2] in stages:
@@ -3300,8 +3445,9 @@ def _workflow_policy_menu(ui, cfg, helper, repository=None, name=None):
             count = sum(key in _WORKFLOW_TOPICS and key not in ("frontend_design", "design_system") for key in selected)
             values["behaviors"] = f"{count} overrides" if count else "Defaults"
             values["frontend_design"] = _workflow_field_value(helper, selected, "frontend_design")
-            values["instructions"] = (f"text · {len(policy['instructions'].splitlines())} lines · Edit or clear"
-                                      if policy.get("instructions") else "Default · No additional instructions")
+            instruction_count = len(helper['instruction_sections'](policy.get('instructions', '')))
+            values["instructions"] = (f"{instruction_count} instruction{'s' if instruction_count != 1 else ''}"
+                                      if instruction_count else "No instructions")
             values["permissions"] = _workflow_permission_summary(helper, policy)
             values['mcp'] = _mcp_policy()['summary'](policy)
             reset = helper['reset_policy'](policy, tool=agent)
@@ -3312,9 +3458,12 @@ def _workflow_policy_menu(ui, cfg, helper, repository=None, name=None):
                 sections[stage_rows[0][0]] = 'Stages'
             if model_key:
                 sections[model_key] = 'Models'
-            choice = ui.pick(title, rows, values=values, accents={"delete": "w"}, sections=sections,
-                             swatches=swatches,
-                             default=next((i for i, row in enumerate(rows) if row[0] == focus), 0))
+            if first in ('models', 'manage'):
+                focus, first = (model_key if first == 'models' else 'edit'), None
+            choice = _workflow_pick_entry(ui, first, title, rows, values=values, accents={"delete": "w"},
+                                          sections=sections, swatches=swatches,
+                                          default=next((i for i, row in enumerate(rows) if row[0] == focus), 0))
+            child_entry, entry = entry[1:], ()
             if choice in (None, "back"):
                 return
             focus = choice
@@ -3336,15 +3485,8 @@ def _workflow_policy_menu(ui, cfg, helper, repository=None, name=None):
                 _workflow_repositories_menu(ui, cfg, helper, name)
                 continue  # Assignments and source edits already share the staged document.
             if choice == 'instructions':
-                action = ui.pick('Text instructions', [('edit', 'Edit text instructions'),
-                    ('clear', 'Clear text instructions'), *([('undo', 'Undo clear')] if cleared_text is not None else []), ('back', 'Back')],
-                    values={'clear': 'Remove all text' if policy.get('instructions') else 'Already empty'},
-                    accents={'clear': 'w'}, sections={'clear': 'Manage', 'back': 'Navigation'})
-                if action in (None, 'back'):
-                    continue
-                if action == 'clear' and not policy.get('instructions'):
-                    continue
-                choice = 'clear_instructions' if action == 'clear' else 'undo_clear' if action == 'undo' else 'instructions'
+                _workflow_text_instructions_menu(ui, cfg, helper, repository, name, undo_clear)
+                continue
             if choice == 'session_backgrounds':
                 changed = _workflow_session_backgrounds(ui, helper, policy)
             elif choice == 'reset':
@@ -3375,18 +3517,19 @@ def _workflow_policy_menu(ui, cfg, helper, repository=None, name=None):
                 changed = _workflow_session_setting(ui, cfg, policy, agent, choice.removeprefix("main_"))
             elif choice == "inference":
                 routing = helper["inference"]()
-                selected = routing["workflow_menu"](ui, policy.get("inference"))
+                selected = routing["workflow_menu"](ui, policy.get("inference"), *child_entry)
                 if selected != routing["policy"](policy.get("inference")):
                     if selected == routing['policy']():
                         changed.pop('inference', None)
                     else:
                         changed["inference"] = selected
             elif choice == "frontend_design":
-                changed = _workflow_frontend_design_menu(ui, cfg, helper, policy, repository, name)
+                changed = _workflow_frontend_design_menu(ui, cfg, helper, policy, repository, name, *child_entry)
                 document = cfg._workflow_document
             elif choice == "behaviors":
                 changed = _workflow_behaviors_menu(ui, helper, policy,
-                    runners=lambda current: _workflow_behavior_runners(ui, cfg, helper, current, repository, name))
+                    runners=lambda current: _workflow_behavior_runners(ui, cfg, helper, current, repository, name),
+                    entry=child_entry)
                 document = cfg._workflow_document
                 policy = (copy.deepcopy(document["workflows"][name]) if name else helper["resolved"](document, repository))
             elif choice == "permissions":
@@ -3400,16 +3543,10 @@ def _workflow_policy_menu(ui, cfg, helper, repository=None, name=None):
                 picked = ui.pick('Job watching', [('', 'Use default · Automatically'), *[(key, value[0]) for key, value in choices.items()], ('back', 'Back')])
                 if picked is not None and picked != 'back':
                     changed = helper['update_behavior'](policy, 'job_watching', picked)
-            elif choice == "clear_instructions":
-                cleared_text = policy.get('instructions', '')
-                changed["instructions"] = ""
-            elif choice == 'undo_clear':
-                changed['instructions'] = cleared_text
-                cleared_text = None
-            elif choice in ("edit", "instructions"):
+            elif choice == "edit":
                 ui.restore()
                 try:
-                    rc, after = helper["edit_instructions" if choice == "instructions" else "edit"](document, repository, name)
+                    rc, after = helper["edit"](document, repository, name)
                     if not rc:
                         cfg._workflow_document = after
                     else:
@@ -3788,17 +3925,18 @@ def _workflow_design_source_label(helper, document, repository, results=None, po
                                'Scan unavailable' if results.get('warnings') else 'No system found'))
 
 
-def _workflow_frontend_design_menu(ui, cfg, helper, policy, repository=None, name=None):
+def _workflow_frontend_design_menu(ui, cfg, helper, policy, repository=None, name=None, entry=None):
     changed, focus = copy.deepcopy(policy), 0
     try:
         while True:
             behaviors = changed.get('behaviors', {})
-            choice = ui.pick('Frontend design', [('approach', 'Design approach ›'),
+            choice = _workflow_pick_entry(ui, entry, 'Frontend design', [('approach', 'Design approach ›'),
                 ('systems', 'Design systems ›'), ('reset', 'Reset to defaults'), ('back', 'Back')], values={
                     'reset': _workflow_reset_value(changed, _workflow_reset_behaviors(helper, changed, 'design')),
                     'approach': _workflow_field_value(helper, behaviors, 'frontend_design'),
                     'systems': 'Auto-detect per repository' if helper['resolved_behaviors'](behaviors)['design_system'] == 'auto' else 'Off'},
                 default=focus, sections={'reset': 'Manage'})
+            entry = None
             if choice in (None, 'back'):
                 return changed
             focus = ['approach', 'systems', 'reset', 'back'].index(choice)
@@ -4876,10 +5014,10 @@ def _config_wizard(cfg, workflows_only=False, workflow_target=None):
                 if next_choice:
                     choice, next_choice = next_choice, None
                 elif workflow_target:
-                    tool, name = workflow_target
+                    tool, name, entry = workflow_target
                     workflow_target = None
                     def open_workflow(scoped):
-                        _workflow_policy_menu(ui, scoped, _workflow_cfg_helper(scoped), name=name)
+                        _workflow_policy_menu(ui, scoped, _workflow_cfg_helper(scoped), name=name, entry=entry)
                         return _workflow_tool_hub(ui, scoped)
                     choice = _workflow_tool_scope(ui, edited, tool, open_workflow)
                     if choice is None:
@@ -5882,10 +6020,13 @@ def cmd_config(cfg, args):
         try:
             tool = _workflow_selected_tool(cfg, args)
             name = args.workflow_name
+            section = getattr(args, 'workflow_section', None)
+            if section and section not in _WORKFLOW_OPEN_SECTIONS:
+                raise ValueError(f'unknown section {section!r}; see t help workflow open')
             document = _workflow()["tool_document"](_workflow_session(cfg), tool)
             if name not in document["workflows"]:
                 raise ValueError(f"unknown workflow {name!r}; use t workflow list --all --tool {tool}")
-            workflow_target = (tool, name)
+            workflow_target = (tool, name, _WORKFLOW_OPEN_SECTIONS.get(section, ()))
         except (OSError, ValueError) as exc:
             print(f"t workflow: {exc}", file=sys.stderr)
             return 1
@@ -6291,7 +6432,8 @@ class _RailUI:
                 if key in sections:
                     if display:
                         display.append((self.rail, None))
-                    display.append((self.section(sections[key]), None))
+                    if sections[key]:
+                        display.append((self.section(sections[key]), None))
                 if table_keys and key == table_keys[0]:
                     display.append((f"{self.rail}    {self.st.y}{table_header}{self.st.r}", None))
                 mark = ("◼" if n in marks else "◻") if multi else None
@@ -13801,8 +13943,8 @@ LEARN MORE
   t workflow context [--tool TOOL] [--repo ALIAS] [--json]
   t workflow list [--tool TOOL] [--repo ALIAS | --all] [--json]
   t workflow add NAME [--tool TOOL] [--from NAME]
-  t workflow open NAME [--tool TOOL]
-  t workflow NAME [--tool TOOL]
+  t workflow open NAME [SECTION] [--tool TOOL]
+  t workflow NAME [SECTION] [--tool TOOL]
   t workflow delete NAME [--tool TOOL] [--replacement NAME]
   t workflow use NAME [--tool TOOL] [--repo ALIAS]
   t workflow exclude [--tool TOOL] --repo ALIAS
@@ -13814,7 +13956,8 @@ COMMANDS
   context       Print only the current checkout workflow (including worktrees)
   list          Print effective settings or the named catalogue with --all
   add           Copy the current default (or --from NAME); selection stays unchanged
-  open          Open a named workflow in the staged editor (also t workflow NAME)
+  open          Open a workflow or section in the staged editor
+                Try t workflow open standard text. See t help workflow open.
   delete        Delete a workflow; require --replacement NAME when in use
   use           Choose a global default or a repository's named workflow
   exclude       Disable the workflow for one repository, retaining its source
@@ -15305,7 +15448,11 @@ EXAMPLES
             "exclude": "exclude a repository from its workflow", "inherit": "restore the global default for a repository"}[verb],
             description="Global default unless --repo selects a registered repository. No checkout inference or repository picker.")
         if verb == 'open':
-            leaf.help_details = ('MODEL TESTS\n\n  Inference & routing → Local model → Test model checks shared runtime owners.\n'
+            sections = textwrap.fill(', '.join(_WORKFLOW_OPEN_SECTIONS), width=78,
+                                     initial_indent='  ', subsequent_indent='  ', break_on_hyphens=False)
+            leaf.help_details = ('SECTIONS\n\n' + sections + '\n\n  Choices depend on the tool and workflow.\n'
+                                 '  Try t workflow open standard text.\n\n'
+                                 'MODEL TESTS\n\n  Inference & routing → Local model → Test model checks shared runtime owners.\n'
                                  '  Choose Wait for a turn, Interrupt all sessions, or Back. Interruption acts\n'
                                  '  directly on the listed sessions, without a second confirmation. Progress\n'
                                  '  refreshes automatically; the test waits for confirmed runtime release.')
@@ -15316,7 +15463,10 @@ EXAMPLES
                               help="registered repository alias, basename or origin name; omit for global")
         if verb in ("edit", "open", "delete", "add", "use"):
             leaf.add_argument("workflow_name", metavar="NAME", nargs="?" if verb == "edit" else None,
-                              help="named workflow; edit defaults to current global definition")
+                              help="named workflow; defaults to the global definition" if verb == 'edit' else "named workflow")
+        if verb == 'open':
+            leaf.add_argument('workflow_section', nargs='?', metavar='SECTION',
+                              help='open a section directly, for example text or test-runners')
         if verb == "add":
             leaf.add_argument("--from", dest="workflow_from", metavar="NAME", help="copy this definition; default: global workflow")
         if verb == "delete":
