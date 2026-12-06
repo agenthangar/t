@@ -280,7 +280,7 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
         session_commands = unified_picker.session_actions(pack, width, condensed, color, enter == 'open', closed_title)
         # An update can add history or move focus to a different kind of row.
         # Allow for the live owner's controls before drawing the column headings.
-        if not preview_open:
+        if not (preview_open or short):
             longest = unified_picker.action_rows(pack, width, compact, False, 'open', 'query', 'collapse', prs=pr_preview)
             actions += [''] * (len(longest) - len(actions))
             live_commands = unified_picker.session_actions(pack, width, condensed, False, True, closed_title)
@@ -324,6 +324,8 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
         optional = tuple(name for name in optional if name != 'status')
         if enabled and (mask or hide_merged or any(filters.values())):
             optional = ('filter-choices', *(name for name in optional if name != 'filter'), 'filter')
+        if short:
+            optional += ('badge',)
         if preview_open:
             optional += ('session-actions', 'history-period', 'status', 'badge', 'actions')
     rows = picker_section_rows(sections, short=short, budget=budget, breaks=breaks,
