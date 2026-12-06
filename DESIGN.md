@@ -93,8 +93,8 @@ controls without a placeholder value.
 
 Start with the query, count, and refresh row. Follow with the filter summary
 and editor, History period when present, sort summary and shortcuts, legend,
-result shortcuts, column headings, and results in that order. In the full layout,
-leave one blank row before each control section and the column headings. Keep
+session actions, result shortcuts, column headings, and results in that order.
+In the full layout, leave one blank row before each control section and the column headings. Keep
 headings immediately above the first result and result rows contiguous. Omit a
 section's dedicated gap when the section is absent. Use one terminal line height
 for each full-size gap in HTML. On a short
@@ -113,9 +113,9 @@ connections a red ×, and paged history shows failure reasons in amber. Retain a
 fallback for older fzf.
 
 Place active filter values and their shortcuts on a summary row. Alt-F opens the
-inline editor in resume and the model reference. Ctrl-F pauses and restores
-filters, Ctrl-X resets filters, Ctrl-S pauses and resumes sorting, and Ctrl-Y
-cycles sort choices. Preserve query, focus, and applicable marks through
+inline editor in resume and the model reference. The shared open picker shows
+Ctrl-F Clear filters. Ctrl-S pauses and resumes sorting, and Ctrl-Y cycles sort
+choices. Preserve query, focus, and applicable marks through
 disclosure and resizing. Keep existing picker-specific hotkeys and pagination.
 Use macOS key labels on macOS and the compact labels when space is tight.
 Each picker supplies the facets, sort choices, and actions that apply to it.
@@ -133,8 +133,8 @@ only where content is hidden. In the shared open and resume picker, search the
 full conversation title, including its offscreen portion. A matching history
 row reveals its live parent. Put ↶ beside the collapsed history count when
 that group contains the last closed conversation. On expansion, put ↶ on the
-closed row itself. Return or
-Enter, Esc, Tab, and Ctrl-B appear in the resume result shortcut row.
+closed row itself. Return or Enter, Esc and Tab appear in the shared result
+shortcut row. Session commands have their own section above it.
 
 ### Model library reference
 
@@ -204,13 +204,15 @@ iteration while retaining every project-required rendered check at delivery.
 Use a compact Host row for discovery. Show ✓ local when the scope includes this
 machine. Remote hosts use ✓ for current, … for refreshing, × for a connection
 failure, and ? for unknown freshness. Update remote indicators as their state
-changes, including while the picker is idle and the results stay the same.
+changes, including while the picker is idle or a row refresh fails. Preserve
+the query, filter state, focus and marks during host-only updates.
 Put Ctrl-U refresh alongside the host names. Show the empty-result message under
 the table headings.
 
-Give Filter, History period, Sort and Legend separate shaded sections.
-Show the active period and Ctrl-E Change together. Alt-H and F4 also change
-the period. Keep result shortcuts below the sections. The Return label follows
+Give Filter, History period, Sort, Legend and Session actions separate shaded
+sections. Show Ctrl-E Change on the line below the active period. Alt-H and F4
+also change the period. Clear filters without changing the period. Keep result
+shortcuts below the sections. The Return label follows
 focus and shows Open or Resume. Esc closes PR details, clears a query, or
 cancels the picker in that order. Right expands earlier conversations below a
 live owner, and Left collapses them. Search automatically expands matching groups.
@@ -223,16 +225,17 @@ same names in the Ctrl-T filter. Cycle repository, agent and host independently
 with Ctrl-R, Ctrl-G and Ctrl-O, including when the current combination is empty.
 After each filter key, the filter label and visible rows must describe the same
 selection. Resume + Unattached includes saved conversations and live owners
-without a client. Label the Ctrl-P work filter In progress. Alt-C or F5 shows
-the one saved session marked ↶, including a child of a collapsed live owner.
-A missing or tied latest close leaves this filter empty. Ctrl-D cycles PR states
-and matches every associated PR. Use green for merged, amber for open and red
+without a client. Label the Ctrl-P work filter In progress. Ctrl-] filters to
+the saved session marked ↶, including a child of a collapsed live owner or a
+conversation outside the current period. Alt-C and F5 remain aliases. A missing
+or tied latest close leaves this filter empty. Ctrl-D cycles PR states and
+matches every associated PR. Use green for merged, amber for open and red
 for conflict in the table and legend. Show Ctrl-V PRs in the focused shortcuts
-when the row has multiple associated PRs. The preview lists full repository and
-PR numbers in association order with each PR's state, using the table's icon and
-color. Shift-Up and Shift-Down scroll. Esc closes the preview and restores the
-table with its query, focus, and marks. Keep live owners visible across history
-periods.
+when the row has multiple associated PRs. Place the status glyph after each PR
+number. The preview lists full repository and PR numbers in association order
+followed by the colored glyph and state. Shift-Up and Shift-Down scroll. Esc
+closes the preview and restores the table with its query, focus, and marks.
+Keep live owners visible across history periods.
 Tab marks survive title searches, filters, sorting, and collapsed history.
 Resizing redraws the current frame and preserves the query, focus and marks.
 Return shows how many marked sessions it will open, including hidden marks.
@@ -251,7 +254,10 @@ Fit Repo and Host to 5–16 cells based on the visible rows. Fit PRs to the curr
 view and terminal width, from 3 to 28 cells. Show as many PR chips as fit with
 `+N` for the rest. Separate Repo from Slot with one cell.
 The legend uses the same swatch. Keep the focus pointer and mark gutter separate.
-Ctrl-N starts a fresh local session and does not occupy a result row.
+Show Ctrl-K Close session for a focused live owner. Show Ctrl-N New session and
+Ctrl-B Resume last closed in Session actions. Put the exact Ctrl-B target on the
+following line with a ↶ marker, or show ↶ None recorded. Use the full scoped
+snapshot to identify the target, independent of the current period or filters.
 
 ### Recovery picker
 

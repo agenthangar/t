@@ -251,7 +251,7 @@ _t_resume() {
   local _T_PROGRESS=0
   [[ -t 1 && -t 2 ]] && _T_PROGRESS=1
   setopt local_options null_glob bare_glob_qual
-  local -x T_RESUME_LAST=0 T_RESUME_LAST_CLOSED=
+  local -x T_RESUME_LAST=0 T_RESUME_LAST_CLOSED= T_RESUME_PICKER_CLOSE=0
   local a days_set= no_tmux= cli= all_flag= remote_flag= live_flag= days=30 _expect_days= on_host= _expect_host=; local -a pos
   for a in "$@"; do
     if [[ -n $_expect_days ]]; then days=$a; _expect_days=; continue; fi
@@ -1132,9 +1132,16 @@ _t_resume() {
     (( picker_rc == 0 )) || return $picker_rc
     [[ -n $pick ]] || return 130
     interactive_pick=1
-    if [[ $pick == last-closed ]]; then
-      # The shortcut inherits command scope and destination, not picker filters
-      # or marks. Exact selection and writer validation run through --last.
+    if [[ $T_PICKER_UNIFIED == 1 && $pick == last-closed$'\t'* ]]; then
+      pick=${pick#*$'\t'}
+      f=("${(@ps:\t:)pick}")
+      [[ $f[7] == - && $f[8] == history && ${f[14]:--} != - ]] || {
+        print -u2 't resume: no verified last close'; return 1
+      }
+      T_RESUME_PICKER_CLOSE=1
+      T_RESUME_LAST_CLOSED=$f[14]
+    elif [[ $pick == last-closed ]]; then
+      # Plain legacy resume keeps the bounded, global discovery path.
       local -a last_args=("${(@)pos}" --last --wait)
       [[ -z $all_flag ]] || last_args+=(--all)
       [[ -z $cli ]] || last_args+=(--cli)
@@ -1177,6 +1184,7 @@ _t_resume() {
   # existing owner (one-live-owner: never a second `claude -r`), and a second conversation
   # marked for a slot an earlier mark just took can't have the tmux name —
   # failures stop the batch with a visible summary and ready-session hints.
+  [[ $T_RESUME_LAST == 1 ]] && T_RESUME_LAST_CLOSED=${f[14]:--}
   local -a picks; picks=("${(@f)pick}")
   # Check the whole selection before the first revive or attachment.
   for pick in "${(@)picks}"; do
@@ -1441,8 +1449,6 @@ _t_resume() {
   f=("${(@ps:\t:)pick}")
   repo=$f[1]; slot=$f[2]; sid=$f[3]; wt=$f[4]; agent="${f[10]:-claude}"
   local loc="${f[7]:-}" lalias="${f[8]:-}"
-  [[ $T_RESUME_LAST == 1 ]] && T_RESUME_LAST_CLOSED=${f[14]:--}
-
   if [[ $lalias == history && ( -n $no_tmux || -n $on_host ) ]]; then
     local prepared preparation=prepare
     [[ -z $on_host ]] || preparation=transfer

@@ -47,7 +47,7 @@ def test_unified_column_bounds_preserve_full_aliases_and_titles(monkeypatch):
     row = rows[0].split('\t')
     assert row[:-1] == fields[:-1]
     display = row[-1]
-    assert viewport.window(display, 0, 13) == '○ #12345678… '
+    assert viewport.window(display, 0, 13) == '#12345678… ○ '
     assert viewport.window(display, 13, 17) == '界' * 7 + '…  '
     assert viewport.window(display, 30, 7) == '1234…  '
     assert viewport.window(display, 37, 8) == '>_      '
@@ -61,6 +61,7 @@ def test_unified_column_bounds_preserve_full_aliases_and_titles(monkeypatch):
     colored = mark_resume(rows[0], unified=True, columns=columns).rsplit('\t', 1)[1]
     assert viewport.plain(colored)[0] == '●'
     assert '\x1b[94m>_\x1b[0m' in colored
+    assert '\x1b[33m#12345678… ○\x1b[0m' in colored
     assert viewport.window(viewport.plain(colored), 45, 2) == '>_'
 
 
@@ -89,7 +90,7 @@ def test_visible_widths_follow_scope_and_keep_unfiltered_metadata(tmp_path):
     rows = [(row.split('\t'), '', 0, False) for row in canonical]
     full, headings = visible_columns(rows, source, 220, tmp_path, [''], False)
     shown = full[0][0][-1]
-    assert shown.startswith('↴ #563 ○ #555 ◌ #777 ! #81')
+    assert shown.startswith('#563 ↴ #555 ○ #777 ◌ #81 !')
     rendered, start, _ = title_rows(full, headings, False, 220, False)
     assert rendered[0].split('\t')[-1][start:] == live[5]
     assert rendered[1].split('\t')[-1].endswith('Resume')
@@ -102,6 +103,10 @@ def test_visible_widths_follow_scope_and_keep_unfiltered_metadata(tmp_path):
     assert filtered[0][0][:-1] == saved[:-1]
     assert headings.index('TITLE') > narrow.index('TITLE')
     assert full[0][0][14] == refs
+
+    compact, _ = visible_columns(rows, source, 90, tmp_path, [''], False)
+    assert compact[0][0][-1].startswith('#563 ↴ +3 ')
+    assert compact[0][0][14] == refs
 
 
 def test_unified_title_reserves_action_and_reveals_tail_when_panned(tmp_path):
@@ -313,16 +318,16 @@ def test_native_snapshot_keeps_columns_after_pr_metadata_appears(t_mod, tmp_path
                            'Actual task', '2026-12-04T12:00:00Z')
     assert initial == enriched
     assert enriched.index('REPO') == 11
-    assert '○ #81 +1' in rows and 'Actual task' in rows and '2026-12-04' in rows
+    assert '#81 ○ +1' in rows and 'Actual task' in rows and '2026-12-04' in rows
     wide, rows = stage('wide', 'fixture/api#1234:OPEN fixture/api#5678:CLOSED', 'MIXED',
                        'Actual task', '2026-12-04T12:00:00Z')
-    assert '○ #1234 +1' in rows and 'fixture/api#5678:CLOSED' in rows
+    assert '#1234 ○ +1' in rows and 'fixture/api#5678:CLOSED' in rows
     assert wide == enriched
     shorter, _ = stage('shorter')
     assert shorter == wide
     outlier, rows = stage('outlier', 'fixture/api#12345678:OPEN fixture/api#23456789:CLOSED', 'MIXED',
                           'Actual task', '2026-12-04T12:00:00Z')
-    assert '○ #12345… +1' in rows and 'fixture/api#23456789:CLOSED' in rows
+    assert '#12345… ○ +1' in rows and 'fixture/api#23456789:CLOSED' in rows
     assert outlier.index('REPO') == 13
     (parent / 'columns').unlink()
     compact, _ = stage('known-only', title='Known task', turn='2026-12-04T12:00:00Z')

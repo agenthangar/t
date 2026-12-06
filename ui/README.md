@@ -437,7 +437,7 @@ the command name.
 | **Detail/status** | Print labeled facts without changing state or prompting. Preserve raw text, paths, and streams when the command explicitly exposes them. |
 | **Single selection** | Use a searchable fzf picker or an inline `_RailUI` menu with one visibly focused row. Enter chooses exactly one item; Esc/Ctrl-C cancels. An explicit target bypasses selection. A paginated single picker uses Ctrl-F for the next page, Ctrl-B for the previous page, and Ctrl-R to refresh; those keys belong to pagination rather than the filtered picker's settings control. |
 | **Multi-selection** | Space types into search. Searchable pickers use Tab to mark rows and Enter to accept the marks, or the focused row if none are marked. Inline checklists use Space to toggle and Enter to submit only checked items. Show marks and the Enter action independently of color. |
-| **Filtered selection** | Show active filters and hidden count in the header. Open, resume and close pickers use Ctrl-F to toggle filters, Ctrl-X to reset, and direct shortcuts to match the highlighted row. No nested filter screens. Ctrl-S toggles sorting; Ctrl-Y cycles sort choices. Filtering retains the search and removes hidden marks. Issue pickers retain Ctrl-A show-all and Ctrl-F defaults. Ctrl-/ toggles full details when rows have previews. |
+| **Filtered selection** | Show active filters and hidden count in the header. The shared open and resume picker uses Ctrl-F to clear filters. Legacy open, resume and close use Ctrl-F to toggle filters and Ctrl-X to reset, with direct shortcuts to match the highlighted row. Keep edits inline. Ctrl-S toggles sorting and Ctrl-Y cycles sort choices. Filters retain the search. The shared picker also retains hidden marks. Issue pickers retain Ctrl-A show-all and Ctrl-F defaults. Ctrl-/ toggles full details when supported. |
 | **Wizard/review** | Stage choices, then display the resulting changes before applying them. Config saves on Enter; install enters review and then runs on Enter; login runs the selected logins on its first Enter. Setup and repository creation keep their released `y` confirmation. Show the actual action in the footer. |
 | **Direct action/passthrough** | An explicit target acts without a needless picker. Retain ownership and worktree safety checks, confirmation before interrupting live work with an explicit target, and the delegated tool's input/output and exit status. |
 | **Machine output** | Preserve existing JSON, raw-value, and remote wire formats. Do not add presentation chrome, ANSI color, or prompts. The inventory identifies machine-facing modes; this does not imply universal JSON support. |
@@ -1133,7 +1133,7 @@ every marked session in a separate window in Terminal.app or iTerm2, including
 marks outside the current view. A single focused selection also opens in a
 new window in these apps.
 
-Filter, History period, Sort and Legend each have a shaded section. Ctrl-T cycles
+Filter, History period, Sort, Legend and Session actions each have a shaded section. Ctrl-T cycles
 from Open + Resume to Resume only, Open only, Attached, Unattached, Resume +
 Unattached, then back to both. Open only includes every live session.
 Unattached shows live sessions with no attached terminal client, marked ○ in Status.
@@ -1142,26 +1142,27 @@ Each shortcut changes only its own filter and wraps back to all values.
 Results must match every active filter. Ctrl-D cycles through Open, Draft,
 Conflict, Merged, Closed, Unknown, No PR and back to all. Any associated PR
 can match, including one represented by +N. Ctrl-P toggles In progress for
-sessions showing ↻, including verified previews. Alt-C or F5 filters to the
-unique verified last close in the current period. A tied or missing close leaves
-this filter empty.
+sessions showing ↻, including verified previews. Ctrl-] filters to the unique
+verified last close in the full scoped snapshot, even outside the current period.
+Alt-C and F5 are aliases. A tied or missing close leaves this filter empty.
 Ctrl-E cycles the saved history period through 1, 7, 30, 90 days and all history.
 Alt-H and F4 also change the period.
-The History period section shows the active value and shortcut. A custom starting value from `--days`
-joins the cycle. Changing the period preserves the search, other filters,
-live sessions and marks. Ctrl-X returns to the starting period.
-Ctrl-F clears filters and Ctrl-X resets them. Ctrl-S pauses sorting and
+The History period section shows Ctrl-E Change below the active value. A custom
+starting value from `--days` joins the cycle. Changing the period preserves the
+search, other filters, live sessions and marks. Ctrl-F clears filters and
+preserves the period. Ctrl-X is a compatibility alias. Ctrl-S pauses sorting and
 Ctrl-Y cycles Last turn, Repository, Agent, Host and Session.
 The active column shows the sort direction. Expanded history indents the saved
 titles. Each row's Resume or history action aligns at the right edge.
 A narrow table brings Title into view, with wheel or Option+arrow panning.
 The picker redraws when the terminal resizes, including while scrolling.
 
-Ctrl-N starts a fresh local session. An unscoped picker asks for a registered
-local repository. Ctrl-K confirms a close for the focused live owner and
-refreshes the snapshot after it succeeds. Ctrl-B resumes the last verified
-close within the current command scope. Empty results keep the picker open
-for search changes, Ctrl-N or Esc.
+Session actions shows Ctrl-K Close session for the focused live owner. It asks
+for confirmation and refreshes the snapshot after a successful close. Ctrl-N
+New session starts a fresh local session. An unscoped picker asks for a
+registered local repository. Ctrl-B Resume last closed shows the exact target
+on the next line as ↶ followed by its title, or ↶ None recorded when no unique
+close is known. Empty results keep the picker open for search changes, Ctrl-N or Esc.
 
 A plain green ✓ selection marker stays readable on the dark cyan focus row;
 never paint a reversed-color block behind it. The marker occupies its own gutter
@@ -1214,9 +1215,9 @@ files. Local transfers do not require a bundle or inherit the remote size limit.
 Lists, discovery and canceled selections never create checkpoints.
 
 The shared open picker sorts by actual user-turn timestamps by default, newest
-first with unknown times last. Explicit legacy resume modes retain their sort defaults.
-Ctrl-Y cycles last closed, last turn, repository, agent, host/origin, and session
-(natural numeric order). Ctrl-S toggles the selected sort. Text modes ascend with newest turn and
+first with unknown times last. Ctrl-Y cycles Last turn, Repository, Agent, Host
+and Session (natural numeric order). Explicit legacy resume modes retain their
+sort defaults and last-closed sort. Ctrl-S toggles the selected sort. Text modes ascend with newest turn and
 stable identity as tie-breakers. Sorts apply within the private filtered snapshot
 and preserve query and identities. Filters, reset and on/off preserve sorting.
 Compact headers use ⌃ for Control on macOS and ^ elsewhere. Resume disables fzf relevance sorting
@@ -1228,7 +1229,9 @@ an opening prompt used as a fallback. `Saved label:` identifies older display
 text whose source cannot be verified.
 A bare interactive command browses all repositories. HOST appears when the scope includes remote hosts.
 LAST TURN shows the local date and time to the minute. Green Ctrl-U sits next
-to the refresh status. Paged history shows the previous refresh time when space
+to the Host row. Local shows ✓ when in scope. Remote indicators update during
+idle browsing and row refresh failures, with ✓ current, … refreshing, × failed
+and ? unknown. Paged history shows the previous refresh time when space
 permits and uses amber for connection failure reasons. The hidden count belongs
 beside the result count. Older fzf versions show it on the first header line below
 the count.
@@ -1236,7 +1239,7 @@ Active filters show their selected value alongside the shortcut. The inline
 filter editor can be toggled with Alt-F (⌥F on macOS).
 
 Leave one blank row between refresh, filters, History period when shown, sort,
-legend, result shortcuts, and column headings. The first result follows the
+legend, Session actions, result shortcuts, and column headings. The first result follows the
 headings immediately. Reclaim these blank rows first on short screens. The legend
 follows the table order: Status, PRs, Agent.
 Status uses ● for attached, ○ for unattached, ↶ for the last verified close, and ↻ for in progress.
@@ -1257,9 +1260,10 @@ its direction. STATUS stays fixed while the other columns and their headings
 move together. Title search includes text outside the viewport. Up and Down move focus.
 Left and Right control history disclosure in the shared open picker.
 
-The shared open picker fits associated PR chips into a column of up to 28 cells.
-A `+N` count shows how many PRs are hidden. With a multi-PR row focused, press
-Ctrl-V to see every associated repository, PR number, and state in order.
+The shared open picker fits associated PRs into a column of up to 28 cells.
+Each number is followed by its status glyph. A `+N` count shows how many PRs
+are hidden. With a multi-PR row focused, press Ctrl-V to see every associated
+repository and number followed by its status glyph and state, in order.
 Shift-Up and Shift-Down scroll the list. Esc closes it and returns to the same
 query and focused row.
 The standalone resume table shows up to two associated pull requests with vertically aligned state icons
@@ -2473,12 +2477,14 @@ sharing editor are unchanged.
 verified close events from its available snapshot. Sorting and filtering never
 reassign the mark to another conversation. Hiding that conversation leaves no
 marked row.
-Press Ctrl-B in the filtered `t resume` picker to resume the most recent
-verified close within the command's repository or slot scope. Ctrl-B uses
-the same bounded discovery and guarded launch as `t session resume --last --wait`.
-The shortcut considers all saved history in scope, independent of the date
-window, search, filters, and marks. Return accepts the focused or marked rows.
-Ctrl-Y switches to last turn and the existing sort choices.
+In the shared open and resume picker, Ctrl-B resumes the verified close shown
+in Session actions. The target comes from the full scoped snapshot, independent
+of period, search, filters and marks. The launch rechecks the exact source and
+ownership. A verified launch can proceed while an unrelated host is offline.
+Known conflicts, active writers and unavailable source evidence still block
+launch. If the target changes, the
+shortcut refuses. Explicit `t session resume --last` requires complete
+discovery across its selected scope. Return accepts the focused or marked rows.
 
 Closure evidence comes from successful `t close` lifecycle records after writer
 release, including the open picker's close action. It is distinct from last user

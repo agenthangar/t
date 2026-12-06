@@ -810,7 +810,7 @@ def _resume_picker_observe(directory, aliases, slot, shell_args):
     observe_timeout = 125
     started = time.monotonic()
     deadline = started + (observe_timeout if pending else 30)
-    manual = force = False
+    manual = force = retry_rows = False
     completion = None
     unified = os.environ.get('T_PICKER_UNIFIED') == '1'
     refresh_local = status.get('local_details') == 'loading'
@@ -822,7 +822,10 @@ def _resume_picker_observe(directory, aliases, slot, shell_args):
     def discover_rows(**options):
         return cache['discover'](cfg, **options, **scope,
                                  fields=['rows', 'resume', 'catalog'] if slot else ['rows', 'resume'],
-                                 deadline=time.monotonic() + 1)
+                                 deadline=time.monotonic() + (4 if unified else 1))
+
+    def discover_health():
+        return cache['discover'](cfg, observe=True, fields=[], **scope, deadline=time.monotonic() + 1)
 
     def remote_health(health):
         return [host for host in health['hosts'] if host['host'] != 'local']
@@ -839,7 +842,8 @@ def _resume_picker_observe(directory, aliases, slot, shell_args):
         return bool(work_rows)
 
     try:
-        while pending or manual or refresh_local or (details and details.pending) or (directory / 'refresh-enabled').is_file():
+        while (pending or manual or refresh_local or retry_rows or (details and details.pending)
+               or (directory / 'refresh-enabled').is_file()):
             if details and details.pending and details.pending.done():
                 refresh_local = True
                 if not pending and not manual:
@@ -863,16 +867,16 @@ def _resume_picker_observe(directory, aliases, slot, shell_args):
             if check_idle:
                 next_idle_check = time.monotonic() + 1
             refresh_hosts = False
-            if not pending and not manual and not refresh_local:
+            if not pending and not manual and not refresh_local and not retry_rows:
                 if check_idle:
-                    health = cache['discover'](cfg, observe=True, fields=[], **scope, deadline=time.monotonic() + 1)
+                    health = discover_health()
                     if unified and not health.get('unavailable'):
                         observed = cache['resume_health'](health)
                         checked = next((h.get('checked') for h in observed['hosts'] if h['host'] == 'local'), None)
                         refresh_local = checked != local_checked or observed.get('local_owners', {}) != local_owners
                         current = json.loads(status_file.read_text())
                         # A peer can finish an entire refresh between idle probes.
-                        refresh_hosts = remote_health(observed) != remote_health(current)
+                        refresh_hosts = current.get('unavailable') or remote_health(observed) != remote_health(current)
                         if refresh_hosts or refresh_local:
                             started = time.monotonic()
                             deadline = started + observe_timeout
@@ -897,7 +901,7 @@ def _resume_picker_observe(directory, aliases, slot, shell_args):
                     status['local_details'] = 'unavailable'
                 _resume_picker_update(directory, picker, status)
                 pending.clear()
-                refresh_local = False
+                refresh_local = retry_rows = False
                 manual = force = False
                 continue
             options = {'refresh': True} if force else {'observe': True}
@@ -905,8 +909,26 @@ def _resume_picker_observe(directory, aliases, slot, shell_args):
                 options['live_wait'] = True
             view = discover_rows(**options)
             if view.get('unavailable'):
-                _resume_picker_update(directory, picker, dict(unavailable=True, message=view.get('message'), hosts=status.get('hosts', [])))
-                return 1
+                # The row projection can exceed its deadline while the small
+                # health response still has verified peer outcomes.
+                health = discover_health() if unified else view
+                current = json.loads(status_file.read_text())
+                if health.get('unavailable'):
+                    _resume_picker_update(directory, picker, dict(unavailable=True, message=health.get('message'),
+                                                                 hosts=current['hosts']))
+                    return 1
+                hosts = cache['resume_health'](health)['hosts']
+                if hosts != current['hosts'] or current.get('refreshing') or current.get('unavailable'):
+                    current.pop('refreshing', None)
+                    current.pop('unavailable', None)
+                    _resume_picker_update(directory, picker, {**current, 'hosts': hosts})
+                if manual and (force or completion and completion(health)):
+                    manual = force = False
+                    deadline = time.monotonic() + observe_timeout
+                pending = {host['host'] for host in hosts if host['status'] == 'refreshing'}
+                retry_rows = True
+                time.sleep(1)
+                continue
             if force:
                 completion = cache['requested_refresh'](view)
             force = False
@@ -942,19 +964,19 @@ def _resume_picker_observe(directory, aliases, slot, shell_args):
             finished = bool(manual and completion and completion(view))
             settled_remote = refresh_hosts and any(
                 host['status'] == 'current' and host not in remote_health(current) for host in remote_health(updated))
-            if pending - refreshing or finished or refresh_local or settled_remote:
+            if pending - refreshing or finished or refresh_local or settled_remote or retry_rows:
                 options = {}
                 if work_revisions and work_revisions(view) != work_seen and (
                         _resume_picker_work_rows(directory, cache, view, aliases, slot)):
                     options['preserve_marks'] = True
                 _resume_picker_update(directory, picker, updated,
                     lambda snapshot: _resume_picker_stage(snapshot, cache, view, aliases, slot, shell_args), **options)
-                refresh_local = False
+                refresh_local = retry_rows = False
                 if work_revisions:
                     work_seen = work_revisions(view)
             elif refreshing and work_revisions and work_revisions(view) != work_seen and repaint_work(view, updated):
                 next_progress_frame = time.monotonic() + 1
-            elif unified and updated['hosts'] != current['hosts']:
+            elif unified and (updated['hosts'] != current['hosts'] or current.get('unavailable')):
                 _resume_picker_update(directory, picker, updated)
             elif refreshing and not unified and time.monotonic() >= next_progress_frame:
                 # Header rendering shares fzf's input loop. Leave time for
@@ -14607,16 +14629,12 @@ EXAMPLES
         description="Open a live session or resume a conversation from the last 30 days. Live sessions are shown by default.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""EXAMPLES
-  %(prog)s                     Browse live and recent sessions across repos
+  %(prog)s                     Browse across repositories
   %(prog)s api --days all      Browse older conversations for api
   %(prog)s --last              Resume the most recently verified close
 
 SELECTION
-  Enter opens or resumes. Tab marks. Esc closes PR details, clears search, or cancels.
-  Tab marks survive search and filters. Enter opens every marked session.
-  Right and Left expand and collapse history under a live worktree.
-  Ctrl-E changes History period. Ctrl-V shows details for a row with multiple PRs.
-  Ctrl-K confirms a close. Ctrl-N starts a new local session.
+  Enter opens or resumes. Tab marks. Ctrl-] filters to the last close.
 
 """,
         help_details="""SESSION TARGETS
@@ -14632,11 +14650,12 @@ SELECTION
   Use `t open <repo> fg` to select that repo's foreground sessions.
   Bare t open browses all repos on local and registered remote hosts,
   even from a worktree. --local limits browsing to this machine.
-  t open <repo> scopes the list. Ctrl-F clears filters, Ctrl-X resets them,
-  and Ctrl-T cycles Resume only, Open only, Attached, Unattached, Resume + Unattached, then both.
-  Ctrl-P toggles In progress. Ctrl-D cycles PR states. Alt-C or F5 filters to the last closed conversation.
+  t open <repo> scopes the list. Ctrl-F clears filters and keeps the period.
+  Ctrl-T cycles Resume only, Open only, Attached, Unattached, Resume + Unattached, then both.
+  Ctrl-P toggles In progress. Ctrl-D cycles PR states.
+  Ctrl-] filters to the last closed conversation, including outside the period.
   Ctrl-E cycles 1, 7, 30, 90 days and all history. Alt-H and F4 also change the period.
-  Ctrl-X restores the starting period. Ctrl-V shows all associated PRs for the focused
+  Ctrl-V shows full PR references and states for the focused
   multi-PR row. Shift-Up and Shift-Down scroll the PR list. Esc closes it.
   Ctrl-G/O/R cycles agent, host or repo independently. Terminal.app and iTerm2
   open each picker selection in a separate window.
@@ -14646,17 +14665,22 @@ SELECTION
   Closing the last terminal stops verified empty or completed sessions.
   Explicit tmux detach keeps them running.
   An empty scope waits up to 30 seconds automatically. Ctrl-U refreshes the picker.
-  The Host row shows current remote connection status. Failed hosts pause retries for an hour.
+  The Host row updates connection status while the picker is idle.
+  Failed hosts pause retries for an hour.
   Use `t hosts reset HOST` to retry earlier.
   Inventory is retained with a 24-hour reconciliation interval; activity refreshes separately.
-  Turning filters or sorting off preserves their choices. Search stays in place.
+  Clearing filters or pausing sorting preserves the search.
   Headers use native Mac labels, or Ctrl and Alt elsewhere.
   A green dot identifies an open terminal. Blue rows resume a conversation.
   Earlier conversations nest only under a live session. Search expands matches.
   An explicit live slot opens directly. Narrow rows bring conversation titles into view.
+  Right and Left expand and collapse history. Esc closes PR details,
+  clears search or cancels the picker.
   Tab marks ✓ independently of focus; Enter opens marked rows.
-  Ctrl-K confirms close for the focused live session. Ctrl-B resumes the last verified close.
-  Ctrl-N starts a new local session in this repository; an unscoped picker
+  Session actions shows Ctrl-K for the focused live session. Ctrl-B resumes
+  the displayed exact close from scoped history. The launch rechecks its source
+  and ownership. Explicit --last requires complete scoped discovery.
+  Ctrl-N starts a new local session in this repository. An unscoped picker
   first asks for a registered local repository. Empty lists stay open until
   Ctrl-N or cancellation; Enter on an empty list does nothing.
   Explicit remote browsing uses --new to start remotely.
@@ -14950,7 +14974,7 @@ REMOTE SESSIONS
   %(prog)s                   Browse sessions across repositories
   %(prog)s api 2             Open conversation history for api slot 2
   %(prog)s --last -w        Resume the most recently closed conversation
-  In the picker, Ctrl-E changes the history period and Ctrl-V shows a session's PRs.""",
+  Ctrl-E changes the period. Ctrl-] filters to the last closed conversation.""",
         help_details=f"""DETAILS
   Browsing requires no arguments. --repo, --all, --source and --wait are optional.
   A lone slot requires a current repository.
@@ -14996,12 +15020,16 @@ PICKER CONTROLS
   Return opens the focused live session or resumes a saved conversation.
   Tab marks rows. Right expands history, Left collapses it, and search expands
   matches. Esc closes PR details, clears search, then cancels. Wheel over the table to pan.
-  Ctrl-U refreshes. Ctrl-B resumes the last verified close.
-  Ctrl-K confirms close for the focused live session. Ctrl-N starts fresh.
-  Ctrl-F clears filters, Ctrl-X resets them, and Ctrl-T cycles session states.
+  Ctrl-U refreshes host status. Session actions shows Ctrl-K for a live session,
+  Ctrl-N for a new local session and the exact Ctrl-B target across all scoped history.
+  Ctrl-B rechecks the displayed source and ownership before launch.
+  Verified launches can proceed with unrelated hosts offline.
+  Explicit --last needs complete scoped discovery.
+  Ctrl-F clears filters and keeps the period. Ctrl-T cycles session states.
   Ctrl-D cycles PR states. Ctrl-G/O/R filters by agent, host or repo. Ctrl-P toggles In progress.
-  Alt-C or F5 filters to the last closed conversation. Ctrl-E changes History period.
-  Alt-H and F4 also change the period. Ctrl-V shows all PRs for the focused multi-PR row.
+  Ctrl-] filters to the last closed conversation, even outside the period.
+  Ctrl-E changes History period. Alt-H and F4 also change the period.
+  Ctrl-V shows full PR references and states for the focused multi-PR row.
   Shift-Up and Shift-Down scroll the PR list. Esc closes it.
   Ctrl-S pauses sorting. Ctrl-Y cycles sort choices. Last turn is the default.
 

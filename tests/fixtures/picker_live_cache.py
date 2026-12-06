@@ -57,7 +57,12 @@ def install_transport():
                 outage = home / 'fail-next-refresh'
                 if outage.exists():
                     outage.unlink()
+                    (home / 'cache-unavailable').touch()
                     return {'unavailable': True, 'message': 'Session cache temporarily unavailable'}
+                (home / 'cache-unavailable').unlink(missing_ok=True)
+            if (home / 'cache-unavailable').exists() or (payload.get('observe') and payload['fields']
+                                                        and (home / 'rows-unavailable').exists()):
+                return {'unavailable': True, 'message': 'Fixture cache response unavailable'}
             recent = str(int((home / 'local.zsh').stat().st_mtime))
             saved = '\t'.join([recent, 'api', '5', 'saved', str(home / 'oldtree'),
                                'Nov 26 12:00', 'Saved conversation', 'local', 'codex',
@@ -82,6 +87,7 @@ def install_transport():
             peer = {'host': 'mini', 'target': 'mini', 'checked': 1795780800,
                     'error': 'fixture transport failure', 'error_kind': 'transport',
                     'value': {'rows': '', 'resume': []}}
+            entries = [local, peer]
             if scenario == 'host-health':
                 local['value'] = {'rows': hydrated_rows, 'resume': [saved]}
                 if payload.get('observe') and not payload['fields']:
@@ -93,12 +99,14 @@ def install_transport():
                     peer['refreshing'] = True
                 if status == 'unknown':
                     peer['checked'] = 0
+                entries.append(dict(host='mac', target='mac', checked=0, error_kind='transport',
+                                    error='ssh: connect to host mac port 22: Operation timed out', value=None))
                 peer['value']['resume'] = [saved.replace('Saved conversation', 'Peer conversation')]
                 inventory.project(local, enriched=inventory.terminals())
             else:
                 inventory.project(local, enriched={'api-4': '123/$4'})
             hosts = {spec['host'] for spec in payload['hosts']}
-            return {'instance': 'fixture', 'hosts': [host for host in (local, peer) if host['host'] in hosts]}
+            return {'instance': 'fixture', 'hosts': [host for host in entries if host['host'] in hosts]}
         return {}
     def patched(path, *args, **kwargs):
         result = original(path, *args, **kwargs)

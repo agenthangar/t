@@ -9,7 +9,7 @@ from t_picker_viewport import fixed_prefix
 from t_session_details import clip_columns, display_width
 
 _SGR = re.compile(r'\x1b\[([0-9;]*)m')
-_CONTROLS = {'filter', 'filter-choices', 'filter-options', 'history-period', 'sort', 'sort-options', 'legend'}
+_CONTROLS = {'filter', 'filter-choices', 'filter-options', 'history-period', 'sort', 'sort-options', 'legend', 'session-actions'}
 _ROW_FILL = '36;47;62'
 _ROW_EDGE = '65;78;95'
 ACTION_FILTERS = ('Open + Resume', 'Resume only', 'Open only', 'Attached', 'Unattached', 'Resume + Unattached')
@@ -33,24 +33,27 @@ def pull_requests(fields):
 
 def pr_summary(fields, fallback, width, first_only=False):
     refs = pull_requests(fields)
-    chips = [PR_SYMBOLS[state] + ' #' + ref.rsplit('#', 1)[1] for ref, state in refs]
-    if not chips:
+    if not refs:
         return clip_columns(fallback, width)
     used = []
-    for chip in chips:
-        remaining = len(chips) - len(used) - 1
+    for ref, state in refs:
+        number = '#' + ref.rsplit('#', 1)[1]
+        marker = ' ' + PR_SYMBOLS[state]
+        chip = number + marker
+        remaining = len(refs) - len(used) - 1
         suffix = f' +{remaining}' if remaining else ''
         candidate = ' '.join([*used, chip]) + suffix
         if display_width(candidate) > width:
             if not used:
-                if width <= len(suffix) + 1:
-                    return clip_columns(f'+{len(chips)}', width)
-                return clip_columns(chip, width - len(suffix)) + suffix
+                number_width = width - display_width(marker + suffix)
+                if number_width < 1:
+                    return clip_columns(f'+{len(refs)}', width)
+                return clip_columns(number, number_width) + marker + suffix
             break
         used.append(chip)
         if first_only:
             break
-    remaining = len(chips) - len(used)
+    remaining = len(refs) - len(used)
     return ' '.join(used) + (f' +{remaining}' if remaining else '')
 
 
@@ -314,7 +317,7 @@ def controls(rows, width, compact, color, mask, filters, enabled, merged, sort, 
               ('Ctrl-D PR', 'No PR' if filters.get('pr') == 'NONE' else (filters.get('pr') or '').title())]
     labels = [f'{key}: {value}' if value else key for key, value in facets]
     active = [label for (_, value), label in zip(facets, labels) if value and enabled]
-    for label, name in [('Ctrl-P In progress', 'wip'), ('Alt-C Last closed', 'last_closed')]:
+    for label, name in [('Ctrl-P In progress', 'wip'), ('Ctrl-] Last closed', 'last_closed')]:
         labels.append(label)
         if enabled and filters.get(name):
             active.append(label)
@@ -336,20 +339,10 @@ def controls(rows, width, compact, color, mask, filters, enabled, merged, sort, 
     if period is not None:
         value = 'All history' if period == 'all' else '1 day' if period == '1' else period + ' days'
         name = 'HISTORY PERIOD'
-        key = key_labels('Ctrl-E', compact=compact)
-        if display_width(f'{name}  {value}  {key} Change') <= width:
-            key += ' Change'
-        history = [heading(name)]
-        length = len(name)
-        for label in (value, key):
-            if length + 2 + display_width(label) <= width:
-                history[-1] += '  ' + label
-                length += 2 + display_width(label)
-            else:
-                history.append(label)
-                length = display_width(label)
+        history = [heading(name) + '  ' + value] if display_width(name + '  ' + value) <= width else [heading(name), value]
+        history += keys(['Ctrl-E Change'])
     return {'filter': filters_rows, 'filter-choices': choices_rows,
-            'filter-options': keys(['Ctrl-F Clear filters', 'Ctrl-X Reset filters']),
+            'filter-options': keys(['Ctrl-F Clear filters']),
             'history-period': history,
             'sort': sort_header, 'sort-options': keys(['Ctrl-Y Next sort', 'Ctrl-S Pause sort' if sorting else 'Ctrl-S Resume sort'])}
 
@@ -380,9 +373,6 @@ def action_rows(pack, width, compact, color, enter, query, direction, platform=N
     if enter:
         actions.append(('Tab', 'mark'))
     actions.append(('Esc', 'clear search' if query else 'cancel'))
-    if enter == 'open':
-        actions.append(('Ctrl-K', 'close'))
-    actions.extend([('Ctrl-N', 'new'), ('Ctrl-B', 'last closed')])
     pairs = [(key_labels(key, platform, compact), label) for key, label in actions]
     phrases = [f'{key} {label}' for key, label in pairs]
     if compact or display_width('  '.join(phrases)) > width:
@@ -397,6 +387,26 @@ def action_rows(pack, width, compact, color, enter, query, direction, platform=N
         return paint(key, 'key') + paint(phrase[len(key):], 'action')
 
     return ['  '.join(style(part) for part in line.split('  ')) for line in pack(phrases, width, '  ')]
+
+
+def session_actions(pack, width, compact, color, live, closed_title):
+    """Keep session commands and the exact Ctrl-B target together."""
+    short = compact and width < 60
+    commands = [('Ctrl-K', 'Close' if short else 'Close session')] if live else []
+    commands += [('Ctrl-N', 'New' if short else 'New session'),
+                 ('Ctrl-B', 'Last closed' if short else 'Resume last closed')]
+    labels = [key_labels(key, compact=compact) + ' ' + label for key, label in commands]
+    lines = pack(labels, width, '  ')
+    if color:
+        def styled(label):
+            key, _, value = label.partition(' ')
+            if key == key_labels('Ctrl-B', compact=compact) and not closed_title:
+                return paint(label, 'hint')
+            return paint(key, 'key') + ' ' + paint(value, 'action')
+        lines = ['  '.join(styled(label) for label in line.split('  ')) for line in lines]
+    target = clip_columns('↶ ' + (closed_title or 'None recorded'), width)
+    return ([] if short else [paint('SESSION ACTIONS', 'heading') if color else 'SESSION ACTIONS']) + lines + [
+        paint(target, 'heading' if closed_title else 'hint') if color else target]
 
 
 def shade_rows(rows, width):

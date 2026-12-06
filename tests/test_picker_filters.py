@@ -206,6 +206,24 @@ def test_last_closed_filter_requires_a_unique_close_in_scope(filters, monkeypatc
     assert 'live-api' in visible_sids(tmp_path)
 
 
+def test_last_closed_filter_reveals_full_scope_winner_outside_period(filters, tmp_path, dated_unified_snapshot):
+    rows = []
+    for sid, row in dated_unified_snapshot.items():
+        fields = row.split('\t')
+        fields[13] = {'trace': '2026-12-05T12:00:00Z', 'rotate': '2026-12-04T12:00:00Z'}.get(sid, '-')
+        rows.append('\t'.join(fields))
+    for name in ('all', 'source'):
+        (tmp_path / name).write_text('\n'.join(rows) + '\n')
+    filters.render(tmp_path, 'resume', 'current', 120)
+    assert 'trace' not in visible_sids(tmp_path)
+    assert '↶' not in (tmp_path / 'current').read_text()
+    assert (tmp_path / 'last-closed-row').read_text().split('\t')[2] == 'trace'
+    filters.render(tmp_path, 'resume', 'last-closed-filter', 120)
+    assert visible_sids(tmp_path) == {'trace'}
+    assert '↶' in (tmp_path / 'current').read_text()
+    assert (tmp_path / 'period').read_text() == '14'
+
+
 def test_period_scope_is_inclusive_and_keeps_old_live_sessions(filters, tmp_path, dated_unified_snapshot):
     filters.render(tmp_path, 'resume', 'current', 120)
     assert visible_sids(tmp_path) == {'live-api', 'rotate', 'navigation', 'empty', 'mini-api', 'live-web'}
@@ -234,7 +252,7 @@ def test_period_scope_composes_with_repo_state_and_wip(filters, tmp_path, dated_
     assert (tmp_path / 'period').read_text() == '14'
 
 
-def test_clear_filters_preserves_period_and_reset_restores_custom_period(filters, tmp_path, dated_unified_snapshot):
+def test_clear_filters_and_compatibility_reset_preserve_custom_period(filters, tmp_path, dated_unified_snapshot):
     filters.render(tmp_path, 'resume', 'period', 120)
     assert (tmp_path / 'period').read_text() == '30'
     assert 'trace' in visible_sids(tmp_path)
@@ -244,8 +262,8 @@ def test_clear_filters_preserves_period_and_reset_restores_custom_period(filters
     assert visible_sids(tmp_path) == set(dated_unified_snapshot)
     assert (tmp_path / 'period').read_text() == '30'
     filters.render(tmp_path, 'resume', 'reset-filters', 120)  # Ctrl-X
-    assert (tmp_path / 'period').read_text() == '14'
-    assert visible_sids(tmp_path) == set(dated_unified_snapshot) - {'trace'}
+    assert (tmp_path / 'period').read_text() == '30'
+    assert visible_sids(tmp_path) == set(dated_unified_snapshot)
 
 
 def test_period_retains_hidden_marks_and_refreshes_scoped_candidates(filters, monkeypatch, tmp_path, dated_unified_snapshot):
@@ -273,6 +291,10 @@ def test_period_retains_hidden_marks_and_refreshes_scoped_candidates(filters, mo
     assert ui.marked_keys(tmp_path) == [ui.identity(old)]
     assert ui.marked_rows(tmp_path) == [old]
     filters.render(tmp_path, 'resume', 'reset-filters', 120)
+    assert 'trace' in visible_sids(tmp_path)
+    for expected in ('90', 'all', '1', '7', '14'):
+        filters.render(tmp_path, 'resume', 'period', 120)
+        assert (tmp_path / 'period').read_text() == expected
     assert 'trace' not in visible_sids(tmp_path)
     refreshed = old.split('\t')
     refreshed[0] = 'new-repo'
@@ -777,6 +799,18 @@ def test_resume_pr_badges_color_only_the_leading_labels(filters, monkeypatch):
     )
     monkeypatch.setenv('NO_COLOR', '1')
     assert filters.color_resume_prs(display) == display
+
+
+def test_unified_resume_pr_badges_color_trailing_markers(filters, monkeypatch):
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    monkeypatch.setenv('TERM', 'xterm-256color')
+    display = '#1234… ! #47 ◌ +2 api A title that mentions #23 ○'
+    assert filters.color_resume_prs(display, unified=True) == (
+        '\x1b[91m#1234… !\x1b[0m \x1b[37m#47 ◌\x1b[0m'
+        ' +2 api A title that mentions #23 ○'
+    )
+    monkeypatch.setenv('NO_COLOR', '1')
+    assert filters.color_resume_prs(display, unified=True) == display
 
 
 def test_resume_legend_matches_row_colors(filters, monkeypatch):

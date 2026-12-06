@@ -308,12 +308,12 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                         continue
                 return True
             time.sleep(.005)
-    def barrier():
+    def barrier(*, check_rows=True):
         stopped = threading.Event()
         reader = threading.Thread(target=drain, args=(stopped,))
         reader.start()
         try:
-            return synchronize()
+            return synchronize(check_rows=check_rows)
         finally:
             stopped.set(); reader.join()
     def show_pr_preview(picker, focused_row, show):
@@ -524,6 +524,12 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                                 and event not in (b'\x03', b'\x1a')
                                 and any(c < 32 or c == 127 for c in event)):
                             if not barrier(): break
+                        if unified and not pasted and event == b'\x02' and os.environ.get('T_PICKER_RESUME_LAST') == '1':
+                            to_child.extend(event)
+                            if not barrier(check_rows=False): break
+                            if (directory / 'last-closed').is_file():
+                                to_child.extend(b'\x03')
+                            continue
                         if (unified and not pasted and event in (b'\r', b'\n')
                                 and not (directory / 'current').stat().st_size and not marked_keys(directory)):
                             continue

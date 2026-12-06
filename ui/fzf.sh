@@ -533,7 +533,7 @@ SH
     _t_picker_bind=
     _t_picker_specs='ctrl-a:off ctrl-l:on ctrl-f:toggle-filters ctrl-x:reset-filters ctrl-t:state ctrl-g:match-agent ctrl-o:match-host ctrl-r:match-repo ctrl-s:toggle-sort ctrl-y:next-sort alt-s:toggle-sort'
     if [ "${T_PICKER_UNIFIED:-}" = 1 ]; then
-      _t_picker_specs='ctrl-a:off ctrl-l:on ctrl-f:clear-filters ctrl-x:reset-filters ctrl-t:state ctrl-g:agent ctrl-o:host ctrl-r:repo ctrl-p:wip alt-c:last-closed-filter f5:last-closed-filter ctrl-s:toggle-sort ctrl-y:next-sort alt-s:toggle-sort'
+      _t_picker_specs='ctrl-a:off ctrl-l:on ctrl-f:clear-filters ctrl-x:clear-filters ctrl-t:state ctrl-g:agent ctrl-o:host ctrl-r:repo ctrl-p:wip ctrl-]:last-closed-filter alt-c:last-closed-filter f5:last-closed-filter ctrl-s:toggle-sort ctrl-y:next-sort alt-s:toggle-sort'
       [ -z "${T_PICKER_PERIOD_DAYS:-}" ] || _t_picker_specs="$_t_picker_specs ctrl-e:period alt-h:period f4:period"
     fi
     if [ "$T_PICKER_SESSION_FILTERS" = resume ] || [ "$T_PICKER_SESSION_FILTERS" = recovery ]; then
@@ -573,9 +573,22 @@ SH
       fi
       _t_picker_bind="${_t_picker_bind},alt-m:${T_PICKER_CLEAR_MARKS}execute-silent(sh \"\$T_PICKER_TOGGLE\" merged)+transform-header(cat \"\$T_PICKER_CURRENT_HEADER\")+reload-sync(cat \"\$T_PICKER_CURRENT\")"
       if [ "${T_PICKER_RESUME_LAST:-}" = 1 ]; then
-        # Unlike accepting a row, this action also works with no search matches.
-        # shellcheck disable=SC2016
-        _t_picker_bind="${_t_picker_bind},"'ctrl-b:execute-silent(touch "$T_PICKER_VIEWS/last-closed")+abort'
+        if [ "${T_PICKER_UNIFIED:-}" != 1 ]; then
+          # The legacy resume picker still uses strict explicit discovery.
+          # shellcheck disable=SC2016
+          _t_picker_bind="${_t_picker_bind},"'ctrl-b:execute-silent(touch "$T_PICKER_VIEWS/last-closed")+abort'
+        elif [ "${T_PICKER_PAN:-}" = 1 ]; then
+          # Capture inside the same fzf event loop that adopts the header.
+          # The relay aborts after the key settles only when a row was captured.
+          # shellcheck disable=SC2016
+          _t_picker_bind="${_t_picker_bind},"'ctrl-b:execute-silent(if [ -s "$T_PICKER_VIEWS/last-closed-row" ]; then cp "$T_PICKER_VIEWS/last-closed-row" "$T_PICKER_VIEWS/last-closed"; fi)'
+        elif [ -s "$_t_picker_dir/last-closed-row" ]; then
+          # fzf without the viewport relay can use the initial frame directly.
+          # shellcheck disable=SC2016
+          _t_picker_bind="${_t_picker_bind},"'ctrl-b:execute-silent(cp "$T_PICKER_VIEWS/last-closed-row" "$T_PICKER_VIEWS/last-closed")+abort'
+        else
+          _t_picker_bind="${_t_picker_bind},ctrl-b:ignore"
+        fi
       fi
       if [ -n "${T_PICKER_REFRESH_CALLBACK:-}" ]; then
         _t_picker_track=
@@ -712,7 +725,13 @@ SH
     break
   done
   if [ -f "$_t_picker_dir/last-closed" ]; then
-    printf '%s\n' last-closed
+    if [ "${T_PICKER_UNIFIED:-}" = 1 ]; then
+      [ -s "$_t_picker_dir/last-closed" ] || return 130
+      printf 'last-closed\t'
+      cat "$_t_picker_dir/last-closed"
+    else
+      printf '%s\n' last-closed
+    fi
     return 0
   fi
   if [ -f "$_t_picker_dir/open-accept" ] && [ -f "$_t_picker_dir/marked.json" ]; then

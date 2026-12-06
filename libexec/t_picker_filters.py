@@ -32,6 +32,7 @@ PR_FILTER_VALUES = (None, 'OPEN', 'DRAFT', 'CONFLICT', 'MERGED', 'CLOSED', 'UNKN
 PR_COLORS = {'↴': '92', '○': '33', '◌': '37', '!': '91', '×': '91', '↗': '96',
              '?': '37', '-': '37', '—': '37'}
 PR_CHIP = r'[↴○◌!×?] #\d+'
+UNIFIED_PR_CHIP = r'(?:#\d+…?|#?…) [↴○◌!×?]'
 RESUME_STATUS_WIDTH = 8
 WORK_STATUS = {'unfinished': ('↻', 'Work in progress'), 'complete': ('✓', 'Complete'),
                'unknown': ('?', 'Unknown (no session work report)')}
@@ -260,6 +261,7 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
               attached=attached_results)) if show_legend else []
     actions = resume_action_rows(width, compact, color, attached_results)
     preview_open = False
+    session_commands = []
     if unified is not None:
         focused, query, direction = unified[:3]
         marked = unified[3] if len(unified) > 3 else 0
@@ -274,11 +276,15 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
         preview_open = pr_preview and views and (Path(views) / unified_picker.PR_PREVIEW).exists()
         actions = unified_picker.action_rows(pack, width, compact, color, enter, query, direction,
                                             marked=marked, prs=pr_preview and len(unified_picker.pull_requests(focused)) > 1)
+        closed_title = unified[5] if len(unified) > 5 else ''
+        session_commands = unified_picker.session_actions(pack, width, compact, color, enter == 'open', closed_title)
         # An update can add history or move focus to a different kind of row.
         # Allow for the live owner's controls before drawing the column headings.
         if not preview_open:
             longest = unified_picker.action_rows(pack, width, compact, False, 'open', 'query', 'collapse', prs=pr_preview)
             actions += [''] * (len(longest) - len(actions))
+            live_commands = unified_picker.session_actions(pack, width, compact, False, True, closed_title)
+            session_commands += [''] * (len(live_commands) - len(session_commands))
     columns_rows = [style(clip_columns(columns, width))] if columns else []
     # fzf before 0.75 cannot extend its native result counter. Keep its badge on
     # the first header row, directly beneath the counter, including zero.
@@ -304,7 +310,7 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
     sections = {
         'badge': badge, 'status': health[:1], 'alerts': critical, 'status-detail': health[1:],
         **controls, 'legend': [] if short else legend,
-        'actions': actions, 'columns': columns_rows,
+        'actions': actions, 'session-actions': session_commands, 'columns': columns_rows,
     }
     breaks = PICKER_BREAK_PRIORITY if status else PICKER_BREAK_PRIORITY[1:]
     format_group = None
@@ -312,13 +318,14 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
         format_group = lambda name, rows: unified_picker.shade_controls(name, rows, width)
     optional = PICKER_CONTENT_PRIORITY
     if unified is not None:
+        breaks = (*breaks, 'session-actions')
         if controls.get('history-period'):
             breaks = (*(name for name in breaks if name != 'sort'), 'history-period', 'sort')
         optional = tuple(name for name in optional if name != 'status')
         if enabled and (mask or hide_merged or any(filters.values())):
             optional = ('filter-choices', *(name for name in optional if name != 'filter'), 'filter')
         if preview_open:
-            optional += ('history-period', 'status', 'badge', 'actions')
+            optional += ('session-actions', 'history-period', 'status', 'badge', 'actions')
     rows = picker_section_rows(sections, short=short, budget=budget, breaks=breaks,
                                optional=optional, format_group=format_group)
     if empty:
@@ -438,7 +445,7 @@ def write_changed(path, text):
             return
     except FileNotFoundError:
         pass
-    if path.name in ('current', 'current-header'):
+    if path.name in ('current', 'current-header', 'last-closed-row'):
         # fzf reads these files directly when it reloads and paints a frame.
         with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as staged:
             staged.write(text)
@@ -454,8 +461,6 @@ def period_rows(directory, snapshot, initial, action):
     period = period_file.read_text() if period_file.exists() else initial
     if action == 'period':
         period = unified_picker.next_period(period, initial)
-    elif action == 'reset-filters':
-        period = initial
     write_changed(period_file, period)
     if period == 'all':
         return snapshot
@@ -516,11 +521,17 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
     snapshot = [row for row in (directory / 'all').read_text().splitlines() if row]
     initial_period = os.environ.get('T_PICKER_PERIOD_DAYS') if unified else None
     scoped_rows = period_rows(directory, snapshot, initial_period, action) if initial_period else snapshot
-    source = '\n'.join(scoped_rows) if initial_period else (directory / 'source').read_text()
+    source = '\n'.join(scoped_rows) if unified else (directory / 'source').read_text()
     records = metadata(source, profile, unified=unified)
-    last_closed = latest_closed(records) if profile == 'resume' else None
-    if unified and last_closed is not None:
-        records[last_closed]['last_closed'] = True
+    last_closed = latest_closed(records) if profile == 'resume' and not unified else None
+    closed_row = ''
+    if unified:
+        full_records = (records if scoped_rows is snapshot else
+                        metadata('\n'.join(snapshot), profile, unified=True))
+        last_closed = latest_closed(full_records)
+        if last_closed is not None:
+            closed_row = next(row for row in reversed(snapshot) if unified_picker.identity(row) == last_closed)
+            full_records[last_closed]['last_closed'] = True
     names = list(OPEN_FACETS) if profile == 'open' else [
         name for name in FACETS if profile != 'resume' or name != 'interface']
     state_file = directory / 'facets.json'
@@ -630,6 +641,10 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
         raise ValueError('unsupported state filter')
     if unified:
         rows = scoped_rows
+        if enabled and filters.get('last_closed') and closed_row:
+            records[last_closed] = full_records[last_closed]
+            if closed_row not in rows:
+                rows = [*rows, closed_row]
         if enabled and mask:
             def included(row):
                 state = unified_picker.session_state(row.split('\t'))
@@ -691,7 +706,8 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
                 manual_pan=(directory / 'pan-manual').exists(), closed_parent=closed_parent)
             focus_row, branch, count, opened = projected[position - 1] if projected else ((), '', 0, False)
             direction = 'collapse' if branch or (count and opened) else 'expand' if count else ''
-            unified_context = focus_row, query, direction, len(unified_picker.marked_keys(directory)), period
+            unified_context = (focus_row, query, direction, len(unified_picker.marked_keys(directory)), period,
+                               closed_row.split('\t', 6)[5] if closed_row else '')
             (directory / 'open-position').write_text(str(position))
         else:
             selected = matches
@@ -772,6 +788,7 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
     if profile == 'resume':
         write_changed(expanded_file, '1' if filters_expanded else '0')
     if unified:
+        write_changed(directory / 'last-closed-row', closed_row)
         rows = {json.dumps(unified_picker.row_key(fields)): [
                 'collapse' if branch or (count and opened) else 'expand' if count else '', position]
                 for position, (fields, branch, count, opened) in enumerate(projected, 1)}
@@ -849,14 +866,16 @@ def pr_details(fields):
     for reference, state in refs:
         symbol = unified_picker.PR_SYMBOLS[state]
         label = f'{symbol} {state.lower()}'
-        rows.append(f'{pr_color(label, symbol) if color else label}  {reference}')
+        rows.append(f'{reference}  {pr_color(label, symbol) if color else label}')
     return '\n'.join(rows if refs else [*rows, 'No recorded PRs'])
 
 
-def color_resume_prs(display):
-    leading = re.match(rf'^{PR_CHIP}(?: +{PR_CHIP})*', display)
+def color_resume_prs(display, *, unified=False):
+    pattern = UNIFIED_PR_CHIP if unified else PR_CHIP
+    marker = -1 if unified else 0
+    leading = re.match(rf'^{pattern}(?: +{pattern})*', display)
     if leading:
-        return re.sub(PR_CHIP, lambda chip: pr_color(chip[0], chip[0][0]), leading[0]) + display[leading.end():]
+        return re.sub(pattern, lambda chip: pr_color(chip[0], chip[0][marker]), leading[0]) + display[leading.end():]
     if display.startswith(('- ', '— ', '? ')):
         return pr_color(display[0], display[0]) + display[1:]
     return display
@@ -1007,7 +1026,7 @@ def mark_resume(source, records=None, *, unified=False, latest=..., columns=''):
             elif len(fields) >= 18:
                 agent_cell = rf'(?<=  ){re.escape(fields[0])} +{re.escape(fields[1])} +({re.escape(glyph)})(?=  )'
                 display = re.sub(agent_cell, lambda match: match[0][:-len(glyph)] + paint(glyph, role), display, count=1)
-            display = color_resume_prs(display)
+            display = color_resume_prs(display, unified=unified)
         fields[-1] = prefix + ' ' * (RESUME_STATUS_WIDTH - (2 * len(marks) - 1)) + display
         result.append('\t'.join(fields))
     return '\n'.join(result)

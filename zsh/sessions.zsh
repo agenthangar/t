@@ -1489,7 +1489,7 @@ _dev_rows_all_impl() {
   done
   scan_pids=()
 
-  local host file rc line failed=0 local_failed=0
+  local host file rc line failed=0 local_failed=0 required_failed=0
   for host in local ${(k)REMOTE_HOSTS}; do
     if [[ $host == local ]]; then
       file="$tmpd/.local"
@@ -1530,6 +1530,9 @@ print("".join(c if c.isprintable() else " " for c in text), end="")
 ' "$tmpd/$host.stderr" 2>/dev/null)
         [[ -z $diagnostic ]] || _t_warn "dev: $host SSH diagnostic: $diagnostic"
         failed=1
+        if [[ $'\n'${_T_RESUME_REQUIRED_HOSTS:-}$'\n' == *$'\n'"$host"$'\n'* ]]; then
+          required_failed=1
+        fi
         continue
       fi
     fi
@@ -1538,10 +1541,10 @@ print("".join(c if c.isprintable() else " " for c in text), end="")
       printf '%s\t%s\n' "$host" "$line"
     done < "$file"
   done
-  if (( failed )) && [[ -n $best_effort && ${_T_RESUME_ALLOW_UNAVAILABLE:-} == 1 ]]; then
+  if (( failed && ! required_failed )) && [[ -n $best_effort && ${_T_RESUME_ALLOW_UNAVAILABLE:-} == 1 ]]; then
     _t_warn 't resume: ownership on unavailable hosts could not be verified; checking local and reachable owners only'
   fi
-  (( ! local_failed && ( ! failed || ${#best_effort} ) ))
+  (( ! local_failed && ! required_failed && ( ! failed || ${#best_effort} ) ))
   } always {
     # Also reap the scan workers if selection was interrupted while waiting.
     for scan_pid in $scan_pids; do kill "$scan_pid" 2>/dev/null || :; done

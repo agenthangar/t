@@ -1088,6 +1088,7 @@ class HistoryCommand:
         self.reservation_token = uuid.uuid4().hex
         self.reservation = None
         self.local_open = False
+        self.close_hosts = set()
         self.repair_writer = None
         self.prepared_destination = None
         self.discovery_identities = dict(getattr(self.store, 'identities', {}))
@@ -1471,7 +1472,7 @@ class HistoryCommand:
                                   'zsh -lic ' + shlex.quote(command)], timeout=20)
                 self.import_catalog(json.loads(output), host)
             except (HistoryError, ValueError, TypeError, AttributeError) as error:
-                if os.environ.get('T_RESUME_LAST_CLOSED'):
+                if self.close_metadata_required(host):
                     raise HistoryError(f'{host} metadata unavailable; last close cannot be verified') from error
                 # Older hosts retain the scoped protocol for locally known repos.
                 for alias in self.cfg.repos:
@@ -1723,7 +1724,7 @@ class HistoryCommand:
                         row[field] = [{**value, 'host': host} for value in row.get(field, [])]
                     self.store.merge(row)
             except (HistoryError, ValueError, TypeError, AttributeError) as error:
-                if os.environ.get('T_RESUME_LAST_CLOSED'):
+                if self.close_metadata_required(host):
                     raise HistoryError(f'{host} metadata unavailable; last close cannot be verified') from error
                 print(f't resume: {host} unavailable; retained cached history', file=sys.stderr)
 
@@ -1762,6 +1763,21 @@ class HistoryCommand:
             self.local_open = False
         return f'{sid}\t{agent}\t{receipt}'
 
+    def close_metadata_required(self, host):
+        return bool(os.environ.get('T_RESUME_LAST_CLOSED') and
+                    (os.environ.get('T_RESUME_PICKER_CLOSE') != '1' or host in self.close_hosts))
+
+    def close_owner_scope(self):
+        return ('_T_RESUME_REQUIRED_HOSTS=' + shlex.quote('\n'.join(sorted(self.close_hosts))) + ' '
+                if self.close_hosts else '')
+
+    def require_close_hosts(self, row):
+        hosts = {entry.get('host') for entry in row['associations'] + row['sources']} - {None, '', 'local'}
+        if hosts - self.cfg.hosts.keys():
+            raise HistoryError('selected last close has a source on an unconfigured host. Refresh and select it again.')
+        targets = {self.cfg.hosts[host] for host in hosts}
+        self.close_hosts.update(host for host, target in self.cfg.hosts.items() if target in targets)
+
     def owners(self, all_hosts=False):
         if self.local_open:
             local = run(self.shell('_DEV_PS_AT=0; _DEV_PS_COMM=(); _dev_session_rows --ownership'))
@@ -1769,7 +1785,9 @@ class HistoryCommand:
             snapshot = discovery['discover'](self.cfg, fields=['rows'], observe=True)
             remote = discovery['rows'](snapshot, remote_only=True)
             return self.api['_parse_rows'](local) + self.api['_parse_rows'](remote, host_prefixed=True)
-        all_rows = '_dev_rows_all --ownership' if os.environ.get('T_RESUME_LAST_CLOSED') else '_dev_rows_all --best-effort --ownership'
+        strict = os.environ.get('T_RESUME_LAST_CLOSED') and os.environ.get('T_RESUME_PICKER_CLOSE') != '1'
+        all_rows = ('_dev_rows_all --ownership' if strict else
+                    self.close_owner_scope() + '_dev_rows_all --best-effort --ownership')
         snippet = '_DEV_PS_AT=0; _DEV_PS_COMM=(); ' + (all_rows if all_hosts else "_dev_session_rows --ownership | awk 'NF {print \"local\\t\" $0}'")
         text = run(self.shell(snippet))
         return self.api['_parse_rows'](text, host_prefixed=True)
@@ -2469,11 +2487,21 @@ class HistoryCommand:
         _LIFECYCLE['verify_fresh_resume_source'](row['sid'], str(source), workspace=workspace)
         return revision, source
 
+    def verified_close(self, row, expected):
+        current = [value for value in self.records(row['repo'])
+                   if value['sid'] == row['sid'] and value['agent'] == row['agent']]
+        if len(current) != 1 or _SORT['closed_time'](current[0]) != expected:
+            raise HistoryError('selected last close changed; no conversation was resumed')
+        return {**current[0], **{k: v for k, v in row.items() if k.startswith('_')}}
+
     def resume(self, alias, row, *, detached=False, prepare_only=False, return_owner=False, fresh=None):
         expected_close = os.environ.get('T_RESUME_LAST_CLOSED')
+        picker_close = bool(expected_close and os.environ.get('T_RESUME_PICKER_CLOSE') == '1')
         if expected_close:
             if expected_close == '-':
                 raise HistoryError('selected conversation has no verified close')
+            if picker_close:
+                self.require_close_hosts(row)
             if alias in self.cfg.repos:
                 self.discover(alias, metadata_only=True)
                 self.refresh(alias)
@@ -2481,17 +2509,18 @@ class HistoryCommand:
                 self.discover_catalog()
             # Re-read lifecycle evidence for the exact identity on every attempt,
             # including Repair. A changed selection is never replaced.
-            current = [value for value in self.records(row['repo'])
-                       if value['sid'] == row['sid'] and value['agent'] == row['agent']]
-            if len(current) != 1 or _SORT['closed_time'](current[0]) != expected_close:
-                raise HistoryError('selected last close changed; no conversation was resumed')
-            row = {**current[0], **{k: v for k, v in row.items() if k.startswith('_')}}
+            row = self.verified_close(row, expected_close)
+            if picker_close:
+                self.require_close_hosts(row)
+                _RESUME_SOURCE['selected'](row, error=HistoryError)
         owners = self.owners(True)
         matches = [o for o in owners if o['sid'] == row['sid'] and o['agent'] == row['agent']]
         if len(matches) > 1:
             raise HistoryError('conversation has multiple reported owners; resolve ownership before resuming')
         owner_options = dict(detached=detached, prepare_only=prepare_only, return_owner=return_owner, fresh=fresh)
         if matches:
+            if picker_close:
+                raise HistoryError('selected last close became live. Select its current owner to attach.')
             return self.existing_owner(matches[0], **owner_options)
         destination_alias = alias if alias in self.cfg.repos else self.repository_alias(row['repo'])
         if not self.worktree_enabled(destination_alias):
@@ -2549,6 +2578,8 @@ class HistoryCommand:
             owners = self.owners(True)
             matches = [o for o in owners if o['sid'] == row['sid'] and o['agent'] == row['agent']]
             if matches:
+                if picker_close:
+                    raise HistoryError('selected last close became live. Select its current owner to attach.')
                 if len(matches) == 1:
                     fcntl.flock(lock, fcntl.LOCK_UN)
                     return self.existing_owner(matches[0], **owner_options)
@@ -2583,6 +2614,8 @@ class HistoryCommand:
                         raise HistoryError('original workspace ownership changed before restore')
                     if not self.same_repository(self.identity(alias), row['repo']):
                         raise HistoryError('repository identity changed before restore')
+                    if picker_close:
+                        self.verified_close(row, expected_close)
                     # The rollout retains its creation cwd even after that slot
                     # is reused. Check sibling writers in our claimed destination.
                     launch_args = [f'dev-{alias}-{slot}', destination, row['sid'], row['agent'], 'history']
@@ -2595,7 +2628,8 @@ class HistoryCommand:
                     self.install_transcript(row, source, destination)
                     # Python holds the same POSIX cwd/SID locks as the zsh wrapper;
                     # use the claimed helper, never recursively acquire those locks.
-                    snippet = '_T_RESUME_ALLOW_UNAVAILABLE=1 T_HISTORY_TOKEN=' + shlex.quote(self.reservation_token) + ' _dev_resume_session_claimed ' + shlex.join(launch_args)
+                    snippet = (self.close_owner_scope() + '_T_RESUME_ALLOW_UNAVAILABLE=1 T_HISTORY_TOKEN='
+                               + shlex.quote(self.reservation_token) + ' _dev_resume_session_claimed ' + shlex.join(launch_args))
                     if self.local_open:
                         # The claimed launch runs in a dedicated login shell. Its final
                         # preflight still scans all local writers and tmux workspaces.
