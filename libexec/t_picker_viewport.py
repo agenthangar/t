@@ -329,6 +329,7 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
         picker.request('transform-header(cat "$T_PICKER_CURRENT_HEADER")+' + preview_action)
         preview_visible = show
     def update(direction=0, operation='current'):
+        nonlocal finishing
         if not (directory / 'pan-port').exists():
             return
         stopped = threading.Event()
@@ -365,6 +366,7 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
             if operation == 'escape':
                 if not before['query']:
                     picker.request('abort')
+                    finishing = True
                     return
                 before['query'] = ''
                 operation = 'clear-search'
@@ -443,32 +445,38 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
         pasted = False
         previous_query = ''
         repaint_pending = False
+        finishing = False
+        exit_keys = (b'\r', b'\n', b'\x03')
+        if os.environ.get('T_PICKER_NEW_SESSION') == '1':
+            exit_keys += (b'\x0e',)
         last_mark_reload = None
         last_input = time.monotonic()
         child_size = (original_height, original_width)
-        while True:
-            reload_signal = directory / 'marks-reload'
-            if unified and not pasted and not pending_close.exists() and reload_signal.exists():
-                generation = reload_signal.stat().st_mtime_ns
-                if generation != last_mark_reload:
-                    last_mark_reload = generation
-                    if (directory / 'marked.json').exists() and not barrier():
-                        break
-            size = geometry()
-            if resized or child_size != size:
-                if unified and child_size != size:
-                    write_all(terminal, b'\x1b[2J\x1b[H')
-                child_size = size
-                fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', *size, 0, 0))
-                resized = False
-                repaint_pending = True
-            # fzf buffers a bracketed paste until its end delimiter. Injecting
-            # the synchronization key inside it would turn the key into text.
-            if repaint_pending and not pasted and not mouse.paste and not pending_close.exists():
-                if (directory / 'pan-port').exists():
-                    update()
-                repaint_pending = False
-            ready, writable, _ = select.select([terminal, master], [master] if to_child else [], [], .04)
+        while process.poll() is None:
+            if not finishing:
+                reload_signal = directory / 'marks-reload'
+                if unified and not pasted and not pending_close.exists() and reload_signal.exists():
+                    generation = reload_signal.stat().st_mtime_ns
+                    if generation != last_mark_reload:
+                        last_mark_reload = generation
+                        if (directory / 'marked.json').exists() and not barrier():
+                            break
+                size = geometry()
+                if resized or child_size != size:
+                    if unified and child_size != size:
+                        write_all(terminal, b'\x1b[2J\x1b[H')
+                    child_size = size
+                    fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', *size, 0, 0))
+                    resized = False
+                    repaint_pending = True
+                # fzf buffers a bracketed paste until its end delimiter. Injecting
+                # the synchronization key inside it would turn the key into text.
+                if repaint_pending and not pasted and not mouse.paste and not pending_close.exists():
+                    if (directory / 'pan-port').exists():
+                        update()
+                    repaint_pending = False
+            readers = [master] if finishing else [terminal, master]
+            ready, writable, _ = select.select(readers, [master] if to_child else [], [], .04)
             if writable:
                 written = os.write(master, to_child)
                 del to_child[:written]
@@ -530,10 +538,18 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                             if not barrier(check_rows=False): break
                             if (directory / 'last-closed').is_file():
                                 to_child.extend(b'\x03')
+                                finishing = True
+                                break
                             continue
                         if (unified and not pasted and event in (b'\r', b'\n')
                                 and not (directory / 'current').stat().st_size and not marked_keys(directory)):
                             continue
+                        if unified and not pasted and event in exit_keys:
+                            # fzf can leave the alternate screen before it exits.
+                            # Drain its teardown without repainting or writing a probe.
+                            to_child.extend(event)
+                            finishing = True
+                            break
                         if event == b'\x1b[200~': pasted = True
                         if event == b'\x1f' and not pasted and not unified:
                             preview_visible = not preview_visible
@@ -548,18 +564,17 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                             to_child.extend(event)
                         if event == b'\x1b[201~': pasted = False
                 if direction: update(direction)
-            elif mouse.pending and time.monotonic() - last_input > .06:
+            elif not finishing and mouse.pending and time.monotonic() - last_input > .06:
                 pending = mouse.flush()
                 if unified and pending == b'\x1b' and (directory / 'pan-port').exists():
                     update(operation='escape')
                 else:
                     to_child.extend(pending)
-            if unified and not pasted and not pending_close.exists() and (query_path := directory / 'pan-query').exists():
+            if unified and not finishing and not pasted and not pending_close.exists() and (query_path := directory / 'pan-query').exists():
                 current_query = query_path.read_text()
                 if current_query != previous_query:
                     previous_query = current_query
                     update(operation='query-focus')
-            if process.poll() is not None and not ready: break
         try:
             return process.wait(timeout=1)
         except subprocess.TimeoutExpired:
