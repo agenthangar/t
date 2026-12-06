@@ -303,7 +303,7 @@
       "kind": "passthrough",
       "reason": "The configured terminal editor owns input and rendering until it exits."
     },
-    "libexec/t_workflow.py:edit_instructions:subprocess.call": {
+    "libexec/t_workflow.py:edit_instruction_text:subprocess.call": {
       "kind": "passthrough",
       "reason": "The configured terminal editor owns input and rendering until it exits."
     },
