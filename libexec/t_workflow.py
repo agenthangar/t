@@ -1353,6 +1353,70 @@ def instructions(document, repository=None, name=None):
     return policy.get('instructions', '')
 
 
+def instruction_sections(text):
+    """Index level-two Markdown headings without rewriting the source."""
+    sections, fence, offset = [], None, 0
+    for line in text.splitlines(keepends=True):
+        end = offset + len(line)
+        content = line.rstrip('\r\n')
+        marker = re.fullmatch(r' {0,3}(`{3,}|~{3,})(.*)', content)
+        if fence:
+            if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
+                fence = None
+        elif marker and (marker[1][0] == '~' or '`' not in marker[2]):
+            fence = marker[1]
+        else:
+            heading = re.fullmatch(r' {0,3}##[ \t]+(.*)', content)
+            if heading:
+                title = re.sub(r'(?:^|[ \t]+)#+[ \t]*$', '', heading[1]).strip()
+                if title:
+                    sections.append((title, offset, end))
+        offset = end
+    prefix_end = sections[0][1] if sections else len(text)
+    if text[:prefix_end].strip():
+        sections.insert(0, (None, 0, 0))
+    return [(*section, sections[i + 1][1] if i + 1 < len(sections) else len(text))
+            for i, section in enumerate(sections)]
+
+
+def change_instruction(text, index, *, title=None, body=None):
+    """Replace just one Markdown span, or append a new named instruction."""
+    sections = instruction_sections(text)
+    titles = [section[0] for section in sections]
+    newline = '\r\n' if '\r\n' in text else '\n'
+    if index is None:
+        if not body.strip():
+            return text
+        separator = '' if not text or re.search(r'(?:\r?\n[ \t]*){2}$', text) else (
+            newline if text.endswith(('\n', '\r')) else newline * 2)
+        after = text + separator + f'## {title}' + newline * 2 + body
+        if not after.endswith(('\n', '\r')):
+            after += newline
+        titles.append(title)
+    else:
+        old_title, start, heading_end, end = sections[index]
+        if title is None and body is None:
+            return text[:start] + text[end:]
+        heading = text[start:heading_end]
+        if title is not None:
+            # Keep the newline following an existing heading on a rename.
+            suffix = re.search(r'(?:\r\n|\r|\n)$', heading)
+            heading = f'## {title}' + (suffix[0] if suffix else newline * (1 if old_title else 2))
+            titles[index] = title
+        if body is None:
+            body = text[heading_end:end]
+        if body and heading and not heading.endswith(('\n', '\r')):
+            heading += newline * 2
+        if body and end < len(text) and not body.endswith(('\n', '\r')):
+            body += newline * 2
+        if titles[index] is None and not body.strip():
+            titles.pop(index)
+        after = text[:start] + heading + body + text[end:]
+    if [section[0] for section in instruction_sections(after)] != titles:
+        raise ValueError('Use a single-line title and keep level-two headings outside individual instruction bodies.')
+    return after
+
+
 def runners(document, repository=None, name=None):
     """Inspect stored runner settings without changing scope or writing defaults."""
     if name and repository:
@@ -1421,27 +1485,32 @@ def edit_runners(document, repository=None, name=None):
         return 0, update(document, policy, repository, name)
 
 
-def edit_instructions(document, repository=None, name=None):
-    shown = instructions(document, repository, name)
+def edit_instruction_text(shown):
     argv = shlex.split(os.environ.get('VISUAL') or os.environ.get('EDITOR') or 'vi')
     if not argv:
         raise ValueError('set VISUAL or EDITOR to an editor command')
     with tempfile.TemporaryDirectory(prefix='t-workflow-') as directory:
         path = Path(directory) / 'instructions.md'
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='') as stream:
             stream.write(shown)
         rc = subprocess.call([*argv, str(path)])
         if rc:
-            return rc, document
+            return rc, shown
         edited = snapshot(path)
         if edited is None:
             raise ValueError('editor removed instructions file; nothing saved')
-        if edited[0] == shown:
-            return 0, document
-        policy = scoped(document, repository, name) or resolved(document, repository)
-        policy['instructions'] = edited[0]
-        return 0, update(document, policy, repository, name)
+        return 0, edited[0]
+
+
+def edit_instructions(document, repository=None, name=None):
+    shown = instructions(document, repository, name)
+    rc, edited = edit_instruction_text(shown)
+    if rc or edited == shown:
+        return rc, document
+    policy = scoped(document, repository, name) or resolved(document, repository)
+    policy['instructions'] = edited
+    return 0, update(document, policy, repository, name)
 
 
 # Shared by enabled context and the native loader's enabled-scope guidance.

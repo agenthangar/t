@@ -1101,8 +1101,25 @@ _t() {
       _values 'flag' --tool --from -h --help
     elif [[ ${words[first]} == delete ]]; then
       _values 'flag' --tool --replacement -h --help
-    elif [[ ${words[first]} == open ]]; then
-      _values 'flag' --tool -h --help
+    elif [[ ${words[first]} == open ||
+            ${words[first]} != (edit|use|exclude|inherit|instructions|runners|runs|sync) ]]; then
+      local i workflow_positionals=0
+      [[ ${words[first]} != open ]] && workflow_positionals=1
+      for (( i=first+1; i<CURRENT; i++ )); do
+        case ${words[i]} in
+          --tool) (( i++ )) ;;
+          -*) ;;
+          *) (( workflow_positionals++ )) ;;
+        esac
+      done
+      if (( workflow_positionals == 1 )) && [[ ${words[CURRENT]} != -* ]]; then
+        _values 'workflow section' repositories planning implementation review session-colors inference \
+          local-model cloud-failure time-limits frontend-design design-approach design-systems behavior \
+          pull-requests previews frontend-preview cli-preview tests test-runners job-watching permissions \
+          mcp text stages lead-model lead-effort lead-speed models manage
+      else
+        _values 'flag' --tool -h --help
+      fi
     else
       _values 'flag' --tool --repo -h --help
     fi

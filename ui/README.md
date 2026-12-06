@@ -352,11 +352,13 @@ Every public `t` command and conditional mode has an entry in
 truth for classification and contract tests. Compatibility aliases inherit the
 canonical command's entry. `ls` and `list` are interchangeable in every listing
 family (including `workflow`); the former `t config workflow` routes remain
-compatibility aliases for `t workflow`. `t workflow open NAME` and the shorthand
-`t workflow NAME` open a named definition directly in the staged editor; both
-accept `--tool`, otherwise using the account tool. Verbs take precedence over
-names, so use `open NAME` for collisions. Unknown names and nonterminal opens
-fail without writes. `t workflow delete NAME [--tool TOOL] [--replacement NAME]`
+compatibility aliases for `t workflow`. `t workflow open NAME [SECTION]` and the
+shorthand `t workflow NAME [SECTION]` open a named definition in the staged editor.
+A section enters its existing menu and Back restores focus through its parent
+menus. Help and completion expose section names. Both forms accept `--tool`,
+otherwise using the account tool. Verbs take precedence over names, so use
+`open NAME` for collisions. Unknown names, unavailable sections and nonterminal
+opens fail without writes. `t workflow delete NAME [--tool TOOL] [--replacement NAME]`
 is a direct action: require a replacement for a default or any repository
 assignment (including excluded ones), preserve exclusions and other catalogues,
 and reject deleting the last definition. Editor deletion uses the same rules,
@@ -959,11 +961,14 @@ without prompts, model discovery or writes. `instructions edit` uses a private .
 file in VISUAL/EDITOR, preserves formatting and editor status, and rejects embedded
 managed-block markers. Repository edits create an inline policy only after an actual
 change and preserve exclusion; inspection includes the stored prose when excluded.
-Text instructions opens a page with Edit text instructions, Clear text instructions
-and Back. Clear is available on that page even when empty (Already empty is a no-op);
-the parent shortcut also appears when text is present. Removal stays in the
-same save transaction. Empty editor contents clear text too. Cancellation/discard
-preserves saved instructions, and clearing leaves other workflow settings intact.
+Text instructions lists each level-two Markdown section by title in source order.
+Headingless prose remains accessible as Untitled instruction. Headings in fenced
+code are part of the body. Select a row to read, edit, rename or remove that
+instruction. Add instruction prompts for a title and opens the Markdown editor.
+Keep focus on the affected row or the closest surviving row on return. Edit full
+Markdown, Clear text instructions and Undo clear manage the combined text. All
+edits use the existing save transaction. Empty full editor contents clear the
+text. Cancellation and discard preserve saved instructions.
 The issue-before-code rule is seeded once as editable Markdown in schema v3.
 Reading v1/v2 migrates in memory without writes; installation or explicit save
 persists v3 and replaces the legacy public-issues block transactionally. Existing
@@ -2337,7 +2342,8 @@ Unavailable saved choices remain saved, with an explicit native-speed fallback.
 
 Workflow Behavior includes **Job watching ›** (Automatically / Only when
 requested), independent of test timing and location. **Text instructions ›**
-contains Edit, Clear and Back; Clear stages removal and exposes Undo clear.
+lists named entries and offers Add instruction and Edit full Markdown. Clear
+stages removal of all entries and exposes Undo clear.
 Normal save/discard semantics apply. Test runners default to a local snapshot,
 even with remote targets configured. Empty remote defaults mean local; explicit
 remote failures never silently fall back. Native GUI tests remain opt-in.
