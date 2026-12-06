@@ -388,8 +388,9 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                 # With track-current, fzf can retain the old query in its API
                 # until it completes a reload. Clear the query and reload together.
                 clear = 'clear-query+' if operation == 'clear-search' else ''
+                reload = os.environ.get('T_PICKER_RELOAD', 'reload-sync(cat "$T_PICKER_CURRENT")')
                 picker.request(clear + 'transform-header(cat "$T_PICKER_CURRENT_HEADER")'
-                               '+reload-sync(cat "$T_PICKER_CURRENT")')
+                               '+' + reload)
                 while True:
                     picker.count = len((directory / 'all').read_text().splitlines()) + 1
                     expected = [plain(row) for row in (directory / 'current').read_text().splitlines()]
