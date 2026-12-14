@@ -48,6 +48,14 @@
         "plain"
       ]
     },
+    "model-library": {
+      "tests": [
+        "tests/test_model_library.py::test_library_terminal",
+        "tests/test_model_library.py::test_library_management_examples",
+        "tests/test_model_library.py::test_blocked_review_and_verified_retry"
+      ],
+      "renderers": ["mixed"]
+    },
     "history": {
       "tests": [
         "tests/test_history_picker.py::test_real_isolated_tmux_picker_paging_global_search_refresh_and_cancel",

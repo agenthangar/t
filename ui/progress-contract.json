@@ -103,6 +103,10 @@
       "kind": "passthrough",
       "reason": "The shared column-value picker owns terminal input and rendering until selection or cancellation."
     },
+    "libexec/t_model_library.py:pick:subprocess.run": {
+      "kind": "passthrough",
+      "reason": "The interactive model library picker owns terminal input and rendering until a model action is selected or the picker closes."
+    },
     "libexec/t_picker_viewport.py:search:subprocess.run": {
       "kind": "protocol",
       "reason": "The active resume picker delegates canonical-row matching to the shared noninteractive fzf matcher and captures its output. The existing picker owns terminal rendering; a competing spinner would corrupt it."

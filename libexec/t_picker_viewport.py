@@ -72,7 +72,7 @@ def fixed_prefix(text, width):
     return text[:position], text[position:]
 
 
-def project(directory, rows, columns, width, fixed=0):
+def project(directory, rows, columns, width, fixed=0, *, canonical_prefix=False):
     directory = Path(directory)
     # Status stays fixed; its trailing gap hosts the left overflow indicator.
     # A right overflow cell remains outside the scrolling table text.
@@ -81,7 +81,7 @@ def project(directory, rows, columns, width, fixed=0):
     canonical = (directory / 'all').exists()
     snapshot = (directory / 'all').read_text().splitlines() if canonical else rows
     widest = max([max(0, display_width(plain(columns)) - fixed)] +
-                  [max(0, display_width(plain(row.rsplit('\t', 1)[-1])) - (0 if canonical else fixed))
+                   [max(0, display_width(plain(row.rsplit('\t', 1)[-1])) - (0 if canonical and not canonical_prefix else fixed))
                    for row in snapshot])
     path = directory / 'pan-offset'
     offset = int(path.read_text()) if path.exists() else 0
@@ -159,6 +159,11 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
     """Give fzf its own controlling tty, keeping row stdin and result stdout intact."""
     from t_picker_close import Picker, identity
     from t_picker_filters import render
+    model_library = bool(os.environ.get('T_MODEL_LIBRARY'))
+    if model_library:
+        from t_model_library import activity_keys, activity_snapshot, redraw
+    # A model row stays the same artifact when its preferred runtime changes.
+    view_identity = (lambda row: identity(row)[:1]) if model_library else identity
     terminal = os.open('/dev/tty', os.O_RDWR)
     saved = termios.tcgetattr(terminal)
     master, slave = os.openpty()
@@ -257,15 +262,19 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                     and [plain(item['text']) for item in state['matches']] == expected):
                 return True
             time.sleep(.005)
-    def barrier():
+    def barrier(position=None):
         stopped = threading.Event()
         reader = threading.Thread(target=drain, args=(stopped,))
         reader.start()
         try:
-            return synchronize()
+            if not synchronize():
+                return False
+            if position is not None:
+                Picker(1).request(f'pos({position})')
+            return True
         finally:
             stopped.set(); reader.join()
-    def update(direction=0):
+    def update(direction=0, active=None):
         if not (directory / 'pan-port').exists():
             return
         stopped = threading.Event()
@@ -277,10 +286,10 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
             os.environ['FZF_PORT'] = (directory / 'pan-port').read_text().strip()
             picker = Picker(count + 1)
             before = picker.request()
-            marks = [identity(item['text']) for item in before['selected']]
+            marks = [view_identity(item['text']) for item in before['selected']]
             matches = before['matches']
             position = before['position']
-            focus = identity(matches[position]['text']) if 0 <= position < len(matches) else None
+            focus = view_identity(matches[position]['text']) if 0 <= position < len(matches) else None
             path = directory / 'pan-offset'
             previous = (directory / 'current').read_text()
             path.write_text(str(int(path.read_text()) + direction * 8))
@@ -289,8 +298,11 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
             os.environ['T_PICKER_HEADER_WIDTH'] = str(max(3, width - inset))
             (directory / 'pan-size').write_text(f'{height} {max(3, width - inset)}')
             (directory / 'pan-query').write_text(before['query'])
-            render(directory, os.environ.get('T_PICKER_SESSION_FILTERS', 'resume'),
-                   'current', max(3, width - inset), os.environ.get('T_PICKER_COLUMNS', ''))
+            if model_library:
+                redraw(directory, before['query'], max(3, width - inset), height, active)
+            else:
+                render(directory, os.environ.get('T_PICKER_SESSION_FILTERS', 'resume'),
+                       'current', max(3, width - inset), os.environ.get('T_PICKER_COLUMNS', ''))
             projected = (directory / 'current').read_text()
             if projected != previous:
                 picker.request('reload-sync(cat "$T_PICKER_CURRENT")')
@@ -302,14 +314,14 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                             and [plain(item['text']) for item in state['matches']] == expected):
                         break
                     time.sleep(.005)
-                positions = {identity(item['text']): n for n, item in enumerate(state['matches'], 1)}
+                positions = {view_identity(item['text']): n for n, item in enumerate(state['matches'], 1)}
                 actions = ['deselect-all'] + [f'pos({positions[key]})+select' for key in marks if key in positions]
                 if focus in positions: actions.append(f'pos({positions[focus]})')
                 picker.request('+'.join(actions))
                 surviving = [key for key in marks if key in positions]
                 while True:
                     restored = picker.request()
-                    if ([identity(item['text']) for item in restored['selected']] == surviving
+                    if ([view_identity(item['text']) for item in restored['selected']] == surviving
                             and (focus not in positions or restored['position'] == positions[focus] - 1)):
                         break
                     time.sleep(.005)
@@ -335,6 +347,8 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
         pasted = False
         repaint_pending = False
         last_input = time.monotonic()
+        next_activity_check = last_input + 1
+        restore_pos = directory / 'restore-pos.json' if model_library else None
         while True:
             if resized:
                 fcntl.ioctl(master, termios.TIOCSWINSZ, fcntl.ioctl(terminal, termios.TIOCGWINSZ, b'\0' * 8))
@@ -346,6 +360,17 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                 if (directory / 'pan-port').exists():
                     update()
                 repaint_pending = False
+            if (model_library and not pasted and not mouse.paste and not mouse.pending
+                    and time.monotonic() >= next_activity_check and (directory / 'pan-port').exists()):
+                next_activity_check = time.monotonic() + 1
+                active = activity_keys()
+                if active != activity_snapshot(directory):
+                    update(active=active)
+            if restore_pos and restore_pos.exists() and (directory / 'pan-port').exists():
+                position = int(restore_pos.read_text())
+                restore_pos.unlink()
+                if not barrier(position):
+                    break
             ready, writable, _ = select.select([terminal, master], [master] if to_child else [], [], .04)
             if writable:
                 written = os.write(master, to_child)
@@ -381,7 +406,7 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                                 and any(c < 32 or c == 127 for c in event)):
                             if not barrier(): break
                         if event == b'\x1b[200~': pasted = True
-                        if event == b'\x1f' and not pasted:
+                        if event == b'\x1f' and not pasted and not model_library:
                             preview_visible = not preview_visible
                             to_child.extend(event)
                             # Settle the new pane geometry before the wheel

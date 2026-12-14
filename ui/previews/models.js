@@ -3,6 +3,8 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
   const pickerControls = JSON.parse($('#native-picker-data').textContent);
   const { modelStates, memoryStates } = pickerControls;
   const stateChoices = ['all', ...Object.keys(modelStates), 'not ready'];
+  // The shared open picker uses the warning role for known work in progress.
+  const inProgress = { label: 'In progress', icon: '↻', color: 'amber' };
 
   function modelState(pair) {
     if (pair.ready) return 'ready';
@@ -11,26 +13,25 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
   }
 
   function statusMarker(pair) {
-    const { label, icon, color } = modelStates[modelState(pair)];
-    return (
-      '<span class="' + color + '" title="' + label + '" aria-label="' + label + '">' + icon + '</span>'
-    );
+    const status = pair.activity ? inProgress : modelStates[modelState(pair)];
+    const label = esc(pair.activity ? pair.activity.phase : status.label);
+    return '<span role="img" class="' + status.color + '" title="' + label +
+      '" aria-label="' + esc(status.label) + '">' + status.icon + '</span>';
   }
 
-  function statusLegend() {
+  function modelLegend(category, entries) {
     return (
-      '<b class="legend-label">Status</b>' +
-      Object.values(modelStates)
+      '<b class="legend-label">' + category + '</b><div class="legend-items">' +
+      entries
         .map(
           ({ label, icon, color }) =>
-            '<span class="' + color + '">' + icon + ' ' + label.toLowerCase() + '</span>',
+            '<span><span class="' + color + '">' + icon + '</span> ' + label.toLowerCase() + '</span>',
         )
-        .join('')
+        .join('') + '</div>'
     );
   }
 
-  const DEFAULT_FIT = 'not blocked';
-  const fitChoices = [DEFAULT_FIT, 'all', 'fits', 'blocked', 'unknown'];
+  const { defaultFit: DEFAULT_FIT, defaultSort, defaultBenchmark, fitOrder: fitChoices } = pickerControls;
   let data = [],
     catalog = [],
     screen = 'library',
@@ -40,12 +41,12 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
     stack = [],
     events = [],
     query = '',
-    filters = true,
     state = 'all',
     runtime = 'all',
     fit = DEFAULT_FIT,
+    benchmark = defaultBenchmark,
     sorting = true,
-    sort = 'name',
+    sort = defaultSort,
     timestamp = new Date(),
     scenario = 'normal',
     lastResult = '',
@@ -60,13 +61,7 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
     minute: '2-digit',
     hourCycle: 'h23',
   });
-  const sortNames = [
-    'name',
-    'size',
-    'swe-bench-pro',
-    'readiness',
-    ...benchmarkColumns.map(([key]) => key).filter((key) => key !== 'swe-bench-pro'),
-  ].filter((key) => key in pickerControls.sort);
+  const sortNames = pickerControls.sortOrder;
   function heading(column, text, sortKey) {
     const key = sortKey ? ' data-sort-key="' + sortKey + '"' : '';
     return (
@@ -162,8 +157,42 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
     },
   };
 
-  for (const [key, example] of Object.entries(reviewExamples)) {
-    $('#review-examples').append(new Option(example.label, 'review-' + key));
+  const managementExamples = {
+    available: { model: 'athene-v2:72b', runtime: 'ollama', label: 'Available' },
+    downloading: {
+      model: 'devstral-small-2:24b', runtime: 'ollama', label: 'Downloading',
+      state: { activity: { phase: 'Downloading', detail: 'Layer 42%', elapsed: '53s' } },
+    },
+    downloaded: {
+      model: 'gpt-oss:120b', runtime: 'ollama', label: 'Downloaded', state: { installed: true },
+    },
+    verifying: {
+      model: 'qwen3.6:27b', runtime: 'ollama', label: 'Verifying offline',
+      state: { installed: true, activity: { phase: 'Verifying offline', detail: 'Loading model', elapsed: '8s' } },
+    },
+    verified: {
+      ...reviewExamples.verified, label: 'Verified',
+      state: { ready: false, priorContextOnly: true },
+    },
+    ready: { ...reviewExamples.ready, label: 'Ready' },
+    loaded: {
+      model: 'gpt-oss:20b', runtime: 'ollama', label: 'Ready and loaded',
+      state: { installed: true, verified: true, ready: true },
+    },
+    blocked: { ...reviewExamples.blocked, runtime: 'ollama', label: 'Memory blocked' },
+    'unknown-fit': { ...reviewExamples['unknown-fit'], label: 'Unknown memory fit' },
+    'missing-runtime': {
+      model: reviewExamples.downloaded.model, runtime: 'mlx-vlm', label: 'Runtime missing',
+      state: { installed: false, verified: false, ready: false },
+    },
+  };
+  const sampleExamples = new Map();
+  for (const [group, examples] of [['manage', managementExamples], ['review', reviewExamples]]) {
+    for (const [key, example] of Object.entries(examples)) {
+      const value = group + '-' + key;
+      $('#' + group + '-examples').append(new Option(example.label, value));
+      sampleExamples.set(value, group === 'manage' ? { ...example, sample: 'management', action: 'details' } : example);
+    }
   }
 
   // Choose real snapshot rows so each status and display variation appears on the first screen.
@@ -176,64 +205,138 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
     ['deepseek-r1:671b'],
     ['nace-ai/Qwen3.8-Flash-Next-MLX-4bit'],
   ];
+  const sampleActivity = {
+    'athene-v2:72b / ollama': { phase: 'Downloading', detail: 'Layer 42%', elapsed: '53s' },
+    'mlx-community/Qwen3.8-27B-8bit / lmstudio': { phase: 'Verifying offline', detail: 'Loading model', elapsed: '8s' },
+    'lmstudio-community/Qwen3-Coder-Next-MLX-6bit / mlx-vlm': { phase: 'Checking files', detail: 'Checksum 1 of 4', elapsed: '17s' },
+  };
+
+  const progressSteps = {
+    'Downloading': [
+      ['Downloading', 'Layer 42%'], ['Downloading', 'Layer 76%'], ['Downloading', 'Layer 100%'],
+      ['Verifying offline', 'Loading model'], ['Verifying offline', 'Generating a test response'],
+    ],
+    'Checking files': [
+      ['Checking files', 'Checksum 1 of 4'], ['Checking files', 'Checksum 3 of 4'],
+      ['Verifying offline', 'Loading model'], ['Verifying offline', 'Generating a test response'],
+    ],
+    'Verifying offline': [
+      ['Verifying offline', 'Loading model'], ['Verifying offline', 'Generating a test response'],
+    ],
+  };
+  let sampleClock = null, sampleStarted = 0, progressUpdated;
+  const updateTime = new Intl.DateTimeFormat(undefined, {
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  });
+
+  function updateSampleProgress() {
+    const seconds = Math.floor((Date.now() - sampleStarted) / 1000);
+    let change = false;
+    for (const entry of data) {
+      const activity = entry.activity;
+      if (!activity) continue;
+      const step = progressSteps[activity.initialPhase][Math.floor(seconds / 6)];
+      if (step) {
+        change ||= activity.phase !== step[0];
+        [activity.phase, activity.detail] = step;
+        activity.elapsed = (activity.initialSeconds + seconds) + 's';
+        if (activity.phase === 'Verifying offline') entry.installed = true;
+      } else {
+        entry.activity = null;
+        entry.installed = entry.verified = entry.ready = true;
+        change = true;
+      }
+    }
+    progressUpdated = new Date();
+    if (!data.some(entry => entry.activity)) {
+      clearInterval(sampleClock);
+      sampleClock = null;
+    }
+    const button = document.activeElement.closest('#overlay button');
+    if (change) draw();
+    else if (['progress', 'activity', 'details'].includes(screen)) renderOverlay();
+    if (button?.dataset.index) $('#overlay [data-index="' + button.dataset.index + '"]')?.focus({preventScroll:true});
+    if (button?.id === 'progress-refresh') $('#progress-refresh')?.focus({preventScroll:true});
+  }
+
   function sampleRows() {
     if (scenario === 'empty') return [];
+    if (scenario === 'management') {
+      return Object.values(managementExamples).map((example) => {
+        const model = catalog.find((row) => row.model === example.model && row.provider === example.runtime);
+        return { ...sampleState(model, scenario), ...example.state };
+      });
+    }
     const source =
-      scenario === 'examples'
+      sampleVariations()
         ? exampleArtifacts.flatMap(([artifact, provider]) =>
             catalog.filter(
               (model) => model.model === artifact && (!provider || model.provider === provider),
             ),
           )
         : catalog;
-    return source.map((model) => {
-      const priorContextOnly =
-        scenario === 'examples' &&
-        model.model === 'mlx-community/Qwen3.5-122B-A10B-4bit' &&
-        model.provider === 'lmstudio';
-      return {
-        ...model,
-        verified: model.ready,
-        ready: model.ready && !priorContextOnly && scenario !== 'missing',
-        priorContextOnly,
-      };
-    });
+    return source.map((model) => sampleState(model, scenario));
+  }
+
+  function sampleState(model, sample) {
+    const priorContextOnly =
+      sample === 'examples' &&
+      model.model === 'mlx-community/Qwen3.5-122B-A10B-4bit' &&
+      model.provider === 'lmstudio';
+    return {
+      ...model,
+      verified: model.ready,
+      ready: model.ready && !priorContextOnly && sample !== 'missing',
+      priorContextOnly,
+      activity: sample === 'activity' ? sampleActivity[pid(model)] : null,
+    };
   }
 
   // The showcase includes blocked rows to make the memory states visible together.
+  function sampleVariations() {
+    return scenario === 'examples' || scenario === 'activity' || scenario === 'management';
+  }
   function initialFit() {
-    return scenario === 'examples' ? 'all' : DEFAULT_FIT;
+    return sampleVariations() ? 'all' : DEFAULT_FIT;
+  }
+  function initialBenchmark() {
+    return sampleVariations() || scenario === 'missing' ? 'all' : defaultBenchmark;
   }
 
   function reset() {
     const selection = $('#scenario').value;
-    const example = reviewExamples[selection.slice(7)];
+    const example = sampleExamples.get(selection);
     scenario = example ? example.sample || 'examples' : selection;
     data = sampleRows();
+    clearInterval(sampleClock);
+    sampleClock = null;
+    progressUpdated = new Date();
+    for (const entry of data) {
+      if (entry.activity) entry.activity = { ...entry.activity, initialPhase: entry.activity.phase,
+        initialSeconds: parseInt(entry.activity.elapsed, 10) };
+    }
     const runtimeAvailable = scenario !== 'missing';
     runtimeInstalled = {
       lmstudio: runtimeAvailable,
-      'mlx-vlm': runtimeAvailable,
+      'mlx-vlm': runtimeAvailable && scenario !== 'management',
       ollama: runtimeAvailable,
     };
     const defaultPair = data.find((candidate) => candidate.ready);
     saved = { enabled: true, default: defaultPair ? pid(defaultPair) : '', mode: 'Pause and retry' };
     draft = { ...saved };
-    loaded = example?.loaded
-      ? pid(pairs(example.model).find((candidate) => candidate.provider === example.runtime))
-      : '';
+    const loadedExample = scenario === 'management' ? managementExamples.loaded : example?.loaded ? example : null;
+    loaded = loadedExample ? loadedExample.model + ' / ' + loadedExample.runtime : '';
     events = [];
     query = '';
     state = 'all';
     runtime = example?.runtime || 'all';
     fit = initialFit();
-    filters = true;
-    sorting = scenario !== 'examples';
-    sort = 'name';
+    benchmark = initialBenchmark();
+    sorting = !sampleVariations();
+    sort = defaultSort;
     screen = 'library';
     stack = [];
     chosen = pair = lastFocus = null;
-    editor = false;
     pan = 0;
     notice = '';
     focus = example ? visible().indexOf(example.model) : 0;
@@ -252,7 +355,7 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
   const ready = () => data.filter((p) => p.ready);
   const installed = (m) => pairs(m).some((p) => p.installed);
   function matchesMemoryFit(pair) {
-    if (fit === DEFAULT_FIT) return pair.fit !== false;
+    if (fit === 'not blocked') return pair.fit !== false;
     if (fit === 'all') return true;
     if (fit === 'fits') return pair.fit === true;
     if (fit === 'blocked') return pair.fit === false;
@@ -261,14 +364,24 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
 
   function eligible(model) {
     return pairs(model).filter((pair) => {
-      if (!filters) return true;
       const matchesState =
         state === 'all' || state === modelState(pair) || (state === 'not ready' && !pair.ready);
-      return matchesState && (runtime === 'all' || pair.provider === runtime) && matchesMemoryFit(pair);
+      return matchesState && (runtime === 'all' || pair.provider === runtime) && matchesMemoryFit(pair) &&
+        (benchmark === 'all' || pair.benchmarks[benchmark]?.score != null);
     });
   }
   function activePair(m) {
-    return eligible(m)[0] || pairs(m)[0];
+    return eligible(m).sort((a, b) =>
+      Number(Boolean(b.activity)) - Number(Boolean(a.activity)) ||
+      Number(a.fit === false) - Number(b.fit === false) ||
+      modelStates[modelState(b)].priority - modelStates[modelState(a)].priority ||
+      Number(a.fit === null) - Number(b.fit === null) || a.provider.localeCompare(b.provider)
+    )[0] || pairs(m)[0];
+  }
+  function benchmarkOrder(a, b, suite) {
+    const x = a.benchmarks[suite], y = b.benchmarks[suite];
+    if (!x || !y) return Number(!x) - Number(!y);
+    return y.score - x.score;
   }
   function visible() {
     let list = models().filter(
@@ -279,10 +392,7 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
         let x = activePair(a),
           y = activePair(b);
         if (sort === 'size') return (x.bytes ?? Infinity) - (y.bytes ?? Infinity) || a.localeCompare(b);
-        if (benchmarkNames.has(sort))
-          return (
-            (y.benchmarks[sort]?.score ?? -1) - (x.benchmarks[sort]?.score ?? -1) || a.localeCompare(b)
-          );
+        if (benchmarkNames.has(sort)) return benchmarkOrder(x, y, sort) || a.localeCompare(b);
         if (sort === 'readiness')
           return (
             modelStates[modelState(y)].priority - modelStates[modelState(x)].priority ||
@@ -290,12 +400,22 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
           );
         return a.localeCompare(b);
       });
-    return list;
+    if (!data.some((pair) => pair.activity)) return list;
+    const active = [], idle = [];
+    for (const model of list) {
+      (activePair(model).activity ? active : idle).push(model);
+    }
+    return [...active, ...idle];
   }
-  function open(s) {
+  function open(s, initialFocus = 0) {
+    if ((s === 'progress' || s === 'activity') && !sampleClock && data.some(entry => entry.activity)) {
+      sampleStarted = Date.now();
+      progressUpdated = new Date();
+      sampleClock = setInterval(updateSampleProgress, 1000);
+    }
     stack.push({ screen, focus });
     screen = s;
-    focus = 0;
+    focus = initialFocus;
     draw();
   }
   function back() {
@@ -324,7 +444,11 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
     chosen = model;
     pair = activePair(model);
     if (action === 'details') {
-      open('details');
+      open('details', pair.ready && !pair.activity ? 2 : managementAction() ? 0 : 1);
+      return;
+    }
+    if (pair.activity) {
+      open('activity');
       return;
     }
     reviewMode = action;
@@ -375,6 +499,26 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
     ];
   }
 
+  function managementLabel(entry) {
+    if (entry.activity) return 'View progress';
+    if (entry.fit === false) return null;
+    if (entry.ready) return 'Verify again';
+    return entry.installed ? 'Verify offline' : 'Install';
+  }
+
+  function managementAction() {
+    const label = managementLabel(pair);
+    if (!label) return null;
+    return row(label, () => {
+      if (pair.activity) {
+        open('activity');
+        return;
+      }
+      reviewMode = pair.installed ? 'verify' : 'install';
+      open('review');
+    });
+  }
+
   function rows() {
     if (screen === 'hub')
       return [
@@ -401,14 +545,17 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
       ];
     if (screen === 'review') return reviewRows();
     if (screen === 'result') return resultRows();
-    if (screen === 'details')
+    if (screen === 'progress') return [row('Back', back)];
+    if (screen === 'activity') return [row('Back', back)];
+    if (screen === 'details') {
+      const primary = managementAction();
       return [
-        row(pair.installed ? 'Verify' : 'Install', () => {
-          reviewMode = pair.installed ? 'verify' : 'install';
-          open('review');
-        }),
+        ...(primary ? [primary] : []),
+        row('Technical details', () => open('technical')),
         row('Back', back),
       ];
+    }
+    if (screen === 'technical') return [row('Back', back)];
     if (screen === 'default')
       return ready()
         .map((p) =>
@@ -489,7 +636,6 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
     focusQuery();
   }
   let pan = 0,
-    editor = false,
     notice = '',
     refreshing = false,
     lastFocus = null;
@@ -503,7 +649,8 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
     const compact = innerWidth <= 620 || innerHeight <= 560;
     document.body.classList.toggle('compact', compact);
     $('#command').textContent =
-      't models' + (screen === 'library' ? ' → Library' : screen === 'hub' ? '' : ' → ' + screen);
+      't models' + (screen === 'library' ? ' → Library' :
+        screen === 'details' ? ' → Manage model' : screen === 'hub' ? '' : ' → ' + screen);
     $('#query').value = query;
     const total = models();
     const beforeSearch = total.filter((model) => eligible(model).length).length;
@@ -516,14 +663,23 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
       ? 'Refreshing…'
       : 'Last refresh ' + refreshTime.format(timestamp);
     $('#refresh-status').className = refreshing ? 'cyan bright' : '';
+    $('#result-actions [data-action="details"]').hidden = !list.length;
+    $('#escape-action').textContent = query ? 'Clear search' : 'Back';
 
-    $('#marker-legend').innerHTML = statusLegend();
+    $('#marker-legend').innerHTML = modelLegend('Status', [...Object.values(modelStates), inProgress]);
     $('#columns').innerHTML = cells(null, true);
-    const previous = $('.column-row [aria-sort]');
-    if (previous) previous.removeAttribute('aria-sort');
+    const markerHeading = $('.column-row .marker-heading');
+    markerHeading.removeAttribute('aria-sort');
+    markerHeading.firstElementChild.textContent = 'STATUS';
     if (sorting) {
-      const column = document.querySelector('[data-sort-key="' + sort + '"]');
-      column.setAttribute('aria-sort', ['name', 'size'].includes(sort) ? 'ascending' : 'descending');
+      const column = $('.column-row [data-sort-key="' + sort + '"]');
+      const arrow = pickerControls.sortArrows[sort];
+      column.setAttribute('aria-sort', arrow === '↑' ? 'ascending' : 'descending');
+      const indicator = document.createElement('span');
+      indicator.className = 'sort-indicator';
+      indicator.setAttribute('aria-hidden', 'true');
+      indicator.textContent = arrow;
+      column.firstElementChild.append(' ', indicator);
     }
     const scroll = $('#rows').scrollTop;
     $('#rows').innerHTML = list.length
@@ -532,6 +688,7 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
             const p = activePair(m);
             return (
               '<div class="result-row' +
+              (p.activity ? ' in-progress' : '') +
               (m === lastFocus ? ' selected' : '') +
               '" role="row" data-model="' +
               esc(m) +
@@ -549,7 +706,9 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
           .join('')
       : '<div class="empty">' +
         (models().length ? 'No matching models.' : 'No models in this sample catalog.') +
-        '<br><span class="hint">Edit search, ⌃X reset filters, or switch sample scenario.</span></div>';
+        '<br><span class="hint">' +
+        (benchmark !== 'all' ? 'Edit search or use ⌃B to include unscored models.' : 'Edit search or switch sample scenario.') +
+        '</span></div>';
     $('#rows').scrollTop = scroll;
     $('#notice').textContent = notice || 'Benchmarks from the catalog · — unavailable';
     $('#table').setAttribute('aria-rowcount', list.length);
@@ -557,42 +716,21 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
     layout();
     setPan(pan);
   }
-  $('#memory-legend').innerHTML =
-    '<b class="legend-label">Memory</b>' +
-    ['true', 'false', 'null']
-      .map((key) => {
-        const { icon, label, color } = memoryStates[key];
-        return (
-          '<span class="' +
-          color +
-          '">' +
-          icon +
-          ' ' +
-          (key === 'null' ? 'unknown' : label.toLowerCase()) +
-          '</span>'
-        );
-      })
-      .join('');
+  $('#memory-legend').innerHTML = modelLegend('Memory', [
+    memoryStates.true, memoryStates.false, { ...memoryStates.null, label: 'Unknown' },
+  ]);
 
   function renderPickerControls() {
     const dimensions = measurePicker();
     const keys = pickerControls.keys;
-    const filterKey = filters ? [state, runtime, fit].join('|') : 'paused';
-    renderPickerGroup('filter', pickerControls.filter[filterKey], dimensions);
-    renderPickerGroup(
-      'filter-disclosure',
-      pickerControls.disclosure[Number(editor)],
-      dimensions,
-      keys,
-      editor,
-    );
-    renderPickerGroup(
-      'filter-options',
-      editor ? pickerControls.filterOptions[Number(filters)] : null,
-      dimensions,
-      keys,
-    );
-    renderPickerGroup('sort', pickerControls.sort[sorting ? sort : 'paused'], dimensions);
+    const choices = [state, runtime, fit, benchmark];
+    const anyFilters = choices.some((choice) => choice !== 'all');
+    renderPickerGroup('filter', pickerControls.filter[Number(anyFilters)], dimensions);
+    renderPickerGroup('filter-options', pickerControls.filterOptions[choices.join('|')], dimensions, keys);
+    renderPickerGroup('filter-actions', dimensions.short ? pickerControls.shortFilterActions : pickerControls.filterActions,
+      dimensions, keys);
+    renderPickerGroup('sort', pickerControls.sort[Number(sorting)], dimensions);
+    renderPickerGroup('sort-choices', pickerControls.sortChoices[sorting ? sort : 'paused'], dimensions);
     renderPickerGroup('sort-options', pickerControls.sortOptions[Number(sorting)], dimensions, keys);
     fitPickerHeader(pickerControls, dimensions);
   }
@@ -641,27 +779,65 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
     );
   }
 
-  function modelDetails() {
+  function modelSummary(entry, runtimeAvailable, loadedNow) {
+    const state = modelStates[modelState(entry)];
+    const memory = memoryStates[entry.fit ?? 'null'];
+    const size = entry.bytes ? (entry.bytes / 1e9).toFixed(1) + ' GB' : 'Unknown size';
+    return facts([
+      entry.activity
+        ? ['Status', inProgress.icon + ' ' + entry.activity.phase + ' (' + entry.activity.detail + ')', inProgress.color]
+        : ['Status', state.label + (loadedNow ? ' (loaded)' : ''), state.color],
+      ['Runtime', pname(entry.provider) + (runtimeAvailable ? '' : ' (missing)')],
+      ['Memory', entry.fit === false ? 'Insufficient memory' : memory.label, memory.color],
+      [entry.installed ? 'On disk' : 'Download', size],
+    ]);
+  }
+
+  function technicalDetails() {
+    const otherRuntimes = pairs(chosen)
+      .filter((candidate) => candidate !== pair)
+      .map((candidate) => pname(candidate.provider));
+    const scores = Object.entries(pair.benchmarks);
+    const compatibility = [
+      ['Runtime', pname(pair.provider) + (runtimeInstalled[pair.provider] ? ' (installed)' : ' (missing)')],
+      ['Context', '32,768 tokens'],
+      ['Weights', (pair.bytes ? (pair.bytes / 1e9).toFixed(1) + ' GB, ' : '') +
+        (pair.installed ? 'on disk' : 'download required')],
+      ['Memory fit', memoryStates[pair.fit ?? 'null'].label],
+      ['Offline check', pair.activity?.phase === 'Verifying offline' ? pair.activity.detail :
+        pair.priorContextOnly ? 'Passed at 8K' : pair.ready ? 'Passed for this configuration' :
+        pair.verified ? 'Previously passed' : 'No successful check recorded'],
+    ];
+    if (pair.base_model) compatibility.push(['Base model', pair.base_model]);
+    if (pair.precision) compatibility.push(['Precision', pair.precision]);
+    if (pair.source) compatibility.push(['Artifact source', pair.source]);
+    if (otherRuntimes.length) compatibility.push(['Other runtimes', otherRuntimes.join(', ')]);
+    const benchmarks = scores.map(([key, result]) => [
+      benchmarkNames.get(key) || key,
+      [result.score.toFixed(1) + (key === 'livebench-coding' ? '' : '%'),
+       result.version, result.source].filter(Boolean).join('  '),
+    ]);
+    return facts(compatibility) + '<p class="review-artifact">Publisher benchmarks</p>' +
+      (scores.length
+        ? facts(benchmarks) + '<p>Scores describe the original model.</p>'
+        : '<p>No published scores in this catalog.</p>');
+  }
+
+  function reviewDetails() {
     const runtime = [
       pname(pair.provider),
       runtimeInstalled[pair.provider] ? 'installed' : 'missing',
     ].join(' · ');
-    const otherRuntimes =
-      screen === 'details'
-        ? pairs(chosen)
-            .filter((candidate) => candidate !== pair)
-            .map((candidate) => pname(candidate.provider))
-        : [];
     const memory = memoryStates[pair.fit ?? 'null'];
     const size = pair.bytes ? (pair.bytes / 1e9).toFixed(1) + ' GB' : 'Unknown size';
     const values = [
-      ['Runtime', runtime + (otherRuntimes.length ? ' · also ' + otherRuntimes.join(', ') : '')],
+      ['Runtime', runtime],
       ['Memory', memory.label, memory.color],
       ['Size', size],
       ['State', modelStates[modelState(pair)].label + (loaded === pid(pair) ? ' · loaded' : '')],
     ];
     if (pair.priorContextOnly) values.push(['Verification', 'Passed at 8K · retest at 32K']);
-    if (screen === 'review' && pair.fit !== false) {
+    if (pair.fit !== false) {
       const tasks = [];
       if (!runtimeInstalled[pair.provider]) tasks.push('prepare the runtime');
       if (!pair.installed) tasks.push('download ' + size);
@@ -697,6 +873,9 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
     if (modal.hidden) return;
     const titles = {
       hub: 'Models',
+      progress: 'Model actions',
+      activity: 'Model progress',
+      technical: 'Technical details',
       review: reviewMode === 'verify' ? 'Review offline verification' : 'Review install',
       result: lastResult === 'failed' ? 'Offline check failed' : 'Ready for offline use',
       default: 'Default model',
@@ -728,11 +907,33 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
     if (screen === 'discard')
       info = 'Discard staged settings? Completed simulated library actions are retained.';
     if (screen === 'closed') info = 'Preview closed. No real files, settings or runtimes changed.';
-    const hasModelFacts = screen === 'review' || screen === 'details';
     const title = screen === 'details' ? chosen : titles[screen] || screen;
     const subheading = '<p class="review-artifact">' + esc(chosen) + '</p>';
     let body = '<p>' + esc(info) + '</p>';
-    if (hasModelFacts) body = (screen === 'review' ? subheading : '') + modelDetails();
+    if (screen === 'progress') {
+      const active = data.filter(({activity}) => activity);
+      body = active.length
+        ? active.map(entry => '<div class="progress-entry"><b>' + esc(entry.model) + '</b>  ' +
+            esc(pname(entry.provider)) + '<br><span class="amber">' + inProgress.icon + '</span> ' +
+            esc(entry.activity.phase) + '  ' + esc(entry.activity.detail) + '  ' +
+            esc(entry.activity.elapsed) + '</div>').join('')
+        : '<p>No model actions in progress.</p>';
+    }
+    if (screen === 'activity') {
+      body = subheading + (pair.activity ? facts([
+        ['Status', inProgress.icon + ' ' + pair.activity.phase, inProgress.color],
+        ['Progress', pair.activity.detail],
+        ['Elapsed', pair.activity.elapsed],
+        ['Runtime', pname(pair.provider)],
+      ]) : facts([['Status', 'Ready', 'green'], ['Offline check', 'Test response received']]));
+    }
+    if (screen === 'progress' || screen === 'activity') {
+      body = '<div class="progress-update">Last refresh ' + updateTime.format(progressUpdated) +
+        '  <button type="button" id="progress-refresh" aria-keyshortcuts="Control+U">⌃U refresh now</button></div>' + body;
+    }
+    if (screen === 'details') body = modelSummary(pair, runtimeInstalled[pair.provider], loaded === pid(pair));
+    if (screen === 'technical') body = subheading + technicalDetails();
+    if (screen === 'review') body = subheading + reviewDetails();
     if (screen === 'result') {
       body = subheading + facts([['Runtime', pname(pair.provider)]]);
       if (lastResult === 'failed') body += '<p>Generation timed out. Weights saved.</p>';
@@ -764,7 +965,9 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
       .join('');
     const headingClass = screen === 'result' ? ' class="result-' + lastResult + '"' : '';
     const movementHint = actions.length > 1 ? '↑ ↓ move · ' : '';
-    modal.querySelector('.modal-content').innerHTML =
+    const panel = modal.querySelector('.modal-content');
+    panel.classList.toggle('model-overview', screen === 'details' || screen === 'activity');
+    panel.innerHTML =
       '<h2' +
       headingClass +
       '>' +
@@ -777,6 +980,7 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
       '<div class="modal-hint">' +
       movementHint +
       '↩ Return select · ⎋ Esc back</div>';
+    if ($('#progress-refresh')) $('#progress-refresh').onclick = updateSampleProgress;
     modal.querySelectorAll('[data-index]').forEach(
       (button) =>
         (button.onclick = () => {
@@ -802,6 +1006,7 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
     $('#table').style.setProperty('--pan', pan);
     $('#table').classList.toggle('has-left', pan > 0);
     $('#table').classList.toggle('has-right', pan < max - 1);
+    $('#model-pan-hint').hidden = max < 1;
   }
   function layout() {
     requestAnimationFrame(() => {
@@ -817,8 +1022,7 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
       $('#query').focus({ preventScroll: true });
   }
   function action(a) {
-    if (a === 'expand-filters') editor = !editor;
-    else if (a === 'refresh') {
+    if (a === 'refresh') {
       refreshing = true;
       draw();
       setTimeout(() => {
@@ -828,15 +1032,18 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
         draw();
       }, 500);
       return;
-    } else if (a === 'toggle-filters') filters = !filters;
-    else if (a === 'reset-filters') {
+    } else if (a === 'clear-filters') {
+      state = runtime = fit = benchmark = 'all';
+    } else if (a === 'reset-filters') {
       state = runtime = 'all';
-      fit = initialFit();
-      filters = true;
+      fit = DEFAULT_FIT;
+      benchmark = defaultBenchmark;
     } else if (a === 'toggle-sort') sorting = !sorting;
     else if (a === 'next-sort') {
       sort = sortNames[(sortNames.indexOf(sort) + 1) % sortNames.length];
       sorting = true;
+    } else if (a === 'benchmark') {
+      benchmark = benchmark === 'all' ? defaultBenchmark : 'all';
     } else if (['state', 'runtime', 'fit'].includes(a)) {
       const lists = {
         state: stateChoices,
@@ -848,8 +1055,16 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
       if (a === 'state') state = next;
       if (a === 'runtime') runtime = next;
       if (a === 'fit') fit = next;
-      filters = true;
+    } else if (a === 'progress') {
+      open('progress');
+      return;
     } else if (a === 'cancel') {
+      if (query) {
+        query = '';
+        draw();
+        focusQuery();
+        return;
+      }
       back();
       return;
     } else if (['install', 'verify', 'details'].includes(a)) {
@@ -920,6 +1135,18 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
     if (e.target.tagName === 'BUTTON' && !e.ctrlKey && !e.altKey && (e.key === 'Enter' || e.key === ' '))
       return;
     if (screen !== 'library') {
+      if ((screen === 'activity' || screen === 'progress') && e.ctrlKey && e.code === 'KeyU') {
+        e.preventDefault();
+        updateSampleProgress();
+        return;
+      }
+      if (screen === 'technical' && ['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp'].includes(e.key)) {
+        e.preventDefault();
+        const panel = $('#overlay .modal-content');
+        const step = e.key.startsWith('Page') ? panel.clientHeight : parseFloat(getComputedStyle(panel).lineHeight);
+        panel.scrollTop += (e.key.endsWith('Down') ? 1 : -1) * step;
+        return;
+      }
       if (e.key === 'Escape') {
         e.preventDefault();
         back();
@@ -941,7 +1168,7 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
     }
     let k = e.key.toLowerCase();
     if (e.altKey) {
-      const resultActions = { KeyI: 'install', KeyV: 'verify' };
+      const resultActions = { KeyI: 'install', KeyV: 'verify', KeyP: 'progress' };
       const selected = pickerControls.keys['Alt+' + e.code.slice(3)] || resultActions[e.code];
       if (selected) {
         e.preventDefault();
@@ -958,7 +1185,11 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
         return;
       }
     }
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'PageDown' || e.key === 'PageUp') {
+    if (!e.ctrlKey && !e.altKey && !e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      e.preventDefault();
+      const cellWidth = parseFloat(getComputedStyle($('#native-picker-controls'), '::after').width) / 10;
+      setPan(pan + (e.key === 'ArrowRight' ? 8 : -8) * cellWidth);
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'PageDown' || e.key === 'PageUp') {
       e.preventDefault();
       let step = e.key.startsWith('Page')
         ? Math.max(1, Math.floor($('#rows').clientHeight / 23) - 1)
@@ -985,7 +1216,6 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
   });
   $('#scenario').onchange = () => {
     lastFocus = null;
-    editor = false;
     reset();
     focusQuery();
   };
@@ -997,16 +1227,16 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
   $('#reset').onclick = () => {
     $('#scenario').value = openingScenario;
     lastFocus = null;
-    editor = false;
     pan = 0;
     reset();
     focusQuery();
   };
   const baseBack = back;
   back = function () {
+    const fromProgress = screen === 'progress';
     baseBack();
     if (screen === 'library') {
-      lastFocus = chosen && visible().includes(chosen) ? chosen : visible()[focus];
+      lastFocus = !fromProgress && chosen && visible().includes(chosen) ? chosen : visible()[focus];
       draw();
       focusQuery();
     }
@@ -1015,9 +1245,7 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
   const requestedExample = url.get('example');
   const openingScenario = Object.hasOwn(reviewExamples, requestedExample)
     ? 'review-' + requestedExample
-    : url.get('view') === 'full'
-      ? 'normal'
-      : 'examples';
+    : 'management';
   catalog = JSON.parse($('#sample-catalog').textContent);
   $('#scenario').value = openingScenario;
   reset();
@@ -1029,7 +1257,7 @@ if (new URLSearchParams(location.search).get('view') !== 'resume') {
       state,
       runtime,
       fit,
-      filters,
+      benchmark,
       sort,
       sorting,
       focus,

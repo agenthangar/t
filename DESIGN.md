@@ -92,13 +92,18 @@ previous refresh time and host outcomes. Current hosts use a green ✓, failed
 connections a red ×, and failure reasons amber. Retain a legacy result-count
 fallback for older fzf.
 
-Place active filter values and their shortcuts on a summary row. Alt-F opens the
-inline editor in resume and the model reference. Ctrl-F pauses and restores
-filters, Ctrl-X resets filters, Ctrl-S pauses and resumes sorting, and Ctrl-Y
-cycles sort choices. Preserve query, focus, and applicable marks through
+Place active filter values and their shortcuts on a summary row. In resume,
+Alt-F opens the inline filter editor, Ctrl-F pauses and restores filters,
+and Ctrl-X resets filters. Ctrl-S pauses and resumes sorting,
+and Ctrl-Y cycles sort choices. Preserve query, focus, and applicable marks through
 disclosure and resizing. Keep existing picker-specific hotkeys and pagination.
 Use macOS key labels on macOS and the compact labels when space is tight.
 Each picker supplies the facets, sort choices, and actions that apply to it.
+When the sort corresponds to a visible column, put its direction arrow one
+space after the heading. Use a bold white arrow on the teal selection fill.
+Apply the fill to the one-cell arrow and reserve its space in every sort state
+so the columns stay aligned. Keep the glyph visible in monochrome. Clear the
+arrow when sorting is paused.
 
 Order the legend by table column and use matching glyphs, colors, and meanings
 in rows. In resume, the groups are Status, PRs, and Agent. Status shows attached (●), last verified close (↶), session-reported work
@@ -119,14 +124,50 @@ and downloaded models. It keeps blocked candidates available for inspection and
 explains why a candidate cannot be used. It shares the catalog’s state and memory
 markers and their meanings.
 
-The full catalog starts alphabetically. Sorting is optional. Known memory
-nonfits are hidden initially, and unknown fits remain visible. The model
+The model library starts with estimated memory fits that have a SWE-bench Pro
+score, highest first. Ctrl-B includes models without a score and preserves the
+memory filter and current sort. Use **FILTER** and **SORT** as plain cyan
+section headings, matching **LEGEND**. List the State, Runtime, Memory, and
+Benchmark shortcuts under FILTER, with active values next to their shortcuts.
+Use sentence case for controls.
+Put **Ctrl-F Clear filters** and **Ctrl-X Reset filters** together in bold white
+on the last filter row. Clearing removes every filter. Reset restores the default
+filters. Both preserve the query, sort, and applicable focus.
+List every available sort below SORT, with **Ctrl-Y Next sort** and
+**Ctrl-S Pause sort** in bold white on the last sort row. Mark active filters
+and the current sort with bold cyan text. Keep the sort's direction
+arrow in the column header as well. Each benchmark sort follows
+its column, with missing scores last. LiveBench details retain the release date.
+Ctrl-G can include unknown or blocked memory fits. Memory fit describes the
+context estimate and downloads have a separate disk-space check. The model
 summaries omit “All models,” “Snapshot order,” and long descriptions of
 active filters. Keep Install and Verify in the result shortcuts and keep
 the main listing focused on model data.
+Alt-P opens the read-only Model actions monitor. Show the current phase,
+elapsed time, artifact and runtime for each active library action. Returning
+to the library preserves the query, filters, sort and focused model.
 
-The state marker distinguishes Available (○), Downloaded (↓), Verified (◇),
-and Ready (●). Verified represents a past successful check for that artifact
+Match the open picker's shaded controls panel, aligned legend and amber ↻ for
+work in progress. Align legend labels and markers across rows. Indent wrapped
+entries to the first marker column. Match an action to its exact artifact and runtime. An active
+action replaces that pair's readiness marker without changing its saved readiness.
+Esc clears an active query and otherwise closes the picker.
+
+Enter opens management with status, runtime, memory fit and file size.
+Show the live phase in Status and select View progress while an action is active.
+Use Install or Verify offline when action is needed. Select Back for Ready and
+memory-blocked models. Keep benchmarks and provenance under Technical details.
+Back from progress and review restores the management selection. A completed
+install or verification returns to the library.
+
+Run `python3 scripts/preview_model_library.py` to try the native flow with
+all ten sample states. Clear the initial filters with Ctrl-F to show blocked
+and unknown memory fits.
+
+Use one colored glyph per Status cell in every library view, including sample data.
+Use muted ○ for Available, amber ↓ for Downloaded, purple ◇ for Verified,
+green ● for Ready and amber ↻ for In progress. In the legend, color the glyph
+and keep the label in the standard text color. Verified represents a past successful check for that artifact
 and runtime. Ready requires valid evidence for the current settings. The
 memory column shows only ✓ fits (green), ✕ blocked (red), or ? unknown (muted).
 Use matching colors in the legend and review. Give each available benchmark

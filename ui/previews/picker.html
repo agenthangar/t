@@ -339,6 +339,15 @@
         padding-right: 2ch;
         white-space: pre;
       }
+      .sort-indicator {
+        font-weight: 700;
+        color: var(--white);
+        background: var(--selection);
+        display: inline-block;
+        width: 1ch;
+        text-align: center;
+        line-height: 1;
+      }
       .prs {
         width: 240px;
       }
@@ -1167,6 +1176,23 @@
         min-width: 0;
         color: #7ec8ce;
       }
+      .model-controls-panel {
+        background: #191e25;
+      }
+      #picker .model-controls-panel #marker-legend,
+      #picker .model-controls-panel #memory-legend {
+        display: grid !important;
+        grid-template-columns: 6ch minmax(0, 1fr);
+        gap: 0 2ch;
+      }
+      .model-controls-panel .legend-items {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0 2ch;
+      }
+      .model-controls-panel .legend-items span {
+        white-space: nowrap;
+      }
       #native-picker-controls::after {
         content: '';
         position: absolute;
@@ -1197,6 +1223,10 @@
       .native-heading {
         color: #7ec8ce;
       }
+      #filter .native-picker-line:first-child > .native-heading:first-child,
+      #sort .native-picker-line:first-child > .native-heading:first-child {
+        color: var(--cyan);
+      }
       .native-action {
         color: #c7ced0;
       }
@@ -1208,6 +1238,15 @@
         border-radius: 0;
         line-height: inherit;
         padding: 0;
+      }
+      .native-picker-line button.native-key {
+        color: var(--white);
+        font-weight: 700;
+      }
+      .native-current,
+      .native-picker-line button.native-current {
+        color: var(--cyan);
+        font-weight: 700;
       }
       .native-picker-line button:hover {
         color: white;
@@ -1223,8 +1262,7 @@
       <div class="orientation">
         <strong>t models · Library</strong>
         <p>
-          Compare model states in <b>Row variations</b> or choose a <b>Review example</b> under Scenario.
-          Installs and checks are simulated.
+          Select a model and press <b>Enter</b>. Actions are simulated.
         </p>
       </div>
       <button id="controls-toggle" type="button">F6 controls</button>
@@ -1232,11 +1270,14 @@
         <label
           >Scenario
           <select id="scenario" aria-label="Sample scenario">
-            <option value="examples" selected>Row variations</option>
+            <option value="management" selected>Model states</option>
+            <option value="examples">Row variations</option>
             <option value="normal">Full catalog</option>
+            <option value="activity">Actions in progress</option>
             <option value="missing">Missing runtime</option>
             <option value="error">Offline check fails</option>
             <option value="empty">Empty catalog</option>
+            <optgroup id="manage-examples" label="Manage examples"></optgroup>
             <optgroup id="review-examples" label="Review examples"></optgroup></select
         ></label>
         <button id="run" type="button">Run sample</button
@@ -1270,21 +1311,25 @@
               >
             </div>
             <div id="refresh-gap" class="native-gap" aria-hidden="true"></div>
-            <div id="native-picker-controls" aria-label="Filter and sort">
-              <div id="filter" aria-live="polite"></div>
-              <div id="filter-disclosure"></div>
-              <div id="filter-options" hidden></div>
-              <div id="filter-gap" class="native-gap" aria-hidden="true"></div>
-              <div id="sort" aria-live="polite"></div>
-              <div id="sort-options"></div>
-            </div>
-            <div id="sort-gap" class="native-gap" aria-hidden="true"></div>
-            <div id="legend">
-              <div class="header-row heading legend-heading">LEGEND</div>
-              <div class="header-row session-legend" id="marker-legend">
-                <b class="legend-label">Status</b>
+            <div class="model-controls-panel">
+              <div id="native-picker-controls" aria-label="Filter and sort">
+                <div id="filter" aria-live="polite"></div>
+                <div id="filter-disclosure" hidden></div>
+                <div id="filter-options" hidden></div>
+                <div id="filter-actions" hidden></div>
+                <div id="filter-gap" class="native-gap" aria-hidden="true"></div>
+                <div id="sort" aria-live="polite"></div>
+                <div id="sort-choices" aria-live="polite" hidden></div>
+                <div id="sort-options"></div>
               </div>
-              <div class="header-row legend-prs" id="memory-legend"></div>
+              <div id="sort-gap" class="native-gap" aria-hidden="true"></div>
+              <div id="legend">
+                <div class="header-row heading legend-heading">LEGEND</div>
+                <div class="header-row session-legend" id="marker-legend">
+                  <b class="legend-label">Status</b>
+                </div>
+                <div class="header-row legend-prs" id="memory-legend"></div>
+              </div>
             </div>
           </div>
           <div class="action-zone">
@@ -1309,10 +1354,18 @@
               <button
                 type="button"
                 class="section-action"
+                data-action="progress"
+                aria-keyshortcuts="Alt+P"
+              >
+                <kbd title="Option-P">⌥P</kbd> <span class="progress-label">View progress</span>
+              </button>
+              <button
+                type="button"
+                class="section-action"
                 data-action="details"
                 aria-keyshortcuts="Enter"
               >
-                <kbd>↩<span class="return-word"> Return</span></kbd> Details
+                <kbd>↩<span class="return-word"> Return</span></kbd> Manage
               </button>
               <button
                 type="button"
@@ -1320,15 +1373,16 @@
                 data-action="cancel"
                 aria-keyshortcuts="Escape"
               >
-                <kbd>Esc</kbd> Back
+                <kbd>Esc</kbd> <span id="escape-action">Back</span>
               </button>
+              <span id="model-pan-hint" hidden><kbd>← →</kbd> Pan</span>
             </div>
             <div id="results-gap" class="action-gap" aria-hidden="true"></div>
           </div>
           <div class="table" id="table" role="grid" aria-label="Model catalog">
             <div class="column-row" role="row">
               <div class="fixed-gutter marker-heading" role="columnheader" data-sort-key="readiness">
-                <span>STATE</span>
+                <span>STATUS</span>
               </div>
               <div class="clip"><div class="table-data" id="columns"></div></div>
             </div>
@@ -1357,6 +1411,9 @@
       .fixed-gutter {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
+      .table[aria-label="Model catalog"] {
+        --gutter: max(9ch, 75px);
+      }
       .action-zone {
         padding-left: var(--gutter);
         padding-right: 8px;
@@ -1379,28 +1436,28 @@
         width: 125px;
       }
       .cell.sizecell {
-        width: 82px;
+        width: calc(82px + 2ch);
       }
       .cell.fitcell {
         width: 72px;
       }
       .score-swe-bench-verified-bash-only {
-        width: 158px;
+        width: calc(158px + 2ch);
       }
       .score-swe-bench-pro {
-        width: 130px;
+        width: calc(130px + 2ch);
       }
       .score-deepswe {
-        width: 79px;
+        width: calc(79px + 2ch);
       }
       .score-terminal-bench {
-        width: 135px;
+        width: calc(135px + 2ch);
       }
       .score-livebench-coding {
-        width: 154px;
+        width: calc(154px + 2ch);
       }
       .score-gpqa {
-        width: 50px;
+        width: calc(50px + 2ch);
         padding-right: 0;
       }
       .model-facts {
@@ -1419,6 +1476,9 @@
       }
       .modal-content h2 {
         overflow-wrap: anywhere;
+      }
+      .modal-content.model-overview {
+        max-width: 58ch;
       }
       .modal-content .review-artifact {
         margin-bottom: 0;
@@ -1506,6 +1566,39 @@
         text-overflow: ellipsis;
         white-space: pre;
       }
+      .result-row.in-progress {
+        background-color: #393025;
+      }
+      .result-row.in-progress.selected {
+        background-color: #67481f;
+      }
+      .result-row.in-progress .fixed-gutter {
+        background-color: inherit;
+      }
+      .result-row.in-progress.selected .fixed-gutter > :first-child {
+        color: var(--white);
+      }
+      .result-row.in-progress .modelcell .model-detail {
+        color: var(--amber);
+        font-weight: 700;
+      }
+      .progress-update {
+        color: var(--muted);
+        margin-bottom: var(--line);
+      }
+      .progress-entry {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        margin-bottom: var(--line);
+      }
+      #progress-refresh {
+        background: transparent;
+        border: 0;
+        padding: 0;
+        color: var(--green);
+        font: inherit;
+        cursor: pointer;
+      }
       .model-detail:hover {
         color: var(--cyan);
       }
@@ -1525,6 +1618,9 @@
         padding-top: var(--line);
       }
       @media (max-width: 620px) {
+        .table[aria-label="Model catalog"] {
+          --gutter: 9ch;
+        }
         .result-actions .return-word {
           display: none;
         }

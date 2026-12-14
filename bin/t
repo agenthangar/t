@@ -13653,6 +13653,7 @@ WORK
 CONFIGURATION
   runners   Configure test targets and run worktree snapshots
   config    Manage local settings
+  models    Browse, install, and verify local models
   mcp       Inspect MCP servers and manage t session tools
   workflow  Manage named workflows and instructions
   profile   Manage reusable AGENTS.md instructions
@@ -13670,7 +13671,7 @@ OPTIONS
 EXAMPLES
   t config onboard        Discover agents, repos, and hosts again
   t session open api      Open or reattach an api session
-  t ideate                Brainstorm before creating a repository
+  t models                Open the local model library
 
 LEARN MORE
   t help <noun> [verb]      Show command details
@@ -13831,7 +13832,7 @@ Run t help idea <verb> for details.
 
 COMMANDS
   list     Show cached coding evaluations and estimated machine fit
-  refresh  Update public metadata; never download model weights
+  refresh  Check the inventory for published benchmark scores
   show     Inspect exact artifact, benchmark sources and measurements
   install  Download and verify an explicit model
   measure  Measure installed inference on this machine
@@ -14272,6 +14273,12 @@ def build_parser():
                    help="show version, active source, and current worktree")
     sub = p.add_subparsers(dest="verb", metavar="<verb>")
     p._group_parsers = {}
+    sub.add_parser('models', help='browse, install, and verify local models',
+        description='Open the machine-wide model library in a terminal. Enter manages the focused model. '
+                    'Alt-I reviews install, Alt-V reviews verification, and Alt-P shows progress. '
+                    'Defaults show memory-fit models with a SWE-bench Pro score. Ctrl-B includes unscored models. '
+                    'Ctrl-F clears filters and Ctrl-X restores defaults.',
+        epilog='EXAMPLES\n  t models\n  t config models list --json')
     sub.add_parser('ideate', help='brainstorm a new idea or continue a saved draft',
         description='Open the private idea menu. Uses your configured native Codex or Claude agent and global workflow. '
                     'No repository or GitHub login is needed for brainstorming. Requires a terminal.')
@@ -15392,14 +15399,15 @@ EXAMPLES
                   "measure":"measure a local model on this machine"}[verb],
             description="User-wide local model catalog. Explicit model selection; no repository inference. "
                         "Memory fit is estimated. Publisher benchmarks are not local measurements." +
-                        (" Install reuses downloaded files and verifies a response at the requested context." if verb == "install" else ""),
+                        {"install": " Install reuses downloaded files and verifies a response at the requested context.",
+                         "refresh": " Check the inventory against public benchmark leaderboards. This downloads metadata only."}.get(verb, ""),
             epilog=f"EXAMPLES\n  t config models {verb}" + (" mlx-community/Qwen3.8-27B-8bit" if verb not in ("list", "refresh") else ""))
         leaf.add_argument("--provider", choices=("ollama", "lmstudio", "mlx-vlm"), help="filter or select the local runtime")
         leaf.add_argument("--context", type=int, default=32768, metavar="TOKENS", help="context capacity for fit and inference; default: 32768")
         leaf.add_argument("--json", action="store_true", help="print structured artifact metadata")
         if verb in ("list", "refresh"):
             leaf.add_argument("--benchmark", metavar="DATE", help="choose a LiveBench release (YYYY-MM-DD)")
-            leaf.add_argument("--suite", choices=("swe-bench-verified-bash-only", "swe-bench-pro", "deepswe", "gpqa", "terminal-bench", "livebench-coding"), help="select one evaluation suite; default: SWE-bench Verified bash-only")
+            leaf.add_argument("--suite", choices=("swe-bench-verified-bash-only", "swe-bench-pro", "swe-bench-verified", "deepswe", "gpqa", "terminal-bench", "livebench-coding"), help="select one evaluation suite; default: SWE-bench Pro")
         else:
             leaf.add_argument("model_name", metavar="MODEL", help="exact artifact ID from models list")
         if verb == "install":
@@ -16006,8 +16014,23 @@ def cmd_idea(cfg, args):
     return runpy.run_path(str(Path(_t_source_root()) / 'libexec/t_ideate.py'))['run'](cfg, args, globals())
 
 
+def cmd_models(cfg, args):
+    sys.path.insert(0, str(Path(_t_source_root()) / 'libexec'))
+    try:
+        from t_model_library import command
+        return command(globals())
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f't models: {exc}', file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        sys.path.pop(0)
+
+
 IMPLEMENTED = {
     "ideate": cmd_idea, "idea": cmd_idea,
+    "models": cmd_models,
     "remote": cmd_remote,
     "session": cmd_automatic_recovery,
     "__advisories": cmd_advisories,

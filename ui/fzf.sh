@@ -214,6 +214,62 @@ SH
     --preview-window="$_t_paged_preview_window" < "$_t_paged_rows"
 )
 
+# Model library content in the shared filtered profile. The controller owns
+# catalogue snapshots and actions; fzf owns search input and row selection.
+_t_fzf_model_library() (
+  _t_model_query=$1 _t_model_focus=$2
+  _t_model_size=$(stty size </dev/tty 2>/dev/null) || _t_model_size='24 80'
+  export T_PICKER_VIEWS="$T_MODEL_LIBRARY"
+  export T_PICKER_HEADER_HEIGHT="${_t_model_size%% *}"
+  _t_model_width=${_t_model_size#* }
+  _t_model_inset=12 _t_model_info=default
+  if [ "$T_PICKER_HEADER_HEIGHT" -le 14 ] || [ "$_t_model_width" -le 60 ]; then
+    _t_model_inset=5
+  fi
+  if [ "$T_PICKER_HEADER_HEIGHT" -le 14 ]; then _t_model_info=inline; fi
+  export T_PICKER_HEADER_WIDTH=$(( _t_model_width - _t_model_inset ))
+  export T_PICKER_CURRENT="$T_PICKER_VIEWS/current" T_PICKER_CURRENT_HEADER="$T_PICKER_VIEWS/current-header"
+  rm -f "$T_PICKER_VIEWS/pan-port" "$T_PICKER_VIEWS/pan-size" "$T_PICKER_VIEWS/pan-sync-ack" "$T_PICKER_VIEWS/restore-pos.json"
+  _t_model_help=$(command fzf --help </dev/null)
+  _t_model_legacy=
+  unset T_PICKER_PAN T_PICKER_LEGACY_COLUMNS
+  case $_t_model_help in
+    *--header-border*) ;;
+    *) export T_PICKER_LEGACY_COLUMNS=1; _t_model_legacy=1 ;;
+  esac
+  _t_model_pos=$(python3 "$T_HOME/libexec/t_model_library.py" "$T_PICKER_VIEWS" initial "$_t_model_query" "$_t_model_focus") || return $?
+  # shellcheck disable=SC2016
+  _t_model_helper='python3 "$T_HOME/libexec/t_model_library.py" "$T_PICKER_VIEWS"'
+  _t_model_bind="start:$_t_model_pos,ctrl-c:abort,tab:down,shift-tab:up"
+  set -- --height=100% --info="$_t_model_info" --no-multi --sync --disabled --no-sort --no-hscroll \
+    --delimiter="$(printf '\t')" --with-nth=-1 --ansi --print-query \
+    --expect=enter,ctrl-/,alt-i,alt-v,alt-p,esc --prompt='models > ' --query="$_t_model_query" \
+    --header="$(cat "$T_PICKER_CURRENT_HEADER")"
+  case $_t_model_help in
+    *--listen*)
+      export T_PICKER_PAN=1 FZF_API_KEY
+      FZF_API_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))') || return $?
+      # shellcheck disable=SC2016
+      _t_model_port='execute-silent(printf "%s" "$FZF_PORT" > "$T_PICKER_VIEWS/pan-port")'
+      _t_model_bind="start:$_t_model_pos+$_t_model_port,${_t_model_bind#*,}"
+      # shellcheck disable=SC2016
+      set -- "$@" --listen=127.0.0.1:0 --bind='f11:execute-silent(cp "$T_PICKER_VIEWS/pan-sync-request" "$T_PICKER_VIEWS/pan-sync-ack")'
+      ;;
+  esac
+  for _t_model_spec in change:search ctrl-f:clear-filters ctrl-t:state ctrl-r:runtime \
+      ctrl-g:fit ctrl-b:benchmark ctrl-x:reset ctrl-u:refresh ctrl-s:sorting ctrl-y:next left:pan-left right:pan-right; do
+    _t_model_call="$_t_model_helper ${_t_model_spec#*:} {q} {1}"
+    if [ -n "$_t_model_legacy" ]; then
+      # shellcheck disable=SC2016
+      _t_model_reload='reload-sync(cat "$T_PICKER_CURRENT")+transform-header(cat "$T_PICKER_CURRENT_HEADER")'
+      _t_model_bind="$_t_model_bind,${_t_model_spec%:*}:execute-silent($_t_model_call)+$_t_model_reload"
+    else
+      _t_model_bind="$_t_model_bind,${_t_model_spec%:*}:transform($_t_model_call)"
+    fi
+  done
+  T_PICKER_KEEP_EMPTY=1 _t_fzf --bind="$_t_model_bind" "$@" < "$T_PICKER_CURRENT"
+)
+
 # Resume-style session picker with a reversible default filter. Keep both views
 # in private files so Ctrl-A can reload inside fzf without dropping the query.
 # Arguments: default rows, all rows, action, filter label, legend, show-all, fzf args.
@@ -225,6 +281,11 @@ _t_fzf_filtered() (
   [ -z "${ZSH_VERSION:-}" ] || _t_fzf_worker _t_fzf_filtered "$@"
   if [ "${T_DISCOVERY_COLLECTOR:-}" = 1 ]; then
     unset T_OPEN_OBSERVE
+  fi
+  if [ -n "${T_MODEL_LIBRARY:-}" ]; then
+    shift 6
+    _t_fzf_model_library "$@"
+    return $?
   fi
   _t_picker_default=$1 _t_picker_all=$2 _t_picker_action=$3
   _t_picker_label=$4 _t_picker_legend=$5 _t_picker_show_all=$6

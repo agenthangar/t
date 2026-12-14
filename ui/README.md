@@ -1313,6 +1313,10 @@ bindings, marks, or legends. The profiles preserve `FZF_DEFAULT_OPTS`, while
 scoping the cyan/green theme to `t` pickers. All terminal state changes must
 be restored in `finally` or a shell trap, including cancellation and failures.
 
+For single-column sorts, use the [shared sort indicator](../DESIGN.md#picker-design-reference)
+beside the heading. The terminal renderer provides `picker_sort_heading`,
+and HTML previews pair the styled arrow with `aria-sort` on the heading.
+
 Use the existing `_RailUI` instance for inline flows. `intro`, `section`,
 `row`, `chrome`, and `frame` define the design; `pick` combines them for
 ordinary menus. Editable lists use `row` and `frame` with `(line, item_key)`
@@ -1942,6 +1946,18 @@ missing refreshed identity and cancellation preserve the workflow selection and
 retain downloaded files. Retries require another explicit choice. Compatibility
 or disk-space blocks show their reason and return to choosing another model.
 Use default and resets remain configuration-only and do not run/download a model.
+
+The machine-wide `t models` library opens directly in a terminal. It starts
+with estimated memory fits ordered by SWE-bench Pro score. The sorted column
+shows the shared direction indicator and puts missing scores last. Ctrl-G
+changes the memory filter and Ctrl-R selects LM Studio, MLX VLM, or Ollama.
+Ctrl-U reloads
+cached metadata and current receipts. Alt-I and Alt-V review installation and
+verification for the focused artifact/runtime. Enter opens model details.
+Only a confirmed action can download files, prepare a runtime, or generate a
+test response. Verification reuses the selected runtime and files, and returns
+to the same search and artifact with refreshed readiness. Redirected invocations
+point to the cached `t config models list` command.
 
 `t config models show` remains read-only; install and measure are explicit-artifact
 actions. `--download-only` does not claim inference readiness. No list/show mode

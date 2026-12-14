@@ -55,7 +55,8 @@ the user's browser. Reuse the shared session picker for
 interactive issue selection; allow multiple independent issues to be selected,
 but never start a second live owner for one issue. Do not add a bare `t issue`
 target form or a new public single-word command except the reviewed `t share`
-context handoff command, the reviewed `t ideate` private-idea menu, and the reviewed `t move` alias for `t session move`.
+context handoff, `t ideate` private-idea menu, `t move` alias for `t session move`,
+and `t models` library.
 Run `python3 scripts/lint_cli.py`
 after CLI changes; CI enforces this command contract.
 Command-group help must show repository argument positions and explain inference
