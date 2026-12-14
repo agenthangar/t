@@ -6813,7 +6813,7 @@
           "layout": "machine"
         }
       },
-      "notes": " Model lists use shared aligned comparison columns and a status/benchmark legend, including missing evidence. Workflow controls use Lead model and Lead reasoning effort. Inference exposes default task (900s), maximum task (1800s), inactivity (300s), and queue wait (300s), with a scoped time-limit reset; queued time is excluded from execution and inactivity. Existing command modes and read-only boundaries are unchanged.",
+      "notes": " Model lists use shared aligned comparison columns and a status/benchmark legend, including missing evidence. Workflow controls use Lead model and Lead reasoning effort. Inference exposes default task (900s), maximum task (1800s), inactivity (300s), and queue wait (300s), with a scoped time-limit reset; queued time is excluded from execution and inactivity. Existing command modes and read-only boundaries are unchanged. Checks inventory identities against public leaderboards and retains last successful source data when a source is unavailable. It fetches metadata only. JSON includes source freshness and per-artifact lookup status.",
       "layout": "mixed"
     },
     "config models show": {
@@ -13116,6 +13116,57 @@
       },
       "notes": "Host follows the complete action. Child command safeguards and argument meanings are preserved.",
       "layout": "mixed"
+    },
+    "models": {
+      "patterns": [
+        "filtered",
+        "detail",
+        "review",
+        "action"
+      ],
+      "renderer": "mixed",
+      "scope": "local machine; cached catalog and explicit artifact readiness",
+      "confirmation": "review",
+      "tests": [
+        "tests/test_model_library.py::test_library_terminal",
+        "tests/test_model_library.py::test_library_management_examples",
+        "tests/test_model_library.py::test_library_help_and_redirect"
+      ],
+      "modes": {
+        "default": {
+          "argv": [
+            "models"
+          ],
+          "patterns": [
+            "filtered",
+            "review",
+            "action"
+          ],
+          "read_only": false,
+          "terminal": true,
+          "tests": [
+            "tests/test_model_library.py::test_library_terminal",
+            "tests/test_model_library.py::test_library_management_examples"
+          ],
+          "layout": "model-library"
+        },
+        "nonterminal": {
+          "argv": [
+            "models"
+          ],
+          "patterns": [
+            "detail"
+          ],
+          "read_only": true,
+          "terminal": false,
+          "tests": [
+            "tests/test_model_library.py::test_library_help_and_redirect"
+          ],
+          "layout": "plain"
+        }
+      },
+      "notes": "Bare terminal opens the Library. Install and verify have explicit runtime and model review. Redirected invocation explains how to read the catalogue without starting a picker. Default filters require estimated memory fit and a SWE-bench Pro score. Ctrl-B includes unscored models independently of memory and sort. FILTER and SORT use plain cyan headings. List each filter shortcut once, with the current value beside it when active. Mark active filter and sort choices with bold cyan. The final filter row contains Ctrl-F Clear filters and Ctrl-X Reset filters. Both preserve search, sort and applicable focus. The final sort row contains Ctrl-Y Next sort and Ctrl-S Pause sort or Resume sort. Both action rows use bold white text. Ctrl-U rereads the cached catalog. Alt-P opens the read-only Model actions monitor and preserves the library selection on return. Enter opens model management with contextual install, verification and progress actions. Esc clears the search before closing the library.",
+      "layout": "model-library"
     },
     "ideate": {
       "patterns": [

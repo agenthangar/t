@@ -15,6 +15,7 @@ const pickerView = (() => {
 
   const roles = {
     '1;4;97;48;5;23': 'native-selected',
+    '1;36': 'native-current',
     90: 'native-hint',
     36: 'native-heading',
     37: 'native-action',
@@ -36,7 +37,7 @@ const pickerView = (() => {
       const content = parts[index + 1];
       if (!content) continue;
       const role = roles[parts[index]];
-      const match = keys && content.match(/^([⌃⌥])([A-Z]) /);
+      const match = keys && content.match(/^(?:▸ )?([⌃⌥])([A-Z]) /);
       const shortcut = match && (match[1] === '⌃' ? 'Control+' : 'Alt+') + match[2];
       const action = shortcut && keys[shortcut];
       if (action) {
@@ -50,6 +51,7 @@ const pickerView = (() => {
           '" aria-keyshortcuts="' +
           shortcut +
           '"' +
+          (role ? ' class="' + role + '"' : '') +
           disclosure +
           '>' +
           esc(content) +

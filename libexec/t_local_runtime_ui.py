@@ -247,7 +247,7 @@ def copy_command(command):
     subprocess.run(target, input=command, text=True, check=True, timeout=5)
 
 
-def run_model_action(ui, operation, model, preflight=False):
+def run_model_action(ui, operation, model, preflight=False, *, show_result=True, provider=None):
     """Cancellable action page; a task is accepted before claiming inference readiness."""
     cancel = threading.Event()
     lease = helper('t_model_preflight')['prepare'](ui, model) if preflight else None
@@ -257,24 +257,70 @@ def run_model_action(ui, operation, model, preflight=False):
         cancel.test_token = lease.token
     result = {}
     started = time.time()
+    phase = 'Starting model action'
+    progress_path = None
+    progress_lock = threading.Lock()
+    if provider:
+        service = manager()
+        try:
+            directory = service['private_directory'](service['root']() / 'model-actions')
+            identity = service['process_identity'](os.getpid())
+            if identity:
+                progress_path = directory / (secrets.token_hex(12) + '.json')
+        except (OSError, ValueError):
+            pass
+
+    def report_progress(message):
+        nonlocal phase
+        with progress_lock:
+            if progress_path and (message != phase or not progress_path.exists()):
+                try:
+                    service['write_json'](progress_path, dict(model=model, provider=provider, phase=message,
+                                                             started=started, pid=os.getpid(), identity=identity))
+                except OSError:
+                    pass
+            phase = message
+
+    cancel.report_progress = report_progress
+    report_progress(phase)
+
     def run():
+        nonlocal progress_path
         try:
             with helper('t_progress')['quiet']():
                 result['value'] = operation(cancel)
         except Exception as exc:
             result['error'] = str(exc)
         finally:
+            with progress_lock:
+                if progress_path:
+                    try:
+                        progress_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    progress_path = None
             if lease:
                 lease.close()
     thread = threading.Thread(target=run, daemon=True)
     thread.start()
     lines = []
     def refresh():
-        view = manager()['status']()
-        rows = [x for x in view.get('requests', []) if getattr(cancel, 'client_id', None) and x.get('client') == cancel.client_id and x['created'] >= started]
-        lines[:] = [model.split('/')[-1], label(rows[-1]['state']) if rows else 'Preparing model action…']
+        client_id = getattr(cancel, 'client_id', None)
+        try:
+            view = manager()['status']() if client_id else {}
+        except (OSError, ValueError):
+            view = {}
+        rows = [x for x in view.get('requests', []) if x.get('client') == client_id and x['created'] >= started]
+        elapsed = int(time.time() - started)
+        lines[:] = [model.split('/')[-1], phase, f'Elapsed {elapsed}s']
         if rows:
             row = rows[-1]
+            current = label(row['state'])
+            if row.get('kind') == 'verification':
+                current = {'loading': 'Loading for offline verification',
+                           'running': 'Verifying offline response'}.get(row['state'], current)
+            lines[1] = current
+            report_progress(current)
             lines.extend(['Queue       ' + str(row.get('queue_position') or '—'),
                           'Waited      ' + str(row.get('queue_seconds', 0)) + 's'])
             if row.get('error'):
@@ -287,8 +333,10 @@ def run_model_action(ui, operation, model, preflight=False):
     try:
         while thread.is_alive():
             refresh()
-            choice = ui.pick('Model test', [('refresh', 'Refresh progress'), ('cancel', 'Cancel this test')], context=lines, refresh=refresh)
+            title = 'Downloading model' if provider and not preflight else 'Model test'
+            choice = ui.pick(title, [('refresh', 'Refresh progress'), ('cancel', 'Cancel')], context=lines, refresh=refresh)
             if choice in (None, 'cancel'):
+                report_progress('Cancelling')
                 cancel.set()
                 thread.join(timeout=35)
                 if thread.is_alive():
@@ -302,9 +350,14 @@ def run_model_action(ui, operation, model, preflight=False):
         page(ui, 'Model test cancelled', ['This test stopped. Downloaded files are retained.'])
         return None
     if result.get('error'):
-        page(ui, 'Model action failed', [result.get('runtime_error') or result['error'], 'Downloaded files and previous verification evidence are retained.'])
+        error = result.get('runtime_error') or result['error']
+        if not show_result:
+            return {'error': error}
+        page(ui, 'Model action failed', [error, 'Downloaded files and previous verification evidence are retained.'])
         return None
     value = result.get('value', {})
+    if not show_result:
+        return value
     if value.get('ready'):
         provider = value.get('provider')
         page(ui, 'Ready for offline use', [model, 'Runtime   ' + provider] if provider else [model])
@@ -318,13 +371,43 @@ def monitor_lines(view):
                                       for x in view.get('requests', [])[-12:]]
 
 
-def monitor_cli(ui):
+def model_actions():
+    """Return current library actions for live process identities."""
+    service = manager()
+    actions = []
+    owners = {}
+    now = time.time()
+    for path in (service['root']() / 'model-actions').glob('*.json'):
+        try:
+            row = service['read_json'](path)
+            if not row:
+                continue
+            pid = row['pid']
+            if pid not in owners:
+                owners[pid] = service['process_identity'](pid)
+            if row['identity'] and owners[pid] == row['identity']:
+                elapsed = int(now - row['started'])
+                actions.append(dict(model=clean(row['model']), provider=clean(row['provider']),
+                                    phase=clean(row['phase']), elapsed=max(0, elapsed),
+                                    started=row['started']))
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+    return sorted(actions, key=lambda row: row['started'])
+
+
+def model_action_lines():
+    return [f"{row['phase']}  {row['elapsed']}s  {row['model']}  {row['provider']}"
+            for row in model_actions()] or ['No model actions in progress.']
+
+
+def monitor_cli(ui, *, actions=False):
     focus = 0
     while True:
-        lines = monitor_lines(manager()['status']())
+        lines = model_action_lines() if actions else monitor_lines(manager()['status']())
         focus = min(focus, max(0, len(lines) - 1))
         display = [('  ' + ui.clip(text, ui.cols() - 4), i) for i, text in enumerate(lines)]
-        ui.frame('Local model usage', display, focus, '↑↓ scroll · q back · refreshes every second')
+        title = 'Model actions' if actions else 'Local model usage'
+        ui.frame(title, display, focus, '↑↓ scroll  Esc/q back  Refreshes every second')
         ready, _, _ = select.select([sys.stdin], [], [], 1)
         if ready:
             key = ui.read_key()
