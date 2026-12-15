@@ -51,7 +51,7 @@ This tag contains the December worktree consolidation. Install it in a dedicated
 and keep that directory in place because the installer links to its files.
 
 ```sh
-git clone --depth 1 --branch v0.6.24-alpha.1 https://github.com/agenthangar/t.git "$HOME/t-alpha"
+git clone --depth 1 --branch v0.6.24-alpha.2 https://github.com/agenthangar/t.git "$HOME/t-alpha"
 "$HOME/t-alpha/install.sh"
 "$HOME/bin/t" --version
 ```

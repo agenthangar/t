@@ -95,6 +95,10 @@ jobs:
           fzf: ${{ matrix.fzf }}
       - name: Required rendered layout contracts
         run: python3 scripts/design_check.py run
+      - name: Shared colors, geometry and real keyboard flows
+        run: >-
+          python -m pytest tests/test_picker_filters.py tests/test_picker_navigation.py tests/test_picker_ui.py
+          tests/test_tui.py tests/test_help_style.py tests/test_command_patterns.py
       - name: Standalone HTML picker reference
         if: matrix.fzf == '0.74.5'
         shell: bash
@@ -198,23 +202,6 @@ jobs:
           path: artifacts/
           if-no-files-found: error
           retention-days: 14
-  design-adherence:
-    name: Terminal design / fzf ${{ matrix.fzf }}
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        fzf: ['0.44.1', '0.74.5']
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/test-runtime
-        with:
-          fzf: ${{ matrix.fzf }}
-      - run: python3 scripts/lint_cli.py
-      - name: Shared colors, geometry and real keyboard flows
-        run: >-
-          python -m pytest tests/test_picker_filters.py tests/test_picker_navigation.py tests/test_picker_ui.py
-          tests/test_tui.py tests/test_help_style.py tests/test_command_patterns.py
   coverage:
     needs: [scope, pytest]
     name: Combined Linux coverage
