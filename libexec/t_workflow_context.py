@@ -1,4 +1,4 @@
-"""Read-only native SessionStart context adapter."""
+"""Scoped native workflow context and session-boundary delivery."""
 import json
 from pathlib import Path
 import re
@@ -12,9 +12,13 @@ def context(tool, cwd):
     if saved is None:
         return ''
     text = w['resolve_context'](document, cwd, tool)['text']
+    appearance = runpy.run_path(str(Path(__file__).with_name('t_session_appearance.py')))
+    runtime = appearance['reporting_context'](tool, cwd)
+    if runtime:
+        text += '\n\n' + runtime
     # Native hook output has finite context limits. Never silently truncate a
     # safety rule or custom instruction: request the complete scoped read.
-    return text if len(text.encode('utf-8')) <= 8000 else w['fallback'](tool)
+    return text if len(text.encode('utf-8')) <= 8000 else w['fallback'](tool) + ('\n\n' + runtime if runtime else '')
 
 
 def stage_guidance(appearance, tool, sid, cwd):
@@ -43,6 +47,12 @@ def stage_guidance(appearance, tool, sid, cwd):
         parts.append('Use ' + model + ' for every enabled model stage.')
     parts.append('Keep repository and delivery requirements in force.')
     return ' '.join(parts)
+
+
+
+def turn_context(tool, cwd, sid, *, boundary='turn'):
+    sync = runpy.run_path(str(Path(__file__).with_name('t_workflow_sync.py')))
+    return sync['boundary_context'](tool, cwd, sid, boundary=boundary)
 
 
 if __name__ == '__main__':

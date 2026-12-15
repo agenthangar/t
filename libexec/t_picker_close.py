@@ -17,7 +17,7 @@ from t_progress import spinner as _spinner
 from t_session_details import clip_columns
 
 KEYS = ('ctrl-n', 'enter', 'ctrl-k', 'space', 'tab', 'ctrl-a', 'ctrl-f', 'ctrl-l', 'ctrl-x', 'ctrl-t', 'ctrl-g', 'ctrl-d', 'ctrl-o', 'ctrl-r',
-        'ctrl-u', 'ctrl-p', 'ctrl-b', 'ctrl-v', 'ctrl-e', 'ctrl-w', 'ctrl-s', 'ctrl-y', 'alt-s', 'alt-t', 'alt-r', 'alt-g', 'alt-o', 'alt-v')
+        'ctrl-u', 'ctrl-p', 'ctrl-b', 'ctrl-v', 'ctrl-e', 'ctrl-w', 'ctrl-s', 'ctrl-y', 'alt-s', 'alt-c', 'f5', 'alt-h', 'f4', 'alt-t', 'alt-r', 'alt-g', 'alt-o', 'alt-v')
 HEADER = 'transform-header(cat "$T_PICKER_CURRENT_HEADER")'
 
 
@@ -45,12 +45,13 @@ def prune(directory, row):
 def status(directory, message):
     path = directory / 'current-header'
     lines = path.read_text().splitlines()
-    if lines and lines[0].startswith('Close: '):
+    if lines and lines[0].lstrip().startswith('Close: '):
         lines.pop(0)
     width = int(os.environ.get('T_PICKER_HEADER_WIDTH', '60'))
     message = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', message)
     message = ''.join(c for c in message if c.isprintable())
-    path.write_text(clip_columns('Close: ' + message, width) + '\n' + '\n'.join(lines) + '\n')
+    inset = ' ' * int(os.environ.get('T_PICKER_HEADER_INSET', '0'))
+    path.write_text(inset + clip_columns('Close: ' + message, width) + '\n' + '\n'.join(lines) + '\n')
 
 
 class Picker:
@@ -135,6 +136,7 @@ def update(directory, changed):
                 pass
     finally:
         (directory / 'update.pid').unlink(missing_ok=True)
+        (directory / 'close-busy').unlink(missing_ok=True)
 
 
 def close(directory, row, query=''):
@@ -231,6 +233,8 @@ def observe_open(cfg, cache, parse, format_rows):
     directory = Path(os.environ['T_PICKER_VIEWS'])
     repo = os.environ.get('T_OPEN_REPO') or None
     profile = os.environ.get('T_PICKER_SESSION_FILTERS', 'open')
+    source_file = directory / 'source'
+    defer_details = profile == 'open' and source_file.stat().st_size == 0
     roots = ()
     if repo in cfg.repos:
         root = cfg.repos[repo]
@@ -261,7 +265,7 @@ def observe_open(cfg, cache, parse, format_rows):
             return
         local = next((host for host in snapshot.get('hosts', []) if host['host'] == 'local'), None)
         revision = local.get('live_revision') if local else None
-        if local and (manual or hydrated is None or revision != last_revision):
+        if local and (manual or (not defer_details and (hydrated is None or revision != last_revision))):
             with refreshing_header(directory, picker, profile, cache['resume_health'](snapshot)):
                 snapshot = cache['hydrate_local'](cfg, snapshot, roots)
             local = next(host for host in snapshot['hosts'] if host['host'] == 'local')
@@ -271,6 +275,9 @@ def observe_open(cfg, cache, parse, format_rows):
         elif local and hydrated is not None:
             local['value'] = hydrated
             local.setdefault('terminals', hydrated_terminals)
+        if local and ('terminals' in local or not snapshot.get('loading') and not local.get('live_pending')):
+            # Let the first live inventory reach the picker before its transcript scan.
+            defer_details = False
         if completion and completion(snapshot):
             completion = None
         health = cache['resume_health'](snapshot)
@@ -290,7 +297,7 @@ def observe_open(cfg, cache, parse, format_rows):
             previous_health = health
         source = cache['rows'](snapshot, repo=repo, local_roots=roots,
                                move_only=profile == 'move')
-        previous = (directory / 'source').read_text()
+        previous = source_file.read_text()
         if source == previous and not manual:
             continue
         terminals = { (host['host'], label): terminal
@@ -302,8 +309,9 @@ def observe_open(cfg, cache, parse, format_rows):
         heading, *display = rows or ['']
         stamped_display = []
         for line, raw in zip(display, source.splitlines(), strict=True):
-            key = tuple(line.split('\t')[:2])
-            stamped = line + '\t' + terminals.get(key, '')
+            host, label, state, _ = line.split('\t', 3)
+            numbered_local = host == 'local' and state in ('attached', 'detached') and re.fullmatch(r'.+-[0-9]+', label)
+            stamped = line + '\t' + terminals.get((host, label), 'unverified' if numbered_local else '')
             encoded = base64.b64encode(raw.encode()).decode()
             stamped += '\t' + raw.split('\t')[1] + '\t' + encoded
             stamped_display.append(stamped)
@@ -368,6 +376,27 @@ def append(directory, query):
            os.environ.get('T_PICKER_COLUMNS') or data['heading'])
     start_update(directory, True)
     staged.unlink()
+
+
+
+
+def keys(directory):
+    from t_picker_theme import show_keys
+    if show_keys():
+        # fzf services HTTP only after execute returns. Reuse the owned updater
+        # slot so cancellation cleanup also owns this bounded abort request.
+        env = {key: value for key, value in os.environ.items() if not key.startswith('COV_CORE_')}
+        worker = subprocess.Popen([sys.executable, __file__, 'abort'],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, env=env)
+        (directory / 'update.pid').write_text(str(worker.pid))
+
+
+def abort(directory):
+    try:
+        Picker(0).request('abort')
+    finally:
+        (directory / 'update.pid').unlink(missing_ok=True)
 
 
 if __name__ == '__main__':

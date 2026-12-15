@@ -37,6 +37,382 @@ def snapshot(tmp_path, profile='open'):
     return tmp_path
 
 
+def unified_snapshot(filters, monkeypatch, tmp_path):
+    from test_picker_ui import unified_mockup_rows
+    import t_picker_viewport
+    columns, rows = unified_mockup_rows()
+    (tmp_path / 'source').write_text(rows)
+    (tmp_path / 'all').write_text(rows)
+    (tmp_path / 'columns').write_text(columns)
+    monkeypatch.setenv('T_PICKER_UNIFIED', '1')
+    monkeypatch.setenv('T_PICKER_HEADER_HEIGHT', '36')
+    monkeypatch.setattr(t_picker_viewport, 'search', lambda rows, query: rows)
+    filters.render(tmp_path, 'resume', 'current', 120)
+    return rows.splitlines()
+
+
+def test_unified_focus_updates_actions_without_rebuilding_rows(filters, monkeypatch, tmp_path):
+    rows = unified_snapshot(filters, monkeypatch, tmp_path)
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()
+              if p.name not in ('current-header', 'open-focus', 'open-position')}
+    def unexpected(*args, **kwargs):
+        pytest.fail('focus must not reload or refilter the snapshot')
+    monkeypatch.setattr(filters, 'metadata', unexpected)
+    monkeypatch.setattr(filters, 'choose', unexpected)
+    saved = next(row for row in rows if 'Restore keyboard navigation' in row)
+    filters.render(tmp_path, 'resume', 'focus', 120, facet=saved)
+    assert 'Enter resume' in (tmp_path / 'current-header').read_text()
+    live = rows[0]
+    filters.render(tmp_path, 'resume', 'focus', 120, facet=live)
+    assert 'Enter open' in (tmp_path / 'current-header').read_text()
+    assert '→ expand' in (tmp_path / 'current-header').read_text()
+    assert before == {name: (tmp_path / name).read_bytes() for name in before}
+
+
+def test_unified_wip_uses_the_same_evidence_as_the_status_icon(filters, monkeypatch, tmp_path):
+    rows = unified_snapshot(filters, monkeypatch, tmp_path)
+    preview_row = next(row.split('\t') for row in rows if 'Measure upload latency' in row)
+    preview_row[16] = 'yes'
+    rows = [row if row.split('\t')[2] != preview_row[2] else '\t'.join(preview_row) for row in rows]
+    for name in ('all', 'source'):
+        (tmp_path / name).write_text('\n'.join(rows))
+    filters.render(tmp_path, 'resume', 'wip', 120)
+    visible = (tmp_path / 'current').read_text().splitlines()
+    assert all('↻' in row.split('\t')[-1][:8] for row in visible)
+    assert any(row.split('\t')[2] == preview_row[2] for row in visible)
+    assert 'Polish empty states' not in '\n'.join(visible)
+    filters.render(tmp_path, 'resume', 'reset-filters', 120)
+    assert 'Polish empty states' in (tmp_path / 'current').read_text()
+
+
+def test_unified_pr_filter_cycles_and_matches_every_associated_pr(filters, monkeypatch, tmp_path):
+    rows = unified_snapshot(filters, monkeypatch, tmp_path)
+    evidence = {
+        'live-api': ('OPEN', '-', ''),
+        'rotate': ('MERGED', 'org/api#79:OPEN', ''),
+        'trace': ('NONE', '-', ''),
+        'navigation': ('MIXED', 'org/web#33:CLOSED org/web#34:OPEN', 'CLOSED,DRAFT'),
+        'empty': ('MIXED', '-', ''),
+        'mini-api': ('OPEN', 'org/api#25:OPEN', 'CONFLICT'),
+        'live-web': ('MIXED', 'org/web#12:OPEN org/web#15:MERGED', ''),
+    }
+    snapshot_rows = {}
+    for row in rows:
+        fields = row.split('\t')
+        sid = fields[2]
+        fields[3] += '/' + sid  # Keep saved rows independent of live worktrees.
+        fields[12], fields[14], states = evidence[sid]
+        if states:
+            fields.insert(-1, 'local')  # Verified resume host.
+            if sid == 'navigation':
+                fields.insert(-1, '2999999')  # Recency stays before new PR metadata.
+            fields.insert(-1, f'pr-states={states}')
+        snapshot_rows[sid] = '\t'.join(fields)
+    for name in ('all', 'source'):
+        (tmp_path / name).write_text('\n'.join(snapshot_rows.values()))
+    monkeypatch.setenv('T_PICKER_PERIOD_DAYS', '30')
+    monkeypatch.setenv('T_PICKER_PERIOD_NOW', '3000000')
+
+    def render(action, facet=None):
+        filters.render(tmp_path, 'resume', action, 120, facet=facet)
+        return visible_sids(tmp_path)
+
+    assert render('current') == set(snapshot_rows)
+    assert render('search', 'keyboard') == set(snapshot_rows)
+    filters.unified_picker.change_mark(tmp_path, snapshot_rows['rotate'])
+    for state, expected in [
+        ('OPEN', {'live-api', 'live-web'}),
+        ('DRAFT', {'navigation'}),
+        ('CONFLICT', {'mini-api'}),
+        ('MERGED', {'rotate', 'live-web'}),
+        ('CLOSED', {'navigation'}),
+        ('UNKNOWN', {'empty'}),
+        ('NONE', {'trace'}),
+        (None, set(snapshot_rows)),
+    ]:
+        assert render('merged') == expected
+        assert json.loads((tmp_path / 'facets.json').read_text())['pr'] == state
+        assert (tmp_path / 'pan-query').read_text() == 'keyboard'
+        assert filters.unified_picker.marked_rows(tmp_path) == [snapshot_rows['rotate']]
+
+    assert render('merged') == {'live-api', 'live-web'}
+    assert render('repo') == {'live-api'}
+    assert render('merged') == set()  # No api draft.
+    assert render('merged') == {'mini-api'}  # Cycling works from an empty result.
+    assert render('sort-repo') == {'mini-api'}
+    assert render('off') == set(snapshot_rows)
+    assert render('on') == {'mini-api'}
+    assert render('clear-filters') == set(snapshot_rows)
+    assert render('merged') == {'live-api', 'live-web'}
+    assert render('reset-filters') == set(snapshot_rows)
+    assert (tmp_path / 'sort').read_text() == 'repo'
+
+
+@pytest.mark.parametrize('initial', ['0', '14', '30', 'all'])
+def test_history_period_includes_initial_value_and_wraps(filters, initial):
+    picker = filters.unified_picker
+    seen = []
+    period = initial
+    while period not in seen:
+        seen.append(period)
+        period = picker.next_period(period, initial)
+    assert period == initial
+    assert set(seen) == {'1', '7', '30', '90', 'all', initial}
+
+
+@pytest.fixture
+def dated_unified_snapshot(filters, monkeypatch, tmp_path):
+    rows = unified_snapshot(filters, monkeypatch, tmp_path)
+    now = 10_000_000
+    ages = {'rotate': 14, 'trace': 15, 'navigation': 2, 'empty': 2}
+    dated = {}
+    for row in rows:
+        fields = row.split('\t')
+        sid = fields[2]
+        # Keep each history independent so assertions inspect every scoped row.
+        if fields[6] == '-':
+            fields[1], fields[3] = sid, '/history/' + sid
+        dated[sid] = '\t'.join(fields[:-1] + [
+            'local', str(now - ages.get(sid, 90) * 86400), fields[-1]])
+    for name in ('all', 'source'):
+        (tmp_path / name).write_text('\n'.join(dated.values()) + '\n')
+    monkeypatch.setenv('T_PICKER_PERIOD_DAYS', '14')
+    monkeypatch.setenv('T_PICKER_PERIOD_NOW', str(now))
+    return dated
+
+
+def visible_sids(tmp_path):
+    return {row.split('\t')[2] for row in (tmp_path / 'current').read_text().splitlines()}
+
+
+@pytest.mark.parametrize('closed_ids', [('rotate',), ('rotate', 'navigation'), ()])
+def test_last_closed_filter_requires_a_unique_close_in_scope(filters, monkeypatch, tmp_path, closed_ids):
+    rows = unified_snapshot(filters, monkeypatch, tmp_path)
+    records = []
+    for row in rows:
+        fields = row.split('\t')
+        fields[13] = '2026-12-05T12:00:00Z' if fields[2] in closed_ids else '-'
+        records.append('\t'.join(fields))
+    for name in ('all', 'source'):
+        (tmp_path / name).write_text('\n'.join(records) + '\n')
+    (tmp_path / 'sort').write_text('closed')
+    filters.render(tmp_path, 'resume', 'last-closed-filter', 120)
+    assert (tmp_path / 'sort').read_text() == 'turn'
+    assert visible_sids(tmp_path) == (set(closed_ids) if len(closed_ids) == 1 else set())
+    filters.render(tmp_path, 'resume', 'state', 120)  # Resume only
+    filters.render(tmp_path, 'resume', 'state', 120)  # Open only
+    assert not visible_sids(tmp_path)
+    filters.render(tmp_path, 'resume', 'reset-filters', 120)
+    assert 'live-api' in visible_sids(tmp_path)
+
+
+def test_last_closed_filter_reveals_full_scope_winner_outside_period(filters, tmp_path, dated_unified_snapshot):
+    rows = []
+    for sid, row in dated_unified_snapshot.items():
+        fields = row.split('\t')
+        fields[13] = {'trace': '2026-12-05T12:00:00Z', 'rotate': '2026-12-04T12:00:00Z'}.get(sid, '-')
+        rows.append('\t'.join(fields))
+    for name in ('all', 'source'):
+        (tmp_path / name).write_text('\n'.join(rows) + '\n')
+    filters.render(tmp_path, 'resume', 'current', 120)
+    assert 'trace' not in visible_sids(tmp_path)
+    assert '↶' not in (tmp_path / 'current').read_text()
+    assert (tmp_path / 'last-closed-row').read_text().split('\t')[2] == 'trace'
+    filters.render(tmp_path, 'resume', 'last-closed-filter', 120)
+    assert visible_sids(tmp_path) == {'trace'}
+    assert '↶' in (tmp_path / 'current').read_text()
+    assert (tmp_path / 'period').read_text() == '14'
+
+
+def test_period_scope_is_inclusive_and_keeps_old_live_sessions(filters, tmp_path, dated_unified_snapshot):
+    filters.render(tmp_path, 'resume', 'current', 120)
+    assert visible_sids(tmp_path) == {'live-api', 'rotate', 'navigation', 'empty', 'mini-api', 'live-web'}
+    assert 'HISTORY PERIOD  14 days' in (tmp_path / 'current-header').read_text()
+    # One second before the boundary must be excluded too.
+    boundary = dated_unified_snapshot['rotate'].split('\t')
+    boundary[19] = str(int(boundary[19]) - 1)
+    for name in ('all', 'source'):
+        path = tmp_path / name
+        path.write_text(path.read_text().replace(dated_unified_snapshot['rotate'], '\t'.join(boundary)))
+    filters.render(tmp_path, 'resume', 'current', 120)
+    assert 'rotate' not in visible_sids(tmp_path)
+
+
+def test_period_scope_composes_with_repo_state_and_wip(filters, tmp_path, dated_unified_snapshot):
+    filters.render(tmp_path, 'resume', 'repo', 120)
+    assert visible_sids(tmp_path) == {'live-api', 'rotate', 'mini-api'}
+    filters.render(tmp_path, 'resume', 'state', 120)
+    assert visible_sids(tmp_path) == {'rotate'}
+    filters.render(tmp_path, 'resume', 'wip', 120)
+    assert visible_sids(tmp_path) == {'rotate'}
+    filters.render(tmp_path, 'resume', 'repo', 120)
+    assert visible_sids(tmp_path) == set()  # web's in-scope histories are not WIP.
+    filters.render(tmp_path, 'resume', 'wip', 120)
+    assert visible_sids(tmp_path) == {'navigation', 'empty'}
+    assert (tmp_path / 'period').read_text() == '14'
+
+
+def test_clear_filters_and_compatibility_reset_preserve_custom_period(filters, tmp_path, dated_unified_snapshot):
+    filters.render(tmp_path, 'resume', 'period', 120)
+    assert (tmp_path / 'period').read_text() == '30'
+    assert 'trace' in visible_sids(tmp_path)
+    filters.render(tmp_path, 'resume', 'repo', 120)
+    assert visible_sids(tmp_path) == {'live-api', 'rotate', 'trace', 'mini-api'}
+    filters.render(tmp_path, 'resume', 'clear-filters', 120)  # Ctrl-F
+    assert visible_sids(tmp_path) == set(dated_unified_snapshot)
+    assert (tmp_path / 'period').read_text() == '30'
+    filters.render(tmp_path, 'resume', 'reset-filters', 120)  # Ctrl-X
+    assert (tmp_path / 'period').read_text() == '30'
+    assert visible_sids(tmp_path) == set(dated_unified_snapshot)
+
+
+def test_period_retains_hidden_marks_and_refreshes_scoped_candidates(filters, monkeypatch, tmp_path, dated_unified_snapshot):
+    ui = filters.unified_picker
+    old = dated_unified_snapshot['trace']
+    hidden = old.split('\t')
+    hidden[0] = 'old-only'
+    hidden = '\t'.join(hidden)
+    for name in ('all', 'source'):
+        path = tmp_path / name
+        path.write_text(path.read_text().replace(old, hidden))
+    old = hidden
+    ui.change_mark(tmp_path, old)
+    filters.render(tmp_path, 'resume', 'current', 120)
+    assert 'trace' not in visible_sids(tmp_path)
+    assert ui.marked_keys(tmp_path) == [ui.identity(old)]
+    assert ui.marked_rows(tmp_path) == [old]
+    candidates = []
+    monkeypatch.setattr(filters, 'pick_value', lambda directory, name, records, current:
+                        candidates.append({record[name] for record in records.values()}))
+    filters.render(tmp_path, 'resume', 'pick', 120, facet='repo')
+    assert candidates[-1] == {'api', 'web'}
+    filters.render(tmp_path, 'resume', 'period', 120)
+    assert 'trace' in visible_sids(tmp_path)
+    assert ui.marked_keys(tmp_path) == [ui.identity(old)]
+    assert ui.marked_rows(tmp_path) == [old]
+    filters.render(tmp_path, 'resume', 'reset-filters', 120)
+    assert 'trace' in visible_sids(tmp_path)
+    for expected in ('90', 'all', '1', '7', '14'):
+        filters.render(tmp_path, 'resume', 'period', 120)
+        assert (tmp_path / 'period').read_text() == expected
+    assert 'trace' not in visible_sids(tmp_path)
+    refreshed = old.split('\t')
+    refreshed[0] = 'new-repo'
+    refreshed[19] = str(10_000_000 - 86400)
+    refreshed = '\t'.join(refreshed)
+    # Simulate adoption of a changed snapshot. Stale source must not supply facets.
+    (tmp_path / 'all').write_text(refreshed + '\n')
+    filters.render(tmp_path, 'resume', 'pick', 120, facet='repo')
+    assert candidates[-1] == {'new-repo'}
+    assert visible_sids(tmp_path) == {'trace'}
+
+
+@pytest.mark.parametrize('change', ['verified', 'terminal', 'sid', 'agent', 'instance'])
+def test_placeholder_selection_follows_only_a_verified_owner(filters, change):
+    before = dict(instance='service', local_owners={
+        'api-3': dict(terminal='100/$1', cwd='/api', state='detached', agent='codex')})
+    after = json.loads(json.dumps(before))
+    row = ['api', '3', '-', '/api', '-', '-', 'here', 'api', '-', 'codex']
+    verified = [*row[:2], 'sid', *row[3:]]
+    if change == 'terminal':
+        after['local_owners']['api-3']['terminal'] = '100/$2'
+    elif change == 'sid':
+        row[2] = 'different-sid'
+    elif change == 'agent':
+        verified[9] = 'claude'
+    elif change == 'instance':
+        after['instance'] = 'new-service'
+    ui = filters.unified_picker
+    mapping = ui.hydrated_identities(['\t'.join(row)], ['\t'.join(verified)], before, after)
+    assert mapping == ({ui.row_key(row): ui.row_key(verified)} if change == 'verified' else {})
+
+
+def test_snapshot_adoption_remaps_hidden_marks_and_drops_missing_targets(filters, t_mod, tmp_path):
+    ui = filters.unified_picker
+    status = json.dumps(dict(instance='service', local_owners={
+        'api-3': dict(terminal='100/$1', cwd='/api', agent='codex')}))
+    before = ['api', '3', '-', '/api', '-', '-', 'here', 'api', '-', 'codex']
+    after = [*before[:2], 'verified', *before[3:]]
+    saved = ['api', '3', 'previous', '/api', '-', 'Saved', '-', '-', 'local', 'codex']
+    missing = [*saved[:2], 'gone', *saved[3:]]
+    old = ['\t'.join(fields) for fields in (before, saved, missing)]
+    new = ['\t'.join(fields) for fields in (after, saved)]
+    (tmp_path / 'discovery-status').write_text(status)
+    (tmp_path / 'source').write_text('\n'.join(old))
+    (tmp_path / 'current').write_text('')  # All marks are hidden by the query.
+    for row in reversed(old):
+        ui.change_mark(tmp_path, row)
+    staged = tmp_path / 'observed'
+    staged.mkdir()
+    for name in ('base', 'discovery-status'):
+        (staged / name).write_text(status)
+    for name in ('all', 'source'):
+        (staged / name).write_text('\n'.join(new))
+    assert t_mod._resume_picker_adopt(tmp_path) == 0
+    assert ui.marked_rows(tmp_path) == list(reversed(new))
+
+
+@pytest.mark.parametrize('broken', ['missing', 'corrupt', 'resized', 'query'])
+def test_unified_focus_rebuilds_invalid_context(filters, monkeypatch, tmp_path, broken):
+    rows = unified_snapshot(filters, monkeypatch, tmp_path)
+    cache = tmp_path / 'open-header-context'
+    if broken == 'missing':
+        cache.unlink()
+    elif broken == 'corrupt':
+        cache.write_text('{invalid')
+    elif broken == 'query':
+        (tmp_path / 'pan-query').write_text('navigation')
+    width = 110 if broken == 'resized' else 120
+    saved = next(row for row in rows if 'Restore keyboard navigation' in row)
+    filters.render(tmp_path, 'resume', 'focus', width, facet=saved)
+    assert 'Enter resume' in (tmp_path / 'current-header').read_text()
+    assert json.loads(cache.read_text())['size'][0] == width
+    if broken == 'query':
+        assert 'Esc clear search' in (tmp_path / 'current-header').read_text()
+
+
+@pytest.mark.parametrize('height', ['14', '80'])
+def test_detail_health_keeps_local_outcome_separate_from_remote_failure(filters, monkeypatch, height):
+    monkeypatch.setenv('T_PICKER_HEADER_HEIGHT', height)
+    health = dict(hosts=[dict(host='mini', status='unreachable')], local_details='loading')
+    lines = filters.resume_health(health, 90, False, True)
+    assert any('Loading local session details' in line for line in lines)
+    health['local_details'] = 'unavailable'
+    assert any('Local session details unavailable' in line for line in filters.resume_health(health, 90, False, True))
+    del health['local_details']
+    lines = filters.resume_health(health, 90, False, True)
+    assert any('mini unreachable' in line for line in lines)
+    assert all('session details' not in line for line in lines)
+
+def test_search_viewport_preserves_identity_and_full_details(filters):
+    original = 'local\tapi-1\tdetached\tFull searchable title\t任务 e\u0301    '
+    for width in (420, 20, 360):
+        result, plain = filters.search_viewport([original, ROWS[0]], width)
+        fields = result.split('\t')
+        assert fields[:4] == original.split('\t')[:4]
+        assert fields[4].rstrip() == '任务 e\u0301'
+        assert filters.display_width(fields[4]) == width
+        assert plain == ROWS[0]
+    assert filters.search_viewport([original], 2)[0].split('\t')[4] == '任务 e\u0301'
+
+
+@pytest.mark.parametrize('columns', [0, 420])
+def test_terminal_columns_uses_tty_instead_of_inherited_columns(filters, monkeypatch, tmp_path, columns):
+    terminal = tmp_path / 'tty'
+    terminal.touch()
+    monkeypatch.setenv('COLUMNS', '160')
+    monkeypatch.setattr(filters, 'open', lambda _: terminal.open(), raising=False)
+    monkeypatch.setattr(filters.os, 'get_terminal_size', lambda _: filters.os.terminal_size((columns, 26)))
+    assert filters.terminal_columns(80) == (columns or 80)
+
+
+def test_terminal_columns_falls_back_without_controlling_terminal(filters, monkeypatch):
+    def unavailable(_):
+        raise OSError('no controlling terminal')
+    monkeypatch.setattr(filters, 'open', unavailable, raising=False)
+    assert filters.terminal_columns(80) == 80
+
+
 def test_metadata_keeps_facets_separate_from_task_text_and_identity(filters):
     records = filters.metadata(SOURCE + 'bad\nlocal\tsid\t/root\tsolo\tdetached\tactive\ttask\n', 'open')
     assert records[('local', 'api-1', 'detached')] == {
@@ -127,7 +503,6 @@ def test_every_filter_key_survives_long_values(filters, width, profile):
 
 @pytest.mark.parametrize('width', [28, 32, 68])
 def test_open_header_keeps_every_column_shortcut_visible(filters, width):
-    # Common facets are visible and operate on the highlighted row.
     text = filters.header('open', 0, dict(agent='codex-long-界面'), 17, 'SESSION  TASK', width)
     assert all(filters.display_width(line) <= width for line in text.splitlines())
     assert ('^F' if width <= 40 else 'Ctrl-F toggle') in text
@@ -214,6 +589,8 @@ def test_air_headers_preserve_keys_width_and_state(filters, monkeypatch, platfor
     if active:
         assert '\x1b[1;4;97;48;5;23m' + theme.key_labels('Ctrl-G agent', compact=compact) in text
     assert '\x1b[36m' in text
+    assert text.splitlines()[0].startswith('\x1b[1;97m' if compact else '\x1b[1;96mHOTKEYS')
+    assert '\x1b[90m' not in text and '\x1b[2m' not in text
     if height <= 14:
         assert len(plain.splitlines()) <= 9
     else:
@@ -239,6 +616,9 @@ def test_air_theme_labels_and_generic_chrome(filters, monkeypatch):
     assert '\x1b' not in theme.paint('FILTERS', 'heading')
     monkeypatch.setenv('TERM', 'xterm')
     assert theme.paint('') == ''
+    colored = theme.chrome('Enter choose · Esc\nSupporting hint', 'choose')
+    assert colored.startswith('\x1b[1;96mCHOOSE')
+    assert '\x1b[1;97m' in colored and '\x1b[37mSupporting hint' in colored
 
 
 def test_resume_sorts_preserve_snapshot_filters_and_reset_defaults(filters, tmp_path):
@@ -446,11 +826,23 @@ def test_resume_pr_badges_color_only_the_leading_labels(filters, monkeypatch):
     monkeypatch.setenv('TERM', 'xterm-256color')
     display = '! #42  ◌ #47  api  A title that mentions #23 ○'
     assert filters.color_resume_prs(display) == (
-        '\x1b[33m! #42\x1b[0m  \x1b[37m◌ #47\x1b[0m'
+        '\x1b[91m! #42\x1b[0m  \x1b[37m◌ #47\x1b[0m'
         '  api  A title that mentions #23 ○'
     )
     monkeypatch.setenv('NO_COLOR', '1')
     assert filters.color_resume_prs(display) == display
+
+
+def test_unified_resume_pr_badges_color_trailing_markers(filters, monkeypatch):
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    monkeypatch.setenv('TERM', 'xterm-256color')
+    display = '#1234… ! #47 ◌ +2 api A title that mentions #23 ○'
+    assert filters.color_resume_prs(display, unified=True) == (
+        '\x1b[91m#1234… !\x1b[0m \x1b[37m#47 ◌\x1b[0m'
+        ' +2 api A title that mentions #23 ○'
+    )
+    monkeypatch.setenv('NO_COLOR', '1')
+    assert filters.color_resume_prs(display, unified=True) == display
 
 
 def test_resume_legend_matches_row_colors(filters, monkeypatch):
@@ -459,10 +851,11 @@ def test_resume_legend_matches_row_colors(filters, monkeypatch):
     monkeypatch.setenv('T_PICKER_COLOR', '1')
     def row(slot, location, closed, work, display):
         return '\t'.join(['api', str(slot), f'sid{slot}', '/wt', 'date', 'title', location,
-                          'history', '-', 'codex', '-', 'org/api', 'OPEN', closed, '-', work, '-', display])
+                          'history', '-', 'codex', '-', 'org/api', 'OPEN', closed, '-', work, '-',
+                          '·★     ' if location == '-' else '●      ', display])
 
     saved = row(1, '-', '2026-11-21T10:00:00Z', 'unfinished', '! #42  ↴ #43  api  1  >_     Title').split('\t')
-    saved[-2] = 'yes'
+    saved[16] = 'yes'
     saved = '\t'.join(saved)
     attached = row(2, 'here', '-', '-', '-              api  2  >_     Title ●')
     saved, attached = [line.split('\t')[-1] for line in filters.mark_resume(saved + '\n' + attached).splitlines()]
@@ -470,8 +863,8 @@ def test_resume_legend_matches_row_colors(filters, monkeypatch):
     for symbol, label, code, display in [
         ('↶', 'last closed', '36', saved), ('↻', 'work in progress', '33', saved),
         ('●', 'attached', '92', attached), ('?', 'work unknown', '37', attached),
-        ('!', 'conflict', '33', saved),
-        ('↗', 'preview', '1;96', saved), ('↴', 'merged', '95', saved),
+        ('!', 'conflict', '91', saved),
+        ('↗', 'preview', '1;96', saved), ('↴', 'merged', '92', saved),
         ('-', 'no PR', '37', attached),
     ]:
         assert f'\x1b[{code}m{symbol} {label}\x1b[0m' in legend
@@ -634,7 +1027,8 @@ def test_resume_merged_toggle_uses_metadata_and_preserves_choices(filters, tmp_p
 def test_resume_turns_preserve_explicit_pr_and_repository_identity(filters, tmp_path):
     row = 'api\t2\tsid\t/wt\tdate\ttitle merged\t-\thistory\tmini\tcodex\t-\t-\torg/api\tMERGED'
     result = filters.resume_turns(row, str(tmp_path), str(tmp_path))[0].split('\t')
-    assert result[11:] == ['org/api', 'MERGED', '-', '-', '-']
+    assert result[11:17] == ['org/api', 'MERGED', '-', '-', '-', '-']
+    assert result[17].strip() == '·'
     assert filters.resume_turns(row.replace('MERGED', 'invalid'), str(tmp_path), str(tmp_path))[0].split('\t')[12] == 'UNKNOWN'
 
 
@@ -718,7 +1112,7 @@ def test_list_hotkeys_follow_active_facets_and_sort(filters, monkeypatch, platfo
     compact = height <= 14
     for facets, sort in (({}, 'turn'), ({'agent': 'codex'}, 'repo')):
         text = filters.header('list', 0, facets, 2, 'SESSION TASK', width, sort, color=True)
-        active = re.findall(r'\x1b\[1;4;96m(.*?)\x1b\[0m', text)
+        active = re.findall(r'\x1b\[4;96m(.*?)\x1b\[0m', text)
         expected_filter = 'Ctrl-G agent' if facets else 'Ctrl-A all'
         expected_sort = 'Alt-R repo' if sort == 'repo' else ('Alt-T turn' if compact else 'Alt-T last turn')
         assert set(active) == {theme.key_labels(value, compact=compact) for value in (expected_filter, expected_sort)}
@@ -792,14 +1186,60 @@ def test_sort_toggle_preserves_choice_and_restores_snapshot_order(filters, tmp_p
     assert (root / 'sort-enabled').read_text() == '1'
 
 
-def test_next_sort_cycles_available_modes_and_enables_sort(filters, tmp_path):
+def test_next_sort_cycles_all_six_modes(filters, tmp_path):
     root = snapshot(tmp_path)
-    for expected in ('repo', 'agent', 'host', 'session', 'turn', 'repo'):
+    for expected, enabled in [('repo', '1'), ('agent', '1'), ('host', '1'),
+                              ('session', '1'), ('session', '0'), ('turn', '1')]:
         filters.render(root, 'open', 'next-sort', 68)
         assert (root / 'sort').read_text() == expected
-        assert (root / 'sort-enabled').read_text() == '1'
-        filters.render(root, 'open', 'toggle-sort', 68)
-        assert (root / 'sort-enabled').read_text() == '0'
+        assert (root / 'sort-enabled').read_text() == enabled
+
+
+def test_inline_editor_cycles_snapshot_values_and_wraps(filters, tmp_path):
+    root = snapshot(tmp_path)
+    def render(action):
+        filters.render(root, 'open', action, 32)
+        return (root / 'current').read_text().splitlines()
+    render('edit-filters')
+    assert (root / 'editor-enabled').read_text() == '1'
+    assert render('next-value') == ROWS[1::2]  # Attached.
+    assert render('next-value') == ROWS  # All.
+    assert render('next-value') == ROWS[::2]  # Unattached.
+    render('previous-field')
+    assert (root / 'editor-field').read_text() == '9'
+    render('next-field')
+    render('next-field')
+    assert (root / 'editor-field').read_text() == '1'
+    assert render('next-value') == []  # Claude exists outside the current view.
+    assert json.loads((root / 'facets.json').read_text())['agent'] == 'claude'
+    assert render('next-value') == ROWS[::2]  # Recover from empty results.
+    render('previous-value')
+    render('previous-value')
+    assert json.loads((root / 'facets.json').read_text())['agent'] is None
+    for _ in range(10):
+        render('next-field')
+    assert (root / 'editor-field').read_text() == '1'
+    render('edit-filters')
+    assert (root / 'editor-enabled').read_text() == '0'
+
+
+def test_inline_editor_empty_snapshot_values_and_stale_facet(filters, tmp_path):
+    root = snapshot(tmp_path)
+    (root / 'source').write_text('')
+    for name in ('all', 'rows-0', 'rows-1'):
+        (root / name).write_text('')
+    filters.render(root, 'open', 'edit-filters', 27)
+    for _ in range(10):
+        filters.render(root, 'open', 'next-field', 27)
+        filters.render(root, 'open', 'previous-value', 27)
+        assert (root / 'current').read_text() == ''
+    facets = json.loads((root / 'facets.json').read_text())
+    facets['agent'] = 'missing'
+    (root / 'facets.json').write_text(json.dumps(facets))
+    filters.render(root, 'open', 'next-field', 27)
+    assert 'missing' in (root / 'current-header').read_text()
+    filters.render(root, 'open', 'next-value', 27)
+    assert json.loads((root / 'facets.json').read_text())['agent'] is None
 
 
 def test_open_last_turn_sort_uses_timestamp_not_display_text(filters, tmp_path):
@@ -838,3 +1278,140 @@ def test_idle_render_does_not_rewrite_snapshot(filters, tmp_path, monkeypatch, p
     before = {path.name: path.stat().st_mtime_ns for path in root.iterdir()}
     filters.render(root, 'open', 'current', 72, 'SESSION  TASK')
     assert {path.name: path.stat().st_mtime_ns for path in root.iterdir()} == before
+
+
+@pytest.mark.parametrize('width,height', [(193, 80), (103, 34), (70, 40), (58, 24), (36, 16)])
+def test_unified_header_geometry_survives_health_and_notice_changes(filters, monkeypatch, tmp_path, width, height):
+    unified_snapshot(filters, monkeypatch, tmp_path)
+    import t_picker_viewport
+    monkeypatch.setattr(t_picker_viewport, 'search', lambda rows, query: [] if query else rows)
+    monkeypatch.setenv('T_PICKER_REFRESH_CALLBACK', 'fixture-refresh')
+    monkeypatch.setenv('T_PICKER_HEADER_HEIGHT', str(height))
+    layouts = []
+    for state in ('ready', 'loading', 'all refreshing', 'failed', 'unavailable', 'no matches', 'notice', 'ready'):
+        hosts = [dict(host='local', status='current', checked=1796385600),
+                 dict(host='mini', status='current', checked=1796385600)]
+        health = {'hosts': hosts}
+        if state == 'loading':
+            health['local_details'] = 'loading'
+            hosts[0]['status'] = 'refreshing'
+        elif state == 'all refreshing':
+            for host in hosts:
+                host['status'] = 'refreshing'
+        elif state == 'failed':
+            health['local_details'] = 'unavailable'
+            hosts[1]['status'] = 'SSH auth failed'
+        elif state == 'unavailable':
+            health.update(unavailable=True, message='Session cache temporarily unavailable')
+        (tmp_path / 'discovery-status').write_text(json.dumps(health))
+        (tmp_path / 'discovery-notice').write_text(
+            'Older or incomplete results, new sessions may be missing' if state == 'notice' else '')
+        (tmp_path / 'pan-query').write_text('missing' if state == 'no matches' else '')
+        filters.render(tmp_path, 'resume', 'current', width)
+        lines = (tmp_path / 'current-header').read_text().splitlines()
+        shortcut = next(((y, re.search(r'Ctrl-U|\^U', line).start()) for y, line in enumerate(lines)
+                         if re.search(r'Ctrl-U|\^U', line)), None)
+        assert shortcut is not None
+        sections = {name: next((y for y, line in enumerate(lines) if line.startswith(name)), None)
+                    for name in ('FILTER', 'SORT', 'LEGEND', 'STATUS')}
+        action_y = next(y for y, line in enumerate(lines) if re.search(r'\b(?:Enter|Esc)\b', line))
+        if state == 'no matches':
+            assert lines[-1] == 'No matching conversations'
+        layouts.append((shortcut, sections, action_y))
+        assert not any('Loading local' in line or 'Older or incomplete' in line or 'SSH auth failed' in line
+                       or 'Session cache temporarily unavailable' in line for line in lines)
+        assert all(filters.display_width(line) <= width for line in lines)
+    assert all(layout == layouts[0] for layout in layouts), layouts
+
+
+def test_open_host_row_matches_partial_discovery_on_mac(filters, monkeypatch):
+    import t_picker_theme
+    monkeypatch.setattr(t_picker_theme.sys, 'platform', 'darwin')
+    hosts = [dict(host='local', status='current'), dict(host='mini', status='timed out'),
+             dict(host='mac', status='timed out')]
+    health = dict(hosts=hosts, local_details='loading')
+    assert filters.host_rows(health, 150, False, True) == ['Host  ✓ local  × mini  × mac  ⌃U refresh']
+    hosts[0]['status'] = 'refreshing'
+    hosts[1]['status'] = 'not checked'
+    hosts[2]['status'] = 'retained'
+    assert filters.host_rows(health, 150, False, True) == ['Host  ✓ local  ? mini  ? mac  ⌃U refresh']
+    health['unavailable'] = True
+    assert filters.host_rows(health, 32, False, True) == ['Host  ✓ local  ? mini  ? mac  ⌃U']
+    assert filters.host_rows({}, 32, False, False) == ['Host  ?']
+    assert filters.host_rows({'hosts': hosts[1:]}, 32, False, False) == ['Host  ? mini  ? mac']
+    for width in (3, 12, 27):
+        lines = filters.host_rows(health, width, False, True)
+        assert all(filters.display_width(line) <= width for line in lines)
+        if width == 27:
+            assert all(name in ' '.join(lines) for name in ('local', 'mini', 'mac'))
+
+
+@pytest.mark.parametrize('background', ['', '15;0', '0;15', '0;7'])
+@pytest.mark.parametrize('optout', ['', 'NO_COLOR', 'CLICOLOR', 'TERM'])
+def test_shared_theme_respects_terminal_colors_and_optouts(filters, monkeypatch, background, optout):
+    import t_picker_theme as theme
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    monkeypatch.delenv('CLICOLOR', raising=False)
+    monkeypatch.setenv('TERM', 'xterm-256color')
+    monkeypatch.setenv('COLORFGBG', background)
+    if optout:
+        monkeypatch.setenv(optout, {'NO_COLOR': '', 'CLICOLOR': '0', 'TERM': 'dumb'}[optout])
+    assert theme.color_enabled() == (not optout)
+    assert theme.ansi('heading', tty=False) == ''
+    if optout:
+        assert theme.fzf_colors() == 'bw'
+        assert theme.paint('Action', 'action') == 'Action'
+    else:
+        assert 'bg:-1' in theme.fzf_colors()
+        light = background in ('0;15', '0;7')
+        assert theme.ansi('heading') == ('\x1b[34m' if light else '\x1b[36m')
+        assert ('bg+:153' if light else 'bg+:23') in theme.fzf_colors()
+        assert theme.paint('Action', 'action') == '\x1b[39mAction\x1b[0m'
+
+
+@pytest.mark.parametrize('width', [20, 28, 40, 68, 112])
+def test_key_grid_aligns_cells_including_wide_and_combining_text(filters, width):
+    import t_picker_theme as theme
+    text = theme.key_grid(['A 界面', 'B café', 'C e\u0301cho', 'D next', 'E reset', 'F back'], width, columns=2)
+    assert all(filters.display_width(line) <= width for line in text)
+    assert theme.key_grid([], width) == []
+    if width >= 40:
+        origins = [filters.display_width(line[:line.index(label)]) for line, label in zip(text, ['B ', 'D ', 'F '])]
+        assert len(set(origins)) == 1
+
+
+@pytest.mark.parametrize('result', ['help', 'esc', 'abort', 'error'])
+def test_all_keys_uses_shared_page_and_restores_terminal(filters, monkeypatch, result):
+    import io
+    import sys
+    import t_picker_theme as theme
+    events = []
+    original = sys.stdin, sys.stdout
+    class UI:
+        def __init__(self):
+            self.out = sys.stdout
+        def cols(self):
+            return 32
+        def raw(self, *, signals=True):
+            assert signals is False
+            events.append('raw')
+        def restore(self):
+            events.append('restore')
+        def page(self, title, body, accept, keys):
+            assert title == 'Sessions · All keys'
+            assert accept == ('esc', 'help', 'abort')
+            assert 'Ctrl-C Cancel' in keys
+            assert all(line.startswith('      ') for line in body)
+            assert any('Filters' in line for line in body)
+            if result == 'error':
+                raise OSError('terminal closed')
+            return result
+    monkeypatch.setattr(theme, 'open', lambda *args: io.StringIO(), raising=False)
+    monkeypatch.setattr(theme.runpy, 'run_path', lambda path: {'_RailUI': UI})
+    if result == 'error':
+        with pytest.raises(OSError, match='terminal closed'):
+            theme.show_keys()
+    else:
+        assert theme.show_keys() == (result == 'abort')
+    assert events == ['raw', 'restore']
+    assert (sys.stdin, sys.stdout) == original

@@ -6,7 +6,7 @@
     "detail": "Read-only labeled values; no work starts or prompt appears.",
     "single": "Air shared picker or inline menu: cyan headings, muted hints, explicit dark cyan focus; Enter selects one target. Native macOS key labels change presentation only.",
     "multi": "Air shared picker or inline checklist: green check in its own gutter beside focus pointer. Tab marks searchable rows; Enter accepts marks or focused row. Width and height preserve controls and focused identity. RailUI checklists use Space to toggle and Enter to accept only checked items, including none. An explicit empty choice is an exclusive reset; choosing real items clears it and clearing the last real item restores it.",
-    "filtered": "Ctrl-F toggles filters without leaving the list; Ctrl-X resets filters. Ctrl-T cycles state; highlight it whenever the enabled state filter narrows the view, including defaults. Ctrl-G/O/R matches the highlighted row’s agent/host/repo; repeat the shortcut to clear that filter. Ctrl-D matches interface (CLI or desktop) in open and close. Ctrl-S toggles sorting; Ctrl-Y cycles sort choices. Open defaults to last turn; resume defaults to verified last close when known, otherwise last turn. Resume also offers last closed through Ctrl-Y and marks the unique latest closure with ↶ independently of filtering or sort. Both retain repository, agent, host and session. Unknown turn timestamps sort last. Close offers repository, agent, host and session. Turning filters or sorting off preserves their choices. Sorting off restores snapshot order. Issue pickers retain Ctrl-A all and Ctrl-F defaults. Filters narrow the same snapshot and never rediscover. Session search treats spaces and punctuation as literal phrase text, ignoring case; Tab marks rows. Ctrl-K closes the focused open row.",
+    "filtered": "Show active filters and hidden count. In shared open and resume, Ctrl-F clears filters while preserving History period. Legacy session pickers use Ctrl-F to toggle filters and Ctrl-X to reset. Ctrl-T cycles state. Ctrl-G/O/R cycles agent, host and repository in the shared picker, and matches the highlighted row in legacy pickers. Ctrl-D cycles PR states in shared open and resume and matches interface in legacy open and close. Ctrl-S toggles sorting. Ctrl-Y cycles the available sort choices. Shared open and resume default to last turn, with unknown times last. Standalone saved history defaults to verified last close when known. Sorting off restores snapshot order. Issue pickers retain Ctrl-A all and Ctrl-F defaults. Filters never rediscover. Session search treats spaces and punctuation as a case-insensitive literal phrase. Tab marks rows.",
     "wizard": "Stage edits and review before applying with the shared Rail UI.",
     "review": "Show selected install actions before running; Enter applies the reviewed plan.",
     "action": "Run an explicit target without unnecessary selection; confirm interruption when needed.",
@@ -723,7 +723,8 @@
         "filtered",
         "action",
         "wizard",
-        "single"
+        "single",
+        "detail"
       ],
       "renderer": "fzf",
       "scope": "Optional repository or --repo REPO, current registered repo by default, all outside a checkout. --all widens repository scope. --source local|remote|all|HOST selects discovery hosts.",
@@ -768,6 +769,9 @@
           ],
           "read_only": false,
           "tests": [
+            "tests/test_picker_ui.py::test_cold_open_shows_live_slot_while_history_index_is_blocked",
+            "tests/test_picker_ui.py::test_public_session_picker_defaults_and_actions",
+            "tests/test_picker_ui.py::test_unified_picker_matches_approved_mockup",
             "tests/test_open_picker.py::test_bare_open_inside_worktree_scopes_repository",
             "tests/test_open_picker.py::test_open_picker_does_not_run_callers_exit_hook_in_subshell",
             "tests/test_open_tab.py::test_multi_open_gives_every_selection_a_window_without_attaching_here",
@@ -782,22 +786,44 @@
             "tests/test_open_picker.py::test_open_compact_layout_and_search",
             "tests/test_picker_ui.py::test_all_session_filter_keys_visible_at_every_size",
             "tests/test_picker_ui.py::test_open_simple_rows_and_focused_marks",
+            "tests/test_picker_ui.py::test_open_search_details_stay_hidden_in_wide_and_resized_terminals",
             "tests/test_picker_filters.py::test_every_filter_key_survives_long_values",
             "tests/test_picker_ui.py::test_inline_filters_keep_the_list_visible_and_repeat_clears",
             "tests/test_picker_ui.py::test_inline_filter_toggle_preserves_query_and_removes_hidden_marks",
-            "tests/test_picker_ui.py::test_inline_filters_keep_the_list_visible_and_repeat_clears",
-            "tests/test_picker_ui.py::test_inline_filters_keep_the_list_visible_and_repeat_clears",
             "tests/test_picker_filters.py::test_open_header_keeps_every_column_shortcut_visible",
-            "tests/test_session_wait.py::test_open_waits_for_new_attached_row_before_snapshot",
+            "tests/test_session_wait.py::test_explicit_open_waits_for_new_attached_row_before_snapshot",
             "tests/test_open_picker.py::test_open_requests_waited_snapshot_and_keeps_notice_after_toggle",
             "tests/test_picker_ui.py::test_public_open_wait_selects_from_partial_discovery",
+            "tests/test_picker_ui.py::test_unified_marks_survive_filters_and_title_search",
+            "tests/test_picker_ui.py::test_unified_wip_composes_with_resume_and_unattached",
+            "tests/test_picker_ui.py::test_open_changes_history_period_with_query_and_hidden_mark",
+            "tests/test_picker_ui.py::test_public_open_observer_preserves_repository_sort_and_focus",
+            "tests/test_picker_ui.py::test_public_open_observes_idle_host_changes_with_unchanged_rows",
+            "tests/test_picker_ui.py::test_public_open_filters_exact_last_closed_child",
+            "tests/test_picker_ui.py::test_public_open_cycles_actual_pr_states",
+            "tests/test_picker_ui.py::test_public_open_aligns_title_actions_and_resizes_visible_columns",
+            "tests/test_picker_ui.py::test_public_open_reveals_and_scrolls_associated_prs",
+            "tests/test_resume_multiselect.py::test_unified_mixed_picks_dispatch_to_separate_exact_owner_windows",
             "tests/test_open_picker.py::test_open_wait_reports_picker_failure_without_starting_a_session",
             "tests/test_open_picker.py::test_open_incomplete_empty_scope_never_starts_fresh",
+            "tests/test_picker_ui.py::test_open_empty_picker_shows_pending_discovery_and_stays_open",
+            "tests/test_discovery_auto_wait.py::test_open_returns_empty_scope_and_writes_pending_status",
+            "tests/test_installed_session_details.py::test_installed_open_draws_before_local_detail_scan_finishes",
             "tests/test_offline_discovery.py::test_open_known_offline_bails_before_discovery_or_picker",
             "tests/test_offline_discovery.py::test_open_offline_protocol_returns_error_without_empty_inventory",
-            "tests/test_offline_discovery.py::test_local_only_discovery_does_not_require_network"
+            "tests/test_offline_discovery.py::test_local_only_discovery_does_not_require_network",
+            "tests/test_picker_filters.py::test_clear_filters_and_compatibility_reset_preserve_custom_period",
+            "tests/test_picker_filters.py::test_last_closed_filter_reveals_full_scope_winner_outside_period",
+            "tests/test_picker_filters.py::test_unified_resume_pr_badges_color_trailing_markers",
+            "tests/test_picker_viewport.py::test_visible_widths_follow_scope_and_keep_unfiltered_metadata",
+            "tests/test_picker_ui.py::test_public_resume_ctrl_b_resumes_exact_last_closed",
+            "tests/test_picker_ui.py::test_public_resume_ctrl_b_keeps_picker_open_without_unique_close",
+            "tests/test_resume_last.py::test_picker_close_accepts_exact_local_evidence_despite_unrelated_offline_peer",
+            "tests/test_resume_last.py::test_picker_close_refuses_unavailable_exact_source",
+            "tests/test_resume_last.py::test_picker_close_refuses_conflicting_source_evidence",
+            "tests/test_resume_last.py::test_picker_close_ownership_probe_requires_related_peers_only"
           ],
-          "notes": "Browse local and registered remote hosts by default; --local restricts discovery without changing explicit-target or fresh-session routing. Default is unattached CLI sessions. Legacy remote interface metadata remains readable. Ctrl-K kills only the focused row independently of multi-selection marks through guarded close dispatch; keep the picker open and remove successfully closed rows from cached views without rediscovery, preserving query, filters and other marks on both supported fzf versions. Failed or canceled closes keep their row and report the outcome. Killing the last row leaves an empty picker until explicit Ctrl-N or cancellation, never implicitly starting a session. Ctrl-F toggles filters without leaving the list; Ctrl-X resets filters. Ctrl-T cycles state. Ctrl-G/O/R matches the highlighted row’s agent/host/repo; repeat the shortcut to clear that filter. Ctrl-D matches interface (CLI or desktop) in open and close. Ctrl-S toggles sorting; Ctrl-Y cycles sort choices. Open defaults to last turn. Resume defaults to verified last close when known, otherwise last turn; both retain repository, agent, host and session. Unknown turn timestamps sort last. Close offers repository, agent, host and session. Turning filters or sorting off preserves their choices. Sorting off restores snapshot order. Progress follows the displayed continued-work marker, not current computation or completion. Search is preserved and hidden marks removed. Snapshot scope, action semantics, compact rows and selection gutter remain unchanged. LAST TURN stays visible alongside session and task, using local-time timestamps shortened on narrow screens. No preview. Ctrl-N explicitly starts fresh local work in the scoped repository, or first selects a registered local repository for an unscoped browse. Inclusive discovery does not choose the destination. Explicit remote browsing retains --new routing and does not expose Ctrl-N. Verified empty and filtered-empty lists stay open; Enter does nothing and Esc cancels without creation. One selection attaches here. Multiple selections each open in a new Terminal or iTerm2 window, including the first, leaving the invoking terminal available. Commands target only newly created windows without keystrokes or activate calls. Preserve exact host and foreground/session identities. Failed or unsupported window creation reports each unopened selection’s attach command, continues the batch and returns nonzero. Show retained results immediately; use the shared skippable wait/recovery rail only when no usable snapshot exists. Persist a warning for explicitly accepted older/partial results across filter changes. Transport/authentication failures pause one hour across aliases/context; collector failures retry with bounded short backoff. Explicit Retry or t hosts reset HOST allows an early retry. Before remote-inclusive open discovery, a known OS network denial or missing IPv4 and IPv6 routes returns an immediate error directing to t open --local. This caller-local probe sends no packets, performs no DNS and never marks shared host caches failed. The first display includes verified local session details.",
+          "notes": "Open and resume share the terminal picker for live sessions and the last 30 days of history across registered hosts. A named repository narrows the scope. Exact matching live worktrees group saved conversations. Right and Left expand or collapse, and search reveals matches. Esc closes PR details, clears search or cancels. Return opens or resumes. Tab marks survive search, filters and collapsed history. Terminal.app and iTerm2 open each selection in a separate window. The Host row updates independently of row refresh. Ctrl-U refreshes. Session actions shows Ctrl-K Close session for the focused live owner, Ctrl-N New session and Ctrl-B Resume last closed with its exact target or None recorded. Ctrl-B checks the source and ownership of its displayed target even when unrelated hosts are offline. Ctrl-] filters to the unique latest verified close from the full scoped snapshot, even outside the history period. Alt-C and F5 are aliases. Ctrl-E Change sits below History period. Ctrl-F clears filters and preserves the period. Ctrl-X is an alias. Ctrl-T cycles session states, Ctrl-P toggles In progress, Ctrl-D cycles PR states across all associated PRs, and Ctrl-Y cycles sort choices. PR numbers precede their state glyphs. The hidden count is +N. Ctrl-V opens full references and states for multi-PR rows. Shift-Up and Shift-Down scroll.",
           "layout": "inherit"
         },
         "explicit": {
@@ -814,7 +840,7 @@
           "tests": [
             "tests/test_open_picker.py::test_explicit_open_target_bypasses_picker"
           ],
-          "notes": "Fresh local allocation uses a durable counter and local refs without contacting configured hosts. Existing numbered workspaces and actual remote CLI attachment retain live ownership checks. Local legacy, issue and history reservations remain guarded.",
+          "notes": "A numbered live slot opens directly. Several recent saved conversations in a verified local slot require a selection. Canceling never starts a session.",
           "layout": "inherit"
         },
         "local": {
@@ -829,7 +855,8 @@
           ],
           "read_only": false,
           "tests": [
-            "tests/test_open_picker.py::test_open_local_override_never_scans_remote"
+            "tests/test_open_picker.py::test_open_local_override_never_scans_remote",
+            "tests/test_picker_ui.py::test_public_session_picker_defaults_and_actions"
           ],
           "layout": "inherit"
         },
@@ -956,15 +983,73 @@
           ],
           "when": "the original slot contains a verified automatic recovery holding pane",
           "patterns": [
-            "single",
-            "wizard"
+            "action"
           ],
           "read_only": false,
           "tests": [
-            "tests/test_auto_recovery.py::test_holding_panes_resume_exact_conversation_with_offline_peer"
+            "tests/test_auto_recovery.py::test_holding_resume_uses_controller_helpers_in_older_worktree"
           ],
-          "notes": "Attach the existing holding pane without starting another agent. Use the shared rail to inspect real recovery metadata and review launch settings before resuming.",
-          "layout": "rail"
+          "notes": "Resume the exact saved conversation in the verified legacy pane, then attach.",
+          "layout": "inherit"
+        },
+        "history-window": {
+          "argv": [
+            "session",
+            "open",
+            "--days",
+            "all"
+          ],
+          "patterns": [
+            "filtered",
+            "multi"
+          ],
+          "read_only": false,
+          "tests": [
+            "tests/test_picker_ui.py::test_public_session_picker_defaults_and_actions",
+            "tests/test_picker_ui.py::test_open_changes_history_period_with_query_and_hidden_mark",
+            "tests/test_picker_filters.py::test_clear_filters_and_compatibility_reset_preserve_custom_period"
+          ],
+          "notes": "Widen the saved history period and preserve live sessions, query and marks. Clearing filters preserves the period.",
+          "layout": "inherit"
+        },
+        "last-closed": {
+          "argv": [
+            "session",
+            "open",
+            "--last"
+          ],
+          "patterns": [
+            "action"
+          ],
+          "read_only": false,
+          "tests": [
+            "tests/test_resume_last.py::test_last_closed_scope_and_duplicate_evidence",
+            "tests/test_resume_last.py::test_last_closed_refuses_incomplete_missing_tied_or_conflicting",
+            "tests/test_resume_last.py::test_last_launch_refresh_refuses_invalidated_identity"
+          ],
+          "notes": "Resume the unique most recent verified close across all saved history in scope. Require complete scoped discovery and guarded source and destination checks. Missing, tied, incomplete or invalidated evidence refuses without launching.",
+          "layout": "inherit"
+        },
+        "inference_controls": {
+          "argv": [
+            "session",
+            "open",
+            "api",
+            "1"
+          ],
+          "terminal": true,
+          "patterns": [
+            "single",
+            "action",
+            "detail"
+          ],
+          "read_only": false,
+          "tests": [
+            "tests/test_session_inference.py::test_model_selection_is_direct_and_usage_does_not_switch",
+            "tests/test_session_inference.py::test_receipt_launch_is_single_use_and_only_in_reserved_pane",
+            "tests/test_session_inference.py::test_status_stale_attribution_and_unknown_counts"
+          ],
+          "notes": "Attached Codex sessions expose a nonconflicting tmux prefix shortcut for model selection and read-only token details. Ready local models switch directly through guarded restart with a private bounded checkpoint. Cloud return is explicit. The statusline retains session cloud/local input-plus-output totals across handoffs, excludes stale panes and labels caller-reported worker origins with \u21b3?. Missing usage is \u2014. No new public command; lists remain read-only."
         }
       },
       "native_agents": "Terminal session launch/resume uses the native ~/.local/bin fallback, preserving PATH and shell wrappers; no global PATH changes.",
@@ -982,6 +1067,7 @@
       "tests": [
         "tests/test_t.py::test_ls_scope_defaults_to_current_repo",
         "tests/test_command_behavior.py::test_session_list_default_scopes_current_repository",
+        "tests/test_session_lifecycle.py::test_public_list_uses_callers_tmux_server",
         "tests/test_command_behavior.py::test_session_and_history_display_follow_shared_schema",
         "tests/test_external_codex.py::test_desktop_requires_live_writer_and_exact_rollout"
       ],
@@ -1066,6 +1152,8 @@
           "terminal": true,
           "tests": [
             "tests/test_session_wait.py::test_list_wait_is_explicit_and_readonly",
+            "tests/test_discovery_auto_wait.py::test_ls_wait_for_large_live_rows_preserves_ticket_and_hydration",
+            "tests/test_discovery_auto_wait.py::test_scoped_ls_wait_keeps_large_history_off_the_wire",
             "tests/test_session_wait.py::test_wait_deadline_retains_rows_and_stops_queries"
           ],
           "notes": "Available scoped results display immediately. Empty pending discovery waits automatically for up to 30 seconds. Explicit --wait starts or joins one refresh and observes it through completion or failure. Ctrl-C returns 130. Redirected output stays static.",
@@ -1084,7 +1172,8 @@
           "terminal": false,
           "tests": [
             "tests/test_session_wait.py::test_list_wait_is_explicit_and_readonly",
-            "tests/test_session_wait.py::test_wait_deadline_retains_rows_and_stops_queries"
+            "tests/test_session_wait.py::test_wait_deadline_retains_rows_and_stops_queries",
+            "tests/test_session_lifecycle.py::test_public_list_wait_rechecks_warm_tmux_inventory"
           ],
           "notes": "Available scoped results display immediately. Empty pending discovery waits automatically for up to 30 seconds. Explicit --wait starts or joins one refresh and observes it through completion or failure. Ctrl-C returns 130. Redirected output stays static.",
           "layout": "inherit"
@@ -1413,6 +1502,8 @@
           ],
           "read_only": false,
           "tests": [
+            "tests/test_picker_ui.py::test_public_session_picker_defaults_and_actions",
+            "tests/test_picker_ui.py::test_unified_picker_matches_approved_mockup",
             "tests/test_resume_multiselect.py::test_resume_multi_opens_selected_live_slot_and_revives_dead_slot",
             "tests/test_picker_filters.py::test_every_filter_key_survives_long_values",
             "tests/test_picker_filters.py::test_resume_sorts_preserve_snapshot_filters_and_reset_defaults",
@@ -1425,9 +1516,23 @@
             "tests/test_picker_ui.py::test_public_resume_ctrl_b_resumes_exact_last_closed",
             "tests/test_picker_ui.py::test_resume_adopts_warm_background_discovery_without_a_keypress",
             "tests/test_picker_ui.py::test_resume_backfill_updates_open_picker_with_query_focus_and_marks",
-            "tests/test_picker_filters.py::test_resume_pr_badges_color_only_the_leading_labels"
+            "tests/test_picker_ui.py::test_open_changes_history_period_with_query_and_hidden_mark",
+            "tests/test_picker_ui.py::test_public_open_observes_idle_host_changes_with_unchanged_rows",
+            "tests/test_picker_ui.py::test_public_open_reveals_and_scrolls_associated_prs",
+            "tests/test_picker_ui.py::test_public_open_aligns_title_actions_and_resizes_visible_columns",
+            "tests/test_picker_filters.py::test_resume_pr_badges_color_only_the_leading_labels",
+            "tests/test_picker_filters.py::test_clear_filters_and_compatibility_reset_preserve_custom_period",
+            "tests/test_picker_filters.py::test_last_closed_filter_reveals_full_scope_winner_outside_period",
+            "tests/test_picker_filters.py::test_unified_resume_pr_badges_color_trailing_markers",
+            "tests/test_picker_viewport.py::test_visible_widths_follow_scope_and_keep_unfiltered_metadata",
+            "tests/test_picker_ui.py::test_public_resume_ctrl_b_keeps_picker_open_without_unique_close",
+            "tests/test_picker_ui.py::test_public_open_filters_exact_last_closed_child",
+            "tests/test_resume_last.py::test_picker_close_accepts_exact_local_evidence_despite_unrelated_offline_peer",
+            "tests/test_resume_last.py::test_picker_close_refuses_unavailable_exact_source",
+            "tests/test_resume_last.py::test_picker_close_refuses_conflicting_source_evidence",
+            "tests/test_resume_last.py::test_picker_close_ownership_probe_requires_related_peers_only"
           ],
-          "notes": "Ctrl-F toggles filters without leaving the list; Ctrl-X resets filters. Ctrl-T cycles state. Ctrl-G/O/R matches the highlighted row’s agent/host/repo; repeat the shortcut to clear that filter. Ctrl-D matches interface (CLI or desktop) in open and close. Ctrl-S toggles sorting; Ctrl-Y cycles sort choices. Open defaults to last turn. Resume defaults to last closed when verified close evidence exists, otherwise last turn; all existing sort choices remain. Unknown turn timestamps sort last. Close offers repository, agent, host and session. Turning filters or sorting off preserves their choices. Sorting off restores snapshot order. Filtering preserves search and removes hidden marks without discovery or scope expansion. Unavailable registered hosts warn and are skipped; discovery retains local and reachable rows. SSH failures report status and bounded terminal-safe stderr without asserting host downtime; scanner stdin is disconnected. Saved resumes retain local locks and known-owner checks, but cannot verify ownership on unavailable hosts. Local scan failures remain fatal. Default order is verified last close newest first when available, otherwise actual last user turn; unknown times sort last, without pinning live rows. A fixed-width ↶ cell marks the unique latest verified closure in the available snapshot. Ties suppress the marker. The result counter shows the hidden count, with a header fallback on legacy fzf. Active filters show each shortcut beside its value. Alt-F opens the inline editor. Filter and sort actions sit below their summaries. In the full header, blank rows precede filters, sort, the LEGEND heading, and the columns. The LEGEND heading has its own row. The legend follows table order: Status, PRs, Agent, above unheaded result hotkeys. Spaces separate legend entries. The last closed, work in progress, attached, and PR symbols use matching colors in the legend and rows. Return or Enter, Esc, and Tab use bright written labels. Later launches/resumes, user turns, and live ownership invalidate earlier close evidence. Ctrl-Y cycles last closed, last turn, repository, agent, host/origin and session using immutable snapshot sorting; text modes ascend with newest turn and stable identity ties and natural numeric session slots. Filters, reset and on/off preserve the selected sort; Ctrl-Y includes both recency choices. Search preserves the selected order. Narrow headers use compact Mac Control and Option labels or their terminal equivalents. Saved metadata refreshes on registered hosts by repository identity by default; --remote remains compatible. Canonical and verified renamed roots and swept rollouts are included. Exact IDs determine live ownership. Retained local and remote conversations use the same guarded allocation; historical slots are provenance, duplicate local copies launch once, and selections sharing an original slot receive independent destinations. Allocation checks local paths and tmux names under repository aliases and rechecks before restore. Extra local tabs use --cli --local. Only selected transcripts are fetched. All-repository discovery includes repositories registered only on a reachable host and orphan Codex rollouts with exact Git metadata, even without local registrations. Metadata browsing and cancellation never clone or register repositories. Only a selected saved identity may create its guarded local checkout. GitHub transfers match only authenticated immutable repository IDs; selected different-name identities require fresh proof. Ctrl-B resumes the unique latest verified close using the same command scope and bounded discovery as --last --wait, independent of search, filters, marks and the date window. A green Ctrl-U action refreshes the same discovery scope in the picker. Keep observing a running collector through its deadline. Search and navigation remain usable. Both manual refresh and refresh active at entry update rows as hosts finish. Active refresh is bright cyan. While refreshing, previous refresh time and amber host warnings appear on separate rows when space permits. Query, filters and sort choices persist across refresh. Ctrl-R still filters by repo. Aligned high-contrast headers label STATUS, PRS, REPO, SLOT, AGENT, LAST TURN, TITLE, and optional HOST. TITLE prefers the recorded conversation name and labels opening-prompt fallback. REPO always appears. A fixed STATUS column shows attached sessions, verified last closure, reported work status, and verified preview deployments. Work reports persist per conversation and show unfinished, complete, or unknown. Each status marker has a fixed cell with spacing. Background discovery associates PRs from matching captured branch and commit evidence. Column positions remain fixed through filters and sorts. PRS shows up to two vertically aligned state icons and PR numbers, plus a count of additional PRs. LAST TURN is the local date and time to the minute. A wheel over the table pans the columns under their headings and preserves the fixed STATUS cells, full search text, and exact selection. The green STATUS dot identifies attached sessions that open in place. Ctrl-D toggles hiding only explicitly MERGED rows, enabling filters; Ctrl-A disables and Ctrl-L restores this choice, Reset clears it. Multiple associated PRs must all be merged; mixed, unknown and no-PR rows remain. The merged hotkey is highlighted while active. State is immutable snapshot metadata, never inferred from task text. The first display includes verified local session details.",
+          "notes": "Open and resume share the terminal picker for live sessions and the last 30 days of history across registered hosts. A named repository narrows the scope. Exact matching live worktrees group saved conversations. Right and Left expand or collapse, and search reveals matches. Esc closes PR details, clears search or cancels. Return opens or resumes. Tab marks survive search, filters and collapsed history. Terminal.app and iTerm2 open each selection in a separate window. The Host row updates independently of row refresh. Ctrl-U refreshes. Session actions shows Ctrl-K Close session for the focused live owner, Ctrl-N New session and Ctrl-B Resume last closed with its exact target or None recorded. Ctrl-B checks the source and ownership of its displayed target even when unrelated hosts are offline. Ctrl-] filters to the unique latest verified close from the full scoped snapshot, even outside the history period. Alt-C and F5 are aliases. Ctrl-E Change sits below History period. Ctrl-F clears filters and preserves the period. Ctrl-X is an alias. Ctrl-T cycles session states, Ctrl-P toggles In progress, Ctrl-D cycles PR states across all associated PRs, and Ctrl-Y cycles sort choices. PR numbers precede their state glyphs. The hidden count is +N. Ctrl-V opens full references and states for multi-PR rows. Shift-Up and Shift-Down scroll. Plain slot history and explicit destination modes retain their routes.",
           "layout": "inherit"
         },
         "explicit": {
@@ -1579,10 +1684,11 @@
           "terminal": false,
           "tests": [
             "tests/test_resume_last.py::test_last_closed_scope_and_duplicate_evidence",
-            "tests/test_resume_last.py::test_last_closed_refuses_incomplete_missing_tied_or_conflicting"
+            "tests/test_resume_last.py::test_last_closed_refuses_incomplete_missing_tied_or_conflicting",
+            "tests/test_resume_last.py::test_last_launch_refresh_refuses_invalidated_identity"
           ],
           "layout": "inherit",
-          "notes": "No picker: exact most recent verified close across all scoped history. Refuse incomplete, missing, tied or invalidated evidence; preserve guarded destinations."
+          "notes": "Resume the unique most recent verified close across all saved history in scope. Require complete scoped discovery and guarded source and destination checks. Missing, tied, incomplete or invalidated evidence refuses without launching."
         }
       },
       "native_agents": "Terminal session launch/resume uses the native ~/.local/bin fallback, preserving PATH and shell wrappers; no global PATH changes.",
@@ -2884,7 +2990,7 @@
         "tests/test_config.py::test_config_verification_delta_is_offered_after_save_and_sync",
         "tests/test_config_hosts_pty.py::test_saved_host_verification_uses_native_cooked_terminal",
         "tests/test_workflow.py::test_menu_workflow_save_and_cancel",
-        "tests/test_config.py::test_config_main_menu_shows_repo_aliases",
+        "tests/test_config.py::test_config_main_menu_shows_four_groups",
         "tests/test_config.py::test_config_group_navigation_retains_focus",
         "tests/test_config.py::test_config_grouped_menu_narrow_navigation",
         "tests/test_config.py::test_config_mcp_registration_review",
@@ -2894,6 +3000,11 @@
         "tests/test_config.py::test_config_repeated_ctrl_c_and_interrupted_review_keep_pending_edits",
         "tests/test_config.py::test_config_nested_ctrl_c_preserves_prior_selections",
         "tests/test_workflow_tui.py::test_config_real_abort_key_offers_review_without_publishing",
+        "tests/test_workflow_context_navigation.py::test_config_workflow_assignment_keeps_list_focus",
+        "tests/test_workflow_context_navigation.py::test_config_equal_value_pin_survives_save_and_parent_edit",
+        "tests/test_workflow_context_navigation.py::test_computer_use_control_is_shared_with_advanced_and_named_inheritance",
+        "tests/test_workflow_context_navigation.py::test_config_preview_methods_are_scoped_and_follow_default",
+        "tests/test_workflow_tui.py::test_workflow_stage_reorder_and_inline_settings",
         "tests/test_workflow_review.py::test_config_save_review_passes_baseline_without_dumping_workflows",
         "tests/test_workflow_tool_ui.py::test_tool_hub_browsing_does_not_materialize_native_scopes_or_change_launch_tool",
         "tests/test_workflow_tool_ui.py::test_tool_interrupt_merges_completed_nested_edit_into_full_transaction",
@@ -2935,7 +3046,7 @@
             "tests/test_config.py::test_config_register_suggests_path_and_alias_and_can_cancel",
             "tests/test_config.py::test_config_host_rename_review_save_or_discard",
             "tests/test_workflow.py::test_menu_workflow_save_and_cancel",
-            "tests/test_config.py::test_config_main_menu_shows_repo_aliases",
+            "tests/test_config.py::test_config_main_menu_shows_four_groups",
             "tests/test_config.py::test_config_group_navigation_retains_focus",
             "tests/test_config.py::test_config_grouped_menu_narrow_navigation",
             "tests/test_workflow_review.py::test_config_save_review_passes_baseline_without_dumping_workflows",
@@ -2945,7 +3056,7 @@
             "tests/test_config.py::test_config_local_post_save_failure_keeps_saved_baseline",
             "tests/test_config.py::test_config_local_continuation_uses_shared_narrow_viewport"
           ],
-          "notes": "Suggest unique host short names on addition; allow host renaming with defaults preserved and review before saving. Group the hub into Session defaults, Agents, Workflows, Runners, MCP server, Repositories & worktrees, Remote hosts, Sleep & connectivity, and Finish. Keep all actions directly reachable with stable focus and Save/Discard behavior; collection/setup rows use a trailing submenu cue. Focus and Save remain visible at narrow terminal sizes. Workflow save review displays only changes against the initial staged-document snapshot, with before/after values and changed text lines. Pending edits before Local worker & models offer reviewed save-and-continue, discard-and-continue, or Back; retryable save errors preserve edits, successful continuation refreshes the baseline and return focus, and post-save failures retain completed saves.",
+          "notes": "Suggest unique host short names on addition; allow host renaming with defaults preserved and review before saving. Open on Tools & models, Repositories, Workflows, and Advanced in that order. Keep MCP servers in Advanced and repository assignments in Workflows. Custom model IDs are entered in the tool model selector. Keep all actions directly reachable with stable focus and Save/Discard behavior; collection/setup rows use a trailing submenu cue. Focus and Save remain visible at narrow terminal sizes. Workflow save review displays only changes against the initial staged-document snapshot, with before/after values and changed text lines. Pending edits before Local worker & models offer reviewed save-and-continue, discard-and-continue, or Back; retryable save errors preserve edits, successful continuation refreshes the baseline and return focus, and post-save failures retain completed saves.",
           "layout": "inherit"
         },
         "host_add": {
@@ -3549,7 +3660,7 @@
             "tests/test_shell_setup.py::test_interactive_install_reviews_shell_repair_when_agents_present",
             "tests/test_agent_executable.py::test_install_walk_executes_detected_native_agent_outside_path",
             "tests/test_agent_executable.py::test_install_walk_finds_binary_created_after_review",
-            "tests/test_nightr.py::test_guided_nightr_review_runs_only_the_confirmed_action"
+            "tests/test_app_handoff.py::test_guided_app_handoff_requires_review"
           ],
           "notes": "Resolve native agent executables outside PATH immediately before reviewed login/update steps; unavailable executables fail with a repair hint. An unnamed interactive macOS run offers an unchecked Nightr row under Desktop Apps.",
           "layout": "inherit"
@@ -3565,10 +3676,7 @@
           "read_only": false,
           "terminal": true,
           "tests": [
-            "tests/test_nightr.py::test_guided_nightr_review_runs_only_the_confirmed_action",
-            "tests/test_nightr.py::test_guided_nightr_stays_out_of_agent_only_modes",
-            "tests/test_nightr.py::test_guided_fresh_install_requires_verified_homebrew",
-            "tests/test_nightr.py::test_guided_existing_update_verifies_before_native_execution"
+            "tests/test_app_handoff.py::test_guided_app_handoff_requires_review"
           ],
           "notes": "Mac only. The fresh review displays brew tap agenthangar/tap if needed, followed by brew install --cask agenthangar/tap/nightr. Confirming runs the strictly Homebrew acquisition with a verified release and cask. Existing signed packages use nightr update with verified package ownership. Enrollment in t system update follows verified success. No app action on deselection, cancel, named agents, unattended/--yes, dry-run or remote runs.",
           "layout": "inherit"
@@ -5011,6 +5119,7 @@
       "tests": [
         "tests/test_workflow.py::test_nested_workflow_commands",
         "tests/test_workflow.py::test_behavior_list_and_raw_show_are_read_only",
+        "tests/test_workflow_sessions.py::test_workflow_list_explains_reload_and_unreachable_hosts",
         "tests/test_workflow_single_model.py::test_partial_stage_list_and_review_use_main_values",
         "tests/test_workflow_single_model.py::test_permission_list_and_save_review_show_tool_labels",
         "tests/test_workflow_single_model.py::test_deselected_main_stage_never_displays_retained_main_model",
@@ -5149,7 +5258,7 @@
         "tests/test_workflow_stages.py::test_model_stage_schema_rejects_invalid_selections",
         "tests/test_workflow_stages.py::test_legacy_stage_selection_preserves_main_and_noop_json",
         "tests/test_workflow_stages.py::test_review_defaults_to_task_selected_effort",
-        "tests/test_workflow_stages.py::test_task_selected_implementation_uses_worker_with_fixed_main_session",
+        "tests/test_workflow_stages.py::test_legacy_implementation_auto_retains_fixed_main_launch",
         "tests/test_workflow_preferences.py::test_preview_inherits_live_defaults_and_clear_removes_only_override",
         "tests/test_workflow_preferences.py::test_invalid_saved_preview_target_is_rejected",
         "tests/test_workflow_preferences.py::test_preview_switches_derive_legacy_defaults_and_override_independently",
@@ -5579,6 +5688,9 @@
       "tests": [
         "tests/test_local_setup.py::test_setup_and_disable",
         "tests/test_local_setup.py::test_status_readonly",
+        "tests/test_local_setup.py::test_current_worker_stays_in_menu_and_picker_uses_its_identity",
+        "tests/test_config.py::test_local_worker_handoff_clears_parent_screen",
+        "tests/test_config.py::test_config_accepts_released_inference_limits_without_rewriting",
         "tests/test_model_display.py::test_shared_picker_one_row_focus_and_actions",
         "tests/test_local_inference.py::test_time_limits_defaults_validation_and_scoped_reset"
       ],
@@ -5596,7 +5708,8 @@
           "tests": [
             "tests/test_local_setup.py::test_interactive_review"
           ],
-          "layout": "inherit"
+          "layout": "inherit",
+          "notes": "Reuse the settings renderer through nested local setup; clear it before installation output. Keep delegation state, provider and configured model in the menu; focus that exact identity in model selection. Browsing and cancelling preserve worker settings."
         },
         "explicit": {
           "argv": [
@@ -6297,10 +6410,12 @@
       "confirmation": "review",
       "tests": [
         "tests/test_workflow_tui.py::test_workflow_bare_entry",
-        "tests/test_workflow_single_model.py::test_stage_checkboxes_select_independent_helpers",
-        "tests/test_workflow_single_model.py::test_one_model_choice_disables_stages_and_retains_workflow_settings",
-        "tests/test_workflow_single_model.py::test_one_model_choice_on_inherited_disabled_workflow_is_noop",
-        "tests/test_workflow_tui.py::test_workflow_stage_picker_one_model_reset_uses_real_checkboxes",
+        "tests/test_workflow_instruction_preview.py::test_repository_preview_matches_context",
+        "tests/test_workflow_single_model.py::test_stage_checkboxes_select_schedule_without_changing_workers",
+        "tests/test_workflow_single_model.py::test_empty_stage_schedule_retains_workflow_settings",
+        "tests/test_workflow_single_model.py::test_stage_checkboxes_cancel_and_unchanged_do_not_create_overrides",
+        "tests/test_workflow_tui.py::test_workflow_stage_picker_uses_real_checkboxes",
+        "tests/test_workflow_tui.py::test_workflow_stage_reorder_and_inline_settings",
         "tests/test_workflow_single_model.py::test_clear_text_instructions_is_staged_and_preserves_policy",
         "tests/test_workflow_single_model.py::test_permission_editor_stages_each_tool_in_both_model_modes",
         "tests/test_workflow_single_model.py::test_permission_editor_discard_keeps_original",
@@ -6414,7 +6529,12 @@
         "tests/test_model_selection.py::test_comparison_picker_layout_navigation_and_source_keys",
         "tests/test_model_selection.py::test_context_and_actions_align",
         "tests/test_model_display.py::test_shared_picker_one_row_focus_and_actions",
-        "tests/test_local_inference.py::test_time_limits_defaults_validation_and_scoped_reset"
+        "tests/test_local_inference.py::test_time_limits_defaults_validation_and_scoped_reset",
+        "tests/test_workflow_navigation.py::test_catalogue_delete_hotkey_replaces_and_confirms",
+        "tests/test_workflow_navigation.py::test_catalogue_delete_cancel_retains_focus",
+        "tests/test_workflow_navigation.py::test_catalogue_delete_ignores_other_rows",
+        "tests/test_workflow_navigation.py::test_catalogue_delete_last_workflow_guard",
+        "tests/test_workflow_navigation.py::test_catalogue_hotkey_save_discard_tool_isolation"
       ],
       "modes": {
         "default": {
@@ -6470,7 +6590,7 @@
           "layout": "inherit"
         }
       },
-      "notes": "Bare t workflow opens the shared RailUI staged editor in a terminal; outside a terminal or with --help it prints help without writes. Hidden config workflows alias uses the same editor. Select named workflows and explicit repository assignments, edit Planning/Implementation/Review model-stage checkboxes and selected models/efforts or session defaults, permissions, behaviors and text. Clear text instructions and empty editor contents stage removal; discard publishes nothing. Repository assignment is one selector: Inherit global with its workflow name, named workflows, or Disabled. A saved inline policy may appear as Current custom workflow to retain or restore it. Selection stages the assignment and returns; cancel and reselecting the current option are no-ops. No copy, edit, exclusion-action or JSON submenu appears here. Agent review before PR in Pull requests is an Enabled/Disabled toggle, no Not set row. Missing pr_review shows Enabled; selecting its current value is a no-op. Disabled suppresses agent review and marks Review Skipped before PR while keeping its model controls editable. Local preview exposes Global Preview timing and Approval before PR above Frontend and CLI. Frontend and CLI each have independent Preview Enabled/Disabled plus source-aware Inherit global/Override values for timing, PR approval, only. Every workflow behavior has a resolved default from BEHAVIOR_DEFAULTS; reset displays that value. Native models, effort and permissions may inherit tool settings; do not invent unavailable values. Frontend Open in browser and CLI Run command each provide one independent launch setting; the shared launch menu is removed. Legacy shared values remain effective until a launch edit materializes both type choices. Clearing an override follows Global; only resolved rules for enabled types reach agent instructions. Frontend preview has Implement before approval Yes/No/Use default, Fast reload/Build and browser opening. Design approach and systems live on the top-level Frontend design page. CLI has install/repo method and Run command Automatically/Only when I ask; it has no implementation-approval control. Disabled submenus stay editable and retain settings. Shared pickers separate a leading unset/inherit choice with a blank nonselectable rail row; binary choices also offer a resolved default choice. Tests embeds Test runners beside When to run tests; the CI choice is On PR CI. Nested runner edits preserve prior/later behavior edits in the same transaction. Back restores focus and pending choices. No explanatory preambles. Ctrl+C with pending changes offers Keep editing (default), Review and save, or Discard changes and exit from hubs, nested menus and save review. Preserve completed nested edits. Review and save uses the normal final review; repeated interruption never implicitly saves/discards. No edits exits immediately with status 130. Restore terminal state; external editors and post-save actions retain their own behavior. Use multiple models starts with Use one model for all work as an exclusive empty-key reset in the shared checklist, separated from stage choices. Space selects it and clears Planning/Implementation/Review; selecting any stage clears it and clearing the last stage restores it. Enter or q/Esc Back applies the marks; translate the reset to no active stages. One-model mode exposes session model/effort controls while retaining all saved stage values and other preferences. Back retains model-stage marks in the transaction; unchanged selections create no repository override or write. Hub and catalogue assignment labels show Global default, Assigned to N repos or Not assigned, with Disabled appended for a disabled definition. Count only explicit non-excluded named assignments, not inline copies or implicit global inheritance. The workflow row is Model, with an Inherit default choice showing the top-level tool model. Reasoning effort follows the same source-aware wording. An explicit workflow model leaves omitted effort to native settings; unverified native values say Tool setting, without treating catalogue metadata as effective configuration. Permissions displays the preset alone and opens choices directly for the selected tool. Save review compares against the transaction baseline and displays only changed fields, text lines, runner fields and assignments with before/after values. Preserve visibility of additions, removals, default changes, exclusions and initial activation; omit unchanged workflows and instruction text. Start with Codex/Claude/Cursor, then that tool catalogue. Tool rows show Global and the current registered repository assignment, including linked worktrees, without changing edit scope or command scope inference. Each tool has independent named definitions, default and repository assignments. Navigation never changes launch tool preferences. Scoped editors merge into one staged document and immutable baseline, including Ctrl+C and runner edits; review shows only changed tool scopes. Models come from the selected CLI. Cursor model IDs contain parameters; no separate effort or permission picker. Unavailable discovery retains Inherit and custom IDs. Existing root data remains Codex; optional tools.claude and tools.cursor store complete catalogues. Shared legacy Claude preferences migrate in memory and freeze on save, with Codex stages removed and explicit Claude defaults/permissions plus delivery/text/runners retained. Reads never write. Native rendering and launch/resume resolve tool before repository scope. Save changes appears once as the persistent footer action with the s shortcut, never as a duplicate menu row. The shortcut opens the existing final diff review. Tool Back navigation restores focus; reverting a newly materialized tool scope restores its absent baseline without discarding other tools edits. The parent Local preview settings are labeled Global, not Defaults. Use concise submenu summaries and open Frontend/CLI to inspect details; inherited preview choices explicitly say Inherit global. Agent review before PR names the reviewing actor; it offers Default, Enabled and Disabled. Inherited effective values after Inherit global/default are dimmed, including focused and narrow rows. Named workflow menus include staged deletion with replacement selection for consumers and last-workflow protection. Codex Inference & routing includes staged On cloud connection failure: Pause and retry (default) or Continue locally with selected model. Fresh native CLI launches with continuation enabled use an owned app-server and native terminal UI; typed transport failures exhaust the turn or wait 30 seconds before stopping the cloud runtime and launching a fresh local-only session from a private bounded checkpoint. Auth/quota/HTTP errors, cancellation and auxiliary threads never trigger fallback. Missing local readiness or incomplete checkpoints pause without downloads. Local mode stays selected after reconnect. Resume/fork, exec/review and remote/profile/OSS/worktree overrides require Pause. No new public command is added. Group workflow settings into Models, Behavior and Manage with stable focus. Settings pages offer scoped Reset to defaults; individual choices include resolved default/inheritance options, including binary switches. Parent resets cover nested settings and hidden choices; type resets restore live global inheritance. The stage checklist has exclusive one-model and default presets. Whole-workflow resets preserve names, assignments, repository design sources and other tool catalogues. Resetting routing/models never starts or downloads models. Resets are staged for review/save/discard; defaults/no-op resets and browsing create no inherited overrides. Completed routing resets survive interruption. Named workflow Repositories pages group registered repositories by current membership, including global inheritance. Batch assignment uses the shared multi-picker without initial marks; Enter stages selected repositories and Back cancels marks. Individual actions assign this workflow, restore global inheritance, choose another workflow, exclude, or edit the design source. Preserve design sources, unrelated policy edits and other tool scopes. Empty/all-assigned states disable assignment without an empty picker. Stage complete batches atomically and retain completed assignments on interruption. The shared review/save/discard transaction controls all writes. Optional Model tools opens a compact shared RailUI overview with readiness and the next action; Benchmarks and Artifact & runtime drilldowns retain provenance. Downloaded artifacts offer explicit Verify readiness, reuse files, and refresh status. Failed/cancelled verification clears old readiness; successful response text records hardware/context. Flash-Next verification requires eligible hardware and a compatible runtime, preserving runtime memory guardrails and unknown fit until success. Cloud connection failure groups Retry cloud for (default up to 5 minutes) and Then (default Pause), with selected local model/readiness when Continue locally is chosen. Native exhaustion may finish earlier; progress resets the clock. The owned fresh-launch supervisor enforces both pause and local outcomes. Unsupported Pause launches explicitly retain native retries; unsupported local fallback fails before launch. Page reset preserves local model and machine readiness. Completed nested edits survive interruption. Model selection uses the shared one-row comparison table, readiness and configured identity with a width-aware layout and sourced benchmark legend. Ready models select directly; unready models get one explicit Verify & use or Download, verify & use preparation review. Refresh exact provider/model/context readiness before staging. Preparation failures and cancellation preserve selection; resets/defaults are configuration-only. No redundant benchmark summary row; number keys open available focused provenance and m opens optional tools. Empty, missing-model, unavailable discovery and compatibility states remain usable.. Model lists use shared aligned comparison columns and a status/benchmark legend, including missing evidence. Workflow controls use Lead model and Lead reasoning effort. Inference exposes default task (900s), maximum task (1800s), inactivity (300s), and queue wait (300s), with a scoped time-limit reset; queued time is excluded from execution and inactivity. Existing command modes and read-only boundaries are unchanged.",
+      "notes": "Bare t workflow opens the shared RailUI staged editor in a terminal; outside a terminal or with --help it prints help without writes. Hidden config workflows alias uses the same editor. Select named workflows and explicit repository assignments, edit Planning/Implementation/Review model-stage checkboxes and selected models/efforts or session defaults, permissions, behaviors and text. Clear text instructions and empty editor contents stage removal; discard publishes nothing. Repository assignment is one selector: Inherit global with its workflow name, named workflows, or Disabled. A saved inline policy may appear as Current custom workflow to retain or restore it. Selection stages the assignment and returns; cancel and reselecting the current option are no-ops. No copy, edit, exclusion-action or JSON submenu appears here. Agent review before PR in Pull requests is an Enabled/Disabled toggle, no Not set row. Missing pr_review shows Enabled; selecting its current value is a no-op. Disabled suppresses agent review and marks Review Skipped before PR while keeping its model controls editable. Local preview exposes Global Preview timing and Approval before PR above Frontend and CLI. Frontend and CLI each have independent Preview Enabled/Disabled plus source-aware Inherit global/Override values for timing, PR approval, only. Every workflow behavior has a resolved default from BEHAVIOR_DEFAULTS; reset displays that value. Native models, effort and permissions may inherit tool settings; do not invent unavailable values. Frontend Open in browser and CLI Run command each provide one independent launch setting; the shared launch menu is removed. Legacy shared values remain effective until a launch edit materializes both type choices. Clearing an override follows Global; only resolved rules for enabled types reach agent instructions. Frontend preview has Implement before approval Yes/No/Use default, Fast reload/Build and browser opening. Design approach and systems live on the top-level Frontend design page. CLI has install/repo method and Run command Automatically/Only when I ask; it has no implementation-approval control. Disabled submenus stay editable and retain settings. Shared pickers separate a leading unset/inherit choice with a blank nonselectable rail row; binary choices also offer a resolved default choice. Tests embeds Test runners beside When to run tests; the CI choice is On PR CI. Nested runner edits preserve prior/later behavior edits in the same transaction. Back restores focus and pending choices. No explanatory preambles. Ctrl+C with pending changes offers Keep editing (default), Review and save, or Discard changes and exit from hubs, nested menus and save review. Preserve completed nested edits. Review and save uses the normal final review; repeated interruption never implicitly saves/discards. No edits exits immediately with status 130. Restore terminal state; external editors and post-save actions retain their own behavior. Use multiple models starts with Use one model for all work as an exclusive empty-key reset in the shared checklist, separated from stage choices. Space selects it and clears Planning/Implementation/Review; selecting any stage clears it and clearing the last stage restores it. Enter or q/Esc Back applies the marks; translate the reset to no active stages. One-model mode exposes session model/effort controls while retaining all saved stage values and other preferences. Back retains model-stage marks in the transaction; unchanged selections create no repository override or write. Hub and catalogue assignment labels show Global default, Assigned to N repos or Not assigned, with Disabled appended for a disabled definition. Count only explicit non-excluded named assignments, not inline copies or implicit global inheritance. The workflow row is Model, with an Inherit default choice showing the top-level tool model. Reasoning effort follows the same source-aware wording. An explicit workflow model leaves omitted effort to native settings; unverified native values say Tool setting, without treating catalogue metadata as effective configuration. Permissions displays the preset alone and opens choices directly for the selected tool. Save review compares against the transaction baseline and displays only changed fields, text lines, runner fields and assignments with before/after values. Preserve visibility of additions, removals, default changes, exclusions and initial activation; omit unchanged workflows and instruction text. Start with Codex/Claude/Cursor, then that tool catalogue. Tool rows show Global and the current registered repository assignment, including linked worktrees, without changing edit scope or command scope inference. Each tool has independent named definitions, default and repository assignments. Navigation never changes launch tool preferences. Scoped editors merge into one staged document and immutable baseline, including Ctrl+C and runner edits; review shows only changed tool scopes. Models come from the selected CLI. Cursor model IDs contain parameters; no separate effort or permission picker. Unavailable discovery retains Inherit and custom IDs. Existing root data remains Codex; optional tools.claude and tools.cursor store complete catalogues. Shared legacy Claude preferences migrate in memory and freeze on save, with Codex stages removed and explicit Claude defaults/permissions plus delivery/text/runners retained. Reads never write. Native rendering and launch/resume resolve tool before repository scope. Save changes appears once as the persistent footer action with the s shortcut, never as a duplicate menu row. The shortcut opens the existing final diff review. Tool Back navigation restores focus; reverting a newly materialized tool scope restores its absent baseline without discarding other tools edits. The parent Local preview settings are labeled Global, not Defaults. Use concise submenu summaries and open Frontend/CLI to inspect details; inherited preview choices explicitly say Inherit global. Agent review before PR names the reviewing actor; it offers Default, Enabled and Disabled. Inherited effective values after Inherit global/default are dimmed, including focused and narrow rows. Named workflow menus include staged deletion with replacement selection for consumers and last-workflow protection. Codex Inference & routing includes staged On cloud connection failure: Pause and retry (default) or Continue locally with selected model. Fresh native CLI launches with continuation enabled use an owned app-server and native terminal UI; typed transport failures exhaust the turn or wait 30 seconds before stopping the cloud runtime and launching a fresh local-only session from a private bounded checkpoint. Auth/quota/HTTP errors, cancellation and auxiliary threads never trigger fallback. Missing local readiness or incomplete checkpoints pause without downloads. Local mode stays selected after reconnect. Resume/fork, exec/review and remote/profile/OSS/worktree overrides require Pause. No new public command is added. Group workflow settings into Models, Behavior and Manage with stable focus. Settings pages offer scoped Reset to defaults; individual choices include resolved default/inheritance options, including binary switches. Parent resets cover nested settings and hidden choices; type resets restore live global inheritance. The stage checklist has exclusive one-model and default presets. Whole-workflow resets preserve names, assignments, repository design sources and other tool catalogues. Resetting routing/models never starts or downloads models. Resets are staged for review/save/discard; defaults/no-op resets and browsing create no inherited overrides. Completed routing resets survive interruption. Named workflow Repositories pages group registered repositories by current membership, including global inheritance. Batch assignment uses the shared multi-picker without initial marks; Enter stages selected repositories and Back cancels marks. Individual actions assign this workflow, restore global inheritance, choose another workflow, exclude, or edit the design source. Preserve design sources, unrelated policy edits and other tool scopes. Empty/all-assigned states disable assignment without an empty picker. Stage complete batches atomically and retain completed assignments on interruption. The shared review/save/discard transaction controls all writes. Optional Model tools opens a compact shared RailUI overview with readiness and the next action; Benchmarks and Artifact & runtime drilldowns retain provenance. Downloaded artifacts offer explicit Verify readiness, reuse files, and refresh status. Failed/cancelled verification clears old readiness; successful response text records hardware/context. Flash-Next verification requires eligible hardware and a compatible runtime, preserving runtime memory guardrails and unknown fit until success. Cloud connection failure groups Retry cloud for (default up to 5 minutes) and Then (default Ask which local model), with selected local model/readiness when Continue locally is chosen. Native exhaustion may finish earlier; progress resets the clock. The owned fresh-launch supervisor enforces both pause and local outcomes. Unsupported Pause launches explicitly retain native retries; unsupported local fallback fails before launch. Page reset preserves local model and machine readiness. Completed nested edits survive interruption. Model selection uses the shared one-row comparison table, readiness and configured identity with a width-aware layout and sourced benchmark legend. Ready models select directly; unready models get one explicit Verify & use or Download, verify & use preparation review. Refresh exact provider/model/context readiness before staging. Preparation failures and cancellation preserve selection; resets/defaults are configuration-only. No redundant benchmark summary row; number keys open available focused provenance and m opens optional tools. Empty, missing-model, unavailable discovery and compatibility states remain usable.. Model lists use shared aligned comparison columns and a status/benchmark legend, including missing evidence. Workflow controls use Lead model and Lead reasoning effort. Inference exposes default task (900s), maximum task (1800s), inactivity (300s), and queue wait (300s), with a scoped time-limit reset; queued time is excluded from execution and inactivity. Existing command modes and read-only boundaries are unchanged.",
       "layout": "rail"
     },
     "workflow open": {
@@ -6813,7 +6933,7 @@
           "layout": "machine"
         }
       },
-      "notes": " Model lists use shared aligned comparison columns and a status/benchmark legend, including missing evidence. Workflow controls use Lead model and Lead reasoning effort. Inference exposes default task (900s), maximum task (1800s), inactivity (300s), and queue wait (300s), with a scoped time-limit reset; queued time is excluded from execution and inactivity. Existing command modes and read-only boundaries are unchanged.",
+      "notes": " Model lists use shared aligned comparison columns and a status/benchmark legend, including missing evidence. Workflow controls use Lead model and Lead reasoning effort. Inference exposes default task (900s), maximum task (1800s), inactivity (300s), and queue wait (300s), with a scoped time-limit reset; queued time is excluded from execution and inactivity. Existing command modes and read-only boundaries are unchanged. Checks inventory identities against public leaderboards and retains last successful source data when a source is unavailable. It fetches metadata only. JSON includes source freshness and per-artifact lookup status.",
       "layout": "mixed"
     },
     "config models show": {
@@ -11445,7 +11565,8 @@
           ],
           "read_only": true,
           "tests": [
-            "tests/test_workflow_update.py::test_command_contract"
+            "tests/test_workflow_update.py::test_command_contract",
+            "tests/test_workflow_preferences.py::test_pr_ci_context_prioritizes_timing_and_retains_inactive_runners"
           ],
           "layout": "inherit"
         },
@@ -11652,8 +11773,7 @@
       "scope": "optional desktop app on this Mac; no repository inference",
       "confirmation": "enter",
       "tests": [
-        "tests/test_nightr.py::test_app_command_routes_and_readonly",
-        "tests/test_nightr.py::test_install_records_only_successful_verified_package"
+        "tests/test_app_handoff.py::test_app_command_handoff"
       ],
       "modes": {
         "default": {
@@ -11669,8 +11789,7 @@
           ],
           "read_only": false,
           "tests": [
-            "tests/test_nightr.py::test_app_command_routes_and_readonly",
-            "tests/test_nightr.py::test_install_records_only_successful_verified_package"
+            "tests/test_app_handoff.py::test_app_command_handoff"
           ],
           "layout": "inherit"
         },
@@ -11687,7 +11806,7 @@
           ],
           "read_only": true,
           "tests": [
-            "tests/test_nightr.py::test_install_dry_run_and_linux_are_safe"
+            "tests/test_app_handoff.py::test_app_command_handoff"
           ],
           "layout": "inherit"
         },
@@ -11704,8 +11823,7 @@
           ],
           "read_only": false,
           "tests": [
-            "tests/test_nightr.py::test_app_command_routes_and_readonly",
-            "tests/test_nightr.py::test_install_records_only_successful_verified_package"
+            "tests/test_app_handoff.py::test_app_command_handoff"
           ],
           "layout": "inherit"
         }
@@ -11722,8 +11840,7 @@
       "scope": "optional desktop app on this Mac; no repository inference",
       "confirmation": "none",
       "tests": [
-        "tests/test_nightr.py::test_app_command_routes_and_readonly",
-        "tests/test_nightr.py::test_status_never_installs_or_probes_network"
+        "tests/test_app_handoff.py::test_app_command_handoff"
       ],
       "modes": {
         "default": {
@@ -11738,8 +11855,7 @@
           ],
           "read_only": true,
           "tests": [
-            "tests/test_nightr.py::test_app_command_routes_and_readonly",
-            "tests/test_nightr.py::test_status_never_installs_or_probes_network"
+            "tests/test_app_handoff.py::test_app_command_handoff"
           ],
           "layout": "inherit"
         },
@@ -11756,8 +11872,7 @@
           ],
           "read_only": true,
           "tests": [
-            "tests/test_nightr.py::test_app_command_routes_and_readonly",
-            "tests/test_nightr.py::test_status_never_installs_or_probes_network"
+            "tests/test_app_handoff.py::test_app_command_handoff"
           ],
           "layout": "machine"
         }
@@ -12999,7 +13114,8 @@
       "confirmation": "none",
       "remote_policy": "query",
       "tests": [
-        "tests/test_remote_prefix.py::test_registry_policy_and_parser"
+        "tests/test_remote_prefix.py::test_registry_policy_and_parser",
+        "tests/test_remote_prefix.py::test_aggregate_queries_are_sorted_deduplicated_and_noninteractive"
       ],
       "modes": {
         "default": {
@@ -13031,7 +13147,8 @@
       "confirmation": "none",
       "remote_policy": "query",
       "tests": [
-        "tests/test_remote_prefix.py::test_registry_policy_and_parser"
+        "tests/test_remote_prefix.py::test_registry_policy_and_parser",
+        "tests/test_remote_prefix.py::test_aggregate_queries_are_sorted_deduplicated_and_noninteractive"
       ],
       "modes": {
         "default": {
@@ -13116,6 +13233,57 @@
       },
       "notes": "Host follows the complete action. Child command safeguards and argument meanings are preserved.",
       "layout": "mixed"
+    },
+    "models": {
+      "patterns": [
+        "filtered",
+        "detail",
+        "review",
+        "action"
+      ],
+      "renderer": "mixed",
+      "scope": "local machine; cached catalog and explicit artifact readiness",
+      "confirmation": "review",
+      "tests": [
+        "tests/test_model_library.py::test_library_terminal",
+        "tests/test_model_library.py::test_library_management_examples",
+        "tests/test_model_library.py::test_library_help_and_redirect"
+      ],
+      "modes": {
+        "default": {
+          "argv": [
+            "models"
+          ],
+          "patterns": [
+            "filtered",
+            "review",
+            "action"
+          ],
+          "read_only": false,
+          "terminal": true,
+          "tests": [
+            "tests/test_model_library.py::test_library_terminal",
+            "tests/test_model_library.py::test_library_management_examples"
+          ],
+          "layout": "model-library"
+        },
+        "nonterminal": {
+          "argv": [
+            "models"
+          ],
+          "patterns": [
+            "detail"
+          ],
+          "read_only": true,
+          "terminal": false,
+          "tests": [
+            "tests/test_model_library.py::test_library_help_and_redirect"
+          ],
+          "layout": "plain"
+        }
+      },
+      "notes": "Bare terminal opens the Library. Install and verify have explicit runtime and model review. Redirected invocation explains how to read the catalogue without starting a picker. Default filters require estimated memory fit and a SWE-bench Pro score. Ctrl-B includes unscored models independently of memory and sort. FILTER and SORT use plain cyan headings. List each filter shortcut once, with the current value beside it when active. Mark active filter and sort choices with bold cyan. The final filter row contains Ctrl-F Clear filters and Ctrl-X Reset filters. Both preserve search, sort and applicable focus. The final sort row contains Ctrl-Y Next sort and Ctrl-S Pause sort or Resume sort. Both action rows use bold white text. Ctrl-U rereads the cached catalog. Alt-P opens the read-only Model actions monitor and preserves the library selection on return. Enter opens model management with contextual install, verification and progress actions. Esc clears the search before closing the library.",
+      "layout": "model-library"
     },
     "ideate": {
       "patterns": [
@@ -13564,6 +13732,212 @@
       },
       "layout": "mixed",
       "remote_policy": "single"
+    },
+    "models ls": {
+      "patterns": [
+        "list",
+        "machine"
+      ],
+      "renderer": "mixed",
+      "scope": "installed local models; --all includes observed models and the catalogue",
+      "confirmation": "none",
+      "tests": [
+        "tests/test_models.py::test_commands",
+        "tests/test_models.py::test_installed_inventory_files_and_custom_ollama_store"
+      ],
+      "notes": "Plain shared table and explicit empty state; never fzf. Installation requires validated local files, never catalogue membership or usage. --all labels Installed, Observed and Catalogue. JSON preserves scope; no runtime start or network.",
+      "modes": {
+        "default": {
+          "argv": [
+            "models",
+            "ls"
+          ],
+          "patterns": [
+            "list"
+          ],
+          "read_only": true,
+          "terminal": false,
+          "tests": [
+            "tests/test_models.py::test_commands"
+          ]
+        },
+        "json": {
+          "argv": [
+            "models",
+            "ls",
+            "--json"
+          ],
+          "patterns": [
+            "machine"
+          ],
+          "read_only": true,
+          "terminal": false,
+          "tests": [
+            "tests/test_models.py::test_commands"
+          ]
+        },
+        "all": {
+          "argv": [
+            "models",
+            "ls",
+            "--all"
+          ],
+          "patterns": [
+            "list"
+          ],
+          "read_only": true,
+          "terminal": false,
+          "tests": [
+            "tests/test_models.py::test_commands"
+          ]
+        },
+        "all_json": {
+          "argv": [
+            "models",
+            "ls",
+            "--all",
+            "--json"
+          ],
+          "patterns": [
+            "machine"
+          ],
+          "read_only": true,
+          "terminal": false,
+          "tests": [
+            "tests/test_models.py::test_commands"
+          ]
+        }
+      }
+    },
+    "models usage": {
+      "patterns": [
+        "detail",
+        "filtered",
+        "machine"
+      ],
+      "renderer": "mixed",
+      "scope": "all recorded models and cached catalogue entries on this machine",
+      "confirmation": "none",
+      "tests": [
+        "tests/test_models.py::test_commands"
+      ],
+      "notes": "User-requested models noun family. ls always prints and exits. usage uses shared filtered single selection and RailUI details in a terminal; redirected and JSON are static. Days Ctrl-Y; filters Ctrl-F/X/G/B. Unknown evidence is not zero.",
+      "modes": {
+        "default": {
+          "argv": [
+            "models",
+            "usage"
+          ],
+          "patterns": [
+            "filtered"
+          ],
+          "read_only": true,
+          "terminal": true,
+          "tests": [
+            "tests/test_models.py::test_commands"
+          ]
+        },
+        "json": {
+          "argv": [
+            "models",
+            "usage",
+            "--json"
+          ],
+          "patterns": [
+            "machine"
+          ],
+          "read_only": true,
+          "terminal": false,
+          "tests": [
+            "tests/test_models.py::test_commands"
+          ]
+        },
+        "redirected": {
+          "argv": [
+            "models",
+            "usage"
+          ],
+          "patterns": [
+            "detail"
+          ],
+          "read_only": true,
+          "terminal": false,
+          "tests": [
+            "tests/test_models.py::test_commands"
+          ]
+        }
+      }
+    },
+    "remote models ls": {
+      "patterns": [
+        "list"
+      ],
+      "renderer": "mixed",
+      "scope": "installed local models on the explicit SSH host; --all includes observed models and catalogue entries",
+      "confirmation": "none",
+      "remote_policy": "query",
+      "tests": [
+        "tests/test_remote_prefix.py::test_registry_policy_and_parser"
+      ],
+      "modes": {
+        "default": {
+          "argv": [
+            "remote",
+            "models",
+            "ls"
+          ],
+          "patterns": [
+            "list"
+          ],
+          "read_only": true,
+          "tests": [
+            "tests/test_remote_prefix.py::test_registry_policy_and_parser"
+          ]
+        },
+        "all": {
+          "argv": [
+            "remote",
+            "models",
+            "ls",
+            "--all"
+          ],
+          "patterns": [
+            "list"
+          ],
+          "read_only": true,
+          "tests": [
+            "tests/test_remote_prefix.py::test_registry_policy_and_parser"
+          ]
+        }
+      }
+    },
+    "remote models usage": {
+      "patterns": [
+        "action"
+      ],
+      "renderer": "mixed",
+      "scope": "explicit source SSH host; no repository inference",
+      "confirmation": "none",
+      "remote_policy": "single",
+      "tests": [
+        "tests/test_remote_prefix.py::test_registry_policy_and_parser"
+      ],
+      "modes": {
+        "default": {
+          "argv": [
+            "remote",
+            "models",
+            "usage"
+          ],
+          "patterns": [
+            "action"
+          ],
+          "read_only": false,
+          "tests": [
+            "tests/test_remote_prefix.py::test_registry_policy_and_parser"
+          ]
+        }
+      }
     }
   },
   "display_schemas": {
@@ -14054,7 +14428,7 @@
         "tests/test_session_models.py::test_local_to_openai_preserves_attachment_and_worktree",
         "tests/test_session_models.py::test_controller_rechecks_owner_generation_and_readiness"
       ],
-      "notes": "Cloud connection failure groups Retry cloud for (default up to 5 minutes) and Then (default Pause), with selected local model/readiness when Continue locally is chosen. Native exhaustion may finish earlier; progress resets the clock. The owned fresh-launch supervisor enforces both pause and local outcomes. Unsupported Pause launches explicitly retain native retries; unsupported local fallback fails before launch. Page reset preserves local model and machine readiness. Completed nested edits survive interruption."
+      "notes": "Cloud connection failure groups Retry cloud for (default up to 5 minutes) and Then (default Ask which local model), with selected local model/readiness when Continue locally is chosen. Native exhaustion may finish earlier; progress resets the clock. The owned fresh-launch supervisor enforces both pause and local outcomes. Unsupported Pause launches explicitly retain native retries; unsupported local fallback fails before launch. Page reset preserves local model and machine readiness. Completed nested edits survive interruption."
     },
     "mcp_session_resume": {
       "renderer": "machine",
@@ -14254,6 +14628,8 @@
     ],
     "max_lines": 60,
     "command_line_limits": {
+      "open": 45,
+      "session open": 45,
       "resume": 45,
       "session resume": 45
     },
@@ -14318,9 +14694,9 @@
       "Tab"
     ],
     "labels_only": true,
-    "focus": "light text on dark cyan with a separate pointer",
+    "focus": "Dark cyan with light text by default; pale blue with dark text on terminal-reported light backgrounds; separate pointer and mark gutters",
     "selection": "plain green check in an independent gutter",
-    "header": "HOTKEYS above session FILTERS; readable shortcuts with bright underlined active filter state, selected list facets and sort/toggle; cyan section titles and a blank gap before results when height permits",
+    "header": "Open: compact context above search/results; fixed-column footer and read-only All keys. Other session pickers retain explicit filter and sort controls.",
     "terminal_sizes": [
       [
         80,
@@ -14342,9 +14718,13 @@
     "tests": [
       "tests/test_picker_filters.py::test_air_headers_preserve_keys_width_and_state",
       "tests/test_tui.py::test_air_unicode_check_gutter_and_physical_frame_budget",
-      "tests/test_picker_ui.py::test_inline_filters_keep_the_list_visible_and_repeat_clears"
+      "tests/test_picker_ui.py::test_inline_filters_keep_the_list_visible_and_repeat_clears",
+      "tests/test_picker_filters.py::test_shared_theme_respects_terminal_colors_and_optouts",
+      "tests/test_picker_filters.py::test_key_grid_aligns_cells_including_wide_and_combining_text",
+      "tests/test_picker_ui.py::test_open_all_keys_preserves_query_focus_and_marks"
     ],
-    "layout_contract": "ui/layout-contract.json"
+    "layout_contract": "ui/layout-contract.json",
+    "theme": "libexec/t_picker_theme.py"
   },
   "standalone_commands": {
     "nosleep": {

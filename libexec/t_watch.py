@@ -64,7 +64,12 @@ def owner():
             'pane': pane, 'pane_pid': int(info[1])}
 
 
-def records(sid, folder=None, now=None):
+def display_record(record):
+    """The fields used by session lists and picker details."""
+    return {key: record[key] for key in ('id', 'active', 'state', 'run_id') if key in record}
+
+
+def records(sid, folder=None, now=None, *, display=False):
     if not sid or sid == '-':
         return []
     now = time.time() if now is None else now
@@ -83,10 +88,11 @@ def records(sid, folder=None, now=None):
                 continue
             if data.get('active') and not 0 <= now - data['updated'] <= TTL:
                 data = dict(data, state='stale', active=False)
-            found.append(data)
+            order = (not data.get('active'), data['created'], data['id'])
+            found.append((order, display_record(data) if display else data))
         except (OSError, ValueError, TypeError, KeyError):
             continue
-    return sorted(found, key=lambda item: (not item.get('active'), item.get('created', 0), item['id']))
+    return [record for _, record in sorted(found, key=lambda item: item[0])]
 
 
 def label(items):

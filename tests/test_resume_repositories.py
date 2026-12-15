@@ -312,7 +312,8 @@ def test_exact_remoteonly_selection_bridge_uses_identity_not_label(app, history,
     monkeypatch.setattr(t_mod, 'Config', lambda: app.cfg)
     monkeypatch.setattr(t_mod.runpy, 'run_path', lambda path: {
         'HistoryCommand': lambda cfg, api: app, 'HistoryError': history.HistoryError,
-        'HistoryCancelled': history.HistoryCancelled, 'REPO_IDENTITY': history.REPO_IDENTITY})
+        'HistoryCancelled': history.HistoryCancelled, 'ChooseLocalConversation': history.ChooseLocalConversation,
+        'REPO_IDENTITY': history.REPO_IDENTITY})
     monkeypatch.setattr(app.store, 'close', lambda: None)
     monkeypatch.setattr(app, 'records', lambda identity: [dict(sid='selected', agent='codex')] if identity == 'org/remote' else [])
     monkeypatch.setattr(app, 'resume', lambda label, row, **kwargs: 'dev-remote-3')

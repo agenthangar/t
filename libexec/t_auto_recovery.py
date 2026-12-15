@@ -266,7 +266,8 @@ def find_holding(row, panes=None):
     if panes is None:
         panes = holding_panes()
     return next(((sock, pane) for sock, session, pane, marker in panes
-                 if session == row.get('session') and marker == row['sid']), None)
+                 if session == row.get('session') and marker == row['sid']
+                 and (not row.get('socket') or sock == row['socket'])), None)
 
 
 def display_text(value):
@@ -317,91 +318,54 @@ def holding_rows():
         metadata = holding_metadata(row)
         title = display_text(metadata.get('title')) or 'Saved conversation'
         yield '\t'.join((row['sid'], row['cwd'], row['session'].removeprefix('dev-'),
-                         'detached', 'idle', title + ' · Holding pane', row['agent']))
+                         'detached', 'idle', title + ' (recovery pending)', row['agent']))
 
 
-def holding_resume_notice(error):
-    if isinstance(error, subprocess.TimeoutExpired):
-        return 'Resume timed out. Choose Resume conversation to try again.'
-    # The shell writes incidental scan warnings before the final blocking reason.
-    lines = str(error).strip().splitlines()
-    cause = display_text(lines[-1]) if lines else ''
-    if cause == 'warning: t: saved conversation ownership is unknown because a local or configured host scan failed':
-        return ('Couldn’t check whether this conversation is already open on this computer. '
-                'Choose Resume conversation to try again.')
-    owner_prefix = 't: saved conversation is already live in '
-    if cause.startswith(owner_prefix):
-        return f'This conversation is already open in {cause[len(owner_prefix):]}. Retry after that session closes.'
-    if not cause or cause.startswith('warning:') or cause == 'guarded session restore failed':
-        return 'Couldn’t resume this conversation. Choose Resume conversation to try again.'
-    return 'Couldn’t resume. ' + cause.removeprefix('t recovery: ').removeprefix('t: ')
+def enrolled(agent, sid):
+    return read(root()/'journal.json').get('sessions', {}).get(key(agent, sid), {})
 
 
-def holding(agent, sid, generation):
-    identity = key(agent, sid)
-    os.environ['T_DEV_CONTEXT'] = str(ROOT)
-    os.environ['T_DEV_CONTEXT_OWNER'] = str(os.getpid())
-    ui = runpy.run_path(str(ROOT/'bin/t'))['_RailUI']()
-    ui.key_separator = '  '
-    runtime = Runtime()
-    notice = ''
-    while True:
-        row = read(root()/'journal.json').get('sessions', {}).get(identity)
-        if not enabled() or not row or not row.get('open') or row['generation'] != generation:
-            return 0
-        info = holding_metadata(row)
-        slot = row['session'].removeprefix('dev-')
-        context = [('Working on', display_text(info.get('title')) or 'Saved conversation'),
-                   ('Agent', agent.title()), ('Conversation', sid),
-                   ('Workspace', display_text(row['cwd'])),
-                   ('Status', 'Open pane')]
-        if info.get('last_turn'):
-            context.insert(-1, ('Last turn', display_text(info['last_turn'])))
-        ui.raw()
-        pane_menu = False
-        try:
-            action = ui.pick(slot + '  Recovery',
-                             [('resume', 'Resume conversation'), ('dismiss', 'Dismiss holding pane'),
-                              ('back', 'Detach')], context=context, back_label='detach', notice=notice)
-            notice = ''
-            if action == 'resume':
-                pane_menu = True
-            elif action == 'dismiss':
-                pane_menu = True
-                action = ui.pick('Dismiss this holding pane?',
-                                 [('back', 'Keep holding pane'), ('remove', 'Dismiss this holding pane')],
-                                 back_label='back')
-        except KeyboardInterrupt:
-            action = None
-        finally:
-            ui.restore()
-        if action in (None, 'back') and not pane_menu:
-            client = run(['tmux', 'display-message', '-p', '-t', os.environ['TMUX_PANE'], '#{client_name}'])
-            if client.returncode == 0 and client.stdout.strip():
-                run(['tmux', 'detach-client', '-t', client.stdout.strip()])
-            continue
-        if action not in ('resume', 'remove'):
-            continue
-        with locked('session-'+hashlib.sha256(identity.encode()).hexdigest()+'.lock'):
-            latest = read(root()/'journal.json').get('sessions', {}).get(identity, {})
-            pane = find_holding(row)
-            if (not enabled() or latest.get('paused') or not latest.get('open') or
-                    latest.get('generation') != generation or not pane
-                    or pane[1] != os.environ.get('TMUX_PANE')):
-                notice = 'Recovery state changed. Reopen the slot to review it again.'
-                continue
-            if action == 'remove':
-                retire(agent, sid)
-                return 0
-            # This explicit selection authorizes current defaults. Discard all
-            # partially recovered options and require a fresh managed launch.
-            try:
-                options = []
-                runtime.restore({**latest, 'safe': True, 'executable': {'cursor': 'cursor-agent'}.get(agent, agent),
-                                 'options': options}, '', pane=pane)
-                return 0
-            except (ValueError, OSError, subprocess.SubprocessError) as exc:
-                notice = holding_resume_notice(exc)
+def verify_holder(agent, sid, generation, pid):
+    row = enrolled(agent, sid)
+    native = helper('t_terminal_close')['process_detail'](int(pid))
+    argv = native['argv']
+    if (row.get('generation') != generation or not enabled() or not row.get('open')
+            or row.get('paused') or row.get('phase') == 'attention' or row.get('submission', {}).get('state') == 'prepared'
+            or Path(native['cwd']).resolve() != Path(row['cwd']).resolve()
+            or len(argv) != 6 or Path(argv[1]).resolve() != Path(__file__).resolve()
+            or argv[2:] != ['holding', agent, sid, generation]):
+        raise ValueError('the original recovery pane changed')
+
+
+def resume_holder(session, sid, socket, pane):
+    rows = [r for r in status()['sessions'] if r.get('session') == session and r['sid'] == sid]
+    if len(rows) != 1:
+        raise ValueError('cannot identify the saved conversation for this slot')
+    row = rows[0]
+    resume_selected(row, (socket, pane))
+    return row['agent']
+
+
+def resume_selected(row, pane=None):
+    identity = key(row['agent'], row['sid'])
+    with locked('session-'+hashlib.sha256(identity.encode()).hexdigest()+'.lock'):
+        latest = enrolled(row['agent'], row['sid'])
+        if (not enabled() or not latest.get('open') or latest.get('paused')
+                or latest.get('phase') == 'attention' or latest.get('submission', {}).get('state') == 'prepared'
+                or latest.get('generation') != row['generation'] or latest.get('cwd') != row['cwd']
+                or latest.get('session') != row['session'] or find_holding(latest) != pane):
+            raise ValueError('recovery state changed; reopen the slot')
+        Runtime().restore(latest, '', pane=pane)
+
+
+def cached_remote_rows(host):
+    # Match numbered open's discovery inventory for an unreachable peer.
+    discovery = helper('t_session_discovery')
+    cfg = runpy.run_path(str(ROOT/'bin/t'))['Config']()
+    view = discovery['discover'](cfg, host=host, fields=['rows'])
+    if view.get('unavailable'):
+        raise ValueError('recorded remote ownership is unavailable')
+    print(discovery['rows'](view, remote_only=True, prefixed=False), end='')
 
 
 def begin(agent, argv, cwd):
@@ -432,6 +396,8 @@ def begin(agent, argv, cwd):
                 if pending.get('state') == 'queued' and any(pending['marker'] in value for value in argv):
                     pending['state'] = 'prepared'
                 old.update(record, paused=old.get('paused', False), restoring=False)
+                if restoring:
+                    old.update(outcome='', reason='Waiting for native session confirmation')
     update(change)
     return token
 
@@ -931,17 +897,14 @@ def command(args, cfg=None, api=None):
             print('Recovery ' + ('paused' if args.action == 'pause' else 'eligible') + ' for ' + rows[0]['sid'])
             return 0
         state['sessions'] = rows
-    panes = holding_panes() if rows and state['enabled'] else []
     def outcome(row):
         if not row.get('open'):
             return 'closed'
         if row.get('paused'):
             return 'paused'
-        if find_holding(row, panes):
-            return 'holding'
         if row.get('phase') == 'attention' or row.get('outcome') == 'blocked':
             return 'blocked'
-        return 'ready' if row.get('safe') else 'holding required'
+        return 'waiting' if row.get('next_retry', 0) > time.time() else 'ready'
     if getattr(args, 'json', False):
         # Public status deliberately excludes command lines, drafts and transcript paths.
         print(json.dumps({**state, 'sessions': [{**{k: r.get(k) for k in
@@ -1022,6 +985,10 @@ def transcript_state(row):
     return phase
 
 
+class OwnershipUnavailable(ValueError):
+    pass
+
+
 class Runtime:
     def __init__(self):
         self.inventory = None
@@ -1084,38 +1051,42 @@ class Runtime:
         # the shell helpers used by this worker.
         snippet = ('export T_DEV_CONTEXT=' + shlex.quote(str(ROOT)) + ' T_DEV_CONTEXT_OWNER=$$; '
                    'export PATH=' + shlex.quote(str(ROOT/'bin')) + ':"$PATH"; rehash; '
+                   'source ' + shlex.quote(str(ROOT)) + ' T_DEV_CONTEXT_OWNER=$$; '
                    'source ' + shlex.quote(str(ROOT/'t.plugin.zsh')) + ' || exit $?; '
                    '[[ "$T_HOME" == ' + shlex.quote(str(ROOT)) + ' ]] || { '
                    'print -u2 "Recovery source changed while loading shell helpers"; exit 1; }; '
-                   '_T_RESUME_ALLOW_UNAVAILABLE=0 _dev_with_launch_locks ' +
+                   '_T_RECOVERY_SCAN=1 _T_RESUME_ALLOW_UNAVAILABLE=1 _dev_with_launch_locks ' +
                    shlex.join([row['cwd'], row['sid'], task, session, row['cwd'],
                                row['sid'], row['agent'], launch, *extra]))
         # Login startup can source t from the pane's worktree. Keep the helper
         # selection tied to this controller for the lifetime of its child shell.
         env = {**os.environ, 'T_DEV_CONTEXT': str(ROOT), 'T_DEV_CONTEXT_OWNER': str(os.getpid())}
         result = run(['zsh', '-lic', snippet], env=env, timeout=120)
+        if result.returncode == 75:
+            raise OwnershipUnavailable('Waiting for ownership checks')
         if result.returncode:
-            raise ValueError(result.stderr.strip()[-1500:] or 'guarded session restore failed')
-
-    def hold(self, row):
-        if not row.get('session', '').startswith('dev-'):
-            raise ValueError('original numbered slot could not be verified')
-        command = shlex.join([sys.executable, str(ROOT/'libexec/t_auto_recovery.py'),
-                              'holding', row['agent'], row['sid'], row['generation']])
-        self.shell(row, '_t_auto_hold_claimed', command)
+            lines = result.stderr.strip().splitlines()
+            raise ValueError(lines[-1][:500] if lines else 'guarded session restore failed')
 
     def restore(self, row, prompt, pane=None):
         if not workspace_matches(row):
             raise ValueError('workspace identity changed; restore manually')
-        if row.get('safe') is False:
-            raise ValueError('launch settings cannot be reproduced safely; restore manually')
+        if not row.get('safe'):
+            if pane is None:
+                pane = find_holding(row)
+            if not (row.get('argv_verified') or row.get('supervisor_pid') or pane):
+                raise ValueError('original launch identity is unverified')
+            if not re.fullmatch(r'dev-.+-[1-9][0-9]*', row.get('session', '')) or row.get('submission', {}).get('state') == 'prepared':
+                raise ValueError('session is ineligible for default-settings recovery')
+            row = {**row, 'executable': {'cursor': 'cursor-agent'}.get(row['agent'], row['agent']), 'options': []}
+            prompt = ''
         argv = resume_argv(row, prompt)
         launch = shlex.join(['env', 'T_RECOVERY_RESTORE_GENERATION='+row.get('generation', ''),
                             sys.executable, str(ROOT/'libexec/t_auto_recovery.py'), 'launch', row['agent'], *argv])
         if pane:
-            self.shell(row, '_t_auto_resume_holding_claimed', launch, *pane)
+            self.shell(row, '_t_auto_resume_holding_claimed', launch, *pane, row['generation'])
         else:
-            self.shell(row, '_t_auto_restore_claimed', launch)
+            self.shell(row, '_t_auto_restore_claimed', launch, row['generation'])
 
 
 class Engine:
@@ -1146,8 +1117,11 @@ class Engine:
                 continue
             owner = matches[0] if matches else None
             if owner:
-                self.save(identity, row.get('generation'), **{k: owner[k] for k in
-                    ('session', 'socket', 'pane', 'pane_pid', 'pid', 'start') if k in owner})
+                verified = {k: owner[k] for k in ('session', 'socket', 'pane', 'pane_pid', 'pid', 'start') if k in owner}
+                if (owner.get('cwd') == row['cwd'] and row.get('reason') in
+                        ('Waiting for native session confirmation', 'Restored; waiting for native lifecycle confirmation')):
+                    verified.update(reason='Session open', outcome='', next_retry=0, failures=0)
+                self.save(identity, row.get('generation'), **verified)
                 if row['phase'] != 'outage':
                     continue
             # A supervisor can be between launch and SessionStart. Do not race it.
@@ -1156,7 +1130,7 @@ class Engine:
                 if info.get('start') and info['start'] == row.get('supervisor_start'):
                     continue
             if row.get('next_retry', 0) > time.time() and not (
-                    force and row.get('reason') == 'Waiting for connection'):
+                    force and row.get('reason') in ('Waiting for connection', 'Waiting for ownership checks')):
                 continue
             with locked('session-'+hashlib.sha256(identity.encode()).hexdigest()+'.lock'):
                 latest = read(root()/'journal.json')['sessions'][identity]
@@ -1164,28 +1138,13 @@ class Engine:
                     continue
                 if owner and latest.get('phase') != 'outage':
                     continue
-                if not owner and latest.get('safe') is False and not latest.get('submission'):
-                    if latest.get('argv_verified') or latest.get('supervisor_pid'):
-                        self.hold(identity, latest)
-                    continue
                 if latest.get('phase') == 'attention':
                     continue
                 self.recover(identity, latest, owner, current_boot)
 
-    def hold(self, identity, row):
-        generation = row['generation']
-        try:
-            if not workspace_matches(row):
-                raise ValueError('workspace is missing or has been replaced')
-            if not find_holding(row):
-                self.runtime.hold(row)
-            self.save(identity, generation, outcome='holding', reason='Open pane')
-        except (ValueError, OSError, subprocess.SubprocessError) as exc:
-            self.save(identity, generation, outcome='blocked', reason=str(exc)[:500],
-                      next_retry=time.time()+300)
-
     def recover(self, identity, row, owner, current_boot):
         generation = row.get('generation')
+        original_phase = row['phase']
         try:
             if not workspace_matches(row):
                 raise ValueError('workspace is missing or has been replaced')
@@ -1195,7 +1154,7 @@ class Engine:
             submission = row.get('submission', {})
             if submission.get('state') == 'prepared':
                 raise ValueError('continuation delivery is uncertain; inspect the saved conversation before retrying')
-            continuing = row['phase'] in ('running', 'outage') and submission.get('state') != 'acknowledged'
+            continuing = row.get('safe') is True and row['phase'] in ('running', 'outage') and submission.get('state') != 'acknowledged'
             if continuing and not self.runtime.available(row):
                 attempts = row.get('attempts', 0)+1
                 self.save(identity, generation, attempts=attempts, next_retry=time.time()+retry_delay(attempts), reason='Waiting for connection')
@@ -1211,9 +1170,12 @@ class Engine:
             self.runtime.restore(row, continuation(marker) if continuing else '')
             self.save(identity, generation, boot=current_boot, phase='unknown', restoring=False,
                       reason='Restored; waiting for native lifecycle confirmation')
+        except OwnershipUnavailable as exc:
+            self.save(identity, generation, restoring=False, reason=str(exc),
+                      next_retry=time.time()+retry_delay(row.get('attempts', 0)+1))
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             latest = read(root()/'journal.json').get('sessions', {}).get(identity, {})
-            if latest.get('turn') != row.get('turn') or latest.get('phase') != row['phase']:
+            if latest.get('turn') != row.get('turn') or latest.get('phase') != original_phase:
                 return  # A user action or native completion supersedes this attempt.
             failures = row.get('failures', 0)+1
             self.save(identity, generation, failures=failures, restoring=False,
@@ -1317,10 +1279,13 @@ def prefix(agent):
     return [sys.executable, str(ROOT/'libexec/t_auto_recovery.py'), 'launch', agent] if enabled() else []
 
 
-def guard(agent, sid, cwd):
+def guard(agent, sid, cwd, generation=None):
     row = read(root()/'journal.json').get('sessions', {}).get(key(agent, sid))
     if not enabled() or not row or not row.get('open') or row.get('paused'):
         raise ValueError('session recovery is disabled or paused')
+    if generation is not None and (row.get('generation') != generation or row.get('phase') == 'attention'
+                                   or row.get('submission', {}).get('state') == 'prepared'):
+        raise ValueError('recovery intent changed before launch')
     if not workspace_matches(row, cwd):
         raise ValueError('workspace changed before recovery')
     if agent == 'codex':
@@ -1403,6 +1368,7 @@ def reconnect(target, repo, slot):
     if result.returncode:
         raise ValueError('cannot pin the remote conversation for reconnect: ' + result.stderr.strip())
     expected = json.loads(result.stdout)
+    helper('t_workflow_sync')['schedule_retry'](target=target)
     attempt = 0
     while True:
         rc, diagnostic = ssh_once(target, expected, repo, slot)
@@ -1426,6 +1392,7 @@ def reconnect(target, repo, slot):
             actual = json.loads(probe.stdout)
             if fingerprint(actual) != fingerprint(expected):
                 raise ValueError('remote conversation or workspace changed; reconnect stopped')
+            helper('t_workflow_sync')['schedule_retry'](target=target)
             break
         else:
             return 255
@@ -1479,8 +1446,20 @@ if __name__ == '__main__':
             guard(*args)
         elif action == 'reconnect':
             raise SystemExit(reconnect(*args))
+        elif action == 'verify-holder':
+            verify_holder(*args)
+        elif action == 'resume-holder':
+            print(resume_holder(*args))
+        elif action == 'cached-remote-rows':
+            cached_remote_rows(*args)
         elif action == 'holding':
-            raise SystemExit(holding(*args))
+            # A pre-update worker may already have queued this legacy command.
+            # Keep the original pane available for the new worker's migration.
+            while enabled():
+                row = enrolled(*args[:2])
+                if not row.get('open') or row.get('generation') != args[2]:
+                    break
+                time.sleep(5)
         elif action == 'holding-rows':
             for row in holding_rows():
                 print(row)

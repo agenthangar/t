@@ -48,9 +48,10 @@ def ancestry(pid, ancestor):
 def pane_info(socket, pane):
     if not re.fullmatch(r'%\d+', pane):
         return None
-    # The managed two-row format already renders the pane identity.
-    managed = ('#{&&:#{@t-appearance-command},'
-               '#{&&:#{==:#{status},2},#{m:*@t-appearance-workflow*,#{status-format[1]}}}}')
+    # The managed status already renders the pane identity, with or without the divider.
+    managed = ('#{&&:#{@t-appearance-command},#{||:'
+               '#{&&:#{==:#{status},2},#{m:*@t-appearance-workflow*,#{status-format[1]}}},'
+               '#{&&:#{==:#{status},3},#{m:*@t-appearance-workflow*,#{status-format[2]}}}}}')
     result = tmux(socket, 'display-message', '-p', '-t', pane,
                   '#{pane_id}\t#{pane_pid}\t#{session_id}\t#{pane_title}\t#{pane_current_path}\t'
                   '#{window_name}\t#{window_width}\t' + managed)
@@ -87,6 +88,7 @@ def watcher_status(socket, pane, info):
              item.get('pane') == pane and item.get('pane_pid') == int(info[1])]
     visible = [item for item in items if item.get('active') or item.get('state') == 'stale']
     if visible:
+
         return watches['pane_label'](visible)
     ready = [item for item in items if item.get('state') == 'result ready' and 0 <= time.time() - item['updated'] <= watches['TTL']]
     return 'Result ready' if ready else ''
@@ -223,14 +225,20 @@ def install(socket, session, folder=None, migrate_only=False):
         # content (including recovery hints) is retained after the new fragment.
         if side == 'left' and original in ('[#S] ', '[#{session_name}] '):
             original = ''
-        tmux(socket, 'set-option', '-t', session, option, fragment + original)
+        if 't_local_status.py' in original:
+            replacement = re.sub(r'#\([^)]*t_local_status\.py[^)]*\)', lambda match: fragment, original, count=1)
+        else:
+            replacement = fragment + original
+        if replacement == result.stdout.rstrip('\n'):
+            continue
+        tmux(socket, 'set-option', '-t', session, option, replacement)
         previous = tmux(socket, 'show-options', '-A', '-v', '-t', session, option + '-length').stdout.strip()
         if previous.isdigit():
             tmux(socket, 'set-option', '-t', session, option + '-length', str(max(width, int(previous))))
 
 
 class Activity:
-    def __init__(self, model):
+    def __init__(self, model, *, role=None, workspace=None, sid=None, ident=None):
         self.model, self.state = model, 'loading'
         self.path = None
         self.stop = threading.Event()
@@ -241,6 +249,11 @@ class Activity:
         self.metadata = {}
 
     def __enter__(self):
+        if self.session:
+            try:
+                self.session.start()
+            except (OSError, ValueError, subprocess.SubprocessError):
+                self.session = None
         try:
             socket = os.environ.get('TMUX', '').rsplit(',', 2)[0]
             pane = os.environ.get('TMUX_PANE', '')
@@ -263,6 +276,11 @@ class Activity:
         return self
 
     def write(self):
+        if self.session:
+            try:
+                self.session.update(self.state)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
         if self.path:
             temp = self.path.with_suffix('.' + uuid.uuid4().hex + '.tmp')
             try:
@@ -296,6 +314,13 @@ class Activity:
     def update_memory(self, **metadata):
         with self.lock:
             self.metadata.update(metadata)
+
+    def usage(self, value):
+        if self.session:
+            try:
+                self.session.update(self.state, value)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
 
     def request(self, delta, failed=False):
         with self.lock:

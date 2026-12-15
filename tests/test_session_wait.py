@@ -156,6 +156,52 @@ def test_wait_sees_refresh_queued_behind_another_context(engine):
     assert not memory.handle('discover', second)['hosts'][0]['refreshing']
 
 
+def test_explicit_list_recheck_coalesces_and_preserves_offline_cooldown(engine):
+    memory, now, jobs, _ = engine
+    request = {'hosts': [spec(), spec('mini'), spec('mac')], 'fields': ['rows']}
+    memory.handle('discover', request)
+    while jobs:
+        drain(jobs)
+    memory.failures['mini'] = {'retry_at': now[0] + 3600, 'error': 'offline', 'kind': 'transport'}
+    collected = []
+    original = memory.collect
+
+    def collect(entry):
+        collected.append((entry['target'], entry.get('recheck', False)))
+        return original(entry)
+
+    memory.collect = collect
+    recheck = {**request, 'recheck': True}
+    for _ in range(2):
+        view = memory.handle('discover', recheck)
+        assert [host['refreshing'] for host in view['hosts']] == [True, False, True]
+        assert view['hosts'][1]['retry_at'] == now[0] + 3600
+    assert len(jobs) == 2
+    while jobs:
+        drain(jobs)
+    assert collected == [('local', False), ('mac', True)]
+    assert not any(host['refreshing'] for host in
+                   memory.handle('discover', {**request, 'observe': True})['hosts'])
+
+
+def test_explicit_list_recheck_shares_one_deadline(adapter, monkeypatch, clock):
+    initial = pending()
+    assert initial['hosts'][0]['value'] is not None
+    started = clock[0]
+    calls = []
+
+    def discover(cfg, **kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            clock[0] += 29.75
+        return initial
+
+    monkeypatch.setattr(adapter, 'discover', discover)
+    result, _ = adapter.bounded_snapshot(None, explicit=True, recheck=True, fields=['rows'])
+    assert result['wait_timed_out'] and result['hosts'] == initial['hosts']
+    assert calls == [{'fields': ['rows'], 'deadline': started + 30, 'recheck': True}]
+
+
 @pytest.mark.parametrize('wait_flag', [None, '-w', '--wait'])
 @pytest.mark.parametrize('terminal', [False, True])
 def test_list_wait_is_explicit_and_readonly(t_mod, adapter, monkeypatch, capsys, wait_flag, terminal):
@@ -322,7 +368,7 @@ def test_wire_rejects_oversized_response(cache, monkeypatch):
         cache._wire('discover', {})
 
 
-def test_open_waits_for_new_attached_row_before_snapshot(adapter, monkeypatch, clock):
+def test_explicit_open_waits_for_new_attached_row_before_snapshot(adapter, monkeypatch, clock):
     initial = pending()
     initial['hosts'][0]['value']['rows'] = ''
     done = view()
@@ -332,7 +378,7 @@ def test_open_waits_for_new_attached_row_before_snapshot(adapter, monkeypatch, c
         calls.append(kwargs)
         return initial if len(calls) == 1 else done
     monkeypatch.setattr(adapter, 'discover', discover)
-    result, notice = adapter.open_snapshot(None, lambda *a: pytest.fail('completed refresh prompted'), local=True)
+    result, notice = adapter.bounded_snapshot(None, local=True, explicit=True, fields=['rows'], wait_if_empty=False)
     assert 'api-10\tattached' in adapter.rows(result)
     assert not notice and clock == [.25]
     assert all(call['local'] for call in calls)
@@ -347,15 +393,14 @@ def test_open_wait_keeps_remote_scope_and_metadata(adapter, monkeypatch, clock):
 
 
 @pytest.mark.parametrize('available', [False, True])
-@pytest.mark.parametrize('action', ['cached', 'cancel', None])
-def test_open_timeout_requires_explicit_cached_choice(adapter, monkeypatch, available, action):
+def test_open_uses_partial_results_without_wait_or_choice(adapter, monkeypatch, available):
     data = pending()
     if not available:
         data['hosts'][0]['value'] = None
     monkeypatch.setattr(adapter, 'discover', lambda *a, **k: data)
-    monkeypatch.setattr(adapter, 'wait_for_refresh', lambda *a, **k: dict(data, wait_timed_out=True))
-    result, notice = adapter.open_snapshot(None, lambda *a: pytest.fail('timeout retried or prompted'))
-    assert result == (data if available else dict(data, wait_timed_out=True)) and notice
+    monkeypatch.setattr(adapter, 'wait_for_refresh', lambda *a, **k: pytest.fail('open waited'))
+    result, notice = adapter.open_snapshot(None, lambda *a: pytest.fail('open prompted'))
+    assert result is data and notice
 
 
 def test_warm_open_does_not_reset_remote_failure_cooldown(adapter, monkeypatch):

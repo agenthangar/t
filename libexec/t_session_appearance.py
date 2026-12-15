@@ -1,5 +1,6 @@
 """Workflow colors for a verified managed tmux pane."""
 from contextlib import contextmanager
+import colorsys
 import fcntl
 import hashlib
 import json
@@ -14,21 +15,33 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 OPTIONS = ('window-style', 'window-active-style')
+# Installed t and a development worktree can share the same tmux server.
+# Separate the newer callbacks and row data from options the older helper writes.
 COMMAND = '@t-appearance-command'
-TOGGLE = '@t-appearance-toggle'
+CALLBACK = '@t-appearance-popup-v2'
+LEGACY_TOGGLE = '@t-appearance-toggle'
+TOGGLE = '@t-appearance-toggle-v2'
 CLICK = '@t-appearance-click'
+PENDING = '@t-appearance-pending'
+REQUESTED = '@t-appearance-requested'
 PRIORITY = '@t-appearance-priority'
 PALETTE = '@t-appearance-palette'
+STAGE_CHIP = '@t-appearance-stage-chip'
 SHORTCUT = '@t-appearance-shortcut'
 STYLE = '@t-appearance-style'
 STAGE = '@t-appearance-stage'
 ROW_STATE = '@t-appearance-row-state'
 WORKFLOW_STATUS = '@t-appearance-workflow'
 WORKFLOW_CONFIG = '@t-appearance-config'
+MODEL_COMMAND = '@t-appearance-model-command'
+ACTIVE_LABEL = '@t-appearance-active-label'
+WAITING = '@t-appearance-waiting'
 KEY = 'a'
-NOTE = 't: session appearance'
+NOTE = 't: choose session colors'
+LEGACY_NOTE = 't: session appearance'
 PRIORITY_KEY = 'P'
-PRIORITY_NOTE = 't: toggle priority'
+PRIORITY_NOTE = 't: change session priority'
+LEGACY_PRIORITY_NOTE = 't: toggle priority'
 PRIORITY_LABEL = 'Shift-P'
 STATUS_KEY = 'MouseUp1Status'
 OLD_STATUS_NOTE = 't: status line priority'
@@ -103,10 +116,16 @@ STATUS_COLORS = {
     'workflow': ('#f8fafc', '#202836'),
     'ink': ('#1b2534', '#eef2fa'),
     'muted': ('#4e5c70', '#b4bfd0'),
+    'divider': ('#67758c', '#728198'),
     'session': ('#dbe7ff', '#344d77'),
     'session_ink': ('#214783', '#d8e5ff'),
     'model': ('#006458', '#8ee2cd'),
-    'active': ('#d5eee7', '#22423f'),
+    'active': ('#f4e4c3', '#57462c'),
+    'amber': ('#79520b', '#e6be76'),
+    'button': ('#eee8f1', '#383141'),
+    'button_on': ('#e4d6ec', '#4c3958'),
+    'star': ('#703d87', '#e5bbf8'),
+    # Original two-row palette, retained for recognizing installed status formats.
     'priority': ('#eee2f3', '#463653'),
     'priority_ink': ('#603475', '#f1d7ff'),
     'priority_on': ('#69417e', '#d1b0eb'),
@@ -126,7 +145,7 @@ def status_style(fg, bg, attributes='', fill=False):
             + (f' {attributes}' if attributes else '') + ']')
 
 
-COMPACT_STATUS = '#{<:#{client_width},48}'
+COMPACT_STATUS = '#{e|<:#{client_width},48}'
 STATUS_SESSION = f'#{{=12/…:{SHORT_SESSION}}}'
 EXTRA_LEFT = '#{?#{==:#{T:status-left},[#{session_name}] },,#{T;=/#{status-left-length}:status-left}}'
 PRIORITY_ON = '#{==:#{@t-appearance-priority},1}'
@@ -137,15 +156,34 @@ PRIORITY_STYLE = (
     f' #{{?{PRIORITY_ON},★,☆}} '
 )
 PREVIOUS_ACTION = PRIORITY_STYLE + f'#{{?{COMPACT_STATUS},Priority,#{{?{PRIORITY_ON},Clear priority,Mark priority}}}} #[norange]'
-PRIORITY_ACTION = PRIORITY_STYLE + 'priority #[norange]'
+PREVIOUS_PRIORITY_ACTION = PRIORITY_STYLE + 'priority #[norange]'
+CHIP_STYLE = f'#{{?#{{{STAGE_CHIP}}},#{{{STAGE_CHIP}}},{status_style("ink", "identity", "bold")}}}'
+PRIORITY_ACTION = ('#{?#{@t-appearance-click},#[range=user|t-priority],#[norange]}'
+                   + CHIP_STYLE + f' #{{?{PRIORITY_ON},★,☆}} priority #[norange]')
 ACTION_SPACE = f'#{{?{COMPACT_STATUS},15,21}}'
 EXTRA_SPACE = f'#{{e|+:#{{w:{EXTRA_LEFT}}},#{{w:{MANAGED_RIGHT}}}}}'
 OCCUPIED_SPACE = f'#{{e|+:#{{e|+:{ACTION_SPACE},{TAB_SPACE}}},#{{e|+:#{{w:{STATUS_SESSION}}},{EXTRA_SPACE}}}}}'
 MANAGED_TITLE_SPACE = f'#{{e|-:#{{client_width}},{OCCUPIED_SPACE}}}'
+CLOCK_SECONDS = '#{T:#{l:%s}}'
+PENDING_TIMEOUT = 15
+PENDING_AGE = f'#{{e|-:{CLOCK_SECONDS},#{{{PENDING}}}}}'
+PRIORITY_PENDING = f'#{{&&:#{{{PENDING}}},#{{<:{PENDING_AGE},{PENDING_TIMEOUT}}}}}'
+DISPLAY_ON = f'#{{?{PRIORITY_PENDING},#{{==:#{{{REQUESTED}}},1}},{PRIORITY_ON}}}'
+LOWER_TITLE = '#{' + ';'.join(f's/{chr(c)}/{chr(c + 32)}/g' for c in range(65, 91)) + ':' + TITLE + '}'
+ACTIVE_TEXT = f'#{{?#{{{ACTIVE_LABEL}}},   active #{{{ACTIVE_LABEL}}},}}'
+ACTIVE_WIDTH = f'#{{w:{ACTIVE_TEXT}}}'
+WAIT_MARK = f'#{{?#{{{WAITING}}}, ·,}}'
+TITLE_BUDGET = f'#{{e|-:{MANAGED_TITLE_SPACE},#{{e|+:{ACTIVE_WIDTH},#{{w:{WAIT_MARK}}}}}}}'
+STATUS_DIVIDER = (
+    f'#{{?#{{{COMMAND}}},#[align=left norange fg={status_color("divider")}'
+    ' bg=#{?#{pane_bg},#{pane_bg},default}]#{s/ /─/g:#{p|#{client_width}|:}},}'
+)
+
 PREVIOUS_LEADING = (
     status_style('session_ink', 'session', 'bold') + f' {STATUS_SESSION} '
-    + status_style('ink', 'identity', 'bold')
-    + f'#{{?#{{>:{MANAGED_TITLE_SPACE},0}}, #{{q/h:#{{=/{MANAGED_TITLE_SPACE}/…:{TITLE}}}}},}} '
+    + status_style('ink', 'identity', 'nobold')
+    + f' #{{?#{{e|>:{TITLE_BUDGET},0}},#{{q/h:#{{=/{TITLE_BUDGET}/…:{LOWER_TITLE}}}}},}}'
+    + status_style('amber', 'identity') + WAIT_MARK + ACTIVE_TEXT + ' '
     + EXTRA_LEFT
 )
 TRAILING_STYLE = (
@@ -154,7 +192,7 @@ TRAILING_STYLE = (
 )
 PREVIOUS_MODELS = (
     '#{?#{@t-appearance-command},#[align=left]'
-    + status_style('ink', 'workflow', fill=True) + '#{E:@t-appearance-workflow},}'
+    + status_style('ink', 'workflow', fill=True) + f'#{{E:{WORKFLOW_STATUS}}},}}'
 )
 # Recognize the exact previous release's fragments when upgrading an existing session.
 PREVIOUS_TRAILING = TRAILING_STYLE + PREVIOUS_ACTION
@@ -290,6 +328,30 @@ def priority(path):
         return read_priority(fd)
     finally:
         os.close(fd)
+
+
+def transcript_priority(transcript, sid, agent):
+    """Read display evidence from the asset of an identified conversation."""
+    if not transcript or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,199}', sid):
+        return False
+    transcript = Path(transcript)
+    asset = transcript.parent / sid / 't-priority.log'
+    try:
+        if not asset.is_file() or not transcript.is_file() or transcript.is_symlink():
+            return False
+        if agent == 'codex':
+            with transcript.open('rb') as stream:
+                first = json.loads(stream.readline(1024 * 1024))
+            if not isinstance(first, dict) or first.get('type') != 'session_meta':
+                return False
+            payload = first.get('payload')
+            if not isinstance(payload, dict) or payload.get('id') != sid:
+                return False
+        elif agent != 'claude' or transcript.name != sid + '.jsonl':
+            return False
+        return priority(asset)
+    except (OSError, ValueError):
+        return False
 
 
 def save_priority(path, enabled):
@@ -544,6 +606,109 @@ def stage_for(tmux, pane, target):
     return 'session', 'idle'
 
 
+
+def worker_transcript(sid):
+    return helper('t_lifecycle')['selected_rollout'](sid)
+
+
+def verify_worker(sid, parent, stage):
+    path = worker_transcript(sid)
+    if not path or Path(path).is_symlink():
+        raise ValueError('The stage worker could not be verified.')
+    with Path(path).open() as stream:
+        for _ in range(20):
+            line = stream.readline()
+            if not line:
+                break
+            record = json.loads(line)
+            if record.get('type') != 'session_meta':
+                continue
+            meta = record.get('payload', {})
+            spawn = meta.get('source', {}).get('subagent', {}).get('thread_spawn', {})
+            if (meta.get('id') == sid and spawn.get('parent_thread_id') == parent and
+                    spawn.get('agent_path', '').rsplit('/', 1)[-1] == stage):
+                return
+            break
+    raise ValueError('The stage worker does not belong to this owner and stage.')
+
+
+def report_event(recovery, socket, pane, event):
+    """One reporting path for explicit lead handoffs and verified child stages."""
+    with locked_pane(recovery, socket, pane):
+        target = verified_target(recovery, socket, pane)
+        if not target or (event.get('sid'), event.get('owner_start')) != (target['sid'], target['start']):
+            raise ValueError('The stage report owner could not be verified.')
+        workflow, policy = workflow_for(target)
+        section, stage = event.get('section', 'workflow'), event.get('stage')
+        state = event.get('state', 'enter')
+        rows = stage_rows(workflow, policy, target['agent'])
+        if state not in ('enter', 'waiting', 'resume', 'complete'):
+            raise ValueError('Unknown stage report state.')
+        if state == 'enter' and (section, stage) not in {(r[4], r[0]) for r in rows if r[0] != 'lead'}:
+            raise ValueError('The reported stage is not enabled in this workflow.')
+        if event.get('worker_sid'):
+            verify_worker(event['worker_sid'], target['sid'], stage)
+        tmux = lambda *args: recovery['tmux'](socket, *args)
+        previous = load_option(tmux, pane, STAGE)
+        current = stage_for(tmux, pane, target)
+        if (previous.get('sid'), previous.get('owner_start')) != (target['sid'], target['start']):
+            previous = {}
+        value = dict(sid=target['sid'], owner_start=target['start'])
+        if state == 'waiting':
+            value['resume'] = previous.get('resume', list(current))
+            section, stage = 'session', 'waiting'
+        elif state == 'resume':
+            section, stage = previous.get('resume', current)
+            if section != 'session' and (section, stage) not in {(r[4], r[0]) for r in rows}:
+                section, stage = 'session', 'idle'
+        elif state == 'complete':
+            section, stage = 'session', 'idle'
+        value.update(section=section, stage=stage)
+        # Publish colors, label and stage under one pane lock, then redraw once.
+        apply_current(tmux, pane, priority(priority_path(target)), section, stage, workflow, policy)
+        paint_workflow(tmux, pane, workflow, policy, target['agent'], section, stage)
+        set_option(tmux, pane, STAGE, json.dumps(value))
+        tmux('refresh-client', '-S')
+
+
+
+def signal(recovery, socket, pane, sid, start, state, section='workflow', stage='', worker_sid=''):
+    report_event(recovery, socket, pane, dict(sid=sid, owner_start=start, state=state,
+                                            section=section, stage=stage, worker_sid=worker_sid))
+
+
+def reporting_context(tool, cwd):
+    socket = os.environ.get('TMUX', '').rsplit(',', 2)[0]
+    pane = os.environ.get('TMUX_PANE', '')
+    if not socket.startswith('/') or not re.fullmatch(r'%[0-9]+', pane):
+        return ''
+    try:
+        target = verified_target(helper('t_recovery'), socket, pane)
+        if not target or target['agent'] != tool or Path(target['cwd']).resolve() != Path(cwd).resolve():
+            return ''
+        prefix = shlex.join([sys.executable, str(Path(__file__).resolve()), 'signal', socket,
+                             pane, target['sid'], target['start']])
+        workflow, policy = workflow_for(target)
+        rows = stage_rows(workflow, policy, tool)
+        stages = ', '.join(row[4] + '/' + row[0] for row in rows if row[0] != 'lead')
+        if not stages:
+            return ''
+        return ('Session status reporting: at each real workflow handoff run `' + prefix +
+                ' enter SECTION STAGE`, using the stable section/stage ID. Enabled stages: ' + stages +
+                '. Build is workflow/implementation; Deliver is workflow/delivery; both run in the lead. '
+                'For delegated work append the actual child conversation ID; its parent and stage identity are verified. '
+                'Never infer a stage change from a model change. Before waiting for user input run `' + prefix +
+                ' waiting`; when work resumes run `' + prefix + ' resume`; when the task is complete run `' +
+                prefix + ' complete`. These reports update only this verified conversation and pane.')
+    except (OSError, ValueError, KeyError):
+        return ''
+
+def report(recovery, socket, pane, payload):
+    event = json.loads(payload)
+    if not isinstance(event, dict):
+        raise ValueError('A stage report must be an object.')
+    report_event(recovery, socket, pane, event)
+
 @contextmanager
 def locked_pane(recovery, socket, pane):
     if not re.fullmatch(r'%\d+', pane):
@@ -557,8 +722,29 @@ def locked_pane(recovery, socket, pane):
         os.close(fd)
 
 
+def stage_chip_style(background):
+    if background == 'default':
+        return ''  # Let the client theme supply the neutral lead/idle colors.
+    rgb = tuple(int(background[i:i + 2], 16) / 255 for i in (1, 3, 5))
+
+    def luminance(channels):
+        linear = [v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4 for v in channels]
+        return sum(v * weight for v, weight in zip(linear, (.2126, .7152, .0722)))
+
+    light = luminance(rgb)
+    hue, _, saturation = colorsys.rgb_to_hls(*rgb)
+    ink = colorsys.hls_to_rgb(hue, .83 if light < .179 else .12, min(1, saturation * 1.6))
+    low, high = sorted((light, luminance(ink)))
+    if (high + .05) / (low + .05) < 4.5:
+        ink = (1, 1, 1) if light < .179 else (0, 0, 0)
+    foreground = '#' + ''.join(f'{round(v * 255):02x}' for v in ink)
+    return f'#[fg={foreground} bg={background} bold]'
+
+
 def paint_priority(tmux, pane, colors, enabled):
-    apply(tmux, pane, colors['priority' if enabled else 'standard'])
+    background = colors['priority' if enabled else 'standard']
+    apply(tmux, pane, background)
+    set_option(tmux, pane, STAGE_CHIP, stage_chip_style(background))
     set_option(tmux, pane, PRIORITY, '1' if enabled else '0')
 
 
@@ -596,7 +782,7 @@ def toggle_priority(recovery, socket, pane):
         preview = None
         try:
             if colors:
-                previous = {key: get(tmux, pane, key) for key in (*OPTIONS, STYLE, PRIORITY)}
+                previous = {key: get(tmux, pane, key) for key in (*OPTIONS, STYLE, PRIORITY, STAGE_CHIP)}
                 enabled = previous[PRIORITY] != '1'
                 paint_priority(tmux, pane, colors, enabled)
                 painted = {key: get(tmux, pane, key) for key in previous}
@@ -639,43 +825,6 @@ def redraw_clients(tmux, pane):
             tmux('refresh-client', '-t', name)
 
 
-def signal(recovery, socket, pane, sid, owner_start, event, section='workflow', stage=''):
-    """Accept an explicit progress report from the current pane owner."""
-    with locked_pane(recovery, socket, pane):
-        target = verified_target(recovery, socket, pane)
-        if not target or (target['sid'], target['start']) != (sid, owner_start):
-            raise ValueError('The report does not match the current conversation.')
-        if event not in ('enter', 'waiting', 'resume', 'complete'):
-            raise ValueError('Unknown work report.')
-        tmux = lambda *args: recovery['tmux'](socket, *args)
-        workflow, policy = workflow_for(target)
-        current = stage_for(tmux, pane, target)
-        previous = load_option(tmux, pane, STAGE)
-        value = dict(sid=sid, owner_start=owner_start)
-        if event == 'enter':
-            stages = {'planning', 'implementation', 'review', 'delivery', *policy.get('stage_backgrounds', {}).get('workflow', {})}
-            prefs = policy.get('conversation', {})
-            if prefs.get('paused') or stage in prefs.get('off', []):
-                raise ValueError('This conversation stage is disabled.')
-            if section != 'workflow' or stage not in stages:
-                raise ValueError('Unknown workflow stage.')
-        elif event == 'resume':
-            section, stage = resumed_stage(current, previous, policy.get('conversation', {}))
-        else:
-            # Both handoffs wait for input. Only unfinished work resumes its stage.
-            value['resume'] = (resumed_stage(current, previous, policy.get('conversation', {}))
-                               if event == 'waiting' else ('session', 'lead'))
-            section, stage = 'session', 'waiting'
-        if not recovery['current'](target):
-            raise ValueError('The conversation changed before the report was saved.')
-        sync_controls(tmux, socket, pane, target)
-        apply_current(tmux, pane, priority(priority_path(target)), section, stage, workflow, policy)
-        set_option(tmux, pane, STAGE, json.dumps(dict(value, section=section, stage=stage)))
-        paint_workflow(tmux, pane, workflow, policy, target['agent'], section, stage)
-        redraw_clients(tmux, pane)
-        report_work(target, 'complete' if event == 'complete' else 'unfinished')
-    refresh_work_reports()
-
 
 def refresh_work_reports():
     if os.environ.get('T_DISCOVERY_COLLECTOR') != '1':
@@ -715,17 +864,58 @@ def sync_controls(tmux, socket, pane, target):
             set_option(tmux, pane, COMMAND, shlex.join([*callback, 'popup', socket, pane]))
             set_option(tmux, pane, TOGGLE, shlex.join([*callback, 'toggle', socket, pane]))
             install_status_badge(tmux, target['session'], pane)
+            set_option(tmux, pane, '@t-appearance-chip-layout', '2')
     set_option(tmux, pane, '@t-appearance-menu', shlex.join([*callback, 'stages', *signed]))
     set_option(tmux, pane, '@t-appearance-setting', setting_command)
     set_option(tmux, pane, '@t-appearance-row-layout', '1')
 
 
+
+def priority_click_command(socket, pane, callback):
+    # tmux evaluates each click against the displayed state in its command queue.
+    # Only the first click in a burst starts ownership verification.
+    flip = f"set-option -pF -t {pane} {REQUESTED} '#{{?{DISPLAY_ON},0,1}}'"
+    start = (f"{flip} ; set-option -pF -t {pane} {PENDING} '{CLOCK_SECONDS}' ; "
+             f"run-shell -b {shlex.quote(shlex.join(callback))}")
+    return shlex.join(['tmux', '-S', socket, 'if-shell', '-F', '-t', pane, PRIORITY_PENDING, flip, start])
+
+
+def save_requested_priority(recovery, socket, pane):
+    with locked_pane(recovery, socket, pane):
+        tmux = lambda *args: recovery['tmux'](socket, *args)
+        clear = f'set-option -pu -t {pane} {REQUESTED} ; set-option -pu -t {pane} {PENDING}'
+        try:
+            while get(tmux, pane, REQUESTED) in ('0', '1'):
+                target = verified_target(recovery, socket, pane)
+                if not target:
+                    raise ValueError('The managed conversation in this pane could not be verified.')
+                path = priority_path(target)
+                desired = get(tmux, pane, REQUESTED)
+                change_priority(tmux, pane, target, path, desired == '1')
+                # The latest click may have arrived during the write. Acknowledge
+                # only the saved state, then drain any newer request under the lock.
+                match = f'#{{==:#{{{REQUESTED}}},{desired}}}'
+                if tmux('if-shell', '-F', '-t', pane, match, clear).returncode:
+                    raise ValueError('The priority change could not be acknowledged.')
+        except Exception:
+            tmux('set-option', '-pu', '-t', pane, REQUESTED, ';', 'set-option', '-pu', '-t', pane, PENDING)
+            raise
+
+
 def refresh(recovery, socket, pane, sid=None, agent_pid=None):
     with locked_pane(recovery, socket, pane):
         target = verified_target(recovery, socket, pane)
-        if not target or (sid is not None and (target['sid'], target['pid']) != (sid, agent_pid)):
-            return
         tmux = lambda *args: recovery['tmux'](socket, *args)
+        if not target:
+            if get(tmux, pane, MODEL_COMMAND):
+                set_option(tmux, pane, MODEL_COMMAND, None)
+            return
+        if sid is not None and (target['sid'], target['pid']) != (sid, agent_pid):
+            return
+        transcript = conversation_transcript(target)
+        model_reader = [sys.executable, str(Path(__file__).resolve()), 'observed-model',
+                        target['agent'], target['sid'], target['pid'], target['start'], str(transcript)]
+        set_option(tmux, pane, MODEL_COMMAND, shlex.join(model_reader))
         section, stage = stage_for(tmux, pane, target)
         workflow, policy = workflow_for(target)
         sync_controls(tmux, socket, pane, target)
@@ -790,50 +980,100 @@ def refresh_registered(recovery, socket):
         try:
             expected = [str(Path(__file__).resolve()), 'popup', socket, pane]
             if (get(tmux, pane, WORKFLOW_CONFIG) == config
-                    and shlex.split(get(tmux, pane, COMMAND))[1:] == expected):
+                    and shlex.split(get(tmux, pane, CALLBACK))[1:] == expected):
                 refresh(recovery, socket, pane)
         except (OSError, ValueError):
             continue
 
 
+def restore_managed_fragment(template, fallback):
+    """Unwrap an old managed fragment, including wrappers nested by older t."""
+    prefix = f'#{{?#{{{COMMAND}}},'
+    start = template.find(',' + fallback + '}')
+    if start < 0:
+        return template
+    stack = []
+    closing = {}
+    for token in re.finditer(r'##|#}|#,|#\{|}', template):
+        if token[0] == '#{':
+            stack.append(token.start())
+        elif token[0] == '}' and stack:
+            closing[stack.pop()] = token.end()
+    end = start + len(fallback) + 2
+    for opening, closing_end in sorted(closing.items()):
+        if opening < start and closing_end >= end and template.startswith(prefix, opening):
+            # A legacy install can wrap the original fallback in another
+            # managed conditional. Nothing else should follow the native field.
+            if not template[end:closing_end].strip('}'):
+                return template[:opening] + fallback + template[closing_end:]
+    return template
+
+
+def control_format(current, legacy, quote=False):
+    modifier = 'q:' if quote else ''
+    return f'#{{?#{{{current}}},#{{{modifier}{current}}},#{{{modifier}{legacy}}}}}'
+
+
+def managed_binding(tmux, table, key, note, legacy_note):
+    existing = tmux('list-keys', '-T', table, key)
+    if not existing.stdout.strip():
+        return True
+    labelled = tmux('list-keys', '-N', '-T', table, key).stdout
+    return labelled.rstrip().endswith((note, legacy_note))
+
+
+LEGACY_STATUS_NOTE = OLD_STATUS_NOTE
+LEGACY_STATUS_MODELS = STATUS_MODELS.replace(WORKFLOW_STATUS, '@t-appearance-workflow')
+
+
 def install_status_badge(tmux, session, pane):
     target = '=' + session + ':'
-    primary, secondary = 'status-format[0]', 'status-format[1]'
+    top, title, stages = (f'status-format[{index}]' for index in range(3))
 
     def current(option, inherited=True):
         return tmux('show-options', '-Aqv' if inherited else '-qv',
                     '-t', target, option).stdout.rstrip('\n')
 
-    count, template, second = map(current, ('status', primary, secondary))
-    owned_second = second in (STATUS_MODELS, PREVIOUS_MODELS)
-    if count != 'on' and not (count == '2' and owned_second):
+    count, first, second, third = map(current, ('status', top, title, stages))
+    managed_rows = (STATUS_MODELS, LEGACY_STATUS_MODELS)
+    if count == '3' and first == STATUS_DIVIDER and third == STATUS_MODELS:
+        template = second
+        was_managed = True
+    elif (count == '2' and second in managed_rows) or (count == 'on' and first != STATUS_DIVIDER):
+        # Leave a user's custom rows alone, including rows currently out of view.
+        for option, value in ((title, second), (stages, third)):
+            if option == title and value in managed_rows:
+                continue
+            if value and (current(option, False) or not value.startswith('#[align=left]#{R:')):
+                return
+        template = first
+        was_managed = second in managed_rows
+    else:
         return
-    # User-defined second lines take precedence over the managed two-row layout.
-    default_second = second.startswith(('#[align=left]#{R:', '#[align=centre]#{P:#{?pane_active,'))
-    if second and not owned_second and (current(secondary, False) or not default_second):
+
+    updated = template
+    if was_managed:
+        for fallback in (STATUS_LEFT, STATUS_RIGHT):
+            updated = restore_managed_fragment(updated, fallback)
+    old_trailing = f'#{{?#{{{COMMAND}}},{MANAGED_RIGHT},{STATUS_RIGHT}}}'
+    updated = updated.replace(CLOCK_RIGHT_CONTENT, RIGHT_CONTENT).replace(OLD_RIGHT_CONTENT, RIGHT_CONTENT)
+    updated = updated.replace(old_trailing, STATUS_TRAILING, 1)
+    updated = updated.replace(STATUS_IDENTITY + STATUS_BADGE + STATUS_TITLE, STATUS_LEFT, 1)
+    updated = updated.replace(STATUS_TRAILING, STATUS_RIGHT, 1)
+    updated = updated.replace(STATUS_IDENTITY, STATUS_LEFT, 1).replace(LEGACY_RIGHT, STATUS_RIGHT, 1)
+    for old in (LEGACY_BADGE, LEGACY_CLICK_BADGE, LEGACY_PANE_BADGE, LEGACY_HINT, STATUS_HINT):
+        updated = updated.replace(old, '', 1)
+    if STATUS_LEFT not in updated or STATUS_RIGHT not in updated:
         return
-    updated = template.replace(PREVIOUS_STAGE_LEADING, MANAGED_LEADING, 1).replace(PREVIOUS_STAGE_TRAILING, MANAGED_TRAILING, 1)
-    updated = updated.replace(EARLIER_LEADING, MANAGED_LEADING, 1).replace(PREVIOUS_LEADING, MANAGED_LEADING, 1).replace(PREVIOUS_TRAILING, MANAGED_TRAILING, 1)
-    if PRIORITY_ACTION not in updated:
-        old_trailing = f'#{{?#{{@t-appearance-command}},{MANAGED_RIGHT},{STATUS_RIGHT}}}'
-        updated = updated.replace(CLOCK_RIGHT_CONTENT, RIGHT_CONTENT).replace(OLD_RIGHT_CONTENT, RIGHT_CONTENT)
-        updated = updated.replace(old_trailing, STATUS_TRAILING, 1)
-        updated = updated.replace(STATUS_IDENTITY + STATUS_BADGE + STATUS_TITLE, STATUS_LEFT, 1)
-        updated = updated.replace(STATUS_TRAILING, STATUS_RIGHT, 1)
-        updated = updated.replace(STATUS_IDENTITY, STATUS_LEFT, 1).replace(LEGACY_RIGHT, STATUS_RIGHT, 1)
-        for old in (LEGACY_BADGE, LEGACY_CLICK_BADGE, LEGACY_PANE_BADGE, LEGACY_HINT, STATUS_HINT):
-            updated = updated.replace(old, '', 1)
-        if STATUS_LEFT not in updated or STATUS_RIGHT not in updated:
-            return
-        updated = updated.replace(STATUS_LEFT, f'#{{?#{{{COMMAND}}},{MANAGED_LEADING},{STATUS_LEFT}}}', 1)
-        updated = updated.replace(STATUS_RIGHT, f'#{{?#{{{COMMAND}}},{MANAGED_TRAILING},{STATUS_RIGHT}}}', 1)
-        if MANAGED_CURRENT_WINDOW not in updated:
-            updated = updated.replace(CURRENT_WINDOW, MANAGED_CURRENT_WINDOW, 1)
-    if (updated, second, count) != (template, STATUS_MODELS, '2'):
-        # A local array shadows the global array. Roll back to inheritance if the
-        # array didn't already exist and the second or third write fails.
+    updated = updated.replace(STATUS_LEFT, f'#{{?#{{{COMMAND}}},{MANAGED_LEADING},{STATUS_LEFT}}}', 1)
+    updated = updated.replace(STATUS_RIGHT, f'#{{?#{{{COMMAND}}},{MANAGED_TRAILING},{STATUS_RIGHT}}}', 1)
+    if MANAGED_CURRENT_WINDOW not in updated:
+        updated = updated.replace(CURRENT_WINDOW, MANAGED_CURRENT_WINDOW, 1)
+    if (first, second, third, count) != (STATUS_DIVIDER, updated, STATUS_MODELS, '3'):
+        # A local array shadows the global array. Restore inheritance if a
+        # write fails after creating a new local array.
         had_array = bool(current('status-format', False))
-        changes = [(primary, updated), (secondary, STATUS_MODELS), ('status', '2')]
+        changes = [(stages, STATUS_MODELS), (title, updated), (top, STATUS_DIVIDER), ('status', '3')]
         before = {option: current(option, False) for option, _ in changes}
         written = []
         for option, value in changes:
@@ -843,38 +1083,24 @@ def install_status_badge(tmux, session, pane):
                         tmux('set-option', '-t', target, changed, before[changed])
                     else:
                         tmux('set-option', '-u', '-t', target, changed)
-                if not had_array and primary in written:
+                if not had_array and written:
                     tmux('set-option', '-u', '-t', target, 'status-format')
                 return
             written.append(option)
     # Use mouse-up so existing mouse-down handlers keep their window and session actions.
-    existing = tmux('list-keys', '-T', 'root', STATUS_KEY)
-    # Older tmux versions can list a mouse binding but cannot look up its note.
-    action = "run-shell -b 'sh -c #{q:@t-appearance-toggle}'"
-    try:
-        own_action = action in shlex.split(existing.stdout)
-    except ValueError:
-        own_action = False
-    note = tmux('list-keys', '-N', '-T', 'root', STATUS_KEY).stdout
     clickable = False
-    if own_action or not existing.stdout.strip() or any(label in note for label in (OLD_STATUS_NOTE, STATUS_NOTE)):
-        selected = f'#{{&&:#{{==:#{{mouse_status_range}},{STATUS_RANGE}}},#{{!=:#{{{TOGGLE}}},}}}}'
-        show = "run-shell -b 'tmux -S #{q:socket_path} display-popup -E -B -c #{q:client_name} -w 72% -h 65% #{q:@t-appearance-menu}'"
-        setting = ('#{&&:#{@t-appearance-setting},#{||:#{m:t-s-*,#{mouse_status_range}},'
-                   '#{==:t-model,#{mouse_status_range}}}}')
-        mutate = "run-shell -b '#{@t-appearance-setting} #{q:mouse_status_range}'"
-        clickable = tmux('bind-key', '-N', STATUS_NOTE, '-T', 'root', STATUS_KEY, 'if-shell', '-F', selected,
-                         action, 'if-shell -F '
-                         + shlex.quote('#{&&:#{@t-appearance-menu},#{==:t-more,#{mouse_status_range}}}') + ' '
-                         + shlex.quote(show) + ' ' + shlex.quote('if-shell -F ' + shlex.quote(setting)
-                                                                + ' ' + shlex.quote(mutate))).returncode == 0
+    if managed_binding(tmux, 'root', STATUS_KEY, STATUS_NOTE, LEGACY_STATUS_NOTE):
+        toggle = control_format(TOGGLE, LEGACY_TOGGLE)
+        selected = f'#{{&&:#{{==:#{{mouse_status_range}},{STATUS_RANGE}}},{toggle}}}'
+        command = 'sh -c ' + control_format(TOGGLE, LEGACY_TOGGLE, quote=True)
+        clickable = tmux('bind-key', '-N', STATUS_NOTE, '-T', 'root', STATUS_KEY,
+                         'if-shell', '-F', selected, 'run-shell -b ' + shlex.quote(command)).returncode == 0
     if clickable or get(tmux, pane, CLICK):
         set_option(tmux, pane, CLICK, '1' if clickable else None)
 
 
-def bind_prefix(tmux, key, note, condition, command, unavailable):
-    existing = tmux('list-keys', '-T', 'prefix', key)
-    if existing.stdout.strip() and note not in tmux('list-keys', '-N', '-T', 'prefix', key).stdout:
+def bind_prefix(tmux, key, note, legacy_note, condition, command, unavailable):
+    if not managed_binding(tmux, 'prefix', key, note, legacy_note):
         return False
     return tmux('bind-key', '-N', note, '-T', 'prefix', key, 'if-shell', '-F', condition,
                 'run-shell -b ' + shlex.quote(command),
@@ -891,19 +1117,24 @@ def install(recovery, socket, session):
     helper('t_local_status')['install'](socket, '=' + session + ':', migrate_only=True)
     tmux = lambda *args: recovery['tmux'](socket, *args)
     # run-shell expands formats. display-popup's shell command alone does not.
+    popup_command = control_format(CALLBACK, COMMAND)
+    toggle = control_format(TOGGLE, LEGACY_TOGGLE)
     show = ('tmux -S #{q:socket_path} display-popup -E -B -c #{q:client_name} -w 72% -h 65% '
-            '#{q:@t-appearance-command}')
-    bind_prefix(tmux, KEY, NOTE, '#{!=:#{@t-appearance-command},}', show,
+            + control_format(CALLBACK, COMMAND, quote=True))
+    bind_prefix(tmux, KEY, NOTE, LEGACY_NOTE, popup_command, show,
                 'No t session appearance controls in this pane')
-    shortcut = bind_prefix(tmux, PRIORITY_KEY, PRIORITY_NOTE, '#{!=:#{@t-appearance-toggle},}',
-                           'sh -c #{q:@t-appearance-toggle}', 'No t Priority control in this pane')
+    shortcut = bind_prefix(tmux, PRIORITY_KEY, PRIORITY_NOTE, LEGACY_PRIORITY_NOTE, toggle,
+                           'sh -c ' + control_format(TOGGLE, LEGACY_TOGGLE, quote=True),
+                           'No t Priority control in this pane')
     if shortcut:
         set_option(tmux, pane, SHORTCUT, PRIORITY_LABEL)
     elif get(tmux, pane, SHORTCUT):
         set_option(tmux, pane, SHORTCUT, None)
     callback = [sys.executable, str(Path(__file__).resolve()), 'popup', socket, pane]
     set_option(tmux, pane, COMMAND, shlex.join(callback))
-    set_option(tmux, pane, TOGGLE, shlex.join([*callback[:2], 'toggle', *callback[3:]]))
+    set_option(tmux, pane, CALLBACK, shlex.join(callback))
+    worker = [*callback[:2], 'save-requested', *callback[3:]]
+    set_option(tmux, pane, TOGGLE, priority_click_command(socket, pane, worker))
     set_option(tmux, pane, WORKFLOW_CONFIG, str(helper('t_workflow')['config_path']().resolve()))
     install_status_badge(tmux, session, pane)
     tmux('run-shell', '-b', shlex.join([*callback[:2], 'refresh', socket, pane]))
@@ -1070,7 +1301,93 @@ def popup(recovery, socket, pane):
         ui.restore()
 
 
+
+
+def managed_leading(hint):
+    leading = EARLIER_LEADING.replace('14,' + TAB_SPACE, '#{e|+:14,#{w:' + hint + '}},' + TAB_SPACE)
+    return leading.removesuffix(EXTRA_LEFT) + status_style('muted', 'identity', 'nobold') + hint + EXTRA_LEFT
+
+
+def workspace_helper(recovery, action, socket, target):
+    """A canonical launcher can select the target's related t worktree."""
+    if action not in ('install', 'refresh') or (ROOT / '.git').is_file():
+        return None
+    field = 'session' if action == 'install' else 'pane'
+    row = next((row for row in recovery['panes'](socket) if row[field] == target), None)
+    if row and row['session'].startswith('dev-') and row['pane_dead'] == '0':
+        source = helper('t_dev')['select_root'](ROOT, row['cwd'], env={})
+        candidate = source / 'libexec' / Path(__file__).name
+        if source != ROOT and candidate.is_file():
+            return candidate
+    return None
+
+
+
+
+def workflow_layout(rows, selected, width):
+    """Pan whole groups around the active stage, keeping lead when it fits."""
+    def part(row):
+        key, label, model, effort, section = row
+        marked = (section, key) == selected
+        bg = 'active' if marked else 'workflow'
+        content = status_style('ink', bg, 'bold' if marked else 'nobold') + label
+        if model:
+            content += ' ' + status_style('model', bg, 'nobold') + model
+        if effort:
+            content += ' ' + status_style('muted', bg, 'nobold') + effort
+        return content + status_style('ink', 'workflow', 'nobold')
+
+    def size(row):
+        return len(' '.join(str(x) for x in row[1:4] if x).replace('##', '#'))
+
+    def cost(indices):
+        hidden = len(rows) - len(indices)
+        return sum(size(rows[i]) for i in indices) + 4 * max(0, len(indices) - 1) + (4 + len(str(hidden)) + 1 if hidden else 0)
+
+    active = next((i for i, row in enumerate(rows) if (row[4], row[0]) == selected), 0)
+    indices = [active] if rows else []
+    # Prefer the lead, then nearby stages. Never truncate an active group.
+    order = [0] + sorted(range(len(rows)), key=lambda i: (abs(i - active), i))
+    for i in order:
+        candidate = sorted(set(indices + [i]))
+        if cost(candidate) <= width:
+            indices = candidate
+    hidden = len(rows) - len(indices)
+    result = '    '.join(part(rows[i]) for i in indices)
+    if hidden:
+        result += '    ' + status_style('muted', 'workflow') + '+' + str(hidden)
+    return result
+
+
+def render_observed_model(agent, sid, pid, start, transcript, layout):
+    if helper('t_recovery')['process'](pid).get('start') != start:
+        return ''
+    model = helper('t_session_details')['transcript_model'](transcript)
+    if model == '-' and agent == 'codex':
+        home = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
+        store = helper('t_codex_store')
+        for database in sorted(home.glob('state_*.sqlite'), reverse=True):
+            try:
+                rows = store['rows'](database, 'select model from threads where id=?', (sid,),
+                                     initialize_sidecars=False)
+            except sqlite3.Error:
+                continue
+            if rows and rows[0][0]:
+                model = rows[0][0]
+                break
+    if model == '-':
+        return ''
+    compact = layout == 'compact'
+    label = model_name(model) if compact else re.sub(r'[^a-zA-Z0-9._/+-]', '-', model)
+    limit = 8 if compact else 21
+    label = label if len(label) <= limit else label[:limit - 1] + '…'
+    return (' Now ' if compact else ' Current ') + label + '  '
+
+
 if __name__ == '__main__':
+    if sys.argv[1] == 'observed-model':
+        print(render_observed_model(*sys.argv[2:]))
+        sys.exit(0)
     action, socket, *args = sys.argv[1:]
     actions = {'install': install, 'refresh': refresh, 'refresh-registered': refresh_registered,
                'popup': popup, 'toggle': toggle_priority, 'signal': signal, 'stages': stage_menu, 'setting': setting}
@@ -1080,6 +1397,8 @@ if __name__ == '__main__':
             socket = recovery['run'](['tmux', 'display-message', '-p', '#{socket_path}']).stdout.strip()
         if socket.startswith('/'):
             try:
+                if args and (source := workspace_helper(recovery, action, socket, args[0])):
+                    os.execv(sys.executable, [sys.executable, str(source), action, socket, *args])
                 actions[action](recovery, socket, *args)
             except (OSError, ValueError, RuntimeError) as exc:
                 if action == 'signal':
@@ -1087,3 +1406,6 @@ if __name__ == '__main__':
                     sys.exit(1)
                 if action in ('popup', 'toggle', 'stages', 'setting'):
                     recovery['tmux'](socket, 'display-message', '-t', args[0], 't: ' + str(exc))
+                if action in ('report', 'signal'):
+                    print(str(exc), file=sys.stderr)
+                    sys.exit(1)

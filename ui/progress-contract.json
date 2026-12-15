@@ -243,6 +243,30 @@
       "kind": "passthrough",
       "reason": "Explicit interactive gh install/login owns the terminal."
     },
+    "libexec/t_session_inference.py:resolve_activity:subprocess.run": {
+      "kind": "background",
+      "reason": "Optional worker attribution discovers the local tmux socket without owning the terminal."
+    },
+    "libexec/t_session_inference.py:call:subprocess.Popen": {
+      "kind": "passthrough",
+      "reason": "The selected native Codex client owns the replacement pane and its progress display."
+    },
+    "libexec/t_session_inference.py:main:subprocess.run": {
+      "kind": "background",
+      "reason": "Session attachment resolves the exact pane before spawning its detached status observer."
+    },
+    "libexec/t_session_inference.py:main:subprocess.Popen": {
+      "kind": "background",
+      "reason": "Starts a detached usage observer without waiting for inference."
+    },
+    "libexec/t_session_inference.py:main:time.sleep": {
+      "kind": "background",
+      "reason": "The detached observer waits for the exact new conversation to acquire its native thread ID."
+    },
+    "libexec/t_session_inference.py:main:subprocess.call": {
+      "kind": "passthrough",
+      "reason": "The tmux popup owns the interactive model and token menu."
+    },
     "libexec/t_recovery.py:run:subprocess.run": {
       "kind": "protocol",
       "reason": "Recovery helper subprocesses run in the recovery control protocol."
@@ -398,6 +422,10 @@
     "libexec/t_picker_close.py:start_update:subprocess.Popen": {
       "kind": "background",
       "reason": "Starts a short-lived cached-view updater; it cannot contact fzf until the foreground action returns, and the picker owns its cleanup and rendering."
+    },
+    "libexec/t_picker_close.py:keys:subprocess.Popen": {
+      "kind": "background",
+      "reason": "All keys cancellation starts a bounded fzf abort request after terminal handoff; the picker owns the worker cleanup and rendering."
     },
     "libexec/t_local_models.py:probe:subprocess.run": {
       "kind": "protocol",
@@ -906,6 +934,26 @@
     "libexec/t_picker_close.py:completed_rows:subprocess.run": {
       "kind": "background",
       "reason": "The active picker owns terminal feedback while its observer checks close eligibility."
+    },
+    "libexec/t_models.py:browse:subprocess.run": {
+      "kind": "passthrough",
+      "reason": "The shared fzf profile owns the terminal; no spinner may repaint during model navigation."
+    },
+    "libexec/t_picker_navigation.py:serve:time.sleep": {
+      "kind": "background",
+      "reason": "The picker-owned navigation worker waits on its private event queue and close handoff while fzf owns terminal rendering."
+    },
+    "libexec/t_picker_navigation.py:start:subprocess.Popen": {
+      "kind": "background",
+      "reason": "Starts one invocation-owned navigation worker; the picker exit trap stops it and removes its private queue."
+    },
+    "libexec/t_picker_navigation.py:wait_view:time.sleep": {
+      "kind": "background",
+      "reason": "Bounded picker-owned wait for fzf to finish the cached reload; native input and terminal rendering remain owned by fzf."
+    },
+    "libexec/t_picker_navigation.py:NavigationPicker.request:time.sleep": {
+      "kind": "background",
+      "reason": "Picker-owned navigation waits while a native terminal handoff owns input; the enclosing picker owns process cleanup."
     }
   },
   "shell": [

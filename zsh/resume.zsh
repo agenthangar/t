@@ -71,6 +71,48 @@ _t_resume_live_attach() {
   fi
 }
 
+# Build the same exact-owner attach for a new window or a legacy batch tab.
+_t_resume_live_command() {
+  local host=$1 repo=$2 slot=$3 alias=$4 sid=$5 cwd=$6 agent=$7 cmd
+  if [[ $host == fg:* ]]; then
+    cmd="t open ${(q)alias} --cli"
+    [[ $host == fg:here ]] || cmd+=" --host ${(q)${host#fg:}}"
+  elif [[ -n $sid && $sid != - ]]; then
+    cmd="source ${(q)T_HOME}/t.plugin.zsh && _t_resume_live_attach ${(q)host} ${(q)repo}-${(q)slot} ${(q)sid} ${(q)cwd} ${(q)agent}"
+  elif [[ $T_PICKER_UNIFIED == 1 ]]; then
+    cmd="source ${(q)T_HOME}/t.plugin.zsh && _t_resume_idle_attach ${(q)host} ${(q)repo}-${(q)slot} ${(q)cwd}"
+  else
+    cmd="t open ${(q)repo} ${(q)slot} --cli"
+    if [[ $host == here ]]; then cmd+=' --local'
+    else cmd+=" --host ${(q)host}"; fi
+  fi
+  print -r -- "$cmd"
+}
+
+_t_resume_idle_owner() {
+  local owner="dev-$1" expected=$2 dir
+  dir=$(tmux display-message -p -t "=$owner:" '#{session_path}') || return 1
+  if [[ $expected == - || ${dir:A} != ${expected:A} ]]; then
+    print -u2 't open: the selected session changed. Refresh and select it again.'
+    return 1
+  fi
+  if [[ -n $TMUX ]]; then
+    tmux switch-client -t "=$owner:"
+  else
+    tmux attach-session -t "=$owner:"
+  fi
+}
+
+_t_resume_idle_attach() {
+  local host=$1 owner=$2 dir=$3
+  if [[ $host == here ]]; then
+    _t_resume_idle_owner "$owner" "$dir"
+  else
+    local command="$(functions _t_resume_idle_owner)"$'\n'"_t_resume_idle_owner ${(q)owner} ${(q)dir}"
+    ssh -t "${REMOTE_HOSTS[$host]:-$host}" "zsh -lic ${(qq)command}"
+  fi
+}
+
 _t_resume_rsync() { rsync "$@" 2>/dev/null; }
 
 _t_resume_on_host() {
@@ -100,7 +142,45 @@ _t_resume_history_candidates() {
 # Resume a retained conversation through the exact-source verifier and fresh
 # workspace allocator. Stdout contains only the actual allocated tmux owner.
 _t_resume_history_launch() {
-  T_RESUME_OWNER_RECEIPT=1 python3 "$T_HOME/bin/t" __resume-saved "$1" "$2" "$3" "${4:-launch}" "${5:--}" "${@:6}"
+  # Local browsing limits the list. A saved launch still checks known owners.
+  T_REMOTE_QUERY_LOCAL=0 T_RESUME_OWNER_RECEIPT=1 python3 "$T_HOME/bin/t" __resume-saved "$1" "$2" "$3" "${4:-launch}" "${5:--}" "${@:6}"
+}
+
+_t_resume_close_owner() {
+  local owner=$1 expected_dir=$2 expected_sid=$3 expected_agent=$4 current dir
+  local -a fields
+  if [[ $owner == *:* ]]; then
+    current=$(_dev_fg_match "$owner") || return 1
+    [[ $current != *$'\n'* ]] || return 1
+    fields=("${(@ps:\t:)current}")
+    [[ $fields[2] == $expected_sid && ${fields[3]:A} == ${expected_dir:A} && $fields[5] == $expected_agent ]] || return 1
+    _dev_kill_fg "$owner" 1
+    return $?
+  fi
+  owner="dev-$owner"
+  dir=$(tmux display-message -p -t "=$owner:" '#{session_path}') || return 1
+  [[ ${dir:A} == ${expected_dir:A} && $(_dev_session_sid "$owner") == $expected_sid &&
+     $(_dev_agent_of_session "$owner") == $expected_agent ]] || return 1
+  _t_lifecycle_run close "$owner" "$dir" "$expected_sid" "$expected_agent"
+}
+
+_t_resume_close_from_picker() {
+  local -a fields=("${(@ps:\t:)1}")
+  (( $#fields >= 19 )) || return 1
+  [[ $fields[7] != - && $fields[3] != - && $fields[4] != - ]] || return 1
+  local location=$fields[7] owner=$fields[8] answer command
+  if [[ $location != fg:* ]]; then owner="${${owner:#-}:-$fields[1]}-$fields[2]"; fi
+  location=${location#fg:}
+  answer=$(printf '%s\n' Cancel 'Close session' | T_PICKER_PAN=0 T_PICKER_UNIFIED=0 \
+    _t_fzf_single close "$fields[6] ($fields[1] $fields[2])" --prompt='Close live session? ') || return $?
+  [[ $answer == 'Close session' ]] || return 130
+  if [[ $location == here ]]; then
+    _t_resume_close_owner "$owner" "$fields[4]" "$fields[3]" "$fields[10]"
+  else
+    [[ -n ${REMOTE_HOSTS[$location]:-} ]] || return 1
+    command="$(functions _t_resume_close_owner)"$'\n'"_t_resume_close_owner ${(q)owner} ${(q)fields[4]} ${(q)fields[3]} ${(q)fields[10]}"
+    ssh -t "${REMOTE_HOSTS[$location]}" "zsh -lic ${(qq)command}"
+  fi
 }
 
 # Selected history may register a checkout in the Python worker. Make that exact
@@ -160,6 +240,7 @@ _t_resume_history_registered() {
 # explicitly because a bare "#N" was indistinguishable from a session with no PR.
 # User-facing help lives in bin/t (`t resume -h`); the t() shim routes -h there.
 _t_resume() {
+  local -x T_PICKER_UNIFIED=${_T_UNIFIED_REQUEST:-${T_PICKER_UNIFIED:-0}}
   # A resume keeps known ownership checks and launch locks, but an unavailable
   # peer warns instead of vetoing independent local/reachable work. Dynamic
   # scope keeps this policy out of unrelated launches and transfer preflight.
@@ -170,7 +251,7 @@ _t_resume() {
   local _T_PROGRESS=0
   [[ -t 1 && -t 2 ]] && _T_PROGRESS=1
   setopt local_options null_glob bare_glob_qual
-  local -x T_RESUME_LAST=0 T_RESUME_LAST_CLOSED=
+  local -x T_RESUME_LAST=0 T_RESUME_LAST_CLOSED= T_RESUME_PICKER_CLOSE=0
   local a days_set= no_tmux= cli= all_flag= remote_flag= live_flag= days=30 _expect_days= on_host= _expect_host=; local -a pos
   for a in "$@"; do
     if [[ -n $_expect_days ]]; then days=$a; _expect_days=; continue; fi
@@ -224,7 +305,8 @@ _t_resume() {
     slot=$repo
     repo=$(_t_infer_repo "$slot") || { echo "Not inside a DEV_REPOS dir — name the repo (t session resume <repo> $slot)." >&2; return 1; }
   elif [[ -z "$repo" ]]; then
-    repo=$(_t_infer_repo) || all_mode=1
+    if [[ $T_PICKER_UNIFIED == 1 || ${_T_OPEN_HISTORY:-} == 1 ]]; then all_mode=1
+    else repo=$(_t_infer_repo) || all_mode=1; fi
   fi
 
   local _repo_selector _repo_selector_rc
@@ -248,14 +330,16 @@ _t_resume() {
   local -a repos
   if [[ -n $all_mode ]]; then
     local -A _seen; local _k _dirA _canon
-    for _k in ${(ko)DEV_REPOS}; do
-      _dirA=${DEV_REPOS[$_k]:A}
-      [[ -n ${_seen[$_dirA]:-} ]] && continue
-      _seen[$_dirA]=1
-      _canon=$(_dev_repo_of_dir "${DEV_REPOS[$_k]}") || continue
-      _canon=${_canon%%$'\t'*}
-      _dev_worktree_enabled "$_canon" && repos+=("$_canon")
-    done
+    if [[ ${T_DISCOVERY_COLLECTOR:-} == 1 ]]; then
+      for _k in ${(ko)DEV_REPOS}; do
+        _dirA=${DEV_REPOS[$_k]:A}
+        [[ -n ${_seen[$_dirA]:-} ]] && continue
+        _seen[$_dirA]=1
+        _canon=$(_dev_repo_of_dir "${DEV_REPOS[$_k]}") || continue
+        _canon=${_canon%%$'\t'*}
+        _dev_worktree_enabled "$_canon" && repos+=("$_canon")
+      done
+    fi
 
   elif [[ -n $identity_scope ]]; then
     # A forwarded exact identity can browse retained history before this host
@@ -263,7 +347,7 @@ _t_resume() {
     repos=()
   else
     [[ -n ${DEV_REPOS[$repo]:-} ]] || { echo "Unknown repo: $repo (configured: ${(k)DEV_REPOS})" >&2; return 1; }
-    if ! _dev_worktree_enabled "$repo"; then
+    if [[ $T_PICKER_UNIFIED != 1 ]] && ! _dev_worktree_enabled "$repo"; then
       echo "t resume: $repo opts out of worktree-per-session, so its slots share one project dir and a slot's last conversation is ambiguous — pick one with \`t session push -p\` instead." >&2
       return 1
     fi
@@ -275,12 +359,18 @@ _t_resume() {
     return 1
   fi
 
-  local -x T_RESUME_CUTOFF=0
-  [[ $days != all ]] && T_RESUME_CUTOFF=$(( EPOCHSECONDS - days * 86400 ))
+  local -x T_RESUME_CUTOFF=0 T_PICKER_PERIOD_DAYS=
+  local -x T_PICKER_PERIOD_NOW=${T_PICKER_PERIOD_NOW:-$EPOCHSECONDS}
+  [[ $days != all ]] && T_RESUME_CUTOFF=$(( T_PICKER_PERIOD_NOW - days * 86400 ))
+  if [[ $T_PICKER_UNIFIED == 1 && $T_RESUME_LAST != 1 ]]; then
+    if [[ -n ${_T_RESUME_PICKER_SNAPSHOT:-} ]] || { [[ -t 0 && -t 1 ]] && command -v fzf >/dev/null; }; then
+      T_PICKER_PERIOD_DAYS=$days
+    fi
+  fi
   local -A resume_hosts
   local history_rows history_rc=0 history_row history_key
   local -a history_fields history_keep
-  local -A history_seen history_emitted live_titles live_work live_prs
+  local -A history_seen history_emitted live_titles live_work live_prs live_pr_state
   local live_identity live_host
   local -a history_scope=("${(@)repos}")
   [[ -n $all_mode ]] && history_scope=(--all)
@@ -322,7 +412,6 @@ _t_resume() {
       return $history_rc
     fi
   fi
-
   # Live dev sessions by ROOTED PATH (any alias — dev-dot-2 and dev-dotfiles-2 can
   # key one worktree), so a live slot is recognised however it was named.
   local -A live; local s p
@@ -387,20 +476,23 @@ _t_resume() {
   # is running ANYWHERE becomes a live row pointing at its owner.
   # live_sid[sid] = loc \t alias \t slot \t summary \t agent, loc = here | <host>
   # | fg:<host> (a foreground owner: alias = its `t open` label, slot = -).
-  local -A live_sid live_sid_agent live_sid_cwd live_owner_sid
-  local _lh _ls _lc _ln _lst _lctx _lsm _lag2
-  while IFS=$'\t' read -r _lh _ls _lc _ln _lst _lctx _lsm _lag2; do
-    [[ -n $_ls && $_ls != - && -n $_ln ]] || continue
+  local -A live_sid live_sid_agent live_sid_cwd live_owner_sid live_owner_state
+  local _lh _ls _lc _ln _lst _lctx _lsm _lag2 _extras
+  while IFS=$'\t' read -r _lh _ls _lc _ln _lst _lctx _lsm _lag2 _extras; do
+    [[ -n $_ln ]] || continue
+    [[ $_lh == local ]] && _lh=here
+    live_owner_state[$_lh/$_ln]=$_lst
+    live_owner_state[fg:$_lh/$_ln]=$_lst
+    [[ -n $_ls && $_ls != - ]] || continue
     live_sid_cwd[$_ls]=$_lc
     live_sid_agent[$_ls]=${_lag2:-claude}
-    [[ $_lh == local ]] && _lh=here
     live_owner_sid[$_lh/$_ln]=$_ls
     if [[ $_ln == *:* ]]; then
       live_sid[$_ls]="fg:${_lh}"$'\t'"$_ln"$'\t'-$'\t'"$_lsm"$'\t'"${_lag2:-claude}"
     else
       live_sid[$_ls]="$_lh"$'\t'"${_ln%-*}"$'\t'"${_ln##*-}"$'\t'"$_lsm"$'\t'"${_lag2:-claude}"
     fi
-  done <<< "$live_all"
+  done < <(print -r -- "$live_all" | cut -f1-8)
   remote_rows=$(print -r -- "$all_rows" | awk -F'\t' '$1 != "local"')
   # Local live titles, keyed by short session name (dev- prefix stripped).
   local -A local_sum local_agent; local _lsn _lsum _lag
@@ -438,14 +530,19 @@ _t_resume() {
   # collects stale refs into _PR_STALE for the one batched _pr_state_flush below.
   local -A _OPENED_CACHE
   local opened_dump
-  opened_dump=$(python3 "$T_HOME/libexec/t_cache_file.py" opened-dump unused)
-  eval "$opened_dump"
+  if [[ ${T_DISCOVERY_COLLECTOR:-} == 1 ]]; then
+    opened_dump=$(python3 "$T_HOME/libexec/t_cache_file.py" opened-dump unused)
+    eval "$opened_dump"
+  fi
   local -A _PR_SPAWNED
   local _PR_WITH_BADGES=0
   [[ ( -t 0 && -t 1 ) || -n ${_T_RESUME_PICKER_SNAPSHOT:-} ]] && _PR_WITH_BADGES=1
   # Recency window (--days, default 30; 'all' disables) + this machine's short
   # hostname, to blank the origin column for locally-run conversations.
   local cutoff=$T_RESUME_CUTOFF selfhost=$(hostname -s 2>/dev/null)
+  # Keep the original cutoff for the discovery wait. The interactive picker
+  # applies its current period to the retained snapshot on each render.
+  [[ -z $T_PICKER_PERIOD_DAYS ]] || cutoff=0
   # origin → friendly $REMOTE_HOSTS key, via the hostname cache the -r pull
   # populates (~/.cache/t/hostnames/<alias> = that host's `hostname -s`).
   local -A host_alias; local _hcf
@@ -596,7 +693,7 @@ _t_resume() {
   done
   for history_row in "${(@f)history_rows}"; do
     history_fields=("${(@ps:\t:)history_row}")
-    (( $#history_fields >= 9 && $#history_fields <= 17 )) || continue
+    (( $#history_fields >= 9 && $#history_fields <= 18 )) || continue
     history_key=${DEV_REPOS[$history_fields[2]]:-$history_fields[2]}/$history_fields[9]/$history_fields[4]
     [[ -z ${history_emitted[$history_key]:-} ]] || continue
     history_emitted[$history_key]=1
@@ -615,6 +712,7 @@ _t_resume() {
       live_titles[$live_identity]=$title
       live_work[$live_identity]=${history_fields[15]:-unknown}
       live_prs[$live_identity]=${history_fields[14]:--}
+      live_pr_state[$live_identity]=${history_fields[12]:-UNKNOWN}
       sidlive+=("$history_fields[2]"$'\t'"$history_fields[4]"$'\t'"$history_fields[5]"$'\t'"${live_sid[$history_fields[4]]}"$'\t'"${history_fields[10]:--}")
       continue
     fi
@@ -622,7 +720,7 @@ _t_resume() {
       (( skipped++ )); continue
     fi
     org=$history_fields[8]; [[ $org == local ]] && org=-
-    cands+=("$history_fields[1]"$'\t'"$history_fields[2]"$'\t'"$history_fields[3]"$'\t'"$history_fields[4]"$'\t'"$history_fields[5]"$'\t'"$history_fields[6]"$'\t'"$title"$'\t'-$'\t'history$'\t'"$org"$'\t'"$history_fields[9]"$'\t'-$'\t'"${history_fields[10]:--}"$'\t'"${history_fields[11]:--}"$'\t'"${history_fields[12]:-UNKNOWN}"$'\t'"${history_fields[13]:--}"$'\t'"${history_fields[14]:--}"$'\t'"${history_fields[15]:--}")
+    cands+=("$history_fields[1]"$'\t'"$history_fields[2]"$'\t'"$history_fields[3]"$'\t'"$history_fields[4]"$'\t'"$history_fields[5]"$'\t'"$history_fields[6]"$'\t'"$title"$'\t'-$'\t'history$'\t'"$org"$'\t'"$history_fields[9]"$'\t'-$'\t'"${history_fields[10]:--}"$'\t'"${history_fields[11]:--}"$'\t'"${history_fields[12]:-UNKNOWN}"$'\t'"${history_fields[13]:--}"$'\t'"${history_fields[14]:--}"$'\t'"${history_fields[15]:--}"$'\t'"${history_fields[18]:--}")
   done
   # One linear pass removes every local layout/alias copy handled by history.
   for _p in "${(@)pending}"; do
@@ -640,6 +738,9 @@ _t_resume() {
   local -a _slf
   for _sl in "${(@)sidlive}"; do
     _slf=("${(@ps:\t:)_sl}")
+    # A historical slot may now run in a different worktree. Carry the live
+    # owner's cwd into its selection so a new window can verify the same owner.
+    _slf[3]=${live_sid_cwd[$_slf[2]]:-$_slf[3]}
     _sloc=$_slf[4]; _salias=$_slf[5]; _sslot=$_slf[6]; _ssum=$_slf[7]; _sag=${_slf[8]:-claude}
     if [[ $_sloc == fg:* ]]; then _skey="$_sloc/$_salias"; else _skey="$_sloc/$_salias-$_sslot"; fi
     [[ -n ${live_seen[$_skey]:-} ]] && continue
@@ -652,6 +753,31 @@ _t_resume() {
     esac
     cands+=(9999999999$'\t'"$_slf[1]"$'\t'"${${_sslot:#-}:-${slot:--}}"$'\t'"$_slf[2]"$'\t'"$_slf[3]"$'\t'"$_slabel"$'\t'"${_ssum:-(live session)}"$'\t'"$_sloc"$'\t'"$_salias"$'\t'-$'\t'"$_sag"$'\t'-$'\t'"${_slf[9]:--}")
   done
+
+  if [[ $T_PICKER_UNIFIED == 1 && $T_RESUME_LAST != 1 ]]; then
+    local owner_repo owner_alias owner_slot owner_location owner_key
+    while IFS=$'\t' read -r _lh _ls _lc _ln _lst _lctx _lsm _lag2 _extras; do
+      [[ -n $_ln && $_lst != app ]] || continue
+      owner_location=$_lh
+      [[ $_lh != local ]] || owner_location=here
+      if [[ $_ln == *:* ]]; then
+        owner_alias=$_ln; owner_repo=${_ln%%:*}; owner_slot=-
+        owner_location="fg:$owner_location"
+      else
+        owner_alias=${_ln%-*}; owner_repo=$owner_alias; owner_slot=${_ln##*-}
+        [[ $owner_slot == <-> ]] || continue
+      fi
+      [[ -z $slot || $slot == $owner_slot ]] || continue
+      owner_key="$owner_location/$_ln"
+      [[ -z ${live_seen[$owner_key]:-} ]] || continue
+      if [[ -z $all_mode ]]; then
+        [[ $owner_repo == ${repos[1]} || ( -n ${DEV_REPOS[$owner_repo]:-} && ${DEV_REPOS[$owner_repo]} == ${DEV_REPOS[${repos[1]}]:-} ) ]] || continue
+        owner_repo=${repos[1]}
+      fi
+      live_seen[$owner_key]=1
+      cands+=(9999999999$'\t'"$owner_repo"$'\t'"$owner_slot"$'\t'"${_ls:--}"$'\t'"${_lc:--}"$'\t'-$'\t'"${_lsm:-Live session}"$'\t'"$owner_location"$'\t'"$owner_alias"$'\t'-$'\t'"${_lag2:-claude}")
+    done <<< "$live_all"
+  fi
 
   # ONE batched metadata read for every surviving candidate (title + last PR URL),
   # warm-cached per transcript and incremental for the ones still being appended to.
@@ -701,12 +827,14 @@ _t_resume() {
 
   # Resolve actual turn evidence once for this snapshot, then sort before any
   # automatic choice or noninteractive listing. Mtime remains the --days gate.
-  cands=("${(@)cands#*$'\t'}")
+  [[ -n $T_PICKER_PERIOD_DAYS ]] || cands=("${(@)cands#*$'\t'}")
   if (( $#cands )); then
-    cands=("${(@f)$(print -rl -- "${(@)cands}" | T_RESUME_OWNER_ROWS="$live_all" T_RESUME_CACHED=$([[ ${T_DISCOVERY_COLLECTOR:-} == 1 ]] && print 0 || print 1) python3 "$T_HOME/libexec/t_picker_filters.py" --resume-turns)}")
+    local turn_rows
+    turn_rows=$(print -rl -- "${(@)cands}" | T_RESUME_CACHED=$([[ ${T_DISCOVERY_COLLECTOR:-} == 1 ]] && print 0 || print 1) python3 "$T_HOME/libexec/t_picker_filters.py" --resume-turns <(print -r -- "$live_all")) || return $?
+    cands=("${(@f)turn_rows}")
   fi
 
-  if (( ! $#cands )) && [[ -z ${_T_RESUME_PICKER_SNAPSHOT:-} ]] &&
+  if (( ! $#cands )) && [[ $T_PICKER_UNIFIED != 1 && -z ${_T_RESUME_PICKER_SNAPSHOT:-} ]] &&
       [[ -z $discovery_status || ! -t 0 || ! -t 1 ]]; then
     if [[ ${T_DISCOVERY_COLLECTOR:-} != 1 ]]; then
       if [[ $T_RESUME_WAIT != 1 ]]; then
@@ -731,12 +859,17 @@ _t_resume() {
     return 1
   fi
 
-  # Measure display widths from the full snapshot so filtering cannot move a
-  # column. Keep the verified merged aggregate in the private selection fields.
-  local pick c fprompt columns row_format pr_ref pr_key pr_number pr_state pr_symbol pr_count pr_aggregate pr_display pr_width slot_display agent_glyph agent_display pr_index
+  # Keep the aggregate for standalone resume and each reference's effective
+  # state for the unified picker's visible columns, filter, and PR inspector.
+  local pick c fprompt columns row_format pr_ref pr_key pr_number pr_state pr_filter_state pr_symbol pr_count pr_aggregate pr_display pr_width slot_display agent_glyph agent_display pr_index
   local REPLY_PR_BADGE REPLY_PR_PREVIEW
-  local -a f cells pr_first pr_second pr_first_width pr_second_width pr_extras pr_widths host_cells
+  local session_display layout
+  local -a session_cells
+  local -a f cells pr_first pr_second pr_first_width pr_second_width pr_extras pr_widths host_cells recency column_hosts row_pr_refs
   local rw=4 sw=4 ow=0 aw=5 tw=9 pw=3 first_width=0 second_width=0 i=1
+  if [[ $T_PICKER_UNIFIED == 1 && ${T_REMOTE_QUERY_LOCAL:-0} != 1 ]]; then
+    column_hosts=("${(@k)REMOTE_HOSTS}")
+  fi
   for c in "${(@)cands}"; do
     f=("${(@ps:\t:)c}")
     if [[ $f[7] != - ]]; then
@@ -744,6 +877,9 @@ _t_resume() {
       sid=$f[3]
       if [[ $sid == - ]]; then
         sid=${live_owner_sid[$live_host/${${f[8]:#-}:-$f[1]}-$f[2]]:--}
+        if [[ $T_PICKER_UNIFIED == 1 && $sid != - && ${live_sid_cwd[$sid]} == $f[4] && ${live_sid_agent[$sid]} == $f[10] ]]; then
+          f[3]=$sid
+        fi
       fi
       live_identity="$f[10]/$sid"
       if [[ -n ${live_titles[$live_identity]:-} ]]; then
@@ -754,10 +890,15 @@ _t_resume() {
       if [[ ${f[15]:--} == - ]]; then
         f[15]=${live_prs[$live_identity]:--}
       fi
+      if [[ $f[13] == UNKNOWN && ${live_pr_state[$live_identity]:-} == (NONE|OPEN|CLOSED|MERGED|MIXED) ]]; then
+        f[13]=$live_pr_state[$live_identity]
+      fi
     fi
     pr_first[i]='' pr_second[i]='' pr_extras[i]=''
     pr_first_width[i]=0 pr_second_width[i]=0
     pr_count=0 pr_aggregate=
+    row_pr_refs=()
+    [[ -z $T_PICKER_PERIOD_DAYS ]] || recency[i]=$f[17]
     f[17]=-
     for pr_ref in ${=f[15]}; do
       [[ $pr_ref =~ '^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+#[1-9][0-9]*:(OPEN|MERGED|CLOSED|UNKNOWN)$' ]] || continue
@@ -775,13 +916,18 @@ _t_resume() {
       if [[ $pr_state == OPEN && ${REPLY_PR_PREVIEW:-} == 1 ]]; then
         f[17]=yes
       fi
+      pr_filter_state=$pr_state
+      if [[ $pr_state == OPEN && $REPLY_PR_BADGE == (DRAFT|CONFLICT) ]]; then
+        pr_filter_state=$REPLY_PR_BADGE
+      fi
+      [[ $T_PICKER_UNIFIED != 1 ]] || row_pr_refs+=("$pr_key:$pr_filter_state")
       if (( ++pr_count <= 2 )); then
-        case $pr_state/${REPLY_PR_BADGE:-} in
-          MERGED/*) pr_symbol=↴ ;;
-          OPEN/DRAFT) pr_symbol=◌ ;;
-          OPEN/CONFLICT) pr_symbol='!' ;;
-          OPEN/*) pr_symbol=○ ;;
-          CLOSED/*) pr_symbol=× ;;
+        case $pr_filter_state in
+          MERGED) pr_symbol=↴ ;;
+          DRAFT) pr_symbol=◌ ;;
+          CONFLICT) pr_symbol='!' ;;
+          OPEN) pr_symbol=○ ;;
+          CLOSED) pr_symbol=× ;;
           *) pr_symbol='?' ;;
         esac
         if (( pr_count == 1 )); then
@@ -793,11 +939,18 @@ _t_resume() {
         fi
       fi
     done
-    if (( pr_count > 2 )); then
+    if [[ $T_PICKER_UNIFIED == 1 ]] && (( pr_count > 1 )); then
+      pr_first[i]+=" +$(( pr_count - 1 ))"
+      pr_first_width[i]=${#pr_first[i]}
+      pr_second[i]=''
+      pr_second_width[i]=0
+    elif (( pr_count > 2 )); then
       pr_extras[i]="  +$(( pr_count - 2 ))"
     elif (( ! pr_count )); then
       case $f[13] in
-        NONE) pr_first[i]=-; pr_first_width[i]=1 ;;
+        NONE)
+          [[ $T_PICKER_UNIFIED == 1 ]] || { pr_first[i]=-; pr_first_width[i]=1; }
+          ;;
         UNKNOWN) pr_first[i]='?'; pr_first_width[i]=1 ;;
         *) pr_first[i]=${(L)f[13]}; pr_first_width[i]=${#pr_first[i]} ;;
       esac
@@ -805,7 +958,14 @@ _t_resume() {
     if [[ -n $pr_aggregate ]]; then
       f[13]=$pr_aggregate
     fi
+    if [[ $T_PICKER_UNIFIED == 1 ]] && (( pr_count )); then
+      f[15]=${(j: :)row_pr_refs}
+    fi
     cands[$i]="${(pj:\t:)f}"
+    if [[ $T_PICKER_UNIFIED == 1 ]]; then
+      (( i++ ))
+      continue
+    fi
     (( pr_first_width[i] <= first_width )) || first_width=$pr_first_width[i]
     (( pr_second_width[i] <= second_width )) || second_width=$pr_second_width[i]
 
@@ -815,70 +975,89 @@ _t_resume() {
       [[ $org == here ]] && org=-
     fi
     host_cells+=("${org:#-}")
-    (( ${#f[1]} > rw )) && rw=${#f[1]}
-    (( ${#f[2]} > sw )) && sw=${#f[2]}
-    (( ${#f[5]} > tw )) && tw=${#f[5]}
-    (( ${#host_cells[-1]} > ow )) && ow=${#host_cells[-1]}
+    session_display=${f[1]}
+    if [[ $f[7] == fg:* || $f[7] == app:* ]]; then
+      session_display=${f[8]}
+    else
+      [[ $f[7] == - || $f[8] == - ]] || session_display=${f[8]}
+      [[ $f[2] == - ]] || session_display+="-$f[2]"
+    fi
+    session_cells+=("$session_display")
     (( i++ ))
   done
-  for (( pr_index=1; pr_index <= $#cands; pr_index++ )); do
-    pr_width=$pr_first_width[pr_index]
-    if [[ -n ${pr_second[pr_index]} ]]; then
-      pr_width=$(( first_width + 2 + second_width + ${#pr_extras[pr_index]} ))
-    fi
-    pr_widths+=("$pr_width")
-    (( pr_width <= pw )) || pw=$pr_width
-  done
   _pr_state_flush
-  row_format="%s  %-${rw}s  "
-  printf -v pr_display "%-${pw}s" PRS
-  cells=("$pr_display" REPO)
   local period=$days
   [[ $days == all ]] || period+="d"
-  if [[ -n $all_mode ]]; then
+  if [[ $T_PICKER_UNIFIED == 1 ]]; then
+    if [[ -n $all_mode ]]; then fprompt="open> "
+    else fprompt="open $repo> "; fi
+  elif [[ -n $all_mode ]]; then
     fprompt="resume ($period)> "
   else
     fprompt="resume $repo ($period)> "
   fi
-  row_format+='%s  %s  '
-  printf -v slot_display "%-${sw}s" SLOT
-  printf -v agent_display "%-${aw}s" AGENT
-  cells+=("$slot_display" "$agent_display")
-  if (( ow )); then
-    (( ow < 5 )) && ow=5
-    row_format+="%-${ow}s  "
-    cells+=(HOST)
+  if [[ $T_PICKER_UNIFIED != 1 ]]; then
+    for (( pr_index=1; pr_index <= $#cands; pr_index++ )); do
+      pr_width=$pr_first_width[pr_index]
+      if [[ -n ${pr_second[pr_index]} ]]; then
+        pr_width=$(( first_width + 2 + second_width + ${#pr_extras[pr_index]} ))
+      fi
+      pr_widths+=("$pr_width")
+      (( pr_width <= pw )) || pw=$pr_width
+    done
+    row_format="%s  %-${rw}s  %s  %s  "
+    printf -v pr_display "%-${pw}s" PRS
+    printf -v slot_display "%-${sw}s" SLOT
+    printf -v agent_display "%-${aw}s" AGENT
+    cells=("$pr_display" REPO "$slot_display" "$agent_display")
+    if (( ow )); then
+      (( ow < 5 )) && ow=5
+      row_format+="%-${ow}s  "
+      cells+=(HOST)
+    fi
+    row_format+="%-${tw}s  %s"
+    cells+=('LAST TURN' TITLE)
+    columns=$(printf "$row_format" "${cells[@]}")
   fi
-  row_format+="%-${tw}s  %s"
-  cells+=('LAST TURN' TITLE)
-  columns=$(printf "$row_format" "${cells[@]}")
 
-  local legend; legend=$(_dev_agent_legend)
+  local legend owner_label; legend=$(_dev_agent_legend)
   i=1
   for c in "${(@)cands}"; do
     f=("${(@ps:\t:)c}")
     agent=${f[10]:-claude}
-    case $agent in
-      codex) agent_glyph='>_' ;;
-      claude) agent_glyph='*' ;;
-      cursor) agent_glyph='<>' ;;
-      *) agent_glyph='?' ;;
-    esac
-    printf -v agent_display '%s%*s' "$agent_glyph" $(( aw - ${#agent_glyph} )) ''
     pr_display=${pr_first[i]}
-    if [[ -n ${pr_second[i]} ]]; then
-      printf -v pr_display '%s%*s  %s%*s%s' "$pr_display" $(( first_width - pr_first_width[i] )) '' \
-        "${pr_second[i]}" $(( second_width - pr_second_width[i] )) '' "${pr_extras[i]}"
+    if [[ $T_PICKER_UNIFIED == 1 ]]; then
+      if [[ $f[7] == fg:* ]]; then owner_label=$f[8]
+      else owner_label="${${f[8]:#-}:-$f[1]}-$f[2]"; fi
+      cands[$i]+=$'\t'"${live_owner_state[$f[7]/$owner_label]:--}"$'\t'"${resume_hosts[$f[1]/$agent/$f[3]/$f[4]]:--}"
+      [[ -z $T_PICKER_PERIOD_DAYS ]] || cands[$i]+=$'\t'"${recency[i]}"
+    else
+      if [[ -n ${pr_second[i]} ]]; then
+        printf -v pr_display '%s%*s  %s%*s%s' "$pr_display" $(( first_width - pr_first_width[i] )) '' \
+          "${pr_second[i]}" $(( second_width - pr_second_width[i] )) '' "${pr_extras[i]}"
+      fi
+      printf -v pr_display '%s%*s' "$pr_display" $(( pw - pr_widths[i] )) ''
+      cands[$i]+=$'\t'"${session_cells[$i]}"$'\t'"${host_cells[$i]:-local}"
     fi
-    printf -v pr_display '%s%*s' "$pr_display" $(( pw - pr_widths[i] )) ''
-    cells=("$pr_display" "$f[1]")
-    printf -v slot_display "%-${sw}s" "$f[2]"
-    cells+=("$slot_display" "$agent_display")
-    (( ow )) && cells+=("${host_cells[$i]:-local}")
-    cells+=("$f[5]" "$f[6]")
-    cands[$i]+=$'\t'"$(printf "$row_format" "${cells[@]}")"
+    cands[$i]+=$'\t'"$pr_display"
     (( i++ ))
   done
+  if [[ $T_PICKER_UNIFIED == 1 ]]; then
+    local formatted
+    local -a formatted_rows
+    formatted=$({
+      print -r -- "${(pj:\t:)column_hosts}"
+      (( ! $#cands )) || print -rl -- "${(@)cands}"
+    } | python3 "$T_HOME/libexec/t_picker_unified.py" "${T_PICKER_PREVIOUS_COLUMNS:-}") || return $?
+    formatted_rows=("${(@f)formatted}")
+    columns=$formatted_rows[1]
+    cands=("${(@)formatted_rows[2,-1]}")
+  else
+    layout=$(print -rl -- "${(@)cands}" | python3 "$T_HOME/libexec/t_picker_filters.py" --resume-columns) || return 1
+    columns=${layout%%$'\n'*}
+    cands=()
+    [[ $layout != *$'\n'* ]] || cands=("${(@f)${layout#*$'\n'}}")
+  fi
   # The picker marks the latest verified closure in its full snapshot.
   # Keep the inactive set separate from the initial view so Ctrl-F can always
   # restore it, even when --live (or an explicit slot) starts with all rows.
@@ -886,7 +1065,7 @@ _t_resume() {
   # views; only membership changes.
   local -a inactive visible
   local show_all=
-  [[ -n $live_flag || -n $slot ]] && show_all=1
+  [[ -n $live_flag || -n $slot || $T_PICKER_UNIFIED == 1 ]] && show_all=1
   for c in "${(@)cands}"; do
     f=("${(@ps:\t:)c}")
     [[ $f[7] == - ]] && inactive+=("$c")
@@ -906,21 +1085,13 @@ _t_resume() {
     visible=("${(@)inactive}")
   fi
 
-  if [[ $T_RESUME_LAST == 1 ]]; then
-    if (( $#visible != 1 )); then
-      print -u2 't resume: last closed selection changed; no conversation was resumed'
-      return 1
-    fi
-    f=("${(@ps:	:)visible[1]}")
-    [[ $f[8] == history && ${f[14]:--} != - ]] || { print -u2 't resume: no verified last close; no conversation was resumed'; return 1; }
-  fi
-
   # Interactive explicit slots always pick. Otherwise a sole candidate can
   # auto-pick only when there are no excluded rows to reveal.
   # A sole LIVE row without a TTY would hit
   # _t_dev / _dev_remote_attach, both of which need a terminal to attach; fall
   # through to the listing branch so the message matches the multi-candidate
   # no-fzf case instead of failing hard from inside the attach helper.
+  local interactive_pick=0
   if [[ $T_RESUME_LAST == 1 ]]; then
     if (( $#visible != 1 )); then
       print -u2 't resume: last closed selection changed; no conversation was resumed'
@@ -929,7 +1100,7 @@ _t_resume() {
     pick=${visible[1]}
     f=("${(@ps:\t:)pick}")
     [[ $f[8] == history && ${f[14]:--} != - ]] || { print -u2 't resume: no verified last close; no conversation was resumed'; return 1; }
-  elif [[ -z $discovery_notice && ${_T_RESUME_REQUIRE_PICKER:-} != 1 && ( -z $slot || ! -t 0 || ! -t 1 ) ]] && (( $#visible == 1 )) && \
+  elif [[ -z $discovery_notice && ${_T_RESUME_REQUIRE_PICKER:-} != 1 && $T_PICKER_UNIFIED != 1 && ( -z $slot || ! -t 0 || ! -t 1 ) ]] && (( $#visible == 1 )) && \
      { (( ! hidden_live || $#cands == 1 )) || [[ ! -t 0 || ! -t 1 ]]; } && \
      f=("${(@ps:\t:)visible[1]}") && [[ $f[7] == - || ( -t 0 && -t 1 ) ]]; then
     pick=${visible[1]}
@@ -938,14 +1109,39 @@ _t_resume() {
     if [[ ${T_DISCOVERY_COLLECTOR:-} != 1 ]]; then
       refresh_callback="${(q)T_HOME}/bin/t __resume-picker-refresh \"\$T_PICKER_VIEWS\" ${(j: :)${(@q)history_scope}} -- ${(j: :)${(@q)@}}"
     fi
-    pick=$(T_PICKER_RESUME_LAST=1 T_PICKER_NOTICE="$discovery_notice" T_PICKER_DISCOVERY_STATUS="$discovery_status" T_PICKER_REFRESH_CALLBACK="$refresh_callback" T_PICKER_AUTH_HOSTS="$auth_hosts" T_PICKER_SOURCE_ROWS="${(F)cands}" T_PICKER_COLUMNS="$columns" T_PICKER_SESSION_FILTERS=resume _t_fzf_filtered "$(print -rl -- "${(@)inactive}")" \
-      "$(print -rl -- "${(@)cands}")" resume inactive "$legend" "$show_all" \
-      --delimiter=$'\t' --with-nth=-1 --no-hscroll \
-      --prompt="$fprompt") || return $?
+    local picker_rc=0 new_session=0 new_repo=$repo action_dir= close_callback=
+    {
+      if [[ $T_PICKER_UNIFIED == 1 ]]; then
+        # An explicit fresh start has its own allocation and owner checks.
+        # Saved history can still be loading when the user requests one.
+        new_session=1
+        action_dir=$(mktemp -d "${TMPDIR:-/tmp}/t-open-close.XXXXXX") || return 1
+        close_callback="$action_dir/close.zsh"
+        _t_picker_close_script "$close_callback" _t_resume_close_from_picker || return $?
+      fi
+      pick=$(T_PICKER_KILL_CALLBACK="$close_callback" T_PICKER_NEW_SESSION=$new_session T_PICKER_RESUME_LAST=1 T_PICKER_NOTICE="$discovery_notice" T_PICKER_DISCOVERY_STATUS="$discovery_status" T_PICKER_REFRESH_CALLBACK="$refresh_callback" T_PICKER_AUTH_HOSTS="$auth_hosts" T_PICKER_SOURCE_ROWS="${(F)cands}" T_PICKER_COLUMNS="$columns" T_PICKER_SESSION_FILTERS=resume _t_fzf_filtered "$(print -rl -- "${(@)inactive}")" \
+        "$(print -rl -- "${(@)cands}")" resume inactive "$legend" "$show_all" \
+        --delimiter=$'\t' --with-nth=-1 --no-hscroll --prompt="$fprompt") || picker_rc=$?
+    } always {
+      [[ -z $action_dir ]] || rm -rf -- "$action_dir"
+    }
+    if (( picker_rc == 3 && new_session )); then
+      [[ -z $all_mode ]] || new_repo=
+      _t_open_new_local "$new_repo"; return $?
+    fi
+    (( picker_rc == 0 )) || return $picker_rc
     [[ -n $pick ]] || return 130
-    if [[ $pick == last-closed ]]; then
-      # The shortcut inherits command scope and destination, not picker filters
-      # or marks. Exact selection and writer validation run through --last.
+    interactive_pick=1
+    if [[ $T_PICKER_UNIFIED == 1 && $pick == last-closed$'\t'* ]]; then
+      pick=${pick#*$'\t'}
+      f=("${(@ps:\t:)pick}")
+      [[ $f[7] == - && $f[8] == history && ${f[14]:--} != - ]] || {
+        print -u2 't resume: no verified last close'; return 1
+      }
+      T_RESUME_PICKER_CLOSE=1
+      T_RESUME_LAST_CLOSED=$f[14]
+    elif [[ $pick == last-closed ]]; then
+      # Plain legacy resume keeps the bounded, global discovery path.
       local -a last_args=("${(@)pos}" --last --wait)
       [[ -z $all_flag ]] || last_args+=(--all)
       [[ -z $cli ]] || last_args+=(--cli)
@@ -965,7 +1161,10 @@ _t_resume() {
     # (never a live row: attaching needs the terminal we lack), and list the rest
     # so a specific pick is one fzf-equipped call away.
     echo "Slot $slot has $#visible saved conversations — resuming the newest (run from a terminal to pick):" >&2
-    for c in "${(@)visible}"; do echo "  ${c##*$'\t'}" >&2; done
+    for c in "${(@)visible}"; do
+      f=("${(@ps:\t:)c}")
+      print -ru2 -- "  $f[18]  $f[-1]"
+    done
     echo "  $legend" >&2
   elif (( ! $#visible )); then
     echo "Nothing inactive to resume for ${repo:-any repo} — Ctrl-L or Ctrl-A in an interactive picker, or t session resume --live, shows live sessions." >&2
@@ -976,7 +1175,10 @@ _t_resume() {
     else
       echo "Several resumable conversations for $repo — name one (t session resume $repo <slot>):" >&2
     fi
-    for c in "${(@)visible}"; do echo "  ${c##*$'\t'}" >&2; done
+    for c in "${(@)visible}"; do
+      f=("${(@ps:\t:)c}")
+      print -ru2 -- "  $f[18]  $f[-1]"
+    done
     echo "  $legend" >&2
     return 1
   fi
@@ -988,10 +1190,14 @@ _t_resume() {
   # existing owner (one-live-owner: never a second `claude -r`), and a second conversation
   # marked for a slot an earlier mark just took can't have the tmux name —
   # failures stop the batch with a visible summary and ready-session hints.
+  [[ $T_RESUME_LAST == 1 ]] && T_RESUME_LAST_CLOSED=${f[14]:--}
   local -a picks; picks=("${(@f)pick}")
   # Check the whole selection before the first revive or attachment.
   for pick in "${(@)picks}"; do
     f=("${(@ps:\t:)pick}")
+    if [[ $T_PICKER_UNIFIED == 1 && $f[8] == history && $#f -ge 20 && -n $f[19] ]]; then
+      resume_hosts[$f[1]/$f[10]/$f[3]/$f[4]]=$f[19]
+    fi
     if [[ ${_T_OPEN_SAVED_ONLY:-} == 1 && $f[7] != - ]]; then
       print -u2 't open: the selected conversation is live; retry t session open to attach'
       return 1
@@ -999,12 +1205,16 @@ _t_resume() {
     _t_resume_host_check "${f[7]:-}" "$on_host" "$f[1]" "$f[2]" || return 1
   done
   pick=$picks[1]
-  if (( $#picks > 1 )); then
+  local open_windows=0
+  if (( interactive_pick )) && [[ $T_PICKER_UNIFIED == 1 && -z $no_tmux ]]; then
+    if (( $#picks > 1 )) || _dev_window_program >/dev/null; then open_windows=1; fi
+  fi
+  if (( $#picks > 1 || open_windows )); then
     if [[ -n $no_tmux ]]; then
       echo "t resume --fg resumes ONE conversation inline in this terminal — mark a single row (or drop --fg)." >&2
       return 1
     fi
-    local batch_dir batch_index=0 batch_name batch_rc=0 mp_failed=0
+    local batch_dir batch_index=0 batch_name batch_rc=0 mp_failed=0 owner_dir
     batch_dir=$(mktemp -d "${TMPDIR:-/tmp}/t-resume-batch.XXXXXX") || return 1
     # Capture the loaded integration once so workers retain caller overrides.
     {
@@ -1033,7 +1243,7 @@ _t_resume() {
     local -a mp_owner
     local mp_first_repo= mp_first_slot= mp_first_session= mp_cwd mp_session mp_loc mp_pair mp_agent mp_rc
     local mp_live_first= mp_live_cmd= mp_live_alias= mp_live_repo= mp_live_slot= mp_live_loc=
-    local -a mp_rest mp_live mp_live_fields mp_ready
+    local -a mp_rest mp_live mp_live_fields mp_ready mp_windows
     local mp_index=0 mp_remaining mp_identity mp_retry mp_failure_identity= mp_failure_retry= mp_failure_reason=
     for pick in "${(@)picks}"; do
       f=("${(@ps:\t:)pick}")
@@ -1041,24 +1251,28 @@ _t_resume() {
       (( mp_index++ )); mp_remaining=$(( $#picks - mp_index ))
       mp_identity="$repo slot $slot · $mp_agent $sid"
       mp_retry="t session resume ${(q)repo} ${(q)slot}"
-      if [[ $mp_loc == fg:* ]]; then
-        mp_live+=("$mp_loc"$'\t'"$repo"$'\t'"$slot"$'\t'"${f[8]}")
-        mp_live_cmd="t open ${(q)f[8]} --cli"
-        [[ $mp_loc != fg:here ]] && mp_live_cmd+=" --host ${(q)${mp_loc#fg:}}"
-        mp_ready+=("$mp_live_cmd")
-        continue
-      elif [[ $mp_loc == here ]]; then
-        [[ -n ${f[8]:-} && $f[8] != - ]] && repo=$f[8]
-        mp_live+=("$mp_loc"$'\t'"$repo"$'\t'"$slot"$'\t'-$'\t'"$sid"$'\t'"${live_sid_cwd[$sid]:-$wt}"$'\t'"$mp_agent")
-        mp_ready+=("t session open ${(q)repo} ${(q)slot} --cli --local")
-        continue
-      elif [[ $mp_loc == app:* ]]; then
+      if [[ $mp_loc == app:* ]]; then
         _t_resume_batch_stop 1 "$mp_identity" "$mp_retry" "desktop app is on ${mp_loc#app:}; open it on that Mac" "$mp_remaining" "${mp_ready[@]}"
         return 1
       elif [[ -n $mp_loc && $mp_loc != - ]]; then
-        [[ -n ${f[8]:-} && $f[8] != - ]] && repo=$f[8]
-        mp_live+=("$mp_loc"$'\t'"$repo"$'\t'"$slot"$'\t'-$'\t'"$sid"$'\t'"${live_sid_cwd[$sid]:-$wt}"$'\t'"$mp_agent")
-        mp_ready+=("t session open ${(q)repo} ${(q)slot} --cli --host ${(q)mp_loc}")
+        owner_dir=$wt
+        if [[ $mp_loc == fg:* ]]; then
+          mp_live_cmd="t open ${(q)f[8]} --cli"
+          [[ $mp_loc == fg:here ]] || mp_live_cmd+=" --host ${(q)${mp_loc#fg:}}"
+        else
+          repo=${${f[8]:#-}:-$repo}
+          [[ $T_PICKER_UNIFIED == 1 ]] || owner_dir=${live_sid_cwd[$sid]:-$wt}
+          mp_live_cmd="t session open ${(q)repo} ${(q)slot} --cli"
+          if [[ $mp_loc == here ]]; then mp_live_cmd+=' --local'
+          else mp_live_cmd+=" --host ${(q)mp_loc}"; fi
+        fi
+        mp_ready+=("$mp_live_cmd")
+        mp_live_fields=("$mp_loc" "$repo" "$slot" "$f[8]" "$sid" "$owner_dir" "$mp_agent")
+        if (( open_windows )); then
+          mp_windows+=("$(_t_resume_live_command "${mp_live_fields[@]}")")
+        else
+          mp_live+=("${(pj:\t:)mp_live_fields}")
+        fi
         continue
       fi
       batch_rc=$(<"$batch_dir/$mp_index.status")
@@ -1089,7 +1303,7 @@ _t_resume() {
         mp_session=$mp_owner[1]
         slot=${mp_session##*-}; repo=${${mp_session#dev-}%-*}
         mp_exact[$repo/$slot]="${mp_session#dev-}"$'\t'"$sid"$'\t'"$mp_owner[2]"$'\t'"$mp_agent"$'\t'"$mp_owner[3]"
-        mp_attach[$repo/$slot]="source ${(q)T_HOME}/t.plugin.zsh; _t_history_attach ${(q)${mp_session#dev-}} ${(q)sid} ${(q)mp_owner[2]} ${(q)mp_agent} ${(q)mp_owner[3]}"
+        mp_attach[$repo/$slot]="source ${(q)T_HOME}/t.plugin.zsh && _t_history_attach ${(q)${mp_session#dev-}} ${(q)sid} ${(q)mp_owner[2]} ${(q)mp_agent} ${(q)mp_owner[3]}"
         mp_ready+=("t session open ${(q)repo} ${(q)slot} --cli --local")
         if ! _t_resume_history_registered "$repo"; then
           if [[ -z $mp_failure_identity ]]; then
@@ -1098,6 +1312,7 @@ _t_resume() {
           fi
           continue
         fi
+        mp_windows+=("${mp_attach[$repo/$slot]}")
         if [[ -z $mp_first_repo ]]; then
           mp_first_repo=$repo; mp_first_slot=$slot
         else
@@ -1113,6 +1328,7 @@ _t_resume() {
       if [[ -n $on_host ]]; then
         mp_session=${mp_session%%$'\t'*}
         mp_ready+=("t session open ${(q)${${mp_session#dev-}%-*}} ${(q)${mp_session##*-}} --cli --host ${(q)on_host}")
+        mp_windows+=("${mp_ready[-1]}")
         if [[ -z $mp_first_repo ]]; then
           mp_first_repo=$repo; mp_first_slot=$slot; mp_first_session=$mp_session
         else
@@ -1122,6 +1338,7 @@ _t_resume() {
       fi
       print -r -- "$repo $slot  Ready"
       mp_ready+=("t session open ${(q)repo} ${(q)slot} --cli --local")
+      mp_windows+=("source ${(q)T_HOME}/t.plugin.zsh && _t_history_attach ${(q)repo}-${(q)slot} ${(q)sid} ${(q)${mp_session#*$'\t'}} ${(q)mp_agent}")
       if [[ -z $mp_first_repo ]]; then
         mp_first_repo=$repo; mp_first_slot=$slot
       else
@@ -1131,6 +1348,12 @@ _t_resume() {
     rm -rf -- "$batch_dir"
     if (( mp_failed )); then
       _t_resume_batch_stop "$mp_failed" "$mp_failure_identity" "$mp_failure_retry" "$mp_failure_reason" 0 "${mp_ready[@]}"
+      return "$mp_failed"
+    fi
+    if (( open_windows )); then
+      for mp_live_cmd in "${mp_windows[@]}"; do
+        _dev_open_window "$mp_live_cmd" || { print -u2 -r -- "Attach with: $mp_live_cmd"; mp_failed=1; }
+      done
       return "$mp_failed"
     fi
     # A live mark gets the same attachment path as a single pick. When no dead
@@ -1146,17 +1369,7 @@ _t_resume() {
     fi
     for mp_pair in "${(@)mp_live}"; do
       mp_live_fields=("${(@ps:\t:)mp_pair}")
-      mp_live_loc=$mp_live_fields[1]; mp_live_repo=$mp_live_fields[2]
-      mp_live_slot=$mp_live_fields[3]; mp_live_alias=$mp_live_fields[4]
-      case $mp_live_loc in
-        fg:*)     mp_live_cmd="t open ${(q)mp_live_alias} --cli"
-                  [[ $mp_live_loc != fg:here ]] && mp_live_cmd+=" --host ${(q)${mp_live_loc#fg:}}" ;;
-        here)     mp_live_cmd="t open ${(q)mp_live_repo} ${(q)mp_live_slot} --cli --local" ;;
-        *)        mp_live_cmd="t open ${(q)mp_live_repo} ${(q)mp_live_slot} --cli --host ${(q)mp_live_loc}" ;;
-      esac
-      if [[ -n ${mp_live_fields[5]:-} && $mp_live_fields[5] != - ]]; then
-        mp_live_cmd="source ${(q)T_HOME}/t.plugin.zsh; _t_resume_live_attach ${(q)mp_live_loc} ${(q)mp_live_repo}-${(q)mp_live_slot} ${(q)mp_live_fields[5]} ${(q)mp_live_fields[6]} ${(q)mp_live_fields[7]}"
-      fi
+      mp_live_cmd=$(_t_resume_live_command "${mp_live_fields[@]}")
       _dev_open_tab "$mp_live_cmd" || {
         _t_resume_batch_stop 1 'terminal tabs' 't session resume' 'could not open selected owner tabs' 0 "${mp_ready[@]}"
         return 1
@@ -1166,10 +1379,14 @@ _t_resume() {
       mp_live_fields=("${(@ps:\t:)mp_live_first}")
       mp_live_loc=$mp_live_fields[1]; mp_live_repo=$mp_live_fields[2]
       mp_live_slot=$mp_live_fields[3]; mp_live_alias=$mp_live_fields[4]
-      if [[ -n ${mp_live_fields[5]:-} && $mp_live_fields[5] != - ]]; then
+      if [[ $mp_live_loc != fg:* && -n ${mp_live_fields[5]:-} && $mp_live_fields[5] != - ]]; then
         _t_resume_live_attach "$mp_live_loc" "$mp_live_repo-$mp_live_slot" "${mp_live_fields[@]:4}"
         batch_rc=$?
         (( batch_rc )) && return "$batch_rc"
+        return "$mp_failed"
+      fi
+      if [[ $T_PICKER_UNIFIED == 1 && $mp_live_loc != fg:* ]]; then
+        _t_resume_idle_attach "$mp_live_loc" "$mp_live_repo-$mp_live_slot" "$mp_live_fields[6]" || return $?
         return "$mp_failed"
       fi
       case $mp_live_loc in
@@ -1239,8 +1456,6 @@ _t_resume() {
   f=("${(@ps:\t:)pick}")
   repo=$f[1]; slot=$f[2]; sid=$f[3]; wt=$f[4]; agent="${f[10]:-claude}"
   local loc="${f[7]:-}" lalias="${f[8]:-}"
-  [[ $T_RESUME_LAST == 1 ]] && T_RESUME_LAST_CLOSED=${f[14]:--}
-
   if [[ $lalias == history && ( -n $no_tmux || -n $on_host ) ]]; then
     local prepared preparation=prepare
     [[ -z $on_host ]] || preparation=transfer
@@ -1268,14 +1483,22 @@ _t_resume() {
     [[ -n $lalias && $lalias != - ]] && repo=$lalias   # owner under another alias/slot
     echo "Slot $slot is live locally — attaching."
     if [[ -n $sid && $sid != - ]]; then
-      _t_history_attach "$repo-$slot" "$sid" "${live_sid_cwd[$sid]:-$wt}" "$agent"
+      [[ $T_PICKER_UNIFIED == 1 ]] || wt=${live_sid_cwd[$sid]:-$wt}
+      _t_history_attach "$repo-$slot" "$sid" "$wt" "$agent"
+    elif [[ $T_PICKER_UNIFIED == 1 ]]; then
+      _t_resume_idle_attach "$loc" "$repo-$slot" "$wt"
     else
       _t_dev "$repo" "$slot"
     fi
     return
   elif [[ -n $loc && $loc != - ]]; then
     if [[ -n $sid && $sid != - ]]; then
-      _t_resume_live_attach "$loc" "$lalias-$slot" "$sid" "${live_sid_cwd[$sid]:-$wt}" "$agent"
+      [[ $T_PICKER_UNIFIED == 1 ]] || wt=${live_sid_cwd[$sid]:-$wt}
+      _t_resume_live_attach "$loc" "$lalias-$slot" "$sid" "$wt" "$agent"
+      return
+    fi
+    if [[ $T_PICKER_UNIFIED == 1 ]]; then
+      _t_resume_idle_attach "$loc" "$lalias-$slot" "$wt"
       return
     fi
     _dev_remote_attach "$loc"$'\t'"$lalias"$'\t'"$slot" ""
@@ -1893,7 +2116,10 @@ _t_restart_slot() {
         print -u2 -- 't restart: the invalid-cwd failure cleared; nothing was stopped'; return 1
       fi
     fi
-    if (( invalid_cwd )); then
+    if [[ $mode == restart-inference ]]; then
+      [[ $agent == codex && -n $sid && -n $expected_pid && -n $inference_receipt ]] || return 1
+      launch=$(python3 "$T_HOME/libexec/t_session_inference.py" validate "$inference_receipt" "$sid" "$dir") || return 1
+    elif (( invalid_cwd )); then
       # The pane's original cwd inode can be stale even though its worktree path
       # exists again. An explicit cwd also avoids a stale shared daemon cwd.
       [[ -n $sid && -d $dir ]] || {
@@ -1978,7 +2204,15 @@ _t_restart_slot() {
         # kill -0 still succeeds, but a verified Z state cannot run an agent.
         # An unknown or unreadable process state keeps the pane reserved.
         # No -k: tmux must refuse if anything is still running in this pane.
-        _t_lifecycle_run replace "$session" "$dir" "$sid" "$agent" "$pane" "$launch" "$old_remain"
+        if [[ $mode == restart-inference ]]; then
+          python3 "$T_HOME/libexec/t_session_inference.py" released "$inference_receipt" || return 1
+          tmux set-environment -u -t "=$session" CLAUDE_RESUME_ID || return 1
+          # Retain the new pane if its local runtime cannot start; never turn a
+          # failed model switch into a missing session with lost diagnostics.
+          _t_lifecycle_run replace "$session" "$dir" '' "$agent" "$pane" "$launch" on
+        else
+          _t_lifecycle_run replace "$session" "$dir" "$sid" "$agent" "$pane" "$launch" "$old_remain"
+        fi
         return $?
       fi
       sleep 0.05
@@ -2000,7 +2234,7 @@ _dev_resume_session() {
 # a missing worktree, changes trust, selects history, or types into a live pane.
 _t_auto_restore_claimed() {
   emulate -L zsh
-  local session=$1 dir=$2 sid=$3 agent=$4 launch=$5 repo slot immutable
+  local session=$1 dir=$2 sid=$3 agent=$4 launch=$5 generation=$6 repo slot immutable terminal pane
   if [[ -z $session ]]; then
     read -r repo slot < <(_dev_slot_for_cwd "$dir")
     [[ -n $repo && -n $slot ]] || return 1
@@ -2008,12 +2242,14 @@ _t_auto_restore_claimed() {
   fi
   [[ -d $dir && $session == (dev-*|t-cursor-*) ]] || return 1
   _dev_launch_preflight "$session" "$dir" "$sid" || return $?
-  python3 "$T_HOME/libexec/t_auto_recovery.py" guard "$agent" "$sid" "$dir" || return $?
-  immutable=$(tmux new-session -d -P -F '#{session_id}' -s "$session" -c "$dir" sleep 86400) || return 1
-  [[ $immutable == \$<-> ]] || return 1
+  python3 "$T_HOME/libexec/t_auto_recovery.py" guard "$agent" "$sid" "$dir" "$generation" || return $?
+  terminal=$(tmux new-session -d -P -F '#{session_id}:#{pane_id}' -s "$session" -c "$dir" sleep 86400) || return 1
+  [[ $terminal == \$<->:%<-> ]] || return 1
+  immutable=${terminal%%:*}
+  pane=${terminal#*:}
   tmux set-environment -t "$immutable:" CLAUDE_RESUME_ID "$sid" || { tmux kill-session -t "$immutable:"; return 1; }
   tmux set-environment -t "$immutable:" DEV_AGENT "$agent" || { tmux kill-session -t "$immutable:"; return 1; }
-  _dev_start_session_command "$session" "$launch" /dev/null || { tmux kill-session -t "$immutable:"; return 1; }
+  _dev_start_session_command "$session" "$launch" /dev/null "$pane" || return 1
   _dev_recovery_watch "$session"
 }
 
@@ -2029,34 +2265,18 @@ _t_auto_holding_verified() {
   [[ $marker == "$sid" ]]
 }
 
-_t_auto_hold_claimed() {
-  emulate -L zsh
-  local session=$1 dir=$2 sid=$3 agent=$4 launch=$5 immutable
-  local _T_RESUME_ALLOW_UNAVAILABLE=1
-  [[ -d $dir && $session == (dev-*|t-cursor-*) && -n $sid ]] || return 1
-  _dev_launch_preflight "$session" "$dir" "$sid" || return $?
-  # Create an inert placeholder before publishing the marker; only this exact
-  # new session may be cleaned up if setup fails.
-  immutable=$(tmux new-session -d -P -F '#{session_id}' -s "$session" -c "$dir" sleep 86400) || return 1
-  [[ $immutable == \$<-> ]] || return 1
-  tmux set-option -t "$immutable:" @t_recovery_holding "$sid" &&
-    tmux set-environment -t "$immutable:" CLAUDE_RESUME_ID "$sid" &&
-    tmux set-environment -t "$immutable:" DEV_AGENT "$agent" &&
-    _dev_start_session_command "$session" "$launch" /dev/null && return 0
-  tmux kill-session -t "$immutable:" 2>/dev/null
-  return 1
-}
-
 _t_auto_resume_holding_claimed() {
   emulate -L zsh
-  local session=$1 dir=$2 sid=$3 agent=$4 launch=$5 socket=$6 pane=$7
-  # The user confirmed this resume in the holding pane.
+  local session=$1 dir=$2 sid=$3 agent=$4 launch=$5 socket=$6 pane=$7 generation=$8 pid
+  # Upgrade a verified legacy controller in its original pane.
   local _T_RESUME_ALLOW_UNAVAILABLE=1
   local _T_AUTO_HOLD_SESSION=$session _T_AUTO_HOLD_SOCKET=$socket _T_AUTO_HOLD_PANE=$pane
   _t_auto_holding_verified "$session" "$dir" "$sid" "$socket" "$pane" || return 1
   _dev_launch_preflight "$session" "$dir" "$sid" || return $?
-  python3 "$T_HOME/libexec/t_auto_recovery.py" guard "$agent" "$sid" "$dir" || return $?
+  python3 "$T_HOME/libexec/t_auto_recovery.py" guard "$agent" "$sid" "$dir" "$generation" || return $?
   _t_auto_holding_verified "$session" "$dir" "$sid" "$socket" "$pane" || return 1
+  pid=$(tmux display-message -p -t "$pane" '#{pane_pid}') || return 1
+  python3 "$T_HOME/libexec/t_auto_recovery.py" verify-holder "$agent" "$sid" "$generation" "$pid" || return 1
   # Preserve the session so attached viewers follow the replacement. Removing
   # the marker and replacing the exact pane are one tmux command sequence.
   tmux respawn-pane -k -t "$pane" -c "$dir" env SHELL_SESSIONS_DISABLE=1 \

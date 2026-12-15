@@ -39,6 +39,7 @@ REMOTE_INTERVAL = 30
 LIMIT = 64 * 1024 * 1024
 SOURCE = Path(__file__).resolve().parents[1]
 _local_rc = runpy.run_path(str(SOURCE / 'libexec/t_config_path.py'))['local_rc']
+_watcher_display = runpy.run_path(str(SOURCE / 'libexec/t_watch.py'))['display_record']
 
 
 def _homebrew(source=None):
@@ -202,6 +203,14 @@ def _retirement_identities(source):
         yield identity
         yield identity[:-1]  # Retire pre-socket listeners without adopting their rows.
     identity = _identity()
+    socket_path, default = _tmux_socket()
+    obsolete = []
+    if socket_path == default:
+        # The previous key omitted the inherited socket. Retire that listener
+        # without importing its potentially unrelated rows or lifecycle data.
+        for previous in _compatible_identities(source):
+            obsolete.append([*previous[:8], os.environ.get('TMUX_TMPDIR', '')])
+        yield from obsolete
     # Unlike snapshot adoption, retiring an obsolete listener needs no cache
     # data. An empty old RC key belongs to the implicit configuration; include
     # it only when that is still the selected configuration.
@@ -573,6 +582,14 @@ def _service_env():
     # Detached workers start at /. Pin selection before changing cwd, including
     # implicit bridge/legacy paths and relative or symlinked explicit overrides.
     env['T_LOCAL_RC'] = os.path.abspath(_local_rc())
+    if env.get('TMUX_TMPDIR'):
+        env['TMUX_TMPDIR'] = os.path.abspath(env['TMUX_TMPDIR'])
+    env.pop('TMUX_PANE', None)
+    socket_path, default = _tmux_socket()
+    if socket_path == default:
+        env.pop('TMUX', None)
+    else:
+        env['TMUX'] = socket_path + ',0,0'
     return env
 
 
@@ -775,6 +792,92 @@ def _row_scope_catalog(catalog):
         dict(repo=repo, associations=[dict(workspace=workspace) for workspace in sorted(roots)])
         for repo, roots in workspaces.items()])
 
+def compact_owner_rows(hosts):
+    """Resume needs identity, title and last turn. Usage and watcher payloads stay in the cache."""
+    for host in hosts:
+        value = host.get('value') or {}
+        if raw := value.get('rows'):
+            value['rows'] = ''.join('\t'.join(row.split('\t', 9)[:9]) + '\n' for row in raw.splitlines())
+
+
+def compact_list_rows(hosts):
+    """Keep live table and picker display metadata without saved usage details."""
+    for host in hosts:
+        value = host.get('value') or {}
+        rows = []
+        for row in value.get('rows', '').splitlines():
+            fields = row.split('\t')
+            display = fields[:9]
+            for encoded in fields[9:]:
+                try:
+                    metadata = json.loads(encoded)
+                except ValueError:
+                    continue
+                if isinstance(metadata, dict):
+                    metadata = {key: metadata[key] for key in
+                                ('local_cloud_percent', 'lead_model', 'model_stages') if key in metadata}
+                    if isinstance(metadata.get('model_stages'), list):
+                        metadata['model_stages'] = [
+                            {key: stage[key] for key in ('stage', 'model') if key in stage}
+                            for stage in metadata['model_stages'] if isinstance(stage, dict)]
+                elif isinstance(metadata, list) and all(isinstance(item, dict) for item in metadata):
+                    metadata = [_watcher_display(watcher) for watcher in metadata]
+                else:
+                    continue
+                display.append(json.dumps(metadata, separators=(',', ':')))
+            rows.append('\t'.join(display))
+        if 'rows' in value:
+            value['rows'] = ''.join(row + '\n' for row in rows)
+
+
+def row_catalog(source, host):
+    """Project registry identity and legacy membership for the returned live rows."""
+    catalog = source.get('catalog') or {}
+    repositories = [{key: row[key] for key in ('alias', 'repo', 'path') if key in row}
+                    for row in catalog.get('repositories', [])]
+    result = dict(repositories=repositories, conversations=[])
+    scopes = source.get('scopes') or {}
+    missing = {row['repo'] for row in repositories if not scopes.get(row['repo'])}
+    if repositories and not missing:
+        return result
+    local = host['host'] == 'local'
+    normalized = {}
+    def normalize(path):
+        if path not in normalized:
+            normalized[path] = (os.path.realpath(path) if local else path).rstrip('/') or '/'
+        return normalized[path]
+    paths = {parts[1] for line in (host.get('value') or {}).get('rows', '').splitlines()
+             if len(parts := line.split('\t')) >= 7}
+    if not paths:
+        return result
+    ancestors = {}
+    for path in paths:
+        root = normalize(path)
+        while root:
+            ancestors.setdefault(root, set()).add(path)
+            if root == '/':
+                break
+            root = root.rpartition('/')[0] or ('/' if root.startswith('/') else '')
+    matched = {}
+    for record in catalog.get('conversations', []):
+        repo = record.get('repo')
+        if not repo or scopes.get(repo) or (repositories and repo not in missing):
+            continue
+        seen = matched.setdefault(repo, set())
+        if len(seen) == len(paths):
+            continue
+        for association in record.get('associations', []):
+            root = association.get('workspace')
+            if not root:
+                continue
+            matches = ancestors.get(normalize(root), set()) - seen
+            for path in sorted(matches):
+                result['conversations'].append(dict(repo=repo, associations=[dict(workspace=path)]))
+            seen.update(matches)
+            if len(seen) == len(paths):
+                break
+    return result
+
 
 class _Memory:
     """No storage access: all request handlers operate on these dictionaries."""
@@ -841,6 +944,8 @@ class _Memory:
                 entry.pop('last_used', None)
                 entry.pop('requested', None)
                 entry.pop('force_refresh', None)
+                entry.pop('recheck_requested', None)
+                entry.pop('rechecking', None)
                 if entry['checked'] > self.clock() or entry['retry'] > self.clock() + TTL:
                     entry['checked'] = entry['retry'] = 0
                 self.entries[key] = entry
@@ -852,8 +957,8 @@ class _Memory:
             self.loading = False
             waiting = list(self.waiting.values())
             self.waiting.clear()
-        for payload in waiting:
-            self.handle('discover', payload)
+            for payload in waiting:
+                self.handle('discover', payload)
 
     def snapshot(self):
         with self.lock:
@@ -1007,15 +1112,18 @@ class _Memory:
             observe = payload.get('observe') is True
             row_scope = payload.get('row_scope') is True
             hosts = []
+            row_sources = []
             for spec in payload.get('hosts', []):
                 if not isinstance(spec, dict) or not isinstance(spec.get('target'), str):
                     raise ValueError('invalid discovery host')
                 # Friendly aliases do not create a second host cache.
                 key = _digest({k: v for k, v in spec.items() if k != 'host'})
                 if self.loading and not observe:
+                    waiting = self.waiting.get(key, {})
                     self.waiting[key] = {'hosts': [spec], 'fields': list(dict.fromkeys(
-                        self.waiting.get(key, {}).get('fields', []) + payload.get('fields', []))),
-                                         'refresh': payload.get('refresh') is True or self.waiting.get(key, {}).get('refresh', False)}
+                        waiting.get('fields', []) + payload.get('fields', []))),
+                                         'refresh': payload.get('refresh') is True or waiting.get('refresh', False),
+                                         'recheck': payload.get('recheck') is True or waiting.get('recheck', False)}
                 entry = self.entries.get(key)
                 if entry is None and not self.loading and not observe:
                     entry = self.entries.setdefault(key, dict(spec=spec, checked=0, retry=0, refreshing=False))
@@ -1026,14 +1134,21 @@ class _Memory:
                         self._overlay(entry)
                         entry['last_used'] = now
                     retry = failure.get('retry_at', 0)
-                    missing = any(field not in entry.get('value', {}) for field in payload.get('fields', []) if field in ('rows', 'resume', 'catalog', 'mcp', 'scopes'))
-                    # Live commands request their own local inventory and verified details.
-                    # Forcing historical reconciliation here would compete with the foreground read.
+                    missing = any(('catalog' if field == 'row_catalog' else field) not in entry.get('value', {})
+                                  for field in payload.get('fields', [])
+                                  if field in ('rows', 'resume', 'catalog', 'mcp', 'scopes', 'row_catalog'))
+                    # Live-only commands refresh their own inventory and details.
+                    # The unified picker also needs the saved-history collector.
                     force_request = payload.get('refresh') is True and not (
-                        spec['target'] == 'local' and self.inventory and payload.get('live') == 'wait')
+                        spec['target'] == 'local' and self.inventory and payload.get('live') == 'wait'
+                        and payload.get('row_projection') != 'resume')
                     force = force_request and spec['target'] not in self.active_targets and not entry.get('pending')
                     stale = bool(entry.get('dirty')) or not entry.get('checked') or now - entry['checked'] >= TTL or now < entry['checked']
                     if not observe:
+                        if (payload.get('recheck') is True and now >= retry and not entry.get('pending')
+                                and (not entry['refreshing'] or
+                                     (spec['target'] != 'local' and not entry.get('rechecking')))):
+                            entry['recheck_requested'] = True
                         if spec['target'] == 'local':
                             due = stale or missing or entry.get('pending') or 'catalog' not in entry.get('value', {}) or now - entry['checked'] > LOCAL_INTERVAL
                             if due or force:
@@ -1045,7 +1160,7 @@ class _Memory:
                         if force and not self.loading and not entry['refreshing']:
                             entry['force_refresh'] = True
                             self._start(key, entry)
-                        elif spec['target'] == 'local':
+                        elif spec['target'] == 'local' or entry.get('recheck_requested'):
                             self._schedule(key, entry)
                         elif ((stale or missing or entry.get('pending') or entry.get('requested')) and not self.loading
                               and not entry['refreshing'] and spec['target'] not in self.active_targets
@@ -1058,7 +1173,7 @@ class _Memory:
                     hosts.append(dict(host=spec.get('host', spec['target']), target=spec['target'],
                                       checked=entry['checked'], stale=stale,
                                       refreshing=entry['refreshing'] or (entry.get('requested', False) and not failure) or (missing and not failure and spec['target'] != 'local') or entry.get('pending', False) or (stale and now >= retry
-                                          and spec['target'] in self.active_targets),
+                                          and spec['target'] in self.active_targets) or entry.get('recheck_requested', False),
                                       error=failure.get('error', entry.get('error', '')), retry_at=retry,
                                       error_kind=failure.get('kind', ''), diagnostic=failure.get('diagnostic', ''),
                                       observed=entry.get('observed', entry['checked']),
@@ -1072,6 +1187,8 @@ class _Memory:
                                       value={k: _row_scope_catalog(v) if row_scope and k == 'catalog' else copy.deepcopy(v)
                                              for k, v in entry['value'].items()
                                              if k in payload.get('fields', entry['value'])} if 'value' in entry else None))
+                    if 'row_catalog' in payload.get('fields', []) and 'catalog' not in payload['fields'] and 'value' in entry:
+                        row_sources.append((hosts[-1], entry['value']))
                 else:
                     hosts.append(dict(host=spec.get('host', spec['target']), target=spec['target'],
                                       checked=0, stale=True, refreshing=False, error='', retry_at=0, value=None,
@@ -1083,18 +1200,27 @@ class _Memory:
                             host['live_requested'] = self.inventory.request(explicit=payload.get('live') == 'wait')
                         self.inventory.project(host, host.pop('enriched', None))
                         host['refreshing'] |= host.get('live_pending', False)
-            return dict(hosts=hosts, loading=self.loading, persistence_error=self.persistence_error, instance=self.instance)
+            for host, source in row_sources:
+                host['value']['catalog'] = row_catalog(source, host)
+            if payload.get('row_projection') == 'resume':
+                compact_owner_rows(hosts)
+            elif payload.get('row_projection') == 'list':
+                compact_list_rows(hosts)
+            return dict(hosts=hosts, loading=self.loading, persistence_error=self.persistence_error, instance=self.instance,
+                        **({'row_projection': 'list'} if payload.get('row_projection') == 'list' else {}))
 
     def _start(self, key, entry):
         target = entry['spec']['target']
         entry['refreshing'] = True
+        entry['rechecking'] = entry.pop('recheck_requested', False)
         self.active_targets.add(target)
         self.submit(self.refresh, key, self.generations.get(target, 0), self.reset_epochs.get(target, 0))
 
     def _schedule(self, key, entry):
         target = entry['spec']['target']
-        if (not self.loading and entry.get('requested') and not entry['refreshing']
-                and target not in self.active_targets and self.clock() >= entry.get('next_poll', 0)
+        recheck = entry.get('recheck_requested')
+        if (not self.loading and (entry.get('requested') or recheck) and not entry['refreshing']
+                and target not in self.active_targets and (recheck or self.clock() >= entry.get('next_poll', 0))
                 and self.clock() >= self.failures.get(target, {}).get('retry_at', 0)):
             self._start(key, entry)
 
@@ -1106,7 +1232,7 @@ class _Memory:
             now = self.clock()
             for key, entry in self.entries.items():
                 target = entry['spec']['target']
-                if target == 'local':
+                if target == 'local' or entry.get('recheck_requested'):
                     self._schedule(key, entry)
                     continue
                 if ('last_used' not in entry or now - entry['last_used'] >= ACTIVE_TTL or target in self.active_targets
@@ -1120,20 +1246,22 @@ class _Memory:
         if payload.get('spec', {}).get('target') != 'local':
             raise ValueError('only local discovery may be exported')
         view = self.handle('discover', {'hosts': [payload['spec']], 'fields': ['rows', 'catalog', 'scopes'],
-                                        'refresh': payload.get('refresh') is True})
+                                        'refresh': payload.get('refresh') is True,
+                                        'recheck': payload.get('recheck') is True,
+                                        'observe': payload.get('observe') is True})
         host = view['hosts'][0]
         value = host.get('value')
         health = {k: host.get(k) for k in ('checked', 'observed', 'refreshing', 'error', 'error_kind',
                                             'refresh_revision', 'refresh_requested')}
         health['instance'] = self.instance
         if value is None or 'catalog' not in value:
-            return dict(protocol=2, pending=True, health=health)
+            return dict(protocol=2, live_recheck=True, pending=True, health=health)
         token = _digest(value)
         previous = self.export_versions.get(payload.get('generation'))
         self.export_versions[token] = copy.deepcopy(value)
         while len(self.export_versions) > 8:
             self.export_versions.pop(next(iter(self.export_versions)))
-        result = dict(protocol=2, generation=token, health=health)
+        result = dict(protocol=2, live_recheck=True, generation=token, health=health)
         if payload.get('generation') == token:
             return result
         if previous is None:
@@ -1163,6 +1291,10 @@ class _Memory:
             # Demand drives scheduling; only an explicit refresh forces reconciliation.
             if entry.pop('force_refresh', False):
                 spec.update(refresh=True, reconcile=True)
+            if entry.get('rechecking') and spec['target'] != 'local':
+                spec['recheck'] = True
+            elif entry.get('pending') and spec['target'] != 'local':
+                spec['observe'] = True
             if spec['target'] == 'local':
                 terminals = self.inventory.terminals() if self.inventory else None
                 spec['live_only'] = not entry.get('value')
@@ -1192,12 +1324,16 @@ class _Memory:
         with self.lock:
             entry = self.entries[key]
             entry['refreshing'] = False
+            entry.pop('rechecking', None)
             self.active_targets.discard(target)
             if reset_epoch != self.reset_epochs.get(target, 0):
                 return
             # Ordinary row invalidation must not erase evidence that a host is
             # unreachable. Only an explicit reset can supersede this failure.
             if error:
+                for sibling in self.entries.values():
+                    if sibling['spec']['target'] == target:
+                        sibling.pop('recheck_requested', None)
                 if generation == self.generations.get(target, 0):
                     entry['requested'] = False
                 entry['pending'] = False
@@ -1765,7 +1901,13 @@ class _Server(socketserver.ThreadingUnixStreamServer):
                                           env=dict(_context_env(identity), T_DISCOVERY_COLLECTOR='1'))
                 if result.returncode:
                     raise ValueError('local session detail collection failed')
-                future.set_result(json.loads(result.stdout))
+                view = json.loads(result.stdout)
+                if payload.get('row_projection') == 'resume':
+                    compact_owner_rows(view.get('hosts', []))
+                elif payload.get('row_projection') == 'list':
+                    compact_list_rows(view.get('hosts', []))
+                    view['row_projection'] = 'list'
+                future.set_result(view)
             except (ValueError, OSError, subprocess.SubprocessError) as error:
                 future.set_exception(error)
             finally:
@@ -1818,6 +1960,15 @@ def _serve():
                 # Never remove an endpoint installed after this listener bound.
                 if _socket_identity(address) == server.endpoint_identity:
                     address.unlink(missing_ok=True)
+
+
+
+
+def _tmux_socket():
+    default = os.path.realpath(os.path.join(os.environ.get('TMUX_TMPDIR') or '/tmp',
+                                            f'tmux-{os.getuid()}', 'default'))
+    inherited = os.environ.get('TMUX', '').rsplit(',', 2)[0]
+    return (os.path.realpath(inherited) if inherited else default), default
 
 
 if __name__ == '__main__':

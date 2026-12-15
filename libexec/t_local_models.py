@@ -2,6 +2,7 @@
 import concurrent.futures
 import csv
 from datetime import datetime, timezone
+import fcntl
 from html import unescape
 import io
 import json
@@ -24,6 +25,40 @@ LIMIT = 4 * 1024 * 1024
 SOURCE = 'https://raw.githubusercontent.com/LiveBench/livebench.github.io/main/public/'
 TREE = 'https://api.github.com/repos/LiveBench/livebench.github.io/git/trees/main?recursive=1'
 LIBRARY = 'https://ollama.com/library'
+HUB = 'https://huggingface.co'
+LEADERBOARDS = {
+    'swe-bench-pro': ('ScaleAI/SWE-bench_Pro', 'Public SWE-bench Pro leaderboard'),
+    'swe-bench-verified': ('SWE-bench/SWE-bench_Verified', 'Verified'),
+    'terminal-bench': ('harborframework/terminal-bench-2.0', '2.0'),
+    'gpqa': ('Idavidrein/gpqa', 'Diamond'),
+}
+# Canonical Ollama parameter tags sometimes omit the publisher's MoE suffix or
+# use a different family spelling. Never strip sizes, revisions, or tuning modes.
+PUBLISHER_ALIASES = {
+    'deepseek-r1:671b': 'deepseek-ai/DeepSeek-R1-0528',
+    'granite4.1:3b': 'ibm-granite/granite-4.1-3b',
+    'granite4.1:8b': 'ibm-granite/granite-4.1-8b',
+    'granite4.1:30b': 'ibm-granite/granite-4.1-30b',
+    'llama3.2:1b': 'meta-llama/Llama-3.2-1B-Instruct',
+    'ornith:9b': 'ornith-ai/Ornith-1.0-9B',
+    'ornith:35b': 'ornith-ai/Ornith-1.0-35B',
+    'qwen3:235b': 'Qwen/Qwen3-235B-A22B',
+    'qwen3-coder:480b': 'Qwen/Qwen3-Coder-480B-A35B-Instruct',
+    'qwen3.5:122b': 'Qwen/Qwen3.5-122B-A10B',
+    'qwen3.5:35b': 'Qwen/Qwen3.5-35B-A3B',
+    'qwen3.6:35b': 'Qwen/Qwen3.6-35B-A3B',
+}
+PUBLISHER_FAMILIES = (
+    ('Qwen', ('qwen', 'qwq')), ('openai', ('gpt-oss',)),
+    ('Nexusflow', ('athene-v2',)), ('CohereLabs', ('aya-expanse', 'command-r')),
+    ('deepcogito', ('cogito',)), ('deepseek-ai', ('deepseek',)),
+    ('mistralai', ('devstral', 'ministral', 'mistral', 'magistral')),
+    ('fireworks-ai', ('firefunction',)), ('google', ('gemma',)), ('ibm-granite', ('granite',)),
+    ('NousResearch', ('hermes',)), ('LiquidAI', ('lfm',)), ('Groq', ('llama3-groq',)),
+    ('meta-llama', ('llama',)), ('nvidia', ('nemotron',)), ('allenai', ('olmo',)),
+    ('ornith-ai', ('ornith',)), ('microsoft', ('phi',)), ('EssentialAI', ('rnj',)),
+    ('HuggingFaceTB', ('smollm',)),
+)
 _spinner = runpy.run_path(str(ROOT / 'libexec/t_progress.py'))['spinner']
 
 
@@ -97,8 +132,7 @@ def load():
     raise ValueError('no model catalog; run t config models refresh')
 
 
-@_spinner('Refreshing local model availability and coding evaluations')
-def refresh():
+def refresh_inventory():
     # Each request has a size and time bound; cap fan-out and the entire scheduling window.
     deadline = time.monotonic() + 60
     catalog = families(fetch(LIBRARY))
@@ -134,11 +168,101 @@ def refresh():
     # Do not replace a complete cached catalog with an incomplete refresh.
     if warnings or not models or not benchmarks:
         raise ValueError('catalog refresh incomplete; previous catalog kept: ' + '; '.join(warnings[:3]))
-    data = {'schema': 1, 'fetched_at': time.time(), 'models': sorted(models, key=lambda r: r['model']),
+    return {'schema': 1, 'fetched_at': time.time(), 'models': sorted(models, key=lambda r: r['model']),
             'benchmarks': sorted(benchmarks, key=lambda r: r['release'], reverse=True),
             'coverage': 'Up to 64 Ollama tool-capable families, canonical parameter tags; latest 12 LiveBench v1 releases.'}
+
+
+def publisher_id(model):
+    if model in PUBLISHER_ALIASES:
+        return PUBLISHER_ALIASES[model]
+    family = model.split(':', 1)[0]
+    owner = next((owner for owner, prefixes in PUBLISHER_FAMILIES if family.startswith(prefixes)), None)
+    return f"{owner}/{model.replace(':', '-')}" if owner else None
+
+
+def leaderboard(suite, dataset, version):
+    url = f'{HUB}/api/datasets/{dataset}/leaderboard'
+    rows = json.loads(fetch(url))
+    if not isinstance(rows, list) or not rows:
+        raise ValueError('leaderboard returned no results')
+    scores, valid = {}, False
+    # Hub returns ranked results. Use the leading reported configuration for
+    # each exact model and retain its harness and result-file provenance.
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        model, value = row.get('modelId'), row.get('value')
+        if (not isinstance(model, str) or not re.fullmatch(r'[\w.-]+/[\w.-]+', model, re.ASCII)
+                or type(value) not in (int, float) or not 0 <= value <= 100):
+            continue
+        valid = True
+        notes, filename = (' '.join(c for c in str(row.get(key) or '').split() if c.isprintable())
+                           for key in ('notes', 'filename'))
+        if suite == 'swe-bench-pro' and re.search(r'(?<![a-z0-9])v(?:ersion\s*)?2(?![a-z0-9])|\bhard[ _-]+subset\b',
+                                                   f'{notes} {filename}', re.I):
+            continue
+        if suite == 'gpqa' and 'diamond' not in f'{notes} {filename}'.lower() and not filename.endswith('/gpqa.yaml'):
+            continue
+        source = (row.get('source') or {}).get('url')
+        scores.setdefault(model.casefold(), dict(
+            score=value, version=version,
+            source=source if isinstance(source, str) and source.startswith('https://') and source.isprintable() else url,
+            leaderboard=url, evaluated_model=model, result_file=filename,
+            kind='original-model benchmark; local artifact not evaluated',
+            harness=notes or 'Configuration and methodology in the linked result.',
+            leaderboard_verified=row.get('verified') is True))
+    if not valid:
+        raise ValueError('leaderboard returned no usable results')
+    return scores
+
+
+def refresh_leaderboards(previous):
+    result = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(LEADERBOARDS)) as pool:
+        jobs = {suite: pool.submit(leaderboard, suite, dataset, version)
+                for suite, (dataset, version) in LEADERBOARDS.items()}
+        for suite, job in jobs.items():
+            try:
+                result[suite] = {'scores': job.result(), 'checked_at': time.time(), 'status': 'checked'}
+            except (OSError, ValueError, AttributeError, TypeError):
+                result[suite] = dict(previous.get(suite, {}), status='unavailable')
+    return result
+
+
+def published_evidence(data, model):
+    boards = data.get('leaderboards', {})
+    scores = {suite: board.get('scores', {}).get(model.casefold()) for suite, board in boards.items()} if model else {}
+    return {suite: evidence for suite, evidence in scores.items() if evidence is not None}
+
+
+@_spinner('Refreshing local model availability and benchmarks')
+def refresh(*, published=False):
     path = cache_path()
     path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_suffix('.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _refresh_locked(path, published)
+
+
+def _refresh_locked(path, published):
+    try:
+        previous = load()
+    except ValueError:
+        previous = {}
+    try:
+        data = refresh_inventory()
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        if not published or not previous:
+            raise
+        data = dict(previous, inventory_warning=str(exc))
+    boards = previous.get('leaderboards', {})
+    if published:
+        boards = refresh_leaderboards(boards)
+        if 'inventory_warning' in data and all(board['status'] == 'unavailable' for board in boards.values()):
+            raise ValueError('metadata sources unavailable; previous catalog kept')
+    if boards:
+        data['leaderboards'] = boards
     fd, temporary = tempfile.mkstemp(dir=path.parent, prefix='.local-models-')
     try:
         with os.fdopen(fd, 'w') as stream:
@@ -215,19 +339,29 @@ def score_for(model, scores):
     return None, None
 
 
-def report(data=None, machine=None, benchmark=None):
+def latest_coding_evidence(model, newest_first):
+    for release in newest_first:
+        score, evaluated = score_for(model, release['scores'])
+        if score is not None:
+            return dict(score=score, version=release['release'], source=release['source'],
+                        evaluated_model=evaluated, kind='base-model benchmark; local artifact not evaluated')
+    return None
+
+
+def report(data=None, machine=None, benchmark=None, *, context=32768, catalog_evidence=False):
+    """Report hardware fit and evidence for the catalog or the single-release setup chooser."""
     data, machine = data or load(), machine or hardware()
     rows = []
+    ram, vram = machine['ram_bytes'], machine['vram_bytes']
+    capacity = min(ram - max(4 * GIB, ram * .2), vram * .9) if ram and vram else None
     for item in data['models']:
         row = dict(item)
         weights = row['bytes']
         # Deliberately conservative, architecture-independent estimate; not a measured KV cache.
-        needed = int(weights * 1.2 + 4 * GIB)
-        ram, vram = machine['ram_bytes'], machine['vram_bytes']
-        capacity = min(ram - max(4 * GIB, ram * .2), vram * .9) if ram and vram else None
+        needed = int(weights * 1.2 + 4 * GIB * context / 32768)
         download = missing_bytes(row['model'], weights)
         reason = 'estimated fit' if capacity is not None and needed <= capacity else 'memory estimate exceeds budget' if capacity is not None else 'accelerator capacity unknown'
-        if download + 2 * GIB > machine['free_disk_bytes']:
+        if not catalog_evidence and download + 2 * GIB > machine['free_disk_bytes']:
             reason = 'insufficient free disk'
         row.update(memory_bytes=needed, download_bytes=download, fit=reason == 'estimated fit', reason=reason)
         rows.append(row)
@@ -238,13 +372,19 @@ def report(data=None, machine=None, benchmark=None):
         raise ValueError('unknown benchmark release; available: ' + ', '.join(b['release'] for b in releases))
     for row in rows:
         row['score'], row['evaluated_model'] = score_for(row['model'], selected['scores'])
+        if catalog_evidence:
+            row['coding_evidence'] = latest_coding_evidence(row['model'], releases)
     rows.sort(key=lambda r: (not r['fit'], r['score'] is None, -(r['score'] or 0), r['model']))
     recommended = next((r['model'] for r in rows if r['fit'] and r['score'] is not None), None)
-    return {'hardware': machine, 'fetched_at': data['fetched_at'], 'stale': time.time() - data['fetched_at'] > TTL,
+    view = {'hardware': machine, 'fetched_at': data['fetched_at'], 'stale': time.time() - data['fetched_at'] > TTL,
             'benchmark': {k: selected[k] for k in ('release', 'source')}, 'latest_release': releases[0]['release'],
             'recommended': recommended, 'models': rows, 'coverage': data['coverage'],
             'caveat': 'LiveBench v1 Coding, 0–100; base-model evidence, not local quantization or Codex worker measurements. '
                       'Memory includes 20% weight overhead, 4 GiB context allowance and separate OS headroom; fit is an estimate.'}
+    if catalog_evidence:
+        view['leaderboards'] = data.get('leaderboards', {})
+        view['inventory_warning'] = data.get('inventory_warning')
+    return view
 
 
 def label(row):

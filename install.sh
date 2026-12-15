@@ -76,11 +76,11 @@ valid_source() {
     local root="$1" asset
     [[ -f "$root/.t-install-version" ]] || return 1
     [[ "$(cat "$root/.t-install-version")" == 1 ]] || return 1
-    for asset in install.sh t.plugin.zsh local.zsh.example \
+    for asset in install.sh t.plugin.zsh local.zsh.example bin/t-workflow-hook libexec/t_workflow_hook.py libexec/t_workflow_sessions.py \
         claude/settings.json.example bin/t bin/nosleep zsh/lifecycle.zsh zsh/nosleep.zsh zsh/nosleep-fallback.zsh libexec/nosleep_config.py libexec/nosleep_hotspot.py libexec/nosleep_wifi.py libexec/nosleep_wifi.swift libexec/nosleep_credentials.py libexec/nosleep_credentials.swift bin/t-session-start bin/claude-stamp-tmux bin/cursor-beam \
         libexec/t_dev.py libexec/t_runtime.py libexec/t_runtime_dispatch.py libexec/t_progress.py libexec/t_shell_setup.py libexec/t_onboarding.py libexec/t_discovery.py \
         libexec/t_toml.py libexec/t_codex_socket.py libexec/vendor/SHA256SUMS libexec/vendor/tomli-LICENSE libexec/vendor/tomli/__init__.py libexec/vendor/tomli/_parser.py libexec/vendor/tomli/_re.py libexec/vendor/tomli/_types.py libexec/vendor/tomli/py.typed \
-        libexec/t_workflow.py libexec/t_workflow_install.py libexec/t_workflow_context.py libexec/t_design_system.py libexec/t_workflow_sync.py libexec/t_issue.py libexec/t_issue_policy.txt libexec/t_resume_source.py libexec/t_lifecycle.py libexec/t_codex_store.py libexec/t_codex_ownership.py libexec/t_history.py libexec/t_candidates.py libexec/t_config_path.py libexec/t_session_cache.py libexec/t_cache_file.py libexec/t_cache_rollout.py libexec/t_cache_session_restart.py libexec/t_live_inventory.py libexec/t_session_scope.py libexec/t_session_discovery.py libexec/t_session_details.py libexec/t_picker_filters.py libexec/t_picker_viewport.py libexec/t_picker_theme.py libexec/t_repos.py \
+        libexec/t_workflow.py libexec/t_workflow_install.py libexec/t_workflow_context.py libexec/t_design_system.py libexec/t_workflow_sync.py libexec/t_issue.py libexec/t_issue_policy.txt libexec/t_resume_source.py libexec/t_lifecycle.py libexec/t_codex_store.py libexec/t_codex_ownership.py libexec/t_history.py libexec/t_candidates.py libexec/t_config_path.py libexec/t_session_cache.py libexec/t_cache_file.py libexec/t_cache_rollout.py libexec/t_cache_session_restart.py libexec/t_live_inventory.py libexec/t_session_scope.py libexec/t_session_discovery.py libexec/t_session_details.py libexec/t_transcript_io.py libexec/t_picker_filters.py libexec/t_picker_viewport.py libexec/t_picker_theme.py libexec/t_repos.py \
         libexec/t_local_worker.py libexec/t_local_setup.py libexec/t_local_models.py libexec/t_local_inference.py libexec/t_offline.py libexec/mlx-models.json libexec/local-models.json libexec/t_mcp_setup.py \
         libexec/t_runners.py libexec/t_runner_job.py libexec/t_watch.py share/runners/broker.yml share/runners/sweeper.yml \
         libexec/t_share.py libexec/t_share_sessions.py \
@@ -143,6 +143,7 @@ link_all() {
     link "$T_LINK_SRC/bin/t" "$HOME/bin/t"
     link "$T_LINK_SRC/bin/nosleep" "$HOME/bin/nosleep"
     link "$T_LINK_SRC/bin/t-session-start" "$HOME/bin/t-session-start"
+    link "$T_LINK_SRC/bin/t-workflow-hook" "$HOME/bin/t-workflow-hook"
     link "$T_LINK_SRC/bin/claude-stamp-tmux" "$HOME/bin/claude-stamp-tmux"
     link "$T_LINK_SRC/bin/cursor-beam" "$HOME/bin/cursor-beam"
     link "$T_LINK_SRC/claude/commands/tpush.md" "$HOME/.claude/commands/tpush.md"
@@ -235,6 +236,14 @@ if isinstance(hooks, dict):
         if not found:
             groups.append({"hooks": [{"type": "command", "command": "$HOME/bin/t-session-start"}]})
             changed = True
+    for event in ("UserPromptSubmit", "PreToolUse"):
+        groups = hooks.setdefault(event, [])
+        command = '"$HOME/bin/t-workflow-hook" claude ' + event
+        if isinstance(groups, list) and not any(
+                isinstance(group, dict) and isinstance(group.get("hooks"), list) and any(isinstance(hook, dict) and hook.get("command") == command
+                                              for hook in group.get("hooks", [])) for group in groups):
+            groups.append({"hooks": [{"type": "command", "command": command, "timeout": 30}]})
+            changed = True
 if not os.environ.get("T_NO_MCP"):
     permissions = data.setdefault("permissions", {})
     if isinstance(permissions, dict):
@@ -276,6 +285,7 @@ def review_notice(hook_command):
     if hook_command == command:
         print("  Review UserPromptSubmit and Stop for live statusline updates.")
     print("  In the Codex CLI, use /hooks to review and trust the registered hooks.")
+    print("  Review the UserPromptSubmit and PreToolUse workflow hooks as well.")
     print("  Until approved, the hook is skipped and session tracking can be incomplete.")
 
 
@@ -320,6 +330,16 @@ if registered in (None, command):
         ):
             groups_turn.append({"hooks": [{"type": "command", "command": turn_command}]})
             changed = True
+for event in ("UserPromptSubmit", "PreToolUse"):
+    event_groups = hooks.setdefault(event, [])
+    event_command = '"$HOME/bin/t-workflow-hook" codex ' + event
+    if not isinstance(event_groups, list):
+        sys.exit(0)
+    if not any(isinstance(group, dict) and isinstance(group.get("hooks"), list) and any(
+            isinstance(hook, dict) and hook.get("command") == event_command
+            for hook in group.get("hooks", [])) for group in event_groups):
+        event_groups.append({"hooks": [{"type": "command", "command": event_command, "timeout": 30}]})
+        changed = True
 if registered and not changed:
     if not os.environ.get("T_UPDATE_QUIET"):
         review_notice(registered)
@@ -365,6 +385,7 @@ if [[ -d "$HOME/.cursor" ]]; then
     python3 - "$T_LINK_SRC" <<'PYTHON'
 import runpy, sys
 runpy.run_path(sys.argv[1] + '/libexec/t_recovery.py')['install_cursor_hook']()
+runpy.run_path(sys.argv[1] + '/libexec/t_workflow_hook.py')['install_cursor_hooks']()
 PYTHON
 fi
 install_claude_mcp
@@ -423,4 +444,3 @@ done
 
 # Bootstrap the stable runtime front door only after the full install succeeds.
 python3 "$T_LINK_SRC/bin/t" __runtime-reconcile '{"bootstrap_install":true,"display":true}'
-

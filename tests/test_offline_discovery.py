@@ -116,12 +116,19 @@ def test_public_open_under_os_network_denial():
         for name in ('XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR'):
             env[name] = str(home/name)
         policy = runpy.run_path(str(REPO_ROOT/'scripts/offline_shell.py'))['PROFILE']
-        script = 'source '+shlex.quote(str(REPO_ROOT/'t.plugin.zsh'))+'; t open'
+        script = 'source '+shlex.quote(str(REPO_ROOT/'t.plugin.zsh'))+r'''
+          _t_resume() {
+            [[ $T_REMOTE_QUERY_LOCAL == 1 && $T_PICKER_OFFLINE == 1 &&
+               $_T_UNIFIED_REQUEST == 1 && $1 == --all ]] || return 19
+            print 'Fixture reached local Open and Resume picker'
+          }
+          t open
+        '''
         start = time.monotonic()
-        status, output = run_terminal([sandbox, '-p', policy, 'zsh', '-fc', script], env, root, (100, 30), [])
-        assert status == 1, output
-        assert 't open: network unavailable or blocked' in output
-        assert 't open --local' in output
+        status, output = run_terminal([sandbox, '-p', policy, 'zsh', '-fic', script], env, root, (100, 30), [])
+        assert status == 0, output
+        assert 'Fixture reached local Open and Resume picker' in output
+        assert 'Homebrew release needed' not in output
         assert 'Refreshing sessions' not in output
         assert time.monotonic()-start < 5
         assert not (home/'actions').exists()

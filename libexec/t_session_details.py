@@ -9,6 +9,47 @@ import sqlite3
 import sys
 import unicodedata
 
+SESSION_COLUMNS = ('STATUS', 'SESSION', 'WORKING ON')
+SESSION_STATUS_WIDTH = 7
+SESSION_AGENTS = {'claude': '✱', 'codex': '⬡', 'cursor': '◆'}
+SESSION_STATUS_LEGEND = {
+    '●': ('attached', '92'), '○': ('detached', '37'), '·': ('saved', '90'),
+    '★': ('priority', '38;5;177'), '✓': ('active context', '36'),
+    '↻': ('work in progress', '33'), '▣': ('desktop', '36'),
+    '↶': ('last closed', '36'), '↗': ('preview', '1;96'),
+}
+PRIORITY_FIELD = 'priority=on'
+
+
+def session_status(row):
+    active = row.get('context') == 'active'
+    state = row.get('state')
+    attached = state == 'attached' or (state == 'app' and active)
+    return ''.join((
+        '·' if state == 'saved' else '●' if attached else '○' if state else ' ',
+        '★' if row.get('priority') is True else ' ',
+        '✓' if active else ' ',
+        '↻' if row.get('work') or re.search(r'#\d+ merged, still in progress', row.get('summary') or '') else ' ',
+        '▣' if state == 'app' else ' ',
+        '↶' if row.get('last_closed') else ' ',
+        '↗' if row.get('preview') else ' ',
+    ))
+
+
+def paint_status(text, color):
+    if not color or 'NO_COLOR' in os.environ or os.environ.get('TERM') == 'dumb':
+        return text
+    code = SESSION_STATUS_LEGEND[text[0]][1]
+    return f'\033[{code}m{text}\033[0m'
+
+
+def color_status_cell(cell, color):
+    return ''.join(paint_status(mark, color) if mark in SESSION_STATUS_LEGEND else mark for mark in cell)
+
+
+def status_legend(marks, color):
+    return [paint_status(f'{mark} {SESSION_STATUS_LEGEND[mark][0]}', color) for mark in marks]
+
 
 def display_width(text):
     return sum(0 if unicodedata.category(char) in ('Mn', 'Me', 'Cf') else
@@ -308,7 +349,7 @@ def _legacy_rollout(path, sid, cwd, *, read_title=True):
 
 
 def enrich(lines, home, codex_home, *, lightweight=False):
-    import runpy
+    priority = runpy.run_path(str(Path(__file__).with_name('t_session_appearance.py')))['transcript_priority']
     lines = list(lines)
     identifiers = [parts[0] for line in lines if len(parts := line.rstrip('\n').split('\t')) >= 7]
     helper = runpy.run_path(str(Path(__file__).with_name('t_session_cache.py')))
@@ -340,6 +381,7 @@ def enrich(lines, home, codex_home, *, lightweight=False):
             columns = set()
         stage_candidates = _stage_candidates(db) if not lightweight and {'id', 'source', 'rollout_path', 'updated_at'} <= columns else {}
         usage_module = None
+        watcher_records = runpy.run_path(str(Path(__file__).with_name('t_watch.py')))['records']
         out = []
         for line in lines:
             row = line.rstrip('\n').split('\t')
@@ -426,10 +468,11 @@ def enrich(lines, home, codex_home, *, lightweight=False):
                     stages = _observed_stages(parent, stage_candidates.get(parent, ()), usage_module)
                     if stages:
                         usage['model_stages'] = stages
-            watches = runpy.run_path(str(Path(__file__).with_name('t_watch.py')))['records'](sid)
+            watches = watcher_records(sid, display=True)
             out.append('\t'.join(row[:7] + [clean(model), transcript_last_turn(turn_transcript, agent)] +
                                  ([json.dumps(usage)] if usage else []) +
-                                 ([json.dumps(watches, separators=(',', ':'))] if watches else [])))
+                                 ([json.dumps(watches, separators=(',', ':'))] if watches else []) +
+                                 ([PRIORITY_FIELD] if priority(turn_transcript, sid, agent) else [])))
         return out
     finally:
         if db is not None:

@@ -44,7 +44,7 @@ def test_typed_errors_only(offline):
         for status in (401,403,429,500,503):assert not m.connection_failure(error(kind,status))
     for value in (None,{}, {'message':'network disconnected'}, {'codexErrorInfo':'usageLimitExceeded'},
                   {'codexErrorInfo':'unauthorized'}, {'codexErrorInfo':'rateLimitExceeded'},
-                  {'codexErrorInfo':{'httpConnectionFailed':{}}}, {'codexErrorInfo':{'httpConnectionFailed':None}}):
+                  {'codexErrorInfo':{'httpConnectionFailed':None}}):
         assert not m.connection_failure(value)
     exhausted=error('responseTooManyFailedAttempts')
     assert not m.exhausted_connection(exhausted,False)
@@ -218,7 +218,7 @@ else:
 
 @pytest.mark.parametrize('mode', ['outage','retry','auth','cancel','quit','missing','transport','local_failure','pause','pause_exhausted','pause_error','catalogue_error','handoff_cancelled','shutdown_completion'])
 def test_owned_supervisor(offline,tmp_path,monkeypatch,fake_codex,mode):
-    m=offline;calls=[]
+    m=offline;calls=[];observed=[]
     monkeypatch.setenv('FIXTURE_ROOT',str(tmp_path));monkeypatch.setenv('FIXTURE_MODE',mode)
     monkeypatch.setenv('SOCKET_HELPER',str(ROOT/'libexec/t_codex_socket.py'))
     monkeypatch.setenv('COV_CORE_T_OFFLINE_FIXTURE','must not reach generated executables')
@@ -256,9 +256,12 @@ def test_owned_supervisor(offline,tmp_path,monkeypatch,fake_codex,mode):
         monkeypatch.setattr(m, 'stop_runtime', stop_and_cancel)
     chosen={'context_tokens':32768,'model':'local-fixture','provider':'lmstudio','mode':'automatic','on_cloud_failure':'pause' if mode.startswith('pause') else 'local'}
     if mode in ('transport','local_failure','pause_error'):
-        with pytest.raises(ValueError):m.supervise([str(fake_codex),'--no-daemon','--','task'],chosen,str(tmp_path))
-    else:assert m.supervise([str(fake_codex),'--no-daemon','--','task'],chosen,str(tmp_path))==(130 if mode=='handoff_cancelled' else 0)
+        with pytest.raises(ValueError):m.supervise([str(fake_codex),'--no-daemon','--','task'],chosen,str(tmp_path),observer=observed.append)
+    else:assert m.supervise([str(fake_codex),'--no-daemon','--','task'],chosen,str(tmp_path),observer=observed.append)==(130 if mode=='handoff_cancelled' else 0)
     assert bool(calls)==(mode in ('outage','retry','local_failure','shutdown_completion'))
+    if mode != 'quit':
+        assert any(message.get('method') == 'turn/started' for message in observed)
+    assert not any(str(message.get('id', '')).startswith('t-outage-') for message in observed)
     assert all(p.poll() is not None for p in processes)
     if mode!='quit':assert json.loads((tmp_path/'approval.json').read_text())=={'id':'approve','result':{'decision':'accept'}}
     root=next((tmp_path/'state').iterdir());assert root.stat().st_mode & 0o777 == 0o700

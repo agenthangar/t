@@ -64,8 +64,10 @@ import SwiftUI
                         Button("Open Automation Settings") {
                             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")!)
                         }
+                    } else if step == .codex && ["missing", "installFailed"].contains(integrationState) {
+                        Button("Install Codex CLI") { Task { await check(request: true) } }
                     } else if step == .terminal || ([.codex, .claude].contains(step) && ["available", "legacy", "signIn"].contains(integrationState)) {
-                        Button(step == .terminal ? "Allow Terminal Access" : (integrationState == "legacy" ? "Update Integration" : step.rawValue)) { Task { await check(request: true) } }
+                        Button(step == .terminal ? "Allow Terminal Access" : (integrationState == "legacy" ? "Update Integration" : step == .codex ? "Check Again" : step.rawValue)) { Task { await check(request: true) } }
                     } else if [.codex, .claude].contains(step) && integrationState == "missing" {
                         let codex = step == .codex
                         Link(codex ? "Install Codex" : "Install Claude Code",
@@ -129,7 +131,14 @@ import SwiftUI
                 message = "Allowed"
             case .codex, .claude:
                 let target = client
-                let action = request ? (integrationState == "legacy" ? "migrate" : "connect") : "check"
+                let action: String
+                if request && integrationState == "legacy" {
+                    action = "migrate"
+                } else if request && step == .codex && ["missing", "installFailed"].contains(integrationState) {
+                    action = "install"
+                } else {
+                    action = step == .codex || request ? "connect" : "check"
+                }
                 integrationState = try await Task.detached { try RnnrBackend.integration(source: source, client: target, action: action) }.value
                 switch integrationState {
                 case "connected": message = "Connected"
@@ -138,7 +147,9 @@ import SwiftUI
                 case "available": message = ""; return
                 case "disabled": message = "This integration is disabled in the client."; return
                 case "custom": message = "A different sessions integration is configured. Review it in the client."; return
-                case "missing": message = "Install " + (step == .codex ? "Codex" : "Claude Code") + ", then choose Check Again."; return
+                case "missing": message = step == .codex ? "Codex CLI is not installed." : "Install Claude Code, then choose Check Again."; return
+                case "invalidCli": message = "Codex CLI could not report its version. Repair the installation and check again."; return
+                case "installFailed": message = "Codex CLI installation could not be verified. Try installing again."; return
                 default: message = "The integration could not be verified. Check the client and try again."; return
                 }
             default: return

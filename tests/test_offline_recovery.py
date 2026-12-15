@@ -380,7 +380,7 @@ def test_snapshot_checks_owning_pane_and_retains_style(offline,monkeypatch):
     assert len(calls)==1
     monkeypatch.setattr(m.os,'ttyname',lambda fd:'/dev/own')
     assert m.terminal_snapshot()==(['\033[32mNative text\033[0m',''],3,4,False)
-    assert m.inference()['DEFAULT']['on_cloud_failure']=='pause'
+    assert m.inference()['DEFAULT']['on_cloud_failure']=='ask'
     assert '_RailUI' in m.ui_helpers()
 
 

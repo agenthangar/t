@@ -67,7 +67,7 @@ def prepare(cwd, argv=()):
     document, saved = w['load']()
     if saved is None:
         return []
-    configured = 'cursor' in document.get('tools', {})
+    configured = bool(document.get('shared_catalogue') or 'cursor' in document.get('tools', {}))
     try:
         workspace = Path(git(cwd, 'rev-parse', '--show-toplevel').stdout.strip()).resolve()
     except (ValueError, OSError, subprocess.TimeoutExpired):

@@ -77,6 +77,43 @@ def test_required_ci_preference_preserves_authoritative_rules(workflow):
     assert 'Never bypass required checks or branch protections' in text
 
 
+@pytest.mark.parametrize('tool', ['codex', 'claude', 'cursor'])
+@pytest.mark.parametrize('configured', [False, True])
+def test_pr_ci_context_prioritizes_timing_and_retains_inactive_runners(workflow, tool, configured):
+    policy = copy.deepcopy(workflow.tool_defaults(tool)['workflows']['standard'])
+    policy['behaviors'] = {'test_timing': 'pr_ci'}
+    if configured:
+        policy['runners'] = copy.deepcopy(workflow.RUNNER_DEFAULT)
+        policy['runners']['targets'] = {
+            'linux': {'provider': 'ssh', 'host': 'worker', 'os': 'linux',
+                      'arch': 'x64', 'capabilities': []}}
+        policy['runners']['default_targets'] = ['linux']
+    before = copy.deepcopy(policy)
+    text = workflow._stage_text(policy, tool)
+    assert text.startswith('When to run tests: ')
+    assert text.count('When to run tests: ') == 1
+    assert 'Do not run routine local test, lint, coverage or compilation suites' in text
+    assert 'explicit user request or specific repository rule' in text
+    assert 'Preview approval remains separate' in text
+    assert 'Not used for PR CI' in text
+    assert 'Test execution target:' not in text
+    assert 'Local snapshot tests are available' not in text
+    assert 't runners runs start' not in text
+    assert policy == before
+    for timing in ('during_work', 'before_preview', 'before_pr'):
+        changed = workflow.update_behavior(policy, 'test_timing', timing)
+        local_text = workflow._stage_text(changed, tool)
+        assert f't runners runs start --tool {tool}' in local_text
+        assert 'Not used for PR CI' not in local_text
+        if configured:
+            assert 'Test execution target: linux' in local_text
+            assert changed['runners'] == before['runners']
+    assert policy == before
+    policy['enabled'] = False
+    disabled = workflow._stage_text(policy, tool)
+    assert 'When to run tests:' not in disabled and 't runners runs start' not in disabled
+
+
 def test_empty_instruction_editor_clears_custom_text_without_saving(workflow, monkeypatch):
     document = workflow.defaults()
     document['workflows']['standard']['instructions'] = 'Text to remove.'
@@ -119,10 +156,11 @@ def test_frontend_browser_controls_opening_without_requesting_preview(workflow, 
     assert workflow.resolved_behaviors(policy['behaviors'])['pr_open'] == 'on_request'
     if value == 'automatic':
         assert 'after the preview server or build is ready' in text
-        assert 'Frontend — Open in browser: Automatically' in workflow.summary_lines(policy)
+        assert 'Frontend — Open in browser: Open automatically' in workflow.summary_lines(policy)
     else:
-        assert 'wait for an explicit user request before opening' in text
-        assert 'Frontend — Open in browser: Only when I ask' in workflow.summary_lines(policy)
+        assert 'send the verified local preview link in chat' in text
+        assert "in the user's browser only on explicit request" in text
+        assert 'Frontend — Open in browser: Send link only' in workflow.summary_lines(policy)
     assert workflow.update_behavior(policy, 'frontend_browser', '') == workflow.DEFAULT
 
 
@@ -133,11 +171,26 @@ def test_frontend_browser_render_and_summary_preserve_raw_legacy_policy(workflow
     document = workflow.update(workflow.defaults(), policy)
     before = copy.deepcopy(document)
     text = workflow.render(document)
-    assert 'Open in browser: For frontend previews, wait for an explicit user request' in text
-    assert 'Frontend — Open in browser: Only when I ask' in workflow.summary_lines(policy)
+    assert 'Open in browser: For frontend previews, send the verified local preview link in chat' in text
+    assert 'Frontend — Open in browser: Send link only' in workflow.summary_lines(policy)
     assert workflow.policy_summary(policy)['behaviors'] == policy['behaviors']
     assert document == before
     assert not workflow.config_path().exists()
+
+
+@pytest.mark.parametrize('tool', ['codex', 'claude', 'cursor'])
+def test_preview_link_default_reaches_new_and_excluded_contexts(workflow, tool):
+    document = workflow.defaults()
+    guidance = 'By default, send the verified preview link in chat.'
+    assert guidance in workflow.fallback(tool)
+    text = workflow.render(document, tool)
+    assert guidance in text
+    assert 'Open in browser: For frontend previews, send the verified local preview link in chat.' in text
+    repository = '/example/excluded'
+    excluded = workflow.action(workflow.share_catalogue(document), 'exclude', repository=repository)
+    text = workflow.render(excluded, tool, repository=repository)
+    assert 'The entire workflow is disabled for this scope.' in text
+    assert guidance in text
 
 
 @pytest.mark.parametrize('value', ['always', 'never', False, [], None])
@@ -388,7 +441,7 @@ def test_skip_pr_review_removes_reviewer_requirement_and_retains_delivery(workfl
     assert 'When to run tests:' in text
     assert 'wait for a preview request, then obtain approval before substantial implementation' in text
     if stages_enabled:
-        assert '3. Finish delivery in the main conversation' in text
+        assert 'Finish delivery in the main conversation' in text
         assert 'merge conflicts and required CI through completion' in text
     assert 'Agent review before PR: Disabled' in workflow.summary_lines(policy)
     assert workflow.policy_summary(policy)['review_skipped'] is True
@@ -544,7 +597,7 @@ def test_preview_inherits_live_defaults_and_clear_removes_only_override(workflow
     assert workflow.PREVIEW_DEFAULTS == {'timing': 'local_preview', 'approval': 'preview_pr_approval', 'launch': 'preview_launch'}
     assert workflow.preview_preferences(policy['behaviors'], kind) == {
         'enabled': True, 'timing': {'value': 'when_ready', 'source': 'inherit'},
-        'approval': {'value': 'required', 'source': 'inherit'}, 'launch': {'value': 'automatic' if kind == 'frontend' else 'on_request', 'source': 'inherit'}}
+        'approval': {'value': 'required', 'source': 'inherit'}, 'launch': {'value': 'on_request', 'source': 'inherit'}}
     overridden = workflow.update_behavior(policy, child, 'on_request')
     changed = workflow.update_behavior(overridden, 'local_preview', 'on_request')
     assert workflow.preview_preferences(changed['behaviors'], kind)['timing'] == {
@@ -554,7 +607,7 @@ def test_preview_inherits_live_defaults_and_clear_removes_only_override(workflow
     assert workflow.update_behavior(changed, child, '') == policy
     assert workflow.preview_preferences({}, kind) == {
         'enabled': True, 'timing': {'value': 'when_ready', 'source': 'inherit'},
-        'approval': {'value': 'required', 'source': 'inherit'}, 'launch': {'value': 'automatic' if kind == 'frontend' else 'on_request', 'source': 'inherit'}}
+        'approval': {'value': 'required', 'source': 'inherit'}, 'launch': {'value': 'on_request', 'source': 'inherit'}}
 
 
 @pytest.mark.parametrize('legacy', [
@@ -713,7 +766,7 @@ def test_preview_summaries_name_global_inheritance_and_actual_child_actions(work
     lines = workflow.preview_summary_lines({'preview_launch': 'automatic', 'preview_pr_approval': 'required'})
     assert not any('Open/run preview' in line for line in lines)
     assert 'Local preview · Global — Approval before PR: Wait for my approval' in lines
-    assert 'Frontend — Open in browser: Automatically' in lines
+    assert 'Frontend — Open in browser: Open automatically' in lines
     assert 'CLI — Run command: Automatically' in lines
     assert 'CLI — Approval before PR: Inherit global · Wait for my approval' in lines
     assert workflow.BEHAVIORS['preview_approval']['label'] == 'Preview approval before PR'

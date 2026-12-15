@@ -23,6 +23,12 @@ EFFORTS = ('minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra')
 SPEEDS = ('inherit', 'standard', 'fast', 'ultrafast')
 SEPARATE_STAGES = ('planning', 'review')
 MODEL_STAGES = ('planning', 'implementation', 'review')
+WORKFLOW_PHASES = {
+    'planning': ('Plan', 'Plan the approach'),
+    'implementation': ('Build', 'Make the changes'),
+    'review': ('Review', 'Check before the PR'),
+    'delivery': ('Deliver', 'Final checks and handoff'),
+}
 BACKGROUND_PALETTES = ('standard', 'priority')
 BACKGROUND_DEFAULTS = {
     'idle': ('default', '#452563'),
@@ -33,6 +39,21 @@ BACKGROUND_DEFAULTS = {
     'custom': ('#3b2733', '#613c53'),
 }
 BACKGROUND_HEX = re.compile(r'#[0-9a-fA-F]{6}')
+# Timing labels are persisted with custom stages and shared by the editor.
+STAGE_SECTIONS = {
+    'workflow': ('Before planning', 'After planning', 'Before implementation',
+                 'After implementation', 'Before review', 'After review'),
+    'frontend': ('Before HTML prototype', 'After HTML prototype', 'Before in-app design', 'After in-app design'),
+    'cli': ('Before CLI implementation', 'After CLI implementation', 'Before local CLI test', 'After local CLI test', 'Before opening the PR'),
+    'before_pr': ('Before pre-PR checks', 'After pre-PR checks', 'Before review approval', 'After review approval'),
+    'pull_requests': ('Before opening the PR', 'After opening the PR'),
+    'during_pr': ('Before PR checks', 'After PR checks', 'Before merge'),
+    'after_pr': ('After merge', 'Before release', 'After release'),
+}
+STAGE_SECTION_LABELS = {
+    'workflow': 'Workflow', 'frontend': 'Frontend', 'cli': 'CLI', 'before_pr': 'Before PR',
+    'pull_requests': 'Pull requests', 'during_pr': 'During PR', 'after_pr': 'After PR',
+}
 TOOLS = ('codex', 'claude', 'cursor')
 MODEL_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/@+\[\](),=-]*')
 PERMISSIONS = {
@@ -153,6 +174,8 @@ BEHAVIORS = {
     }},
     'frontend_design': {'label': 'Design approach', 'choices': {
         'standalone_html': ('Separate HTML prototype', 'When a frontend design prototype is requested or due, create an interactive standalone HTML prototype outside the application. This design approach does not request a preview by itself; honor preview enablement, timing, approval and explicit task instructions.'),
+        'html_then_app': ('HTML preview → In-app review', 'Start with a standalone interactive HTML preview. After design approval, implement and review the design in the app.'),
+        'none': ('No design stages', 'Follow task and repository design instructions without any additional workflow design stages.'),
         'in_app': ('In the app', 'When a frontend design prototype is requested or due, use the actual application and its existing components and development setup. This design approach does not authorize substantial implementation before required approval or request a preview by itself; honor preview enablement, timing and explicit task instructions.'),
     }},
     'design_approval': {'label': 'Design approval', 'choices': {
@@ -163,9 +186,13 @@ BEHAVIORS = {
         'fast_reload': ('Fast reload', 'For frontend previews, use the supported local development server and fast reload when available so design changes can be inspected promptly. Report unsupported preview capabilities accurately.'),
         'rebuild': ('Build', 'For frontend previews, rebuild using the supported preview command after relevant changes and show the updated result.'),
     }},
+    'computer_use': {'label': 'Computer Use & Chrome', 'choices': {
+        'on_request': ('Only when I ask', 'Use desktop controls or open, focus, or operate a visible browser only when the user explicitly requests that action. Share preview links in chat.'),
+        'allow': ('Allow automatically', 'Desktop controls and visible browser use are available when needed for the task. Follow the separate preview-opening preference when sharing previews.'),
+    }},
     'frontend_browser': {'label': 'Open in browser', 'choices': {
-        'automatic': ('Automatically', 'For frontend previews, open the available local preview URL in the user\'s browser after the preview server or build is ready. This browser preference does not itself authorize starting a preview or change selected preview timing, approval or pull request preferences. Honor repository and task instructions and report unavailable browser capabilities accurately.'),
-        'on_request': ('Only when I ask', 'For frontend previews, wait for an explicit user request before opening the local preview URL in the user\'s browser. This browser preference does not itself authorize starting a preview or change selected preview timing, approval or pull request preferences. Honor repository and task instructions.'),
+        'automatic': ('Open automatically', 'When automatic desktop access is allowed, open the available local preview URL in the user\'s browser after the preview server or build is ready. This browser preference does not itself authorize starting a preview or change selected preview timing, approval or pull request preferences. Honor repository and task instructions and report unavailable browser capabilities accurately.'),
+        'on_request': ('Send link only', 'For frontend previews, send the verified local preview link in chat. Open the local preview URL in the user\'s browser only on explicit request. This browser preference does not itself authorize starting a preview or change selected preview timing, approval or pull request preferences. Honor repository and task instructions.'),
     }},
     'test_timing': {'label': 'When to run tests', 'choices': {
         'during_work': ('Local: during work', 'Run relevant local checks as implementation progresses and report results. Keep required checks and repository validation rules intact.'),
@@ -175,6 +202,14 @@ BEHAVIORS = {
     }},
 }
 
+BEHAVIORS['pr_check_fixes'] = {'label': 'Fix failed checks', 'choices': {
+    'automatic': ('Automatically', 'Investigate and fix failures attributable to the current PR while monitoring its checks.'),
+    'on_request': ('Only when I ask', 'Report failed PR checks and wait for the user to request a fix.'),
+}}
+BEHAVIORS['pr_release'] = {'label': 'Release after merge', 'choices': {
+    'tag': ('Cut a release tag', 'After the PR merges, follow the repository release policy and its required validation before cutting a release tag.'),
+    'on_request': ('Only when I ask', 'Wait for the user to request a release after merge.'),
+}}
 BEHAVIORS['preview_pr_approval'] = copy.deepcopy(BEHAVIORS['preview_approval'])
 BEHAVIORS['preview_pr_approval']['label'] = 'Approval before PR'
 BEHAVIORS['preview_launch'] = {'label': 'Open/run preview', 'choices': {
@@ -213,9 +248,10 @@ BEHAVIOR_DEFAULTS = {
     'frontend_enabled': 'enabled', 'cli_enabled': 'enabled',
     'local_preview': 'when_ready', 'preview_pr_approval': 'required', 'preview_launch': 'on_request',
     'frontend_implement_before_approval': 'no', 'frontend_preview': 'fast_reload',
-    'frontend_browser': 'automatic', 'cli_preview': 'run', 'cli_launch': 'on_request',
+    'computer_use': 'on_request', 'frontend_browser': 'on_request', 'cli_preview': 'run', 'cli_launch': 'on_request',
     'cli_planning_preview': 'before_implementation', 'cli_planning_approval': 'required',
     'test_timing': 'before_pr', 'job_watching': 'automatic',
+    'pr_check_fixes': 'automatic', 'pr_release': 'on_request',
 }
 
 
@@ -322,8 +358,9 @@ def preview_summary_lines(behaviors):
             continue
         for setting, parent in PREVIEW_DEFAULTS.items():
             choice = resolved[setting]
-            label = BEHAVIORS[parent]['choices'][choice['value']][0]
-            field_label = BEHAVIORS[PREVIEW_OVERRIDES[kind][setting]]['label'] if setting == 'launch' else BEHAVIORS[parent]['label']
+            spec = BEHAVIORS[PREVIEW_OVERRIDES[kind][setting] if setting == 'launch' else parent]
+            label = spec['choices'][choice['value']][0]
+            field_label = spec['label']
             source = '' if setting == 'launch' else ('Inherit global' if choice['source'] == 'inherit' else 'Override') + ' · '
             lines.append(('CLI' if kind == 'cli' else 'Frontend') + ' — ' + field_label + ': ' + source + label)
         if kind == 'frontend' and 'frontend_implement_before_approval' in effective:
@@ -426,6 +463,13 @@ def update_behavior(policy, key, value):
     if key not in BEHAVIORS or (value is not None and not isinstance(value, str)) or (value and value not in BEHAVIORS[key]['choices']):
         raise ValueError('unknown workflow behavior choice')
     after = copy.deepcopy(policy)
+    if not isinstance(after, StagePolicy):
+        after = StagePolicy(after)
+    after.behavior_explicit_keys = set(getattr(after, 'behavior_explicit_keys', ()))
+    if value:
+        after.behavior_explicit_keys.add(key)
+    else:
+        after.behavior_explicit_keys.discard(key)
     behaviors = effective_behaviors(after.get('behaviors', {}))
     if key in ('frontend_browser', 'cli_launch') and 'preview_launch' in behaviors:
         legacy = behaviors.pop('preview_launch')
@@ -477,6 +521,8 @@ def reset_behaviors(policy, keys, *, runners=False):
     after = copy.deepcopy(policy)
     for key in remove:
         behaviors.pop(key, None)
+    if hasattr(after, 'behavior_explicit_keys'):
+        after.behavior_explicit_keys.difference_update(remove)
     if behaviors:
         after['behaviors'] = behaviors
     else:
@@ -604,8 +650,9 @@ def _seed_instructions(document, texts):
     policies = [*document['workflows'].values(),
                 *(entry['inline'] for entry in document['repositories'].values() if 'inline' in entry)]
     for catalogue in document.get('tools', {}).values():
-        policies.extend(catalogue['workflows'].values())
-        policies.extend(entry['inline'] for entry in catalogue['repositories'].values() if 'inline' in entry)
+        policies.extend(policy for policy in catalogue.get('workflows', {}).values() if policy is not None)
+        policies.extend(entry['inline'] for entry in catalogue.get('repositories', {}).values()
+                        if entry is not None and 'inline' in entry)
     for policy in policies:
         for text in texts:
             existing = policy.get('instructions', '')
@@ -616,6 +663,7 @@ def _seed_instructions(document, texts):
 
 def defaults():
     policy = dict(copy.deepcopy(DEFAULT), model_stages=['review'],
+                  stage_plan={'workflow': ['planning', 'review']},
                   session_defaults={'codex': {'model': 'gpt-6.1-sol', 'effort': 'medium'}})
     return _seed_instructions({'version': 3, 'default': 'standard',
                               'workflows': {'standard': policy}, 'repositories': {}}, [issue_policy()])
@@ -647,6 +695,94 @@ def _preserve_document_attributes(original, result):
     return result
 
 
+def _shared_policy(policy, tool):
+    """Project common preferences without exporting another tool's models."""
+    validate_policy(policy)
+    result = copy.deepcopy(policy)
+    result.pop('inference', None)
+    result.pop('mcp', None)
+    for stage in MODEL_STAGES:
+        result[stage] = {'model': '', 'effort': 'auto'}
+    for field in ('session_defaults', 'permissions'):
+        values = result.get(field, {})
+        if tool in values:
+            result[field] = {tool: copy.deepcopy(values[tool])}
+        else:
+            result.pop(field, None)
+    return result
+
+
+def _apply_policy_override(policy, override):
+    if not isinstance(override, dict):
+        raise ValueError('tool workflow override must contain an object')
+    result = copy.deepcopy(policy)
+    for key, value in override.items():
+        if value is None:
+            result.pop(key, None)
+        elif isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = _apply_policy_override(result[key], value)
+        else:
+            result[key] = copy.deepcopy(value)
+    return result
+
+
+def _policy_override(before, after):
+    result = {}
+    for key in before.keys() | after.keys():
+        if before.get(key) == after.get(key):
+            continue
+        if isinstance(before.get(key), dict) and isinstance(after.get(key), dict):
+            result[key] = _policy_override(before[key], after[key])
+        else:
+            result[key] = copy.deepcopy(after.get(key))
+    return result
+
+
+def _shared_tool_document(document, tool):
+    if not isinstance(document['workflows'], dict) or not isinstance(document['repositories'], dict):
+        raise ValueError('shared workflow catalogues require workflow and repository objects')
+    result = {'version': 3, 'default': document['default'],
+              'workflows': {name: _shared_policy(policy, tool)
+                            for name, policy in document['workflows'].items()},
+              'repositories': copy.deepcopy(document['repositories'])}
+    for entry in result['repositories'].values():
+        if not isinstance(entry, dict):
+            raise ValueError('repository workflow requires an object')
+        if 'inline' in entry:
+            entry['inline'] = _shared_policy(entry['inline'], tool)
+    overrides = document.get('tools', {}).get(tool, {})
+    if 'default' in overrides:
+        result['default'] = overrides['default']
+    for field in ('workflows', 'repositories'):
+        for key, value in overrides.get(field, {}).items():
+            if value is None:
+                result[field].pop(key, None)
+            elif field == 'workflows' and key in result[field]:
+                result[field][key] = _apply_policy_override(result[field][key], value)
+            else:
+                result[field][key] = copy.deepcopy(value)
+    for name, override in overrides.get('workflow_overrides', {}).items():
+        if name not in result['workflows'] or not isinstance(override, dict):
+            raise ValueError('tool workflow override must name an existing workflow and contain an object')
+        result['workflows'][name] = _apply_policy_override(result['workflows'][name], override)
+    return result
+
+
+def share_catalogue(document):
+    """Stage one live catalogue, retaining previously saved tool exceptions."""
+    after = validate(document)
+    if after.get('shared_catalogue'):
+        return after
+    for tool, catalogue in after.get('tools', {}).items():
+        for name, policy in catalogue['workflows'].items():
+            if name not in after['workflows']:
+                # Legacy tool-only names become visible everywhere; native model
+                # settings remain in that tool's explicit saved exception.
+                after['workflows'][name] = _shared_policy(policy, 'codex')
+    after['shared_catalogue'] = True
+    return validate(after)
+
+
 def tool_document(document, tool='codex'):
     """Return one complete tool catalogue without materializing absent scopes."""
     if tool not in TOOLS:
@@ -654,6 +790,8 @@ def tool_document(document, tool='codex'):
     validated = validate(document)
     if getattr(document, 'tool', None) == tool or tool == 'codex':
         result = {key: copy.deepcopy(validated[key]) for key in ('version', 'default', 'workflows', 'repositories')}
+    elif validated.get('shared_catalogue'):
+        result = _shared_tool_document(validated, tool)
     elif tool in validated.get('tools', {}):
         result = {'version': 3, **copy.deepcopy(validated['tools'][tool])}
     else:
@@ -677,6 +815,32 @@ def with_tool_document(document, tool, scoped):
     catalogue = {key: copy.deepcopy(selected[key]) for key in ('default', 'workflows', 'repositories')}
     if tool == 'codex':
         after.update(catalogue)
+    elif after.get('shared_catalogue'):
+        # Record only edits to this view, so inherited workflows and assignments
+        # keep tracking future shared changes. Existing exceptions stay intact.
+        overrides = after.setdefault('tools', {}).setdefault(tool, {})
+        if current['default'] != selected['default']:
+            overrides['default'] = selected['default']
+        baseline_document = copy.deepcopy(after)
+        baseline_document['tools'][tool].pop('workflow_overrides', None)
+        baseline = _shared_tool_document(baseline_document, tool)
+        for key in current['workflows'].keys() | selected['workflows'].keys():
+            if current['workflows'].get(key) == selected['workflows'].get(key):
+                continue
+            if key not in selected['workflows'] or key not in current['workflows']:
+                if key not in current['workflows'] and key not in after['workflows']:
+                    after['workflows'][key] = _shared_policy(selected['workflows'][key], 'codex')
+                overrides.setdefault('workflows', {})[key] = copy.deepcopy(selected['workflows'].get(key))
+                overrides.get('workflow_overrides', {}).pop(key, None)
+            else:
+                patch = _policy_override(baseline['workflows'][key], selected['workflows'][key])
+                if patch:
+                    overrides.setdefault('workflow_overrides', {})[key] = patch
+                else:
+                    overrides.get('workflow_overrides', {}).pop(key, None)
+        for key in current['repositories'].keys() | selected['repositories'].keys():
+            if current['repositories'].get(key) != selected['repositories'].get(key):
+                overrides.setdefault('repositories', {})[key] = copy.deepcopy(selected['repositories'].get(key))
     else:
         after.setdefault('tools', {})[tool] = catalogue
     return _preserve_document_attributes(document, validate(after))
@@ -703,7 +867,7 @@ def _legacy_claude_catalogue(document):
 
 
 def _ensure_claude_catalogue(document, previous=None):
-    if 'claude' in document.get('tools', {}):
+    if document.get('shared_catalogue') or 'claude' in document.get('tools', {}):
         return document
     after = copy.deepcopy(document)
     if previous is not None:
@@ -715,10 +879,19 @@ def _ensure_claude_catalogue(document, previous=None):
 
 
 def validate_policy(value):
-    if not isinstance(value, dict) or set(value) - {'instructions', 'stages_enabled', 'separate_stages', 'model_stages', 'behaviors', 'runners', 'session_defaults', 'permissions', 'inference', 'mcp', 'stage_backgrounds'} != set(DEFAULT):
+    if not isinstance(value, dict) or set(value) - {'instructions', 'stages_enabled', 'separate_stages', 'model_stages', 'behaviors', 'runners', 'session_defaults', 'permissions', 'inference', 'mcp', 'stage_plan', 'stage_inherit', 'implementation_worker', 'cli_preview_command', 'stage_backgrounds', 'short_name'} != set(DEFAULT):
         raise ValueError('workflow requires enabled, planning, implementation and review')
-    if 'stage_backgrounds' in value:
-        _validate_stage_backgrounds(value['stage_backgrounds'])
+    if 'short_name' in value:
+        validate_short_name(value['short_name'])
+    if 'implementation_worker' in value and type(value['implementation_worker']) is not bool:
+        raise ValueError('implementation_worker must be true or false')
+    if 'stage_inherit' in value and type(value['stage_inherit']) is not bool:
+        raise ValueError('stage_inherit must be true or false')
+    _validate_stage_plan(value.get('stage_plan', {}))
+    _validate_stage_backgrounds(value.get('stage_backgrounds', {}))
+    command = value.get('cli_preview_command', '')
+    if not isinstance(command, str) or len(command) > 4096 or any(ord(char) < 32 for char in command):
+        raise ValueError('CLI preview command must be a single line of at most 4096 characters')
     instructions = value.get('instructions', '')
     if not isinstance(instructions, str) or any(marker in instructions for marker in (BEGIN, END, ISSUE_BEGIN, ISSUE_END)):
         raise ValueError('workflow instructions must be Markdown text without managed workflow markers')
@@ -794,18 +967,31 @@ def validate(value, *, migrate=True):
         raise ValueError('workflow document requires version, default, workflows and repositories')
     legacy = value['version'] == 1
     expected = {'version', 'global', 'repositories'} if legacy else {'version', 'default', 'workflows', 'repositories'}
-    if set(value) - ({'tools'} if value['version'] == 3 else set()) != expected:
+    if set(value) - ({'tools', 'shared_catalogue'} if value['version'] == 3 else set()) != expected:
         raise ValueError('workflow document requires version, default, workflows and repositories (or legacy global)')
     if value['version'] not in (1, 2, 3):
         raise ValueError('unsupported workflow version; expected 1, 2 or 3')
+    if 'shared_catalogue' in value and value['shared_catalogue'] is not True:
+        raise ValueError('shared_catalogue must be true when present')
     if 'tools' in value:
         if not isinstance(value['tools'], dict) or set(value['tools']) - {'claude', 'cursor'}:
             raise ValueError('workflow tools supports complete claude and cursor catalogues only; Codex uses the root catalogue')
-        for catalogue in value['tools'].values():
-            if not isinstance(catalogue, dict) or set(catalogue) != {'default', 'workflows', 'repositories'}:
+        for tool, catalogue in value['tools'].items():
+            shared = value.get('shared_catalogue')
+            if (not isinstance(catalogue, dict) or
+                    (set(catalogue) - {'default', 'workflows', 'repositories', 'workflow_overrides'} if shared else
+                     set(catalogue) != {'default', 'workflows', 'repositories'})):
                 raise ValueError('tool catalogue requires default, workflows and repositories')
-            validate({'version': 3, **catalogue}, migrate=False)
-            policies = [*catalogue['workflows'].values(), *(entry['inline'] for entry in catalogue['repositories'].values() if 'inline' in entry)]
+            for field in ('workflows', 'repositories', 'workflow_overrides'):
+                if field in catalogue and not isinstance(catalogue[field], dict):
+                    raise ValueError('tool catalogue workflows and repositories must be objects')
+            if shared:
+                checked = validate(_shared_tool_document(value, tool), migrate=False)
+            else:
+                checked = validate({'version': 3, **catalogue}, migrate=False)
+            policies = [*(policy for policy in checked['workflows'].values() if policy is not None),
+                        *(entry['inline'] for entry in checked['repositories'].values()
+                          if entry is not None and 'inline' in entry)]
             if any('inference' in policy for policy in policies):
                 raise ValueError('local inference workflows currently support Codex only')
             if any(policy.get('mcp') for policy in policies):
@@ -939,10 +1125,34 @@ def select_design_system(document, repository, path=None, *, mode=None):
     return validate(after)
 
 
+class StagePolicy(dict):
+    """Resolved editor values retain explicit reset intent across copies."""
+
+
+def _resolved_stage_policy(document, policy, name=None):
+    after = StagePolicy(copy.deepcopy(policy))
+    if policy.get('stage_inherit') and name != document['default']:
+        default = document['workflows'][document['default']]
+        inherited = {section: stage_plan(default, section) for section in STAGE_SECTIONS}
+        inherited.update(copy.deepcopy(policy.get('stage_plan', {})))
+        after['stage_plan'] = inherited
+        backgrounds = _apply_policy_override(default.get('stage_backgrounds', {}), policy.get('stage_backgrounds', {}))
+        if backgrounds:
+            after['stage_backgrounds'] = backgrounds
+        behaviors = {**default.get('behaviors', {}), **policy.get('behaviors', {})}
+        if behaviors:
+            after['behaviors'] = behaviors
+        for key in ('runners', 'instructions', 'cli_preview_command'):
+            if key not in after and key in default:
+                after[key] = copy.deepcopy(default[key])
+    return after
+
+
 def resolved(document, repository=None):
     entry = document['repositories'].get(repository, {})
-    policy = copy.deepcopy(entry.get('inline', document['workflows'][entry.get('workflow', document['default'])]))
-    return policy
+    name = entry.get('workflow', document['default'])
+    return _resolved_stage_policy(document, entry.get('inline', document['workflows'][name]),
+                                  None if 'inline' in entry else name)
 
 
 def effective(document, repository=None):
@@ -959,7 +1169,7 @@ def main_session_settings(policy, agent='codex'):
     if agent == 'codex' and policy.get('inference', {}).get('mode') == 'local-only':
         return {}  # The dedicated local launcher owns provider and model; never hot-switch cloud sessions.
     settings = {key: value for key, value in policy.get('session_defaults', {}).get(agent, {}).items() if value}
-    if 'implementation' in model_stages(policy):
+    if 'implementation' in model_stages(policy) and policy.get('implementation_worker') is not True:
         implementation = policy['implementation']
         if implementation['model']:
             settings['model'] = implementation['model']
@@ -1032,6 +1242,16 @@ def _validate_stage_backgrounds(backgrounds):
                 raise ValueError('workflow backgrounds require Standard or Priority and #RRGGBB or default')
 
 
+def with_lead_phases(entries):
+    """Insert Build and Deliver among the enabled stages in execution order."""
+    ordered = [entry for entry in entries if entry not in ('implementation', 'delivery')]
+    build_at = next((index for index, entry in enumerate(ordered)
+                     if entry == 'review' or isinstance(entry, dict) and entry.get('when') in
+                     ('After implementation', 'Before review', 'After review')), len(ordered))
+    ordered.insert(build_at, 'implementation')
+    return [*ordered, 'delivery']
+
+
 def stage_background_default(section, stage, palette):
     builtin = ((section == 'session' and stage in ('idle', 'waiting')) or
                (section == 'workflow' and stage in MODEL_STAGES))
@@ -1085,6 +1305,233 @@ def model_stages(policy):
     return _retained_model_stages(policy) if policy.get('stages_enabled', True) else []
 
 
+def validate_short_name(value):
+    if (not isinstance(value, str) or len(value) > 120 or
+            any(marker in value for marker in (BEGIN, END, ISSUE_BEGIN, ISSUE_END)) or
+            any(not char.isprintable() for char in value)):
+        raise ValueError('short name must be a single line of at most 120 characters')
+
+
+def workflow_short_name(policy, display_name):
+    """Resolve an optional status label without changing workflow identity."""
+    return policy.get('short_name', '').strip() or display_name
+
+
+def stage_short_name(entry):
+    """Resolve a custom label or the existing built-in display name."""
+    if isinstance(entry, str):
+        return {'planning': 'Plan', 'review': 'Review'}.get(entry, entry.title())
+    return entry.get('short_name', '').strip() or entry['name']
+
+
+def _validate_stage_plan(plan):
+    if not isinstance(plan, dict) or set(plan) - set(STAGE_SECTIONS):
+        raise ValueError('stage_plan must contain known workflow sections')
+    for section, entries in plan.items():
+        if not isinstance(entries, list) or len(entries) > 32:
+            raise ValueError('stage sections must contain at most 32 entries')
+        seen = set()
+        for entry in entries:
+            if isinstance(entry, str):
+                if section != 'workflow' or entry not in MODEL_STAGES:
+                    raise ValueError('unknown built-in stage')
+                identity = entry
+            elif isinstance(entry, dict) and set(entry) - {'enabled', 'short_name', 'manual'} == {'id', 'name', 'instructions', 'when'}:
+                identity = validate_name(entry['id'])
+                if 'short_name' in entry:
+                    validate_short_name(entry['short_name'])
+                if 'manual' in entry and type(entry['manual']) is not bool:
+                    raise ValueError('custom stage manual must be true or false')
+                if 'enabled' in entry and type(entry['enabled']) is not bool:
+                    raise ValueError('custom stage enabled must be true or false')
+                if identity in MODEL_STAGES:
+                    raise ValueError('custom stage IDs must not shadow built-in stages')
+                for field, limit in (('name', 120), ('instructions', 16000)):
+                    text = entry[field]
+                    if (not isinstance(text, str) or not text.strip() or len(text) > limit or
+                            any(marker in text for marker in (BEGIN, END, ISSUE_BEGIN, ISSUE_END)) or
+                            any(ord(char) < 32 and (field == 'name' or char not in '\n\t') for char in text) or '\x7f' in text):
+                        raise ValueError('custom stage requires bounded name and Markdown instructions')
+                if entry['when'] not in STAGE_SECTIONS[section]:
+                    raise ValueError('unknown custom stage timing')
+            else:
+                raise ValueError('stage must be a built-in role or a custom stage object')
+            if identity in seen:
+                raise ValueError('stage IDs must be unique within a section')
+            seen.add(identity)
+
+
+def stage_plan(policy, section):
+    if section not in STAGE_SECTIONS:
+        raise ValueError('unknown stage section')
+    fallback = ([role for role in SEPARATE_STAGES if role != 'review' or not pr_review_skipped(policy)]
+                if section == 'workflow' and policy.get('stages_enabled', True) and
+                policy.get('inference', {}).get('mode') != 'local-only' else [])
+    return _execution_stage_entries(policy.get('stage_plan', {}).get(section, fallback))
+
+
+def _execution_stage_entries(entries):
+    # Older plans stored implementation as a step alongside the helper roles.
+    # The lead owns that work. Retain separate legacy model settings for launches.
+    return copy.deepcopy([entry for entry in entries if entry != 'implementation'])
+
+
+def stage_timing_label(section, timing):
+    if section != 'workflow':
+        return timing
+    relation, role = timing.split(' ', 1)
+    return relation + ' ' + {'planning': 'Plan', 'implementation': 'work', 'review': 'Review'}[role]
+
+
+def stage_enabled(entry):
+    """Unchecked custom stages remain stored but do not emit instructions."""
+    return not isinstance(entry, dict) or entry.get('enabled', True)
+
+
+def select_stage_plan(policy, section, entries):
+    _validate_stage_plan({section: entries})
+    after = copy.deepcopy(policy)
+    after.setdefault('stage_plan', {})[section] = _execution_stage_entries(entries)
+    validate_policy(after)
+    return after
+
+
+def put_stage(policy, section, entry):
+    _validate_stage_plan({section: [entry]})
+    if not isinstance(entry, dict):
+        raise ValueError('put_stage requires a custom stage')
+    previous = stage_plan(policy, section)
+    entry = copy.deepcopy(entry)
+    if 'enabled' not in entry:
+        original = next((item for item in previous if isinstance(item, dict) and item['id'] == entry['id']), {})
+        if 'enabled' in original:
+            entry['enabled'] = original['enabled']
+    for index, item in enumerate(previous):
+        if isinstance(item, dict) and item['id'] == entry['id'] and item['when'] == entry['when']:
+            previous[index] = copy.deepcopy(entry)
+            return select_stage_plan(policy, section, previous)
+    entries = [item for item in previous
+               if not isinstance(item, dict) or item['id'] != entry['id']]
+    if section == 'workflow':
+        relation, role = entry['when'].split(' ', 1)
+        if role in entries:
+            anchor = entries.index(role) + (relation == 'After')
+            while (anchor < len(entries) and isinstance(entries[anchor], dict) and
+                   entries[anchor]['when'] == entry['when']):
+                anchor += 1
+        else:
+            timings = STAGE_SECTIONS[section]
+            rank = timings.index(entry['when'])
+            anchor = next((i for i, item in enumerate(entries) if
+                           (timings.index(item['when']) if isinstance(item, dict) else
+                            timings.index('Before ' + item)) > rank), len(entries))
+    else:
+        timings = STAGE_SECTIONS[section]
+        rank = timings.index(entry['when'])
+        anchor = next((i for i, item in enumerate(entries)
+                       if timings.index(item['when']) > rank), len(entries))
+    entries.insert(anchor, copy.deepcopy(entry))
+    return select_stage_plan(policy, section, entries)
+
+
+def move_stage(policy, section, index, direction):
+    entries = stage_plan(policy, section)
+    delta = {'up': -1, 'down': 1, -1: -1, 1: 1}.get(direction)
+    if delta is None or type(index) is not int or not 0 <= index < len(entries):
+        raise ValueError('invalid stage move')
+    moving = entries[index]
+    if not isinstance(moving, dict):
+        return copy.deepcopy(policy)
+    # Legacy lists can interleave different triggers. Swap only the next peer
+    # with the same timing and leave every unrelated entry in its stored slot.
+    target = next((position for position in range(index + delta, len(entries) if delta > 0 else -1, delta)
+                   if isinstance(entries[position], dict) and entries[position]['when'] == moving['when']), None)
+    if target is None:
+        return copy.deepcopy(policy)
+    entries[index], entries[target] = entries[target], moving
+    return select_stage_plan(policy, section, entries)
+
+
+def reset_stage_plan(document, policy, section, name=None, repository=None):
+    if section not in STAGE_SECTIONS:
+        raise ValueError('unknown stage section')
+    target = (tool_defaults(getattr(document, 'tool', 'codex'))['workflows']['standard']
+              if not repository and (name or document['default']) == document['default']
+              else document['workflows'][document['default']])
+    entry = document['repositories'].get(repository, {}) if repository else {}
+    source_name = entry.get('workflow', document['default']) if repository else name or document['default']
+    raw = entry.get('inline', document['workflows'][source_name]) if repository else document['workflows'][source_name]
+    resetting_default = not repository and source_name == document['default']
+    assigned_default = repository and 'inline' not in entry and source_name == document['default']
+    # An inherited section already follows its reset source. A legacy independent
+    # section must adopt inheritance even if its value happens to match today.
+    if (section not in raw.get('stage_plan', {}) and
+            stage_plan(policy, section) == stage_plan(target, section) and
+            (resetting_default or raw.get('stage_inherit') and policy.get('stage_inherit'))):
+        return copy.deepcopy(policy)
+    if assigned_default and not getattr(policy, 'stage_reset_sections', set()) and stage_plan(policy, section) == stage_plan(target, section):
+        return copy.deepcopy(policy)
+    after = StagePolicy(copy.deepcopy(policy))
+    after.stage_reset_sections = {*getattr(policy, "stage_reset_sections", set()), section}
+    plans = after.get('stage_plan', {})
+    if not resetting_default:
+        if not policy.get('stage_inherit'):
+            # Starting inheritance for one section must not silently change the
+            # value or future source of every other independent legacy section.
+            plans = {other: stage_plan(policy, other) for other in STAGE_SECTIONS}
+            if assigned_default:
+                plans = {other: entries for other, entries in plans.items()
+                         if entries != stage_plan(target, other)}
+        plans.pop(section, None)
+        after['stage_inherit'] = True
+    else:
+        plans[section] = stage_plan(target, section)
+    if plans:
+        after['stage_plan'] = plans
+    else:
+        after.pop('stage_plan', None)
+    validate_policy(after)
+    return after
+
+
+def _stage_plan_text(policy, include_workflow=True):
+    if 'stage_plan' not in policy:
+        return ''
+    lines = ['Ordered execution stages (guidance only; custom instructions are never run as shell commands). '
+             'Use this order for the selected sections; model worker settings only select who performs a stage. '
+             'An omitted built-in stage is not required solely by model-stage guidance. '
+             'Ordinary custom stages inherit the lead model and effort and run when their trigger occurs in that section. '
+             'For stages at the same trigger, follow the numbered order. '
+             'Custom instructions retain their selected timing independently of model delegation or inference mode.']
+    for section in STAGE_SECTIONS:
+        if section not in policy['stage_plan']:
+            continue
+        if section == 'workflow' and not include_workflow:
+            continue
+        entries = [entry for entry in stage_plan(policy, section) if stage_enabled(entry)]
+        if not entries:
+            continue
+        lines.append(STAGE_SECTION_LABELS[section] + ':')
+        for number, entry in enumerate(entries, 1):
+            if isinstance(entry, str):
+                lines.append(f'{number}. {entry.title()}')
+            else:
+                timing = stage_timing_label(section, entry['when'])
+                lines.append(f"{number}. {_custom_stage_text(entry, timing)}")
+    return '\n'.join(lines) if len(lines) > 1 else ''
+
+
+def _custom_stage_text(entry, timing):
+    label = entry['name']
+    short_name = stage_short_name(entry)
+    if short_name != label:
+        label += f' [{short_name}]'
+    step = f'{label} ({timing})'
+    if entry.get('manual'):
+        step += ' · Manual action. Ask the user to perform or approve this step and wait for explicit user confirmation.'
+    return f"{step}\n{entry['instructions']}"
+
+
 def effective_effort(value):
     """Read the retired relative choice as automatic without rewriting storage."""
     return 'auto' if value == 'one-level-lower' else value
@@ -1093,7 +1540,22 @@ def effective_effort(value):
 def implementation_worker(policy):
     """Whether configured implementation guidance delegates automatic effort."""
     return ('implementation' in model_stages(policy) and
-            effective_effort(policy['implementation']['effort']) == 'auto')
+            policy.get('implementation_worker', effective_effort(policy['implementation']['effort']) == 'auto'))
+
+
+def with_stage_worker(policy, stage, enabled):
+    if stage not in MODEL_STAGES or type(enabled) is not bool:
+        raise ValueError('unknown stage worker selection')
+    selected = model_stages(policy)
+    if enabled and stage not in selected:
+        selected.append(stage)
+    elif not enabled and stage in selected:
+        selected.remove(stage)
+    after = select_model_stages(policy, selected)
+    if stage == 'implementation':
+        after['implementation_worker'] = enabled
+    validate_policy(after)
+    return after
 
 
 def select_model_stages(policy, selected):
@@ -1157,8 +1619,9 @@ def stage_settings(policy, stage, tool='codex'):
 def scoped(document, repository=None, name=None):
     if repository:
         entry = document['repositories'].get(repository, {})
-        return copy.deepcopy(entry.get('inline'))
-    return copy.deepcopy(document['workflows'][name or document['default']])
+        return (_resolved_stage_policy(document, entry['inline']) if 'inline' in entry else None)
+    name = name or document['default']
+    return _resolved_stage_policy(document, document['workflows'][name], name)
 
 
 def update(document, value, repository=None, name=None):
@@ -1168,6 +1631,64 @@ def update(document, value, repository=None, name=None):
         after['repositories'].pop(repository, None)
     else:
         validate_policy(value)
+        value = copy.deepcopy(value)
+        raw = (after['repositories'].get(repository, {}).get('inline') if repository else
+               after['workflows'].get(name or after['default']))
+        source_name = None if repository else name or after['default']
+        if repository and raw is None and value.get('stage_inherit'):
+            assigned = after['repositories'].get(repository, {}).get('workflow', after['default'])
+            source = after['workflows'][assigned]
+            if assigned != after['default'] and source.get('stage_inherit'):
+                raw = source
+                source_name = assigned
+        if raw and raw.get('stage_inherit'):
+            baseline = _resolved_stage_policy(after, raw, source_name)
+            overrides = copy.deepcopy(raw.get('stage_plan', {}))
+            for section in STAGE_SECTIONS:
+                desired = value.get('stage_plan', {}).get(section)
+                prior = baseline.get('stage_plan', {}).get(section)
+                if desired is None and section not in getattr(value, 'stage_reset_sections', set()):
+                    continue
+                if desired != prior:
+                    if desired is None:
+                        overrides.pop(section, None)
+                    else:
+                        overrides[section] = copy.deepcopy(desired)
+            if overrides:
+                value['stage_plan'] = overrides
+            else:
+                value.pop('stage_plan', None)
+            stored_colors = copy.deepcopy(raw.get('stage_backgrounds', {}))
+            old_colors = baseline.get('stage_backgrounds', {})
+            new_colors = value.get('stage_backgrounds', {})
+            for section in old_colors.keys() | new_colors.keys():
+                previous, edited = old_colors.get(section, {}), new_colors.get(section, {})
+                for stage in previous.keys() | edited.keys():
+                    for palette in BACKGROUND_PALETTES:
+                        before_color = previous.get(stage, {}).get(palette)
+                        color = edited.get(stage, {}).get(palette)
+                        if color != before_color:
+                            updated = update_stage_background({'stage_backgrounds': stored_colors},
+                                                              section, stage, palette, color)
+                            stored_colors = updated.get('stage_backgrounds', {})
+            if stored_colors:
+                value['stage_backgrounds'] = stored_colors
+            else:
+                value.pop('stage_backgrounds', None)
+            edited = value.get('behaviors', {})
+            before = baseline.get('behaviors', {})
+            behaviors = {key: copy.deepcopy(setting) for key, setting in raw.get('behaviors', {}).items()
+                         if key in edited and edited[key] == before.get(key)}
+            behaviors.update({key: copy.deepcopy(setting) for key, setting in edited.items()
+                              if setting != before.get(key) or key in getattr(value, 'behavior_explicit_keys', ())})
+            if behaviors:
+                value['behaviors'] = behaviors
+            else:
+                value.pop('behaviors', None)
+            for key in ('runners', 'instructions', 'cli_preview_command'):
+                if key not in raw and value.get(key) == baseline.get(key):
+                    value.pop(key, None)
+        value = dict(value)  # Editor-only reset intent must never enter stored policy objects.
         if repository:
             after['repositories'][repository] = {'inline': copy.deepcopy(value),
                 **({'excluded': True} if after['repositories'].get(repository, {}).get('excluded') else {})}
@@ -1193,6 +1714,17 @@ def action(document, verb, name=None, repository=None, from_name=None, replaceme
         if original not in after['workflows']:
             raise ValueError(f'unknown workflow {original!r}')
         after['workflows'][name] = copy.deepcopy(after['workflows'][original])
+        after['workflows'][name].pop('short_name', None)
+        if from_name is None:
+            for key in ('stage_plan', 'behaviors', 'runners', 'instructions', 'cli_preview_command', 'stage_backgrounds'):
+                after['workflows'][name].pop(key, None)
+            after['workflows'][name]['stage_inherit'] = True
+        elif after['workflows'][name].pop('stage_inherit', False):
+            after['workflows'][name].update(_resolved_stage_policy(after, after['workflows'][original], original))
+            after['workflows'][name].pop('stage_inherit', None)
+            after['workflows'][name]['stage_plan'] = {
+                section: stage_plan(_resolved_stage_policy(after, after['workflows'][original], original), section)
+                for section in STAGE_SECTIONS}
     elif verb == 'delete':
         if name not in after['workflows']:
             raise ValueError(f'unknown workflow {name!r}')
@@ -1201,12 +1733,24 @@ def action(document, verb, name=None, repository=None, from_name=None, replaceme
         if replacement is not None and (replacement == name or replacement not in after['workflows']):
             raise ValueError('replacement must name another existing workflow')
         assigned = [entry for entry in after['repositories'].values() if entry.get('workflow') == name]
-        if (after['default'] == name or assigned) and replacement is None:
+        tool_default = False
+        if after.get('shared_catalogue'):
+            for catalogue in after.get('tools', {}).values():
+                assigned.extend(entry for entry in catalogue.get('repositories', {}).values()
+                                if entry is not None and entry.get('workflow') == name)
+                tool_default = tool_default or catalogue.get('default') == name
+        if (after['default'] == name or assigned or tool_default) and replacement is None:
             raise ValueError('workflow is in use; choose --replacement NAME for its default and repository assignments')
         if after['default'] == name:
             after['default'] = replacement
         for entry in assigned:
             entry['workflow'] = replacement
+        if after.get('shared_catalogue'):
+            for catalogue in after.get('tools', {}).values():
+                if catalogue.get('default') == name:
+                    catalogue['default'] = replacement
+                catalogue.get('workflows', {}).pop(name, None)
+                catalogue.get('workflow_overrides', {}).pop(name, None)
         del after['workflows'][name]
     elif verb == 'use':
         if name not in after['workflows']:
@@ -1235,14 +1779,18 @@ def action(document, verb, name=None, repository=None, from_name=None, replaceme
 
 
 def catalogue(document):
-    return {'default': document['default'], 'workflows': {
-        name: {'workflow': copy.deepcopy(policy), **policy_summary(policy), 'default': name == document['default'],
-               'assignment_count': sum(entry.get('workflow') == name and not entry.get('excluded') for entry in document['repositories'].values()),
-               'repositories': sorted(path for path in document['repositories']
-                                      if source(document, path) == name),
-               'excluded_repositories': sorted(path for path, entry in document['repositories'].items()
-                                               if source(document, path) == name and entry.get('excluded'))}
-        for name, policy in sorted(document['workflows'].items())}}
+    workflows = {}
+    for name in sorted(document['workflows']):
+        policy = scoped(document, name=name)
+        workflows[name] = {
+            'workflow': policy, **policy_summary(policy), 'default': name == document['default'],
+            'assignment_count': sum(entry.get('workflow') == name and not entry.get('excluded')
+                                    for entry in document['repositories'].values()),
+            'repositories': sorted(path for path in document['repositories'] if source(document, path) == name),
+            'excluded_repositories': sorted(path for path, entry in document['repositories'].items()
+                                             if source(document, path) == name and entry.get('excluded')),
+        }
+    return {'default': document['default'], 'workflows': workflows}
 
 
 def pr_review_value(policy):
@@ -1349,7 +1897,7 @@ def instructions(document, repository=None, name=None):
         raise ValueError('workflow name and --repo cannot be combined')
     if name and name not in document['workflows']:
         raise ValueError(f'unknown workflow {name!r}')
-    policy = document['workflows'][name] if name else resolved(document, repository)
+    policy = scoped(document, name=name) if name else resolved(document, repository)
     return policy.get('instructions', '')
 
 
@@ -1423,7 +1971,7 @@ def runners(document, repository=None, name=None):
         raise ValueError('workflow name and --repo cannot be combined')
     if name and name not in document['workflows']:
         raise ValueError(f'unknown workflow {name!r}')
-    policy = document['workflows'][name] if name else resolved(document, repository)
+    policy = scoped(document, name=name) if name else resolved(document, repository)
     return copy.deepcopy(policy.get('runners', RUNNER_DEFAULT))
 
 
@@ -1553,20 +2101,27 @@ def _stage_text(policy, tool='codex', design_source=None):
                 'these stages or delegation solely because of t preferences. Do not apply inherited '
                 't workflow instructions, behavior preferences or custom Markdown for this scope; '
                 'follow the task and repository rules.')
-    parts = [SESSION_DISCOVERY_GUIDANCE, CONTEXT_USE_GUIDANCE]
+    pr_ci = resolved_behaviors(policy.get('behaviors', {}))['test_timing'] == 'pr_ci'
+    parts = [_behavior_instructions({'test_timing': 'pr_ci'}, 'test_timing')] if pr_ci else [SESSION_DISCOVERY_GUIDANCE, CONTEXT_USE_GUIDANCE,
+             f'Workflow changes: Before starting a stage, choosing a test runner, or performing an action governed by approval, '
+             f'use the latest effective settings for this session. If the runtime has not supplied them, read '
+             f'`t workflow context --tool {tool}` in the current worktree. A refreshed workflow applies to upcoming decisions. '
+             'Launch-only settings apply on a supported launch or resume.']
     if 'inference' in policy:
         parts.append(inference()['instructions'](policy['inference']) if tool == 'codex' else 'Local routing currently requires Codex; do not claim this tool uses it.')
     if policy.get('inference', {}).get('mode') == 'local-only':
         parts.append('Local-only model selection supersedes retained cloud model stages. Active cloud sessions require a new local launch.')
     elif policy.get('stages_enabled', True):
-        parts.append(_model_stage_text(policy, tool))
-        parts.append('For costly architecture or security decisions, obtain plan review before implementation. Use high effort for complex implementation and reviews involving security, permissions, sensitive data or complex classifiers. Return to the reviewer only for substantive unresolved findings.')
+        if 'planning' in stage_plan(policy, 'workflow'):
+            parts.append('For costly architecture or security decisions, obtain plan review before implementation. Use high effort for complex implementation and reviews involving security, permissions, sensitive data or complex classifiers. Return to the reviewer only for substantive unresolved findings.')
         for stage in model_stages(policy):
+            if stage not in stage_plan(policy, 'workflow'):
+                continue
             speed = policy[stage].get('speed', 'inherit')
             parts.append(f'{stage.title()} speed: {speed}. Inherit means the current parent speed. Apply only with verified runtime support; disclose unavailable settings and actual execution settings.')
     else:
         parts.append('Model stages are disabled for this scope. Do not require staged model selection '
-                     'or delegation solely because of t preferences. Selected behavior preferences '
+                     'or delegation solely because of t preferences. Selected execution stages, behavior preferences '
                      'and custom Markdown remain active.')
         for agent, settings in policy.get('session_defaults', {}).items():
             if agent != tool:
@@ -1576,6 +2131,8 @@ def _stage_text(policy, tool='codex', design_source=None):
                 parts.append(f'{agent.title()} session launch defaults: {chosen}. '
                              't applies these defaults to new CLI sessions and supported resumes in this scope. '
                              'They do not change an active turn or require switching models during a task.')
+    # Execution selection is independent of model delegation and routing.
+    parts.append(_model_stage_text(policy, tool))
     behaviors = visible_behaviors(policy.get('behaviors', {}))
     behaviors.setdefault('pr_review', pr_review_value(policy))
     behaviors.setdefault('job_watching', policy.get('behaviors', {}).get('job_watching', 'automatic'))
@@ -1583,8 +2140,13 @@ def _stage_text(policy, tool='codex', design_source=None):
         behaviors['design_system'] = 'auto' if design_source.get('path') else 'off'
     if behaviors:
         behavior_lines = [_behavior_instructions(behaviors, key)
-                          for key in BEHAVIORS if key in behaviors and key not in _preview_rule_keys()]
+                          for key in BEHAVIORS if key in behaviors and key not in _preview_rule_keys()
+                          and not (pr_ci and key == 'test_timing')]
         behavior_lines.extend(_preview_instruction_lines(behaviors))
+        if policy.get('cli_preview_command') and preview_enabled(behaviors, 'cli'):
+            behavior_lines.append('CLI preview command: ' + json.dumps(policy['cli_preview_command']) +
+                                  '. Run from the active worktree when the task calls for a CLI preview or local test.')
+
         parts.append('Selected behavior preferences:\n' + '\n'.join(behavior_lines))
     if design_source and design_source.get('path'):
         parts.append('Selected repository design-system source: ' + json.dumps(design_source['path']) +
@@ -1592,7 +2154,9 @@ def _stage_text(policy, tool='codex', design_source=None):
                      'Resolve it inside the active worktree. Read it and its linked guidance before design work. '
                      'If missing or unsafe, report the problem and ask for a corrected selection; '
                      'do not silently replace it or create a new system.')
-    if policy['enabled']:
+    if pr_ci:
+        parts.append('Test runners: Not used for PR CI. Saved runner settings are retained for local test timing; they do not authorize a run now.')
+    else:
         parts.append('Test execution target: ' + (', '.join(policy.get('runners', {}).get('default_targets', [])) or 'local snapshot runner') + '. Adding remote targets does not select them. Execution location does not change test timing or authorize additional tests. Explicit target failures never fall back to local. ')
         parts.append(('Test runners are configured. ' if policy.get('runners', {}).get('targets') else 'Local snapshot tests are available. ') + f'Use `t runners list --tool {tool}` '
                      '(with `--repo ALIAS` for repository settings) to inspect targets. '
@@ -1606,6 +2170,9 @@ def _stage_text(policy, tool='codex', design_source=None):
                      'A failing smoke run blocks the push. Retain the runner receipt with its tested snapshot and source commit; never reuse pre-conflict evidence. '
                      'Do not substitute a broad local regression suite. Preserve required CI, security and command-contract checks, sandbox HOME/XDG, isolated tmux and worktree safety. '
                      'Native desktop tests remain opt-in.')
+    section_text = _stage_plan_text(policy, include_workflow=False)
+    if section_text:
+        parts.append(section_text)
     if policy.get('instructions'):
         parts.append('Custom workflow Markdown (takes precedence over behavior preferences and model-stage guidance):\n' + policy['instructions'])
     return '\n\n'.join(parts)
@@ -1613,14 +2180,12 @@ def _stage_text(policy, tool='codex', design_source=None):
 
 def _model_stage_text(policy, tool='codex'):
     selected = model_stages(policy)
-    plan, implement, review = (stage_settings(policy, s, tool) for s in ('planning', 'implementation', 'review'))
-    main_model = implement['model'] or 'the current native model'
+    plan, review = (stage_settings(policy, stage, tool) for stage in SEPARATE_STAGES)
+    main_model = main_session_settings(policy, tool).get('model') or 'the current native model'
     main_effort = main_session_settings(policy, tool).get('effort')
     main_reasoning = main_effort or 'the current native reasoning setting'
     planning = ('medium for straightforward additions, high for substantial features, '
                 'and xhigh or higher for complex architecture or new applications') if plan['effort'] == 'auto' else plan['effort']
-    implementation = ('low for straightforward execution, medium for ordinary features, '
-                      'and high or higher when implementation complexity warrants it') if implement['effort'] == 'auto' else (implement['effort'] or 'the current native reasoning setting')
     reviewing = review['effort']
     if review['effort'] == 'auto':
         reviewing = ('low for straightforward reviews, medium for ordinary changes, '
@@ -1654,40 +2219,36 @@ def _model_stage_text(policy, tool='codex'):
                        'The main conversation owns fixes, rechecks, PR updates, merge conflicts and required CI '
                        'through completion under the repository merge policy, selected delivery preferences '
                        'and existing authorization.')
-    stage_names = ('For Codex delegation, name the stage task `planning`, `implementation`, or `review` '
-                   'when the tool supports task names, so the session list can attribute observed model use. '
-                   if tool == 'codex' else '')
-    if implementation_worker(policy):
-        worker = f'{implement["model"]} worker' if implement['model'] else 'worker using the current session model'
-        implementation_text = (f'Delegate implementation to a bounded {worker}; '
-                               f'reasoning effort: {implementation}. Choose a concrete supported '
-                               'effort before spawning the worker. Give it the actionable plan, '
-                               'relevant repository instructions and context, acceptance criteria '
-                               'and required checks. Have the worker implement and run appropriate '
-                               'checks, then return its changes and validation evidence. Include '
-                               'the actual model and concrete reasoning effort used in its handoff; '
-                               'if those settings cannot be verified, report that limitation explicitly. The main '
-                               'conversation coordinates the work, checks the result and owns '
-                               'follow-up fixes without repeating routine implementation. '
-                               'The selected implementation effort applies to this worker; the main session keeps '
-                               f'its fixed launch effort {main_effort or "from the native model settings"}. If worker delegation or its '
-                               'requested model/effort is unavailable, disclose the exact limitation '
-                               'and the actual execution settings; never pretend the main session\'s '
-                               'effort changed.')
-    else:
-        implementation_text = (f'Implement in the main conversation with {main_model}; reasoning effort: '
-                               f'{implementation}. Use the plan, relevant repository instructions '
-                               'and acceptance criteria; implement and run appropriate checks.')
-    return (f'Keep the main conversation on {main_model} for routine discussion, coding and '
+    header = (f'Keep the main conversation on {main_model} for routine discussion, coding and '
             f'follow-ups; default reasoning effort: '
             f'{main_effort or "the native session default"}. '
             f'For new features, updated designs and new buildouts, use these bounded stages. '
-            f'Routine questions and small maintenance edits do not require all three stages.\n'
-            f'1. {plan_text}Produce an actionable '
-            f'plan, acceptance criteria and validation before implementation.\n'
-            f'2. {implementation_text}\n'
-            f'3. {finish_text}\n'
-            f'This workflow authorizes sub-agent delegation with explicit model and concrete '
+            f'Routine questions and small maintenance edits do not require the complete stage sequence.\n')
+    roles = {
+        'planning': plan_text + 'Produce an actionable plan, acceptance criteria and validation before implementation.',
+        'review': finish_text,
+    }
+    active = [entry for entry in stage_plan(policy, 'workflow') if stage_enabled(entry)]
+    if any(isinstance(entry, dict) for entry in active):
+        header += ('Ordinary custom stages inherit the lead model and effort and run when their selected trigger occurs. '
+                   'For stages at the same trigger, follow the numbered order.\n')
+    ordered = []
+    for number, entry in enumerate(active, 1):
+        body = (roles[entry] if isinstance(entry, str) else
+                _custom_stage_text(entry, stage_timing_label('workflow', entry['when'])))
+        ordered.append(f'{number}. {body}')
+    text = header + '\n'.join(ordered or ['No execution stages selected.'])
+    if pr_review_skipped(policy) and 'review' not in active:
+        text += '\n' + finish_text
+    text += ('\nThe main conversation carries out the work between selected stages, using the plan, '
+             'repository instructions and acceptance criteria, and runs appropriate checks.')
+    workers = [role for role in selected if role in active
+               and (role != 'review' or not pr_review_skipped(policy))]
+    if not workers:
+        return text
+    stage_names = ('When naming Codex worker tasks, use the corresponding stage ID: ' +
+                   ', '.join(f'`{role}`' for role in workers) + '. ' if tool == 'codex' else '')
+    delegation = (f'This workflow authorizes sub-agent delegation with explicit model and concrete '
             f'reasoning settings. Do not blindly inherit the parent model. When model overrides '
             f'require fresh context, use it with a concise handoff containing the plan, relevant '
             f'repository instructions, acceptance criteria and implementation evidence. '
@@ -1702,11 +2263,18 @@ def _model_stage_text(policy, tool='codex'):
             f'If a model or model switching is unavailable, disclose that limitation and the actual '
             f'model used; never claim a stage ran with a model it did not. '
             f'These instructions do not enforce model selection or switch an active conversation.')
+    return text + '\n' + delegation
 
 
 def shared_instructions():
     return ('Agent workflow preferences supplied by t. These defaults supersede older general staged-model preferences; repository-specific rules remain authoritative. ' + PRECEDENCE +
-            ' The host instruction hierarchy is unchanged. These preferences never switch an active model.')
+            ' The host instruction hierarchy is unchanged. These preferences never switch an active model.\n\n'
+            'Browser previews: By default, send the verified preview link in chat. Open it in a browser only if the user explicitly requests it or the active workflow enables automatic opening. Follow applicable tool access settings.')
+
+
+def unactivated_context():
+    return ('No saved workflow is active. '
+            + BEHAVIORS['computer_use']['choices'][BEHAVIOR_DEFAULTS['computer_use']][1])
 
 
 def fallback(tool='codex'):
@@ -1719,14 +2287,14 @@ def fallback(tool='codex'):
         + SESSION_DISCOVERY_GUIDANCE) + '\n' + END
 
 
-def resolve_context(document, cwd=None, tool='codex', common_dir=None):
+def resolve_context(document, cwd=None, tool='codex', common_dir=None, *, git_timeout=5):
     """Resolve Git identity without confusing a failed probe with outside Git."""
     document = tool_document(document, tool)
     cwd = Path(cwd or os.getcwd()).absolute()
     repository = None
     if common_dir is None:
         result = subprocess.run(['git', '-C', str(cwd), 'rev-parse', '--path-format=absolute', '--git-common-dir'],
-                                capture_output=True, text=True, timeout=5)
+                                capture_output=True, text=True, timeout=git_timeout)
         if result.returncode:
             if not cwd.is_dir() or 'not a git repository' not in result.stderr.lower() or any(
                     (parent / '.git').exists() or (parent / '.git').is_symlink() for parent in (cwd, *cwd.parents)):
@@ -1745,12 +2313,13 @@ def resolve_context(document, cwd=None, tool='codex', common_dir=None):
             'text': render(document, tool, repository=repository)}
 
 
-def render(document, tool='codex', design_source=None, repository=None):
+def render(document, tool='codex', design_source=None, repository=None, *, name=None):
     """Render exactly one resolved policy; never concatenate the catalogue."""
     document = tool_document(document, tool)
     design_source = design_source or document['repositories'].get(repository, {}).get('design_system')
     return (BEGIN + '\n' + shared_instructions() + '\n\n' +
-            _stage_text(effective(document, repository), tool, design_source) + '\n' + END)
+            _stage_text(scoped(document, name=name) if name is not None else effective(document, repository),
+                        tool, design_source) + '\n' + END)
 
 
 def legacy_issue_body(text):

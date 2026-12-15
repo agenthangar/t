@@ -168,3 +168,7 @@ def benchmark_summaries():
         score = scores.get(suite)
         result[row['model']] = (suite + ' ' + str(score['score']) + ' · ' + score['version'] + ' · base model' if score else 'Benchmark unavailable')
     return result
+
+
+def model_fit(row):
+    return None if row.get('reason') == 'accelerator capacity unknown' else row.get('fit')

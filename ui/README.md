@@ -2,7 +2,23 @@
 
 This is the repository's terminal design system, indexed by [DESIGN.md](../DESIGN.md).
 
+## Interface copy
+
+Show the action, current value, and only the context needed to choose. Omit
+extraneous prose, implementation details, policy reminders, and repeated caveats
+from routine settings screens. Add a short subtext when a control would otherwise
+be unclear; explain a disabled action with its specific blocking reason. Inherited
+values must identify their source, and relative settings must name their reference
+and show the resolved value when known.
+
 ## Planning previews
+
+The [approved HTML picker reference](previews/picker.html) and running
+`t resume` define the picker structure and keyboard behavior. Generate the
+self-contained reference with `python3 scripts/preview_picker.py --output PATH`.
+The [picker design rules](../DESIGN.md#picker-design-reference) specify the
+exact section spacing, marker gutters, and model-library variants.
+
 
 The [approved HTML picker reference](previews/picker.html) and running
 `t resume` define the picker structure and keyboard behavior. Generate the
@@ -13,6 +29,20 @@ exact section spacing, marker gutters, and model-library variants.
 
 When a workflow or task calls for a planning preview, use a local interactive HTML
 prototype to demonstrate the proposed command flow before application changes.
+Every session uses the [one-page gallery format](../DESIGN.md#planning-preview-format-for-every-session):
+show all affected screens and essential states together, with a linked index and
+independent sample interactions. A screen selector, tabs, or a carousel must not
+be the only way to see them. Shared terminal design changes include every shared
+screen family and affected custom screens; the
+[terminal screen gallery](previews/terminal-gallery.html) is the planning reference.
+Label existing and proposed behavior, command/navigation entry points, and viewport
+sizes. Scope arguments demonstrate the same command screen with narrower data.
+
+In HTML, headings and rows share fixed column tracks and separate pointer/mark
+gutters. Check actual rendered positions and overflow with Unicode and changing
+selection, search, filters, and sorting. Source-level character counts do not
+establish browser alignment or verify the real terminal implementation.
+
 Follow this terminal contract: shared layout, focus, keyboard controls, spacing,
 and narrow-screen behavior. Show affected navigation, selection, review,
 cancellation, and relevant empty/error states. Label sample data and simulated
@@ -38,6 +68,14 @@ Show the complete parent menu in its real order and grouping. Do not replace
 or add inert "existing setup" placeholders. Parent and sibling navigation must
 work with isolated sample state, including selection, editing, review, save,
 discard, and returning to the same focus. Simulate external effects explicitly.
+
+See [terminal mockup fidelity](../DESIGN.md#terminal-mockup-fidelity) for renderer,
+interaction, sizing and verification requirements.
+
+Apply the [terminal mockup fidelity requirements](../DESIGN.md#terminal-mockup-fidelity).
+Verify the complete surface against its real shared profile, not just its colors
+or headings. In particular, preserve the fzf prompt/count/header order and
+single-line result geometry; browser-only controls belong outside the terminal.
 
 After design approval when required by the workflow or task, implement using the
 shared terminal components. A planning prototype does not verify the working CLI:
@@ -79,9 +117,12 @@ and `--host` destinations retain exact source and live ownership checks.
 `-w` (`--wait`) is available on session open, close, resume, move, list and slot history,
 including compatibility and remote routes. An explicit wait starts or joins one
 refresh for the selected hosts and observes it through completion or failure.
+The unified picker displays the local tmux inventory while saved history is indexing.
 Each collector and transport operation has its own timeout. A healthy explicit
-refresh can take longer than 30 seconds. An ordinary command with an empty
-scope waits up to 30 seconds for initial results. Ctrl-C cancels observation
+refresh can take longer than 30 seconds. The `t session open` picker shows
+available results and discovery status as hosts refresh, including when the list
+starts empty. Other discovery commands can wait up to 30 seconds for initial
+scoped results. Ctrl-C cancels observation
 with status 130. A delayed spinner identifies foreground discovery in a
 terminal. Redirected lists print once.
 
@@ -94,20 +135,23 @@ move or resume selects where the work will run. An explicit force reset needs
 a slot. Scripted moves require an exact target, a destination and `--detach`.
 Live close retains confirmation. Each action verifies the selected owner again.
 
-Local numbered sessions show available verified title, model and last turn
-on first display. Ctrl-U refreshes the active picker in place. Continuing
-owners retain their selections when details change. A replacement owner
-requires a new selection.
+Local numbered sessions appear as soon as their tmux owners are known. The
+picker shows cached details immediately and fills in missing titles, last turns
+and known PRs once it verifies the local owners. A remote failure leaves local
+updates active. Ctrl-U retries discovery in place. Filters, focus and marks
+survive an update for the same owner. A replacement owner requires a new selection.
 
 ## Session-open recovery
 
 If the session picker fails to start, report a picker failure and stop the open.
 
-Remote-inclusive browsing fails before discovery when the OS denies outbound
-networking or neither IP family has a usable route. Report the error on stderr
-and point to `t open --local`; do not show a refresh spinner, open a recovery
-picker or turn the failure into empty inventory. Local-only browsing retains its
-normal discovery and ownership checks.
+When the OS reports that networking is blocked, interactive Open skips the
+update prompt and opens the shared picker with local sessions. Keep **OFFLINE**
+at the top and **Ctrl-N Start new locally** visible while saved history loads.
+Ctrl-N explicitly requests a new session through the guarded fresh launch,
+with repository selection when needed. Empty results never start work on their
+own. Explicit remote requests keep their host scope and report the connection
+error.
 
 Fresh Codex startup can attach to the existing **Start locally** rail before a
 model writer exists. Verify the recovery controller's process identity, pane
@@ -204,12 +248,35 @@ Group the main workflow editor into Models, Behavior and Manage using shared
 RailUI sections. Use this workflow stays above the groups. Keep focus on the
 selected row when returning, including after a reset; headings are not selectable.
 
-Return expands the selected stage and shows its Standard and Priority controls.
-Each control shows its current swatch next to the label. Session colors groups
+Stages lists Plan, Build, Review, and Deliver with a brief description of each.
+Build makes the changes in the lead session. Deliver runs final checks and hands
+off the result. Return expands the selected stage and shows its Standard and
+Priority controls. Each control shows its current swatch next to the label. Session colors groups
 No active stage and Waiting on you by palette. Both views stage edits for the
 shared review and save flow. Swatches use terminal defaults when requested and
 retain readable text with color disabled. At narrow widths the swatch appears
 on the following line when it does not fit.
+
+Use multiple models lists the same phases in the same order. Plan, Build, and
+Review retain their model choices. Deliver shows that it uses the lead model.
+The one-model and default presets keep their existing behavior.
+
+A muted divider spans the managed tmux status directly below the pane content,
+with no blank row above it. Two native text rows follow. The slot has its own blue
+column. Three spaces separate the lowercase conversation title from the amber
+`active <stage>` label. The plum Priority control appears on the right. A small
+dot beside the title marks waiting for input. The second text row starts under
+the title with `lead`, then enabled workflow stages in execution order. Use full versioned short models such as
+`6.2-astra`, one space within groups and four spaces between groups. The active
+group has a muted amber background, a bold stage name and quieter effort or
+`manual` label. At narrow widths pan whole groups to keep the active one readable,
+retain lead when it fits, and show `+N` for omitted groups. Native cell spacing
+replaces fractional padding. Use tmux's light/dark theme, defaulting to dark.
+
+Click `☆ Mark priority` or `★ Clear priority` anywhere on the button, including
+its padding. Every click changes the displayed selection immediately; clicks
+during verification are coalesced to the latest selection. Only verified owner
+changes persist, and failures restore the saved state. Omit the stock clock.
 
 The first managed tmux row pairs the cyan session name with the conversation
 title. Click `☆ priority` or `★ priority` on the right to switch palettes.
@@ -250,7 +317,9 @@ An explicit Design system choice opens the existing read-only discovery picker.
 These extend the existing workflow wizard/single/multiple-selection modes.
 
 Every settings page offers Reset to defaults, and individual selectors offer a
-resolved default or inheritance choice, including binary toggles. The multiple-model
+resolved default or inheritance choice, including binary toggles. Separate reset
+actions from the settings above them with a blank line and use an amber label,
+including when focused. The multiple-model
 checklist offers an exclusive Use default preset alongside the exclusive one-model
 choice. Reset only settings owned by that page, including hidden fields. Parent
 pages include their nested settings: Local preview resets global and both type
@@ -339,6 +408,13 @@ shell loading retains a retryable `t` function; the next invocation finishes loa
 the selected helpers before running the command. Reload failures retain the existing
 dispatcher and never run a command against a stale source.
 
+To try the production open picker safely from a worktree, run
+`python3 scripts/preview_terminal.py` in a terminal. It supplies fictional sessions
+under a temporary HOME, renders with the normal row formatter and picker profile,
+and simulates Open and Close. No real session discovery or action runs. To inspect
+the light palette on a white terminal that does not report its background, use
+`COLORFGBG='0;15' python3 scripts/preview_terminal.py` for that invocation.
+
 `t --version` is a read-only detail display. Preserve the release/revision on the
 first line, then show labeled `Source` and `Worktree` paths with their branches.
 Source means the code actually running; Worktree means the current directory's
@@ -361,8 +437,16 @@ otherwise using the account tool. Verbs take precedence over names, so use
 opens fail without writes. `t workflow delete NAME [--tool TOOL] [--replacement NAME]`
 is a direct action: require a replacement for a default or any repository
 assignment (including excluded ones), preserve exclusions and other catalogues,
-and reject deleting the last definition. Editor deletion uses the same rules,
-selects a replacement when needed, and stays pending until review/save. Root `t list` aliases `t ls`. Resolve only
+and reject deleting the last definition. In the per-tool workflow catalogue,
+show `d delete` in the shared RailUI footer. It acts on the focused workflow only;
+non-workflow rows ignore it. Both this shortcut and the editor's Delete workflow
+action select a replacement when needed, then show Delete NAME? with Keep workflow
+selected by default and Delete workflow showing the replacement. Esc cancels.
+Deletion stays pending until review/save; discard retains the workflow.
+Cancellation preserves focus; deletion focuses a surviving workflow.
+Keep last-workflow protection, excluded assignments and other tool catalogues.
+These interactions extend the existing wizard/single-selection modes.
+Root `t list` aliases `t ls`. Resolve only
 command words, preserving option values, repository names, and delegated commands.
 The old `t repos` family is removed; use `t repo` verbs. Existing repository selectors
 accept registered aliases, checkout basenames, and unambiguous local origin repository
@@ -374,11 +458,33 @@ target-only selectors remain literal.
 Repository creation names, paths and delegated payloads remain literal. Read this
 guide and the inventory before adding or changing a command; update both when its behavior changes.
 
+The Air design applies to every searchable picker and inline menu. Semantic
+colors live in `libexec/t_picker_theme.py`; `Style` and the shared fzf profiles
+consume them. Body text inherits the terminal foreground and background. Cyan
+headings and current values, green primary actions and marks, amber warnings,
+and a muted default foreground give each color one purpose. A terminal-provided
+`COLORFGBG` ending in 7 or 15 selects blue headings and a pale blue focus row on
+light backgrounds. Without that hint, the default Air palette remains readable
+on either background. `NO_COLOR` (including empty), `CLICOLOR=0`, and `TERM=dumb`
+disable styling. Redirected and machine output remains plain.
+
+Keep pointer and mark cells reserved, so marking a row never shifts its label.
+Inline menus align headings, sections, row labels and footer actions to that same
+content origin. Use consecutive result rows and blank space between regions.
+Put the primary action before secondary key hints; use fixed columns for actions.
+Reduce decoration and spacing before losing the focused row on short terminals.
+
 The Air design applies to every searchable picker and inline menu: airy cyan section
 headings and current values, green primary/add actions, amber warnings/removal,
 two-space outer margins, a pointer and a dark cyan focus row with light text, and a footer
 showing the next action and keys. Focus and marks must remain distinguishable
-without color. Headings are cyan, hints muted, and focused text light on dark cyan.
+without color. Headings are cyan and focused text is light on dark cyan.
+Picker headers inherit one terminal font and size. Supporting labels, hints and
+column headings use the same full-intensity text as controls, never faint gray
+or ANSI dim. Reserve bold bright cyan for the top HOTKEYS/action heading and bold
+bright white for its primary controls. Filter and sort values use regular-weight
+cyan with underlines so active state remains clear without competing with that
+top action row. Keep this hierarchy after filtering, sorting and resizing.
 Keep the green checkmark in its own gutter beside the pointer, with spaces between
 status icons inside rows. Give controls and results a blank separating row when
 height permits. Open, close, and resume place result shortcuts beside the rows.
@@ -389,6 +495,11 @@ and the current sort key. Plain output retains explicit state text.
 Use FILTERS only for actual filter controls; other pickers use their
 action or resource title. Reduce spacing, borders and margins on short screens
 before losing controls or focus, including wide 120×12 terminals.
+In inline menus, keep Reset and Back adjacent when both appear at the end of
+the options. Insert one nonselectable blank row above the pair. For a Back
+action on its own, place the blank row above Back or its navigation heading.
+At compact heights, give Back the blank row if it would otherwise fall outside
+the viewport. Apply this through the shared menu renderer.
 
 Display native Mac labels (`⌃T`, `⌃S`, `↩ Return`, `⎋ Esc`, `⇥ Tab`) on macOS;
 other hosts use `Ctrl-T`, `Ctrl-S`, `Enter`, `Esc`, `Tab`. Compact headers use the short
@@ -440,7 +551,7 @@ the command name.
 | **Detail/status** | Print labeled facts without changing state or prompting. Preserve raw text, paths, and streams when the command explicitly exposes them. |
 | **Single selection** | Use a searchable fzf picker or an inline `_RailUI` menu with one visibly focused row. Enter chooses exactly one item; Esc/Ctrl-C cancels. An explicit target bypasses selection. A paginated single picker uses Ctrl-F for the next page, Ctrl-B for the previous page, and Ctrl-R to refresh; those keys belong to pagination rather than the filtered picker's settings control. |
 | **Multi-selection** | Space types into search. Searchable pickers use Tab to mark rows and Enter to accept the marks, or the focused row if none are marked. Inline checklists use Space to toggle and Enter to submit only checked items. Show marks and the Enter action independently of color. |
-| **Filtered selection** | Show active filters and hidden count in the header. Open, resume and close pickers use Ctrl-F to toggle filters, Ctrl-X to reset, and direct shortcuts to match the highlighted row. No nested filter screens. Ctrl-S toggles sorting; Ctrl-Y cycles sort choices. Filtering retains the search and removes hidden marks. Issue pickers retain Ctrl-A show-all and Ctrl-F defaults. Ctrl-/ toggles full details when rows have previews. |
+| **Filtered selection** | Show active filters and hidden count in the header. The shared open and resume picker uses Ctrl-F to clear filters. Legacy open, resume and close use Ctrl-F to toggle filters and Ctrl-X to reset, with direct shortcuts to match the highlighted row. Keep edits inline. Ctrl-S toggles sorting and Ctrl-Y cycles sort choices. Filters retain the search. The shared picker also retains hidden marks. Issue pickers retain Ctrl-A show-all and Ctrl-F defaults. Ctrl-/ toggles full details when supported. |
 | **Wizard/review** | Stage choices, then display the resulting changes before applying them. Config saves on Enter; install enters review and then runs on Enter; login runs the selected logins on its first Enter. Setup and repository creation keep their released `y` confirmation. Show the actual action in the footer. |
 | **Direct action/passthrough** | An explicit target acts without a needless picker. Retain ownership and worktree safety checks, confirmation before interrupting live work with an explicit target, and the delegated tool's input/output and exit status. |
 | **Machine output** | Preserve existing JSON, raw-value, and remote wire formats. Do not add presentation chrome, ANSI color, or prompts. The inventory identifies machine-facing modes; this does not imply universal JSON support. |
@@ -480,6 +591,10 @@ endpoints cannot be inspected. The inventory deferral detail uses the shared dim
 style in terminals that support styling and plain text in redirected output.
 Receipts retain discovery order. Runtime writes run sequentially with fresh
 ownership checks.
+
+Independent socket and session ownership checks run with bounded concurrency.
+Reconciliation skips sockets that have no listener and leaves their files in
+place. Failed inspections of other sockets still report a scoped deferral.
 
 Only indexed hooks with t's exact command grammar are rewritten; user hooks and
 development source pins are preserved. After a pane respawns, verified ownership
@@ -568,14 +683,28 @@ starting an agent, touching personal settings or opening a desktop window.
 
 The Test runners hub offers a registered-host picker across enabled workflows. Host verification precedes staging, and Review and Save publishes the change. The active runs list is a static read-only table with JSON support.
 
-The config hub groups Session defaults, Agents, Workflows, Runners, MCP servers, Repositories &
-worktrees, Remote hosts, Sleep & connectivity, and Finish. Keep agent settings and local worker/model
-setup together, with workflow in its own section; keep repository/worktree choices
-separate from
-host registration and the default beam host. Settings collections and setup
-destinations use a trailing `›`; scalar choices and immediate actions do not.
-All actions remain directly reachable, returning preserves row focus, and the
-shared viewport keeps the focused row and Save shortcut visible on narrow screens.
+The config hub opens on Tools & models, Repositories, Workflows, and Advanced,
+in that order. Tools & models contains the default tool, per-tool model settings,
+and local worker setup. The model selector contains custom ID entry.
+Repositories contains registrations and worktree defaults. Workflows contains
+Default, named workflows, and repository workflow assignments. Advanced contains
+MCP servers, hosts, test runner setup, folder trust, Nightr, Recovery, and the config editor.
+Display an inherited value first and its source second. For example, a repository
+following Worktree defaults shows “Separate worktree per session · from Worktree
+defaults”. Mark the saved choice in its selector, including when an explicit
+value matches the parent. Advanced and the Default workflow share the Computer
+Use & Chrome preference.
+Workflow stage settings offer separate Standard and Priority backgrounds.
+Session colors shows the backgrounds for no active stage and waiting.
+Named workflows inherit colors by section, stage ID, and palette unless overridden.
+Workflow and custom-stage Short name fields fall back to the item's own display
+name. Status consumers read the effective policy from `t workflow context --json`.
+Use `stage_plan(policy, section)` in order and filter with `stage_enabled(entry)`.
+Custom stages keep the same section and ID when users edit their labels.
+The optional `manual` boolean selects a human handoff. Ordinary custom stages
+use the active lead model and effort. Build and Deliver belong to the lead.
+Settings collections and setup destinations use a trailing `›`. Returning
+preserves group focus and the shared viewport keeps Save visible on narrow screens.
 
 Entering Local worker & models with pending edits offers Review and save, then
 continue; Discard changes and continue; and Back to settings. Review shows the
@@ -684,29 +813,54 @@ the next verification runs. Ctrl-C stops with 130 and reports that configuration
 was already saved. Native SSH owns the restored terminal for each check; no
 fingerprint is automatically accepted. Onboarding uses the same reviewed offer.
 
-Config includes Workflows globally and in each repository submenu. Start with a
-Codex, Claude, or Cursor tool picker, then show that tool's named workflows,
-default and repository assignments. Tool selection is navigation only; it never
-changes session launch tool preferences. The full staged document and immutable
-baseline span all tool menus, including interrupts, review, save and discard.
-Show Save changes once in the persistent footer, with the `s` shortcut; do not
-duplicate it as a row in config, the tool chooser or the workflow catalogue.
-The per-tool menu chooses a named default, adds or edits workflows, or activates recommended
-defaults. Hub and catalogue rows show Global default, Assigned to N repos, or
+Open Workflows directly from config or `t workflow`. The first screen shows
+Default, custom workflows and repository assignments for Codex, Claude and
+Cursor. In config, a blank row separates the workflow list from Repository
+assignments. Tool overrides opens the native model, permission and assignment
+controls. Opening a stage in Select stages shows its native settings for the
+current tool and offers a Stage settings for selector. That selector never
+changes session launch preferences.
+
+The staged document and baseline span all menus. Use one Save Changes footer
+with the `s` shortcut for review, save and discard. Opening Workflows does
+not save a migration. A shared edit activates the catalogue on save.
+Hub and catalogue rows show Global default, Assigned to N repos, or
 Not assigned, with Disabled appended only for a disabled definition. Count
 non-excluded named assignments; exclude inline copies and implicit global inheritance
 from explicit repository counts. An enabled definition is not proof of assignment.
 The catalogue uses APPLIES TO instead of ambiguous STATUS on/off and ASSIGNED columns.
-Each workflow exposes an overall Workflow switch and an independent
-Use multiple models checkbox picker with a leading Use lead model for all stages
-choice, then Planning, Implementation and Review. Use the shared empty_choice
-multi profile: the one-model row is an exclusive reset, separated by a blank
-rail row. It clears all stages; selecting any stage clears it, and clearing the
-last stage restores it. Translate the empty-key selection into no active stages.
-Space marks choices; Enter and q/Esc Back retain the selection as pending edits. Unchecked Planning/Review use the lead model; Agent review before PR controls
-whether the pre-PR review step runs. Unchecked Implementation uses
-per-tool session defaults, with default model/effort controls still available
-beside selected helpers. Selecting no stages enters single-model mode.
+The Default row opens shared workflow settings. Select stages shows one checklist
+with execution numbers on checked stages. Plan and Review are enabled on fresh
+workflows. The lead session handles the work between them. Saved workflows retain
+their Plan and Review choices.
+Legacy Implementation entries are omitted from the stage list and instructions.
+On wide terminals, a faint description follows the stage name with a two-space gap.
+On narrow terminals, it stacks below the name. Enter opens or closes a stage’s
+settings beneath its row. Only one stage can be open at a time. A blank line
+separates the stage list from Add custom stage.
+Space checks or unchecks the focused stage and Tab jumps to the next stage.
+Unchecked stages retain their saved configuration.
+
+Expand a custom stage for Move up, Move down and Delete stage. The footer shows
+the reorder and delete shortcuts when a custom stage has focus. Move actions only
+reorder stages sharing a trigger. Choose Edit stage and change Run when to
+move between triggers. Delete requires confirmation. Add custom stage opens
+one draft with Name, Run when and Instructions. Apply stages the draft for
+the workflow save review. Cancel discards it. Reset stages restores recommended
+stages on Default and follows Default on custom workflows.
+New named workflows inherit Default’s stage list for each section until edited.
+The existing Save Changes review includes the stage edits.
+
+In `t config` → Workflows, Frontend offers Fast reload or Build under Preview
+method. CLI offers Run from the repo or Install locally under its own Preview
+method. Named workflows can inherit or override each method independently.
+
+Find stage lists in Frontend and CLI, and in the matching
+Before PR, Pull requests, During PR and After PR pages under Tests & pull requests.
+Each page keeps its own settings and stage order. CLI offers Before opening the PR.
+View agent instructions on a workflow or repository displays the selected tool’s
+resolved instructions, including staged edits, in a read-only scrollable page.
+
 Model catalogues come from the selected tool. The workflow row is Lead model;
 its reset choice says Inherit default and shows the top-level tool model.
 Lead reasoning effort shows an explicit level or Inherit default with the known
@@ -721,9 +875,9 @@ selector title, review/save changes, read-only workflow summaries and inherited
 stage source labels. Use Lead session when describing the conversation or
 execution owner, and Lead reasoning effort for its effort control. The lead
 coordinates work and owns the result; it can also do implementation itself.
-Planning, Implementation and Review remain stage names; explicitly delegated
-models remain workers. Use lead model for all stages describes the stage reset
-without implying that separately configured local delegation is disabled.
+Plan and Review are the built-in stages. Use Before work or After work to
+schedule a custom stage around the lead's work. Choosing Lead session for a
+stage preserves the configured local delegation policy.
 
 Lead is a role, not a provider or execution location. Retain Local model in
 Inference & routing and Cloud/Local where describing execution; Local only uses
@@ -734,10 +888,9 @@ change launch precedence, or switch any active session's model.
 Cursor uses model IDs with any supported parameters; do not expose a separate
 reasoning-effort flag or unsupported permission presets. Unavailable model
 catalogues retain inheritance and custom model entry without invented choices.
-Deselecting stages retains their model/effort settings and keeps
-permissions, behavior preferences and Markdown active; disabling the workflow
-suppresses every workflow setting. Selected stages expose separate
-model and effort controls, plus Instructions for ordinary Markdown in VISUAL/EDITOR.
+Deselecting stages retains their model and effort settings. Permissions,
+behavior preferences and Markdown still apply. Disabling the workflow suppresses
+its instructions. Stage Settings nests model, reasoning effort and speed controls.
 PRs, previews & tests uses shared `_RailUI` submenus for Pull requests, Local
 preview and Tests. PR opening (automatic/on instruction), initial
 state (ready/draft) and merging (automatic/on instruction) are independent.
@@ -787,11 +940,13 @@ Reading, browsing or canceling does not migrate stored settings.
 Launch choices never start a request-only preview before the user requests it.
 The nested Frontend submenu contains Implement before approval (Yes / No, with
 Use default), Preview method (Fast reload / Build), and Open in browser
-(Automatically / Only when I ask). Design approach is on the top-level Frontend
-design page (Separate HTML prototype / In the app). The nested CLI
+(Send link only / Open automatically). Send link only is the default. Share the
+verified preview link in chat and open it only on explicit request. Design
+approach is on the top-level Frontend design page (Separate HTML prototype / In
+the app). The nested CLI
 submenu contains Preview method (Install locally / Run from the repo) and
 Run command (Use default / Automatically / Only when I ask), with Use default
-separated from explicit choices. Open in browser has the same choices.
+separated from explicit choices. Open in browser also offers Use default.
 The optional cli_launch key accepts automatic/on_request and remains saved while
 CLI preview is disabled. Automatically launches the supported CLI preview command
 only after the selected preview is requested or due and prepared; request-only
@@ -837,8 +992,13 @@ frontend setting must not revive a retired alias. CLI When to preview prepares
 the working command when ready or on request, never a required pre-implementation
 prototype. Test timing
 is labeled When to run tests and chooses local during work, local before preview,
-local before PR, or On PR CI;
-required repository checks always apply. Unset rows and picker choices say
+local before PR, or On PR CI. In PR-CI mode, generated context leads with the
+validation timing and omits local runner launch instructions. Saved runner
+settings are retained and described as Not used for PR CI. A list of required
+checks does not itself require running them locally or before a preview; any
+local exception must name an explicit user request or specific repository rule
+requiring local execution at that point. Required repository checks always apply.
+Unset rows and picker choices say
 the displayed default. Task, repository and text instructions override
 the behavior. Menus show concise choices without routine explanatory preambles.
 Use inheritance wording only where values really follow a parent: preview
@@ -858,46 +1018,32 @@ Legacy delivery/preview values are interpreted without rewriting read-only
 configuration; editing materializes equivalent separate choices. Working-folder
 and generic validation choices are no longer in the menu. Existing unrelated
 legacy rules are retained and displayed separately; explicit test timing supersedes
-legacy validation. Model-stage rows are hidden while stages are off.
+legacy validation. Disabled worker settings retain their saved values.
 Legacy local_preview=before_pr resolves automatic preview and frontend implementation
 approval. Explicit frontend_implement_before_approval wins over the old shared
 gate and older preview_approval. Edits materialize independent settings without
 changing raw JSON on reads. The combined legacy choice is hidden in menus.
 Instead show the selected session tool's default model and reasoning effort.
-Optional `session_defaults` stores independent Codex and Claude model/effort maps;
-these are active for enabled workflows with Implementation unchecked, including
-single-model workflows. Repository overrides
-apply to the canonical checkout and its worktrees, including destination paths
-for new and resumed CLI sessions. Explicit resume arguments win. An explicit model
-without an effort uses that model's default, not an unrelated global effort.
-Empty choices fall back to account-level agent defaults. Excluded workflows and
-workflows with Implementation selected do not apply these session defaults. Never write scoped settings into
-global agent settings or change active turns; indexed Codex child agents retain
-their own settings. The UI discovers supported efforts from the selected tool.
-Saved enabled workflows with Implementation selected use the implementation model for Codex root
-launches and guarded resumes. An automatic implementation effort resolves to medium
-for the main conversation; explicit efforts remain explicit. These scoped values
-override stale resume checkpoints, including a previous planning model or effort.
-Every stage offers Agent selects by task alongside explicit effort levels.
-Reasoning pickers use shared nonselectable Automatic and Fixed effort section
-headings: Agent selects by task belongs to Automatic; explicit levels belong to
-Fixed effort. Preserve the selected effort when reopening the picker. Use the
-same labels in menus, choices, save review and printed lists. Selected Implementation with auto
-effort delegates a bounded worker at a concrete supported effort;
-explicit Implementation effort keeps the work in the main session at that level.
-Show the main session's fixed model/effort separately when a worker implements,
-and identify worker versus main-session values. Unselected stages inherit the
-main session's actual effort, not the worker's task-based setting. The generated
-instructions require reporting unavailable delegation instead of pretending the
-main session changed effort. No task classifier or active-turn switch is implied.
+Optional `session_defaults` stores independent Codex and Claude model and effort
+maps. Repository overrides apply to the canonical checkout and its worktrees.
+Explicit resume arguments win. An explicit model without an effort uses that
+model's default. Empty choices follow account-level agent defaults. Excluded
+workflows suppress scoped defaults. Legacy Implementation model, effort, and
+speed settings retain their launch behavior for older saved policies. An
+automatic legacy launch effort resolves to medium. These values affect new
+launches and guarded resumes. Indexed Codex children keep their own settings.
 Unsaved recommended defaults supply no launch overrides. Claude launch settings
-are not inferred from Codex stage models. Planning, review and automatic
-implementation use bounded delegations only when selected, with explicit model/effort and fresh context when
-required by the host. Optional model_stages is a nonempty unique subset of
-planning/implementation/review. Without it, legacy separate_stages selects helpers
-with implementation still active; omission of both preserves all three stages.
-Selecting none sets stages_enabled false and retains the saved selection. List and save review label unselected stages as
-using the main model and never present inactive model/effort choices as effective.
+are independent of Codex model settings.
+
+Plan and Review can use the lead or a bounded worker. Reasoning pickers use
+Automatic and Fixed effort headings. Agent selects by task is the automatic
+choice. Preserve saved effort when reopening the picker and use the same labels
+in menus, save review, and printed lists. Report unavailable delegation or speed
+selection accurately. The lead carries out the work between the selected stages.
+
+The legacy `model_stages` field accepts planning, implementation, and review for
+compatibility. Only Plan and Review are offered as built-in execution stages.
+`stages_enabled=false` disables worker guidance while retaining saved selections.
 Legacy one-level-lower values for Implementation and Review are accepted as auto;
 there is no relative effort option or delegation rule. Display and reopen these
 saved choices as Agent selects by task, preserving stored values on read or cancel.
@@ -919,11 +1065,11 @@ prompt while reviewing these differences.
 Workflow verbs and instructions support `--tool codex|claude|cursor`; omitted tool
 uses the explicit repository's configured tool or the account default. Lists
 remain read-only and identify the selected tool in text and JSON. Runner list,
-edit and start support the same selector. Retain root v3 data as Codex and store
-independent complete Claude/Cursor catalogues in the optional `tools` map.
-Existing shared Claude preferences migrate in memory to an independent catalogue
-with native model stages; no read writes settings. The next save freezes that
-copy. Native Codex and Claude instructions render their respective catalogues.
+edit and start support the same selector. The shared catalogue resolves native views from
+the root workflow definitions and retains saved tool-specific overrides. Older
+independent catalogues remain readable and their existing definitions and
+assignments are preserved when the shared catalogue is activated. Native
+launch, rendered instructions and read-only inspection use the effective tool view.
 Cursor's existing launch/resume routes prepare only its resolved workspace policy
 in an always-applied managed rule excluded through local Git metadata; refuse
 tracked, unmanaged or symlink destinations. Unconfigured Cursor launches and
@@ -1007,8 +1153,8 @@ SessionStart launch/resume hooks retry pending updates automatically.
 connecting. There is no public manual retry action.
 Unused named-definition edits do not affect unrelated consumers.
 
-The saved implementation stage selects Codex main launch/resume defaults; planning
-and review delegation remains guidance. Explicit Codex model/effort changes in
+Legacy implementation model settings can still select Codex launch and resume
+defaults. Plan and Review delegation remains guidance. Explicit Codex model/effort changes in
 `t config` publish account-owned native root defaults in the same transaction as
 the shell defaults and journal, then separately reconcile loaded root
 threads through the running app-server control socket. Pagination is bounded;
@@ -1069,8 +1215,9 @@ dev sessions   ● attached/loaded · ✓ active context · ↻ still in progres
   reattach: t open <repo> <slot>
 
 Enter open/Esc · Tab ✓
-Ctrl-F filters · Ctrl-A off · Ctrl-L on
-Filters ON: unattached · 2 hidden
+Ctrl-F Filters · Ctrl-S Next sort
+Filter  Unattached · 2 hidden
+Sort    Last turn  1/6
   SESSION  WORKING ON
 ▸✓ ○ api-2  Fix login
 ```
@@ -1119,28 +1266,65 @@ choices. Do not introduce CLI flags for these interactions unless the user
 explicitly requests flags or noninteractive control. Inspect the existing
 bindings before proposing changes; history keeps its distinct pagination keys.
 
-Session picker and history searches accept full literal phrases, ignoring case. Spaces and letters stay in the query; Tab marks rows. Saved-history search covers all pages and cached metadata. Ctrl-S toggles sorting without requiring terminal Option/Meta configuration; Ctrl-Y cycles sort choices.
+Session picker and history searches accept full literal phrases, ignoring case. Spaces and letters stay in the query; Tab marks rows. Saved-history search covers all pages and cached metadata. Open uses Ctrl-S or Ctrl-Y to cycle sorting without requiring terminal Option/Meta configuration. Resume and close use Ctrl-S to toggle sorting and Ctrl-Y to cycle sort choices.
 
-The open picker hides attached CLI and loaded desktop sessions by default.
-Ctrl-F toggles filters without leaving the list; Ctrl-X resets filters. Ctrl-T cycles state and is highlighted whenever the enabled state filter narrows the view, including the default state. Ctrl-G/O/R matches the highlighted row’s agent/host/repo; repeat the shortcut to clear that filter. Ctrl-D matches interface (CLI or desktop) in open and close. Ctrl-S toggles sorting; Ctrl-Y cycles sort choices. Open defaults to last turn. Resume defaults to last closed when verified close evidence exists, otherwise last turn. Both retain repository, agent, host and session sorting. Unknown turn timestamps sort last. Close offers repository, agent, host and session. Turning filters or sorting off preserves their choices. Sorting off restores snapshot order.
+The shared open picker backs bare `t session open` and `t session resume`.
+It shows live sessions and saved conversations from the previous 30 days across
+repositories and registered hosts. Name a repository to narrow the list.
+`--local` limits open to this machine, `--days all` widens the saved window, and
+`--last` selects the latest verified close regardless of age. Explicit host,
+remote and foreground actions retain their existing routes.
 
-Open also supports Ctrl-P/B/V/E/W for the highlighted row’s progress/model/session/context/task.
-Ctrl-A (off) and Ctrl-L (on) remain compatibility shortcuts.
-The compatibility --attached flag starts with filtering off and defaults retained.
-Ctrl-N starts a fresh local session: a repository-scoped picker keeps that
-repository; the unscoped picker first selects a registered local repository with
-the shared single picker. Inclusive browsing never chooses a remote destination
-for new work. Explicit `--remote` and host-targeted pickers keep their existing
-remote routing and use `--new` directly. There is no details preview in open.
-Empty and filtered-empty lists stay open: Enter does nothing, Ctrl-N starts new
-work, and Esc cancels without starting anything.
-Press `Ctrl-K` to kill only the focused session, independently of multi-selection marks.
-The shortcut authorizes that session like Enter in close, retaining ownership
-and ownership safety checks. Keep the picker open and remove only successfully
-closed rows from its cached snapshot, without inventory discovery. Preserve query,
-filters, and other marks on both supported fzf versions. Failed or canceled closes
-keep their row and show the outcome in the picker. Closing the last row leaves an
-empty picker; Ctrl-N remains available and Esc exits without starting a session.
+Earlier conversations group under a live session only when their worktree
+identity matches. They start collapsed. Right expands, Left collapses, and
+typing searches the full conversation title and reveals matching history.
+When the last verified close is in a collapsed group, ↶ appears beside its
+history count. Expand to see ↶ on the saved conversation. Saved work without a
+live owner has its own row. Esc closes PR details first and clears the query
+before canceling. Enter opens the focused live owner or resumes the focused
+saved conversation. Tab marks or unmarks a session.
+Marks survive searches, filters, collapsed history and refresh. Enter opens
+every marked session in a separate window in Terminal.app or iTerm2, including
+marks outside the current view. A single focused selection also opens in a
+new window in these apps.
+
+Filter, History period, Sort, Legend and Session actions each have a shaded section. Ctrl-T cycles
+from Open + Resume to Resume only, Open only, Attached, Unattached, Resume +
+Unattached, then back to both. Open only includes every live session.
+Unattached shows live sessions with no attached terminal client, marked ○ in Status.
+Ctrl-R cycles repositories, Ctrl-G cycles agents and Ctrl-O cycles hosts.
+Each shortcut changes only its own filter and wraps back to all values.
+Results must match every active filter. Ctrl-D cycles through Open, Draft,
+Conflict, Merged, Closed, Unknown, No PR and back to all. Any associated PR
+can match, including one represented by +N. Ctrl-P toggles In progress for
+sessions showing ↻, including verified previews. Ctrl-] filters to the unique
+verified last close in the full scoped snapshot, even outside the current period.
+Alt-C and F5 are aliases. A tied or missing close leaves this filter empty.
+Ctrl-E cycles the saved history period through 1, 7, 30, 90 days and all history.
+Alt-H and F4 also change the period.
+The History period section shows Ctrl-E Change below the active value. A custom
+starting value from `--days` joins the cycle. Changing the period preserves the
+search, other filters, live sessions and marks. Ctrl-F clears filters and
+preserves the period. Ctrl-X is a compatibility alias. Ctrl-S pauses sorting and
+Ctrl-Y cycles Last turn, Repository, Agent, Host and Session.
+The active column shows the sort direction. Expanded history indents the saved
+titles. Each row's Resume or history action aligns at the right edge.
+A narrow table brings Title into view, with wheel or Option+arrow panning.
+The picker redraws when the terminal resizes, including while scrolling.
+
+Session actions shows Ctrl-K Close session for the focused live owner. It asks
+for confirmation and refreshes the snapshot after a successful close. Ctrl-N
+New session starts a fresh local session. An unscoped picker asks for a
+registered local repository. Ctrl-B Resume last closed shows the exact target
+on the next line as ↶ followed by its title, or ↶ None recorded when no unique
+close is known. Empty results keep the picker open for search changes, Ctrl-N or Esc.
+
+Ctrl-S (or Ctrl-Y) cycles Last turn, Repository, Agent, Host, Session and Snapshot,
+then wraps to Last turn. Current mode and position stay visible, with the next
+mode shown when space permits. Last turn sorts newest first, unknown timestamps
+last. Snapshot restores discovery order. Sorting preserves focused identity and
+surviving marks; filtering preserves the query and removes hidden marks.
+
 A plain green ✓ selection marker stays readable on the dark cyan focus row;
 never paint a reversed-color block behind it. The marker occupies its own gutter
 beside the focus pointer, separate from status marks in the row.
@@ -1162,13 +1346,17 @@ seconds before retaining the final snapshot. This applies to redirected and JSON
 history too; collectors never wait recursively. --days eligibility uses the same
 cutoff before and after observation. --last waits while pending discovery prevents
 a safe unique closure selection, then retains its strict incomplete/tied refusal.
-Timeout never retries or prompts. Incomplete results retain a warning through
-filtering, sorting and history paging. Ctrl-C cancels observation with 130 while
+Timeout never retries or prompts. The shared picker shows each host's status
+as a symbol beside its name. Paged history retains its incomplete-results warning.
+Ctrl-C cancels observation with 130 while
 the shared refresh continues.
 
 Interactive resume uses the same cold discovery and service recovery rail as
-open. In the picker, an in-flight refresh updates results as hosts finish.
-Ctrl-U starts a refresh in the picker header and adopts results as hosts finish.
+open. In the shared picker, ✓ local appears when this machine is in scope.
+Remote host indicators update while the picker is open, including when the
+result rows stay the same. ✓ marks a current remote host, … a refresh in
+progress, × a failed connection, and ? unknown freshness. An in-flight refresh
+updates results as hosts finish. Ctrl-U on the Host row refreshes the picker.
 The picker keeps watching a running collector through its deadline. Search,
 navigation and selection stay available while it runs. The picker
 keeps the query, filters and sort. With mark tracking, it keeps marks for surviving owners. Ctrl-R filters by repository. A plain slot
@@ -1187,10 +1375,10 @@ recycled local workspaces retain historical fallback without copying replacement
 files. Local transfers do not require a bundle or inherit the remote size limit.
 Lists, discovery and canceled selections never create checkpoints.
 
-Resume never invents a historical UI. Resume defaults to verified close timestamps when available, otherwise actual user-turn timestamps,
-newest first with unknown times last; live rows have no artificial priority.
-Ctrl-Y cycles last closed, last turn, repository, agent, host/origin, and session
-(natural numeric order). Ctrl-S toggles the selected sort. Text modes ascend with newest turn and
+The shared open picker sorts by actual user-turn timestamps by default, newest
+first with unknown times last. Ctrl-Y cycles Last turn, Repository, Agent, Host
+and Session (natural numeric order). Explicit legacy resume modes retain their
+sort defaults and last-closed sort. Ctrl-S toggles the selected sort. Text modes ascend with newest turn and
 stable identity as tie-breakers. Sorts apply within the private filtered snapshot
 and preserve query and identities. Filters, reset and on/off preserve sorting.
 Compact headers use ⌃ for Control on macOS and ^ elsewhere. Resume disables fzf relevance sorting
@@ -1200,48 +1388,57 @@ The resume picker labels STATUS, PRS, REPO, SLOT, AGENT, LAST TURN, and TITLE.
 TITLE prefers the recorded conversation name. A `Prompt:` prefix identifies
 an opening prompt used as a fallback. `Saved label:` identifies older display
 text whose source cannot be verified.
-A bare command outside a registered repository browses all repos, as does
-`t session resume --all`. HOST appears when results span hosts.
+A bare interactive command browses all repositories. HOST appears when the scope includes remote hosts.
 LAST TURN shows the local date and time to the minute. Green Ctrl-U sits next
-to the refresh status. During an active refresh, show the previous refresh time when space permits.
-Hosts use a green ✓ for current, cyan … for refreshing, and a red × for failed
-connections, with the reason in amber. The hidden count belongs beside the
-result count. Older fzf versions show it on the first header line below the count.
-Active filters list their current value and shortcut even with the editor closed.
-Alt-F (⌥F on macOS) opens and closes the inline filter editor. Ctrl-T includes
-attached sessions or returns to the saved-only default. Return attaches to an
-existing terminal session when one is selected. The current sort and its actions
-use the same summary and action layout as filters.
+to the Host row. Local shows ✓ when in scope. Remote indicators update during
+idle browsing and row refresh failures, with ✓ current, … refreshing, × failed
+and ? unknown. Paged history shows the previous refresh time when space
+permits and uses amber for connection failure reasons. The hidden count belongs
+beside the result count. Older fzf versions show it on the first header line below
+the count.
+Active filters show their selected value alongside the shortcut. The inline
+filter editor can be toggled with Alt-F (⌥F on macOS).
 
-Leave one blank row between refresh, filters, sort, legend, result shortcuts,
-and column headings. The first result follows the headings immediately. Reclaim
-these blank rows first on short screens. The legend follows the table order: Status, PRs, Agent.
-Status shows attached (●), last closed (↶), session-reported work in progress
-(↻), complete (✓), unknown (?), and verified preview (↗). The report belongs to
-the exact conversation and persists across pane exits. Details explain when the
-session has supplied no report. Choosing an active workflow stage or Waiting on
-you reports unfinished work. Tab marks action targets in a separate gutter.
+Leave one blank row between refresh, filters, History period when shown, sort,
+legend, Session actions, result shortcuts, and column headings. The first result follows the
+headings immediately. Reclaim these blank rows first on short screens. The legend
+follows the table order: Status, PRs, Agent.
+Status uses ● for attached, ○ for unattached, ↶ for the last verified close, and ↻ for in progress.
+Show ? for unknown saved work or PR state and explain it on a separate legend line.
+Leave the work cell blank for a live session without a work report.
+Completed work uses an empty work cell. A verified preview counts as in
+progress. Saved rows use a subdued blue fill with a regular-weight Resume
+label. Tab marks action targets in a separate gutter.
 Background discovery fills missing PR links when a captured branch and commit
 match a PR head.
 Matching legend entries and row icons use the same colors. The AGENT column
-shows terminal glyphs while full names remain searchable and visible in details.
-Column widths remain stable while filtering and sorting. Over the table,
-wheel up pans left and wheel down pans right. Horizontal wheel input follows
+shows terminal glyphs. Ctrl-G filters by agent.
+During refresh, keep the controls and table on the same screen rows. Sorting can
+reorder results as turn times arrive. The shared picker fits Repo, Host, and PRs
+to the current view. The title uses the available space beside its row action.
+Over the table, wheel up pans left and wheel down pans right. Horizontal wheel input follows
 its direction. STATUS stays fixed while the other columns and their headings
-move together. Search still matches offscreen text. Up and Down move focus.
-Left and Right edit the query.
+move together. Title search includes text outside the viewport. Up and Down move focus.
+Left and Right control history disclosure in the shared open picker.
 
-PRS shows up to two associated pull requests with vertically aligned state icons
+The shared open picker fits associated PRs into a column of up to 28 cells.
+Each number is followed by its status glyph. A `+N` count shows how many PRs
+are hidden. With a multi-PR row focused, press Ctrl-V to see every associated
+repository and number followed by its status glyph and state, in order.
+Shift-Up and Shift-Down scroll the list. Esc closes it and returns to the same
+query and focused row.
+The standalone resume table shows up to two associated pull requests with vertically aligned state icons
 before their numbers (↴ merged, ○ open, ◌ draft, ! conflict, × closed, ? unknown).
-A count indicates additional PRs. A dash indicates no recorded PR. Color follows
-GitHub’s status palette, and the symbols remain visible in monochrome.
-Ctrl-D toggles hiding merged histories using explicit snapshot metadata.
+A count indicates additional PRs. Rows with no recorded PR leave the field empty.
+Colors follow GitHub’s status palette. Symbols remain visible in monochrome.
+In the standalone saved-history picker, Ctrl-D toggles hiding merged histories using explicit snapshot metadata.
 For histories with multiple associated PRs, all must be explicitly merged before
 the row is hidden; mixed or unknown states remain visible. Live rows without
 structured PR metadata stay UNKNOWN. A merged PR does not imply completed work.
-The toggle enables filtering, preserves query and sort, and removes hidden marks.
+The toggle enables filtering and preserves query and sort. The shared open picker
+cycles individual PR states and preserves hidden marks.
 Ctrl-A disables it with other filters; Ctrl-L restores it. Reset clears it.
-For example, run `t session resume --all`, then Ctrl-D to hide merged PR histories.
+In the shared picker, press Ctrl-D until Merged appears to show sessions with a merged PR.
 Every column value comes from raw metadata,
 not truncated display text. The progress value exactly follows the ↻ marker:
 work continued after a merged PR; its absence is not completion evidence.
@@ -1312,6 +1509,10 @@ provide row data, action text, and previews; they must not replace required
 bindings, marks, or legends. The profiles preserve `FZF_DEFAULT_OPTS`, while
 scoping the cyan/green theme to `t` pickers. All terminal state changes must
 be restored in `finally` or a shell trap, including cancellation and failures.
+
+For single-column sorts, use the [shared sort indicator](../DESIGN.md#picker-design-reference)
+beside the heading. The terminal renderer provides `picker_sort_heading`,
+and HTML previews pair the styled arrow with `aria-sort` on the heading.
 
 Use the existing `_RailUI` instance for inline flows. `intro`, `section`,
 `row`, `chrome`, and `frame` define the design; `pick` combines them for
@@ -1603,7 +1804,7 @@ restricts discovery. Empty results print the existing empty state. Use
 `t session open` for interactive selection.
 
 The filtered multi-selection mode of `t session open` prioritizes session identity
-and working-on text. It omits LAST TURN, previews, and the new-session shortcut.
+and working-on text alongside LAST TURN. It omits previews and the new-session shortcut.
 Compact rows use the shared Unicode width helpers; full task text and metadata
 remain searchable. Hidden host/session/state identity fields remain unchanged.
 One selection attaches in the invoking terminal. With multiple selections, every
@@ -1808,6 +2009,15 @@ Clear the hub's painted frame before handing off to setup. Keep the current
 delegation state, provider and exact configured model inside the local-worker
 menu, not in a completed-step notice. Model selection starts on that worker's
 provider/model identity. Browsing and cancelling never change worker settings.
+
+Reuse the hub's renderer when opening nested setup; clear its frame before
+external installation output. Keep the current
+delegation state, provider and exact configured model inside the local-worker
+menu, not in a completed-step notice. Model selection starts on that worker's
+provider/model identity. Browsing and cancelling never change worker settings.
+Accept the released task, maximum-task, inactivity and queue-wait fields together
+with cloud retry limits. Validate their bounds and preserve saved values when
+opening, cancelling or editing unrelated workflow settings.
 `t config local --model NAME --yes` applies explicit setup without prompting;
 `--disable --yes` disables delegation while retaining models and registration.
 `t config local --show` is a read-only detail mode: no server startup, download,
@@ -1882,9 +2092,8 @@ choices. List output presents that precedence before choices and humanizes model
 reasoning; the named catalogue avoids repeating complete per-workflow blocks.
 The hidden `t config workflows` compatibility route opens the same editor.
 
-In the Use multiple models checklist, Enter and q/Esc Back retain the current
-marks as staged policy changes, including the exclusive one-model reset. Back
-does not publish; normal review/save/discard applies to the complete transaction.
+In Select stages, Space stages check and uncheck changes immediately.
+The normal review, save and discard flow applies to the complete transaction.
 
 `t workflow` includes a Codex **Inference & routing** submenu with Disabled,
 Manual, Automatic hybrid and Local only modes, explicit local model, context and
@@ -1942,6 +2151,18 @@ missing refreshed identity and cancellation preserve the workflow selection and
 retain downloaded files. Retries require another explicit choice. Compatibility
 or disk-space blocks show their reason and return to choosing another model.
 Use default and resets remain configuration-only and do not run/download a model.
+
+The machine-wide `t models` library opens directly in a terminal. It starts
+with estimated memory fits ordered by SWE-bench Pro score. The sorted column
+shows the shared direction indicator and puts missing scores last. Ctrl-G
+changes the memory filter and Ctrl-R selects LM Studio, MLX VLM, or Ollama.
+Ctrl-U reloads
+cached metadata and current receipts. Alt-I and Alt-V review installation and
+verification for the focused artifact/runtime. Enter opens model details.
+Only a confirmed action can download files, prepare a runtime, or generate a
+test response. Verification reuses the selected runtime and files, and returns
+to the same search and artifact with refreshed readiness. Redirected invocations
+point to the cached `t config models list` command.
 
 `t config models show` remains read-only; install and measure are explicit-artifact
 actions. `--download-only` does not claim inference readiness. No list/show mode
@@ -2006,7 +2227,7 @@ the background-agent commands, including targetless `t agent background status`.
 
 `t system recovery run` opens a shared multi-select session picker. It lists
 tracked conversations still marked open on the current host. Return opens the
-verified live or holding pane, or resumes the exact saved conversation. Tab marks
+verified live pane, or resumes the exact saved conversation. Tab marks
 multiple sessions. The status markers are Open pane, Status unknown, and Restoring.
 Filter choices and sort choices stay inline, following the model library style.
 Legend labels and markers align vertically. Ctrl-F clears filters, Ctrl-X resets,
@@ -2172,6 +2393,38 @@ This adds no public command and does not select or install a model.
 Development preview: `python3 scripts/preview_local_status.py` from this
 worktree in a terminal. It uses an isolated tmux server, sample activity and
 temporary HOME/state; it never calls a model or edits real configuration.
+
+Session model controls extend this statusline with `↑` for the lead, `↳` for a
+local worker, and `C` / `L` for reported cloud / local input-plus-output tokens.
+Input already includes cached input; reasoning and cached counts are not added
+again. Cumulative reports replace their source's count, so repeated events do
+not inflate totals. Unknown usage is `—`, never an estimated zero. Counts follow
+the exact conversation and its attributed workers across a guarded handoff;
+another session's activity and stale/reused panes are excluded. `↳?` labels an
+app-hosted worker whose caller-reported thread and workspace match a unique live
+owner, while process ancestry remains unverified. Token details explain this mark.
+
+Opening or reattaching a Codex session installs a free tmux prefix shortcut for
+**Session model & tokens**. The assigned key is shown at the left of the bar;
+existing bindings and custom status content remain intact. Ready local models
+are direct actions: select one to stop the current turn and continue from its
+private checkpoint. **Return to cloud** is explicit. **Inspect tokens** is read-only
+and shows input/output counts. Escape returns without changing the model.
+This is a conditional attached-session mode, not a new public command family.
+
+The switch reuses the existing restart and native-writer release guards. It
+retains source transcripts, worktree edits and visible drafts, rejects ambiguous
+owners and non-text/oversized history or incomplete compacted checkpoints before interruption, and never
+starts a second writer. Local inference still requires an installed, verified
+model. Compacted conversations can continue when Codex retained complete user
+text; bounded assistant excerpts accompany it, while encrypted compaction items
+are excluded. A workflow that disables local inference keeps local choices unavailable.
+
+Working preview: `python3 scripts/preview_session_inference.py`. This exercises
+the real RailUI menu, usage ledger and tmux renderer with labeled sample inference
+in a disposable tmux server and isolated HOME/XDG directories. Use `m` for the
+model menu, `w` for worker activity and `f` to finish a sample request. No model
+is started and no real session is interrupted by the preview.
 
 ### Model comparison summaries
 
@@ -2406,6 +2659,44 @@ uses matched request time including prefill, never entire task duration. Costs
 are dated API estimates; savings need a compatible frontier-only baseline.
 Reports read existing local evidence only: no model start, downloads or network.
 
+### Model catalogue and usage
+
+The user-reviewed `models` noun family owns `t models ls` and `t models usage`.
+`ls` defaults to installed local models, with exact IDs, provider and explicit
+status, then exits, including in a terminal. `-a` / `--all` includes observed
+models and catalogue entries, labeled Installed / Observed / Catalogue. Only
+validated local file evidence establishes installation; cloud usage never does.
+Use shared `_table_lines` alignment and narrow stacking, plus an explicit empty
+state. JSON preserves the same scope. Default lists do not scan transcripts.
+It must never open fzf, prompt for updates, start inference or refresh metadata.
+`usage [MODEL]` browses recorded usage in a terminal; redirected output and
+`--json` print static reports. `--provider` selects an exact provider and
+`--days 7|30|90` selects the usage/correction window (default 30).
+
+Use the shared filtered profile in single-selection mode: Tab/Shift-Tab move,
+Enter opens a RailUI detail page, Esc returns to the same list/query/focus and
+then exits. Ctrl-Y cycles days; Ctrl-F pauses/restores provider/model facets;
+Ctrl-X clears facets without clearing search/days; Ctrl-G matches provider and
+Ctrl-B matches model, repeating clears. This read-only browser has no kill key.
+Days occupy one line with one active indicator. Usage rows name sessions, tokens,
+estimated USD and output tokens/sec. The selected summary explains benchmarks,
+evals and corrections, with full evidence in details. Short screens omit the
+summary preview to keep controls and a focused row visible; Enter retains details.
+
+Input/output totals include cached input once. Request timestamps select windows;
+undated historical worker requests remain excluded with explicit coverage notes.
+Usage is observed evidence, not a billing invoice. Missing pricing, speed or
+historical correction instrumentation stays not recorded. Benchmark sources and
+saved eval results retain their own dates; mixed workflow outcomes are labeled.
+Count evidenced corrective interventions separately for verifier role and cloud
+location; preserve overlap and count each corrected task once by namespaced ID.
+
+Local working preview: `python3 scripts/preview_models.py usage` (or `ls`).
+It exercises these same renderers with labeled synthetic data and temporary
+HOME/XDG state. `--state empty|unknown|partial` demonstrates missing evidence.
+From this worktree, `./bin/t models ls` and `./bin/t models usage` read real local
+evidence. No shared executable is relinked for the preview.
+
 ## Optional desktop apps
 
 `t system apps install nightr` reviews installation or adopts an existing Nightr
@@ -2447,12 +2738,14 @@ sharing editor are unchanged.
 verified close events from its available snapshot. Sorting and filtering never
 reassign the mark to another conversation. Hiding that conversation leaves no
 marked row.
-Press Ctrl-B in the filtered `t resume` picker to resume the most recent
-verified close within the command's repository or slot scope. Ctrl-B uses
-the same bounded discovery and guarded launch as `t session resume --last --wait`.
-The shortcut considers all saved history in scope, independent of the date
-window, search, filters, and marks. Return accepts the focused or marked rows.
-Ctrl-Y switches to last turn and the existing sort choices.
+In the shared open and resume picker, Ctrl-B resumes the verified close shown
+in Session actions. The target comes from the full scoped snapshot, independent
+of period, search, filters and marks. The launch rechecks the exact source and
+ownership. A verified launch can proceed while an unrelated host is offline.
+Known conflicts, active writers and unavailable source evidence still block
+launch. If the target changes, the
+shortcut refuses. Explicit `t session resume --last` requires complete
+discovery across its selected scope. Return accepts the focused or marked rows.
 
 Closure evidence comes from successful `t close` lifecycle records after writer
 release, including the open picker's close action. It is distinct from last user
@@ -2512,12 +2805,10 @@ identity. Its runtime is private and managed; no desktop app is needed.
 Verification and measurement remain separate from LM Studio even when both use
 the same downloaded artifact.
 
-Recovery holding panes preserve the original slot when exact launch settings are
-unavailable. They display real tool/model metadata and the recovery reason,
-remain one pane per eligible slot, and open through `t open REPO SLOT`. When you
-review the launch settings and confirm resume, t checks for owners locally and
-on reachable hosts. If resume fails, the holding pane explains the failure.
-Opening launch settings clears that message. Detaching leaves the holding pane available.
+Automatic recovery resumes eligible conversations directly in their original
+slots. Incomplete settings use current agent defaults and leave the conversation
+waiting for input. Opening a verified legacy holding pane resumes it in place.
+Recovery status shows ownership failures while checks retry.
 A successful canonical update migrates enabled recovery service registration and
 hooks to the installed source. Status and discovery never start that service.
 

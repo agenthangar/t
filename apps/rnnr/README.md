@@ -31,3 +31,17 @@ Set `RNNR_VERSION`, `RNNR_SIGN_IDENTITY` (Developer ID Application) and
 and its checksum-pinned cask. Verify on a clean Mac before publishing the DMG
 under the matching `rnnr-vX.Y.Z` tag and adding the cask to the AgentHangar tap.
 The guided installer and `t install rnnr` use that same cask.
+
+The **Standalone rnnr release candidate** workflow runs this process on demand
+from main. Enter the app version without a leading v. Configure the
+`rnnr-signing` environment for main with the `RNNR_SIGN_IDENTITY` variable,
+the base64 PKCS#12 certificate in `RNNR_SIGNING_CERTIFICATE_P12`, its password
+in `RNNR_SIGNING_CERTIFICATE_PASSWORD`, the PEM private key in
+`RNNR_NOTARY_KEY_P8`, and its `RNNR_NOTARY_KEY_ID` and `RNNR_NOTARY_ISSUER_ID`.
+
+After full CI passes, the workflow signs and notarizes the candidate. A fresh
+macOS runner installs the exact DMG through its generated cask, checks
+Gatekeeper and the bundled runtime, and uninstalls it. For publication use the
+`signed-rnnr` artifact from a run with a successful install job. Point the tag
+at that run's commit and mark the GitHub release as non-latest to preserve the
+standalone t update channel.

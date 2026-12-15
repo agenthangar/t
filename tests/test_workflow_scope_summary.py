@@ -110,7 +110,7 @@ def test_hub_resolves_context_once_and_only_changes_display(t_mod, workflow, mon
             views.append(kwargs['values'])
             return 'codex' if len(views) == 1 else 'back'
     before = copy.deepcopy(document)
-    assert t_mod._workflow_hub(Menu(), cfg) is None
+    assert t_mod._workflow_tool_picker(Menu(), cfg) is None
     assert len(reads) == 1 and scopes == ['codex']
     assert len(views) == 2
     assert all(view['codex'] == 'Global: standard · t: fast' for view in views)

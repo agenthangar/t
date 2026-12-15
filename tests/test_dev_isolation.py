@@ -349,6 +349,36 @@ def test_child_login_shell_keeps_invocation_source_after_chdir(trees):
     assert result.stdout.splitlines()[-1] == str(a)
 
 
+def test_holding_resume_uses_worker_helpers_inside_older_worktree(trees, monkeypatch):
+    main, older, _, home, env = trees
+    callback = '_t_auto_resume_holding_claimed'
+    old_helpers = older / 'zsh/resume.zsh'
+    old_helpers.write_text(old_helpers.read_text() + f'\nunfunction {callback}\n')
+    # Keep the real login shell, source selector and launch locks. Replace the
+    # final callback in the worker's synthetic installation to stop before tmux.
+    current_helpers = main / 'zsh/resume.zsh'
+    current_helpers.write_text(current_helpers.read_text() +
+                               f'\n{callback}() {{ print -rl -- "$@" > "$HOME/resumed"; }}\n')
+    for name in os.environ.keys() - env.keys():
+        monkeypatch.delenv(name)
+    for name, value in env.items():
+        if os.environ.get(name) != value:
+            monkeypatch.setenv(name, value)
+    monkeypatch.chdir(older)
+
+    recovery = load_script(ROOT / 'libexec/t_auto_recovery.py', 'holding_resume_source')
+    monkeypatch.setattr(recovery, 'ROOT', main)
+    sid = '01234567-89ab-cdef-0123-456789abcdef'
+    row = dict(agent='codex', sid=sid, cwd=str(older), workspace=recovery.workspace(older),
+               generation='fixture-generation', session='dev-demo-1', options=['--model', 'sample-model'], safe=True)
+    recovery.Runtime().restore(row, '', pane=('/fixture/tmux.sock', '%7'))
+
+    session, directory, saved_id, agent, launch, socket, pane = (home / 'resumed').read_text().splitlines()
+    assert (session, directory, saved_id, agent, socket, pane) == (
+        'dev-demo-1', str(older), sid, 'codex', '/fixture/tmux.sock', '%7')
+    assert shlex.split(launch)[-6:] == ['codex', 'resume', sid, '--model', 'sample-model', '--no-daemon']
+
+
 def test_two_dev_installations_never_change_shared_files(trees):
     main, a, b, home, env = trees
     before = {str(path.relative_to(home)): (path.readlink() if path.is_symlink() else path.read_bytes())
@@ -479,3 +509,21 @@ nosleep --help
                             text=True, capture_output=True, timeout=30)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == 'fresh-runtime'
+
+
+def test_recovery_appearance_selects_the_target_worktree(trees, monkeypatch):
+    main, a, b, home, _ = trees
+    appearance = load_script(ROOT / 'libexec/t_session_appearance.py', 'appearance_source')
+    for root in (a, b):
+        shutil.copy2(appearance.__file__, root / 'libexec/t_session_appearance.py')
+    monkeypatch.chdir(home)
+    monkeypatch.setattr(appearance, 'ROOT', main)
+    row = {'session': 'dev-t-3', 'pane': '%1', 'cwd': str(a), 'pane_dead': '0'}
+    recovery = {'panes': lambda _: [row]}
+    assert appearance.workspace_helper(recovery, 'install', '/socket', 'dev-t-3') == (
+        a / 'libexec/t_session_appearance.py')
+    assert appearance.workspace_helper(recovery, 'refresh', '/socket', '%1') == (
+        a / 'libexec/t_session_appearance.py')
+    assert appearance.workspace_helper(recovery, 'refresh', '/socket', '%2') is None
+    monkeypatch.setattr(appearance, 'ROOT', b)
+    assert appearance.workspace_helper(recovery, 'install', '/socket', 'dev-t-3') is None

@@ -8,6 +8,8 @@
         "tests/test_tui.py::test_shared_picker_keeps_focus_and_primary_action_visible",
         "tests/test_tui.py::test_picker_notice_keeps_focused_choice_visible",
         "tests/test_tui.py::test_unset_gap_checklist_keeps_viewport_focus_and_action_visible",
+        "tests/test_tui.py::test_reset_row_keeps_gap_and_amber_label",
+        "tests/test_tui.py::test_menu_footer_actions_share_group",
         "tests/test_design_geometry.py::test_rail_columns_keep_coordinates",
         "tests/test_resume_wait.py::test_resume_wait_rail_layout"
       ],
@@ -34,7 +36,33 @@
         "tests/test_picker_ui.py::test_resume_pan_excludes_details_preview_and_survives_resize_cancel",
         "tests/test_picker_ui.py::test_narrow_tall_picker_separates_filters_and_sort",
         "tests/test_recovery_run.py::test_picker_filters_and_sort",
-        "tests/test_recovery_run.py::test_recovery_picker_keyboard_and_resize"
+        "tests/test_recovery_run.py::test_recovery_picker_keyboard_and_resize",
+        "tests/test_picker_ui.py::test_unified_picker_matches_approved_mockup",
+        "tests/test_picker_ui.py::test_unified_picker_searches_titles_only_and_keeps_saved_parent",
+        "tests/test_picker_ui.py::test_unified_marks_survive_filters_and_title_search",
+        "tests/test_picker_ui.py::test_public_open_aligns_title_actions_and_resizes_visible_columns",
+        "tests/test_picker_ui.py::test_public_open_keeps_layout_fixed_during_refresh_and_hydration",
+        "tests/test_picker_ui.py::test_public_open_reveals_and_scrolls_associated_prs",
+        "tests/test_picker_ui.py::test_open_changes_history_period_with_query_and_hidden_mark",
+        "tests/test_picker_ui.py::test_public_open_filters_exact_last_closed_child",
+        "tests/test_picker_ui.py::test_unified_picker_combines_repository_and_unattached",
+        "tests/test_picker_ui.py::test_public_resume_ctrl_b_resumes_exact_last_closed",
+        "tests/test_picker_ui.py::test_public_resume_ctrl_b_keeps_picker_open_without_unique_close",
+        "tests/test_picker_ui.py::test_public_open_cycles_actual_pr_states",
+        "tests/test_picker_filters.py::test_unified_resume_pr_badges_color_trailing_markers",
+        "tests/test_picker_viewport.py::test_unified_column_bounds_preserve_full_aliases_and_titles",
+        "tests/test_picker_viewport.py::test_visible_widths_follow_scope_and_keep_unfiltered_metadata",
+        "tests/test_picker_filters.py::test_clear_filters_and_compatibility_reset_preserve_custom_period",
+        "tests/test_picker_filters.py::test_last_closed_filter_reveals_full_scope_winner_outside_period",
+        "tests/test_resume_last.py::test_last_launch_refresh_refuses_invalidated_identity",
+        "tests/test_resume_last.py::test_picker_close_accepts_exact_local_evidence_despite_unrelated_offline_peer",
+        "tests/test_resume_last.py::test_picker_close_refuses_unavailable_exact_source",
+        "tests/test_resume_last.py::test_picker_close_refuses_conflicting_source_evidence",
+        "tests/test_resume_last.py::test_picker_close_ownership_probe_requires_related_peers_only",
+        "tests/test_picker_ui.py::test_public_open_observes_idle_host_changes_with_unchanged_rows",
+        "tests/test_picker_ui.py::test_unified_saved_row_edges_follow_terminal_resize",
+        "tests/test_picker_ui.py::test_unified_resize_with_wheel_input_keeps_marks_and_accepts_return",
+        "tests/test_picker_ui.py::test_public_session_picker_defaults_and_actions"
       ],
       "renderers": [
         "fzf"
@@ -47,6 +75,14 @@
       "renderers": [
         "plain"
       ]
+    },
+    "model-library": {
+      "tests": [
+        "tests/test_model_library.py::test_library_terminal",
+        "tests/test_model_library.py::test_library_management_examples",
+        "tests/test_model_library.py::test_blocked_review_and_verified_retry"
+      ],
+      "renderers": ["mixed"]
     },
     "history": {
       "tests": [
@@ -109,6 +145,8 @@
         "tests/test_workflow_resets.py::test_grouped_workflow_viewport_and_reset_focus",
         "tests/test_workflow_tui.py::test_workflow_tui_narrow",
         "tests/test_workflow_tui.py::test_workflow_stage_background_row_geometry",
+        "tests/test_workflow_tui.py::test_build_and_deliver_are_described_and_expand_with_keyboard",
+        "tests/test_workflow_tui.py::test_workflow_stage_picker_one_model_reset_uses_real_checkboxes",
         "tests/test_session_appearance.py::test_workflow_line_uses_resolved_models_and_active_palette",
         "tests/test_workflow_assignments.py::test_assignment_picker_keyboard_and_narrow_viewport"
       ],
@@ -124,7 +162,8 @@
     },
     "session-table": {
       "tests": [
-        "tests/test_usage.py::test_approved_session_layout"
+        "tests/test_usage.py::test_approved_session_layout",
+        "tests/test_session_columns.py::test_session_columns_and_priority"
       ],
       "renderers": []
     },
@@ -160,8 +199,7 @@
     "nightr": {
       "renderers": [],
       "tests": [
-        "tests/test_nightr.py::test_nightr_install_review_cancel_uses_real_rail",
-        "tests/test_nightr.py::test_nightr_status_public_route_is_static",
+        "tests/test_app_handoff.py::test_app_review_handoff_restores_terminal",
         "tests/test_config.py::test_config_nosleep_opens_shared_editor_only_with_clean_hub"
       ]
     }

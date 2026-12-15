@@ -106,7 +106,7 @@ _dev_recovery_watch() {{ :; }}
     launch = shlex.join([sys.executable, str(REPO_ROOT/'libexec/t_auto_recovery.py'), 'launch',
                         'claude', *auto.resume_argv(row)])
     script = '_dev_with_launch_locks ' + shlex.join([str(work), SID, '_t_auto_restore_claimed',
-                                                     'dev-api-1', str(work), SID, 'claude', launch])
+                                                     'dev-api-1', str(work), SID, 'claude', launch, row['generation']])
     started = subprocess.run(['zsh', '-lic', script], env=env, capture_output=True, text=True, timeout=20)
     assert started.returncode == 0, started.stderr
     until(lambda: (home/'restored.json').exists(), timeout=10,

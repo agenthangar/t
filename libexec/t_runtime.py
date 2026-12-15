@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 import runpy
 import shlex
-import socket
+import socket as unix_socket
 import stat
 import subprocess
 import sys
@@ -34,6 +34,9 @@ FILES = {
     'recoverywatcher': ('libexec/t_recovery.py', 'libexec/t_runtime.py', 'libexec/t_runtime_dispatch.py'),
     'discoverydaemon': ('libexec/t_live_inventory.py', 'libexec/t_session_cache.py', 'libexec/t_session_discovery.py'),
 }
+
+
+import socket
 
 
 def private_root():

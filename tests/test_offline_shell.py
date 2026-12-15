@@ -4,6 +4,7 @@ from pathlib import Path
 import shlex
 import signal
 import subprocess
+import tempfile
 from types import SimpleNamespace
 
 import pytest
@@ -188,3 +189,89 @@ def test_cli_reports_errors_and_handles_terminal_close(shell, monkeypatch, error
     assert shell.cli() == code
     with pytest.raises(SystemExit) as stopped: handlers[signal.SIGHUP](signal.SIGHUP, None)
     assert stopped.value.code == 128+signal.SIGHUP
+
+
+@pytest.fixture
+def controller_directory(shell, monkeypatch):
+    # macOS Unix socket paths have a small length limit.
+    with tempfile.TemporaryDirectory(prefix='t-offctl-', dir='/tmp') as private:
+        directory = Path(private) / 'control'
+        monkeypatch.setattr(shell, 'control_directory', lambda: directory)
+        yield directory
+
+
+def test_switchable_transport_closes_existing_tunnels_and_allows_reconnect(
+        shell, monkeypatch, tmp_path, controller_directory):
+    import socket
+    import socketserver
+    import threading
+
+    class Echo(socketserver.BaseRequestHandler):
+        def handle(self):
+            while data := self.request.recv(128):
+                self.request.sendall(data)
+
+    state = tmp_path / 'network-state'
+    state.write_text('up 0')
+    connect = socket.create_connection
+    with shell.control_listener(state), \
+         socketserver.ThreadingTCPServer(('127.0.0.1', 0), Echo) as echo, \
+         socketserver.ThreadingTCPServer(('127.0.0.1', 0), shell.CloudTunnel) as proxy:
+        proxy.state = state
+        for server in (echo, proxy):
+            server.daemon_threads = True
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+        monkeypatch.setattr(socket, 'create_connection',
+                            lambda address, timeout: connect(echo.server_address, timeout)
+                            if address == ('chatgpt.com', 443) else pytest.fail('unexpected destination'))
+        try:
+            def open_tunnel(target='chatgpt.com:443'):
+                connection = connect(proxy.server_address, 2)
+                connection.sendall(f'CONNECT {target} HTTP/1.1\r\n\r\n'.encode())
+                return connection
+
+            with open_tunnel() as connection:
+                assert b'200 Connection Established' in connection.recv(1024)
+                connection.sendall(b'first turn')
+                assert connection.recv(128) == b'first turn'
+                assert shell.main(['off']) == 0
+                assert connection.recv(128) == b''
+            with open_tunnel() as connection:
+                assert connection.recv(128) == b''
+            assert shell.main(['on']) == 0
+            with open_tunnel() as connection:
+                assert b'200 Connection Established' in connection.recv(1024)
+                connection.sendall(b'restored')
+                assert connection.recv(128) == b'restored'
+            with open_tunnel('example.org:443') as connection:
+                assert b'403 Forbidden' in connection.recv(1024)
+        finally:
+            proxy.shutdown()
+            echo.shutdown()
+
+
+
+def test_external_control_needs_neither_terminal_nor_sandbox_environment(
+        shell, monkeypatch, tmp_path, capsys, controller_directory):
+    monkeypatch.delenv('T_OFFLINE_CONTROLLED', raising=False)
+    monkeypatch.delenv('TMUX', raising=False)
+    monkeypatch.delenv('TMUX_PANE', raising=False)
+    monkeypatch.setattr(shell.sys.stdin, 'isatty', lambda: False)
+    monkeypatch.setattr(shell.sys.stdout, 'isatty', lambda: False)
+
+    def interactive(sandbox, env):
+        for command in ('status', 'off', 'status', 'on'):
+            assert shell.main([command]) == 0
+        with pytest.raises(RuntimeError, match='already running'):
+            with shell.control_listener(tmp_path / 'other-state'):
+                pytest.fail('A second controller started')
+        return 7
+
+    monkeypatch.setattr(shell, 'interactive_shell', interactive)
+    assert shell.switchable_shell([], {}, tmp_path) == 7
+    output = capsys.readouterr().out
+    assert output.count('Cloud connection: online') == 2
+    assert output.count('Cloud connection: offline') == 2
+    assert not (controller_directory / 'control.sock').exists()
+    with pytest.raises(RuntimeError, match='No controllable offline shell'):
+        shell.main(['off'])

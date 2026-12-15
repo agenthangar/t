@@ -326,3 +326,13 @@ def test_empty_local_start_does_not_consume_cloud_return_offer(offline, tmp_path
         'lead': lambda argv, **kw: kw['runner'](['codex', '--model', 'local'], {})})
     assert m.recover(['codex'], policy(), tmp_path) == 0
     assert len(stages) == 3 and offers == [1]
+
+
+def test_saved_pause_policy_supervises_configured_retries(offline, monkeypatch):
+    local = load_script(ROOT/'libexec/t_local_inference.py', 'startup_policy_test')
+    calls = []
+    monkeypatch.setattr(local.subprocess, 'call', lambda argv: calls.append(argv) or 17)
+    monkeypatch.setattr(local, 'helper', lambda name: {'launch_options': lambda *a: None,
+        'supervise': lambda argv, chosen, cwd: calls.append((argv, chosen['cloud_retry_seconds'])) or 17})
+    assert local.lead(['codex'], chosen=dict(policy(), on_cloud_failure='pause')) == 17
+    assert calls == [(['codex'], 300)]

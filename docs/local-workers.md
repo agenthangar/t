@@ -39,15 +39,16 @@ policy, not an offline-tools or filesystem security boundary.
 
 ## When the internet is unavailable
 
-Open `t workflow` → Codex → your workflow → **Inference & routing** →
-**On cloud connection failure**. Choose **Pause and retry** (the default),
-**Ask which local model**, or **Continue locally with selected model**, then review
-and save. This extends the
-existing workflow command; it adds no new public command or required flag.
+Managed interactive Codex sessions default to **Ask which local model**.
+Open **Inference & routing → Cloud connection failure** in your Codex workflow
+to change the retry window or choose **Pause** or **Continue locally**. Delegation
+and cloud recovery have separate settings.
 Install and verify the model beforehand with `t config models install MODEL`.
 For planned offline work, choose **Local only** and the explicit model directly.
 
-Continue locally applies to **fresh native Codex CLI launches** made through t.
+Prompted recovery applies to fresh managed Codex CLI sessions and carries their
+work forward when connectivity drops during a turn. Saved resumes use native
+cloud retries because their history may be incomplete.
 It starts an owned Codex app-server and attaches the native terminal UI through a
 private Unix socket. This requires app-server stdio and Unix `--remote` support
 (verified with Codex CLI 0.164.0). Approvals pass through unchanged. The supervisor watches
@@ -148,7 +149,7 @@ t config models measure mlx-community/Qwen3.8-27B-8bit
 ```
 
 `list` and `show` are read-only and never start inference or open a picker.
-`--provider lmstudio|ollama` filters or disambiguates artifacts. All commands
+`--provider lmstudio|mlx-vlm|ollama` filters or disambiguates artifacts. All commands
 accept `--json` and `--context TOKENS` (default 32768). `refresh` updates the existing public Ollama/LiveBench metadata
 cache; curated MLX identities and publisher scores ship with t and are not scraped
 or silently replaced. Model installation pins the current Hugging Face commit,
@@ -251,10 +252,21 @@ local models. Other terminals and system network settings are untouched. The
 shell uses your normal configuration and filesystem permissions; preexisting
 local services, including LM Studio, remain outside the network restriction.
 
-Type `exit` to return to your online shell. This also closes the launcher's
-private tmux sessions. It never kills the normal tmux server. The restriction
-cannot be lifted inside a running sandboxed process; this is an offline-start
-test, not a live connectivity-toggle test.
+Type `exit` to close the shell and its private tmux sessions.
+
+To test a connection loss during active cloud work, start a controllable
+shell in your worktree:
+
+```sh
+python3 scripts/offline_shell.py start
+t open t --new -l --codex
+```
+
+From another terminal window, run `python3 scripts/offline_shell.py off` using
+the same checkout or the script's absolute path. Run it with `on` to restore
+access and `status` to check. These commands target the running test shell
+for your macOS user. The test shell cuts existing Codex cloud connections
+and leaves local models reachable over loopback.
 
 To check network denial and private-tmux isolation without opening an interactive
 shell or running a model:
@@ -264,8 +276,8 @@ python3 scripts/offline_shell.py --check
 ```
 
 The checks are bounded and report failures directly. No model download or
-inference is required. Choose **Ask which local model** in the workflow to test
-the recovery picker; `-l` itself selects the local machine, not local inference.
+inference is required. Use the default **Ask which local model** recovery policy
+to test the picker. `-l` selects the local machine.
 If cloud startup fails before creating a conversation, `t open` attaches to the
 owned **Start locally** picker. The local action starts with the workflow's
 ready, memory-fit model, or the first eligible model. Use Left/Right on that row
@@ -285,6 +297,7 @@ After installing the 27B artifact, run:
 python3 scripts/test_local_inference_e2e.py --mode hybrid
 python3 scripts/test_local_inference_e2e.py --mode local-only
 python3 scripts/test_offline_e2e.py
+python3 scripts/test_offline_e2e.py --startup
 ```
 
 These commands use real inference and are never invoked by routine CI. Hybrid

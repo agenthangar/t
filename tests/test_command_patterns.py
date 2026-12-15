@@ -174,3 +174,21 @@ def test_display_schema_lint_rejects_missing_detail_or_policy_drift(change, need
     elif change == 'untyped_model_metadata':
         history['json']['conversation_types'].pop('model')
     assert any(needle in error for error in lint_module().check_display_contracts(contract))
+
+
+def test_visual_design_contract_rejects_missing_shared_source_and_evidence(tmp_path):
+    import copy
+    lint = lint_module()
+    assert lint.check_visual_design(CONTRACT) == []
+    bad = copy.deepcopy(CONTRACT)
+    bad['visual_design'] = {}
+    assert len(lint.check_visual_design(bad)) >= 2
+    for name in ('bin/t', 'ui/fzf.sh', 'libexec/t_picker_filters.py'):
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text((ROOT / name).read_text())
+    (tmp_path / 'ui/fzf.sh').write_text("command fzf --color='header:cyan,bg+:23'\n")
+    errors = lint.check_visual_design(CONTRACT, root=tmp_path)
+    assert any('shared terminal theme' in error for error in errors)
+    assert any('fzf palette' in error for error in errors)
+    assert any('missing command contract test file' in error for error in errors)

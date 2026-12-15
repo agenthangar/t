@@ -16,9 +16,16 @@ display_width = _DISPLAY['display_width']
 _SORT = runpy.run_path(str(Path(__file__).with_name('t_session_sort.py')))
 
 
+ROLES = {'heading': '36', 'action': '39', 'hint': '2', 'active': '1;4;36',
+         'success': '32', 'warning': '33', 'bold': '1', 'reverse': '7',
+         'focus': '48;5;23;97', 'reset': '0'}
+
+clip_columns = _DISPLAY['clip_columns']
+
+
 def key_labels(text, platform=None, compact=False):
     mac = (platform or sys.platform) == 'darwin'
-    text = re.sub(r'Ctrl-([A-Za-z/])', lambda m: ('⌃' if mac else '^' if compact else 'Ctrl-') + m[1].upper(), text, flags=re.IGNORECASE)
+    text = re.sub(r'Ctrl-([A-Za-z/\]])', lambda m: ('⌃' if mac else '^' if compact else 'Ctrl-') + m[1].upper(), text, flags=re.IGNORECASE)
     text = re.sub(r'Alt-([A-Za-z])', lambda m: ('⌥' if mac else 'M-' if compact else 'Alt-') + m[1].upper(), text, flags=re.IGNORECASE)
     if mac:
         for pattern, label in ((r'\b[Ee]nter\b', '↩' if compact else '↩ Return'),
@@ -31,10 +38,19 @@ def key_labels(text, platform=None, compact=False):
 def paint(text, role='hint'):
     if 'NO_COLOR' in os.environ or os.environ.get('TERM') == 'dumb':
         return text
-    code = {'heading': '36', 'action': '37', 'key': '1;97', 'hint': '90', 'active': '1;4;96',
+    # Keep supporting text at the same readable intensity. Reserve bold for
+    # the top action rail; active filters/sorts use color and underline alone.
+    code = {'heading': '36', 'action': '37', 'key': '1;97', 'hint': '37', 'active': '4;96',
             'selected': '1;4;97;48;5;23', 'current': '1;36', 'progress': '1;96', 'warning': '33', 'primary': '92',
             'agent-codex': '94', 'agent-claude': '38;5;215'}[role]
     return '\033[' + code + 'm' + text + '\033[0m' if text else ''
+
+
+def picker_sort_heading(label, width, arrow='', color=False):
+    """Reserve the same cells in every sort state and accent only the arrow."""
+    suffix = (' ' + (paint(arrow, 'sort-indicator') if color else arrow)) if arrow else ''
+    padding = max(0, width - display_width(label) - (1 + display_width(arrow) if arrow else 0))
+    return label + suffix + ' ' * padding
 
 
 def control_rows(parts, width, selected=(), compact=False, color=False, selected_role='active', separator=' · ', platform=None):
@@ -120,7 +136,7 @@ PICKER_CONTENT_PRIORITY = ('legend', 'status-detail', 'filter', 'sort', 'filter-
 
 
 def picker_section_rows(sections, *, short=False, budget=None, breaks=PICKER_BREAK_PRIORITY,
-                        optional=PICKER_CONTENT_PRIORITY):
+                        optional=PICKER_CONTENT_PRIORITY, format_group=None):
     """Stack present sections, giving blank rows back before optional content."""
     groups = {name: lines for name, lines in sections.items() if lines}
     gaps = set() if short else set(breaks).intersection(groups)
@@ -136,7 +152,12 @@ def picker_section_rows(sections, *, short=False, budget=None, breaks=PICKER_BRE
             if size <= budget:
                 break
             size -= len(groups.pop(name, ()))
-    return [line for name, lines in groups.items() for line in ([''] if name in gaps else []) + lines]
+    rows = []
+    for name, lines in groups.items():
+        if name in gaps:
+            rows.append('')
+        rows.extend(format_group(name, lines) if format_group else lines)
+    return rows
 
 
 def sort_rows(mode, width, enabled=True, compact=False, color=False, include_turn=True, include_closed=False, selected_role='active'):
@@ -156,7 +177,7 @@ def chrome(text, title='', compact=False):
     lines = text.rstrip('\n').splitlines()
     history = title == 'HISTORY'
     title = 'HOTKEYS' if history else title
-    result = [paint(title.upper(), 'heading')] if title and not compact else []
+    result = [paint(title.upper(), 'primary-heading')] if title and not compact else []
     active_sort = ''
     for line in lines:
         if compact and not line:
@@ -172,7 +193,7 @@ def chrome(text, title='', compact=False):
         if active_sort and any(part in ('last closed', 'last turn', 'turn', 'repo', 'agent', 'host', 'session') for part in line.split(' · ')):
             result += control_rows(line.split(' · '), width, [active_sort], compact, True)
             continue
-        role = 'action' if re.match(r'(Enter|↩)', line) else 'heading' if line.startswith(('View:', 'FILTERS')) else 'hint'
+        role = 'primary' if re.match(r'(Enter|↩)', line) else 'heading' if line.startswith(('View:', 'FILTERS')) else 'hint'
         result.extend(paint(part, role) for part in wrap_columns(key_labels(line, compact=compact), width))
     # The final blank header row separates chrome from results. Short screens
     # give this space back before losing any control or focused result.
@@ -181,7 +202,80 @@ def chrome(text, title='', compact=False):
     return '\n'.join(result) + '\n'
 
 
+
+
+def color_enabled(tty=True):
+    return bool(tty and 'NO_COLOR' not in os.environ
+                and os.environ.get('CLICOLOR') != '0' and os.environ.get('TERM') != 'dumb')
+
+
+def light_background():
+    return os.environ.get('COLORFGBG', '').split(';')[-1] in ('7', '15')
+
+
+def ansi(role, tty=True):
+    return '\033[' + role_code(role) + 'm' if color_enabled(tty) else ''
+
+
+def role_code(role):
+    code = ROLES[role]
+    if light_background():
+        code = {'heading': '34', 'active': '1;4;34', 'focus': '48;5;153;30'}.get(role, code)
+    return code
+
+
+def fzf_colors():
+    if not color_enabled():
+        return 'bw'
+    accent = 'blue' if light_background() else 'cyan'
+    focus = 'fg+:black,bg+:153,hl+:blue:underline' if light_background() else 'fg+:white,bg+:23,hl+:white:underline'
+    return f'fg:-1,bg:-1,{focus},hl:{accent},pointer:{accent},marker:green,header:{accent},prompt:{accent},border:bright-black'
+
+
+def key_grid(items, width, *, columns=4, compact=True):
+    """Fixed columns, measured in terminal cells before styling or truncation."""
+    items = [key_labels(item, compact=compact) for item in items]
+    if not items:
+        return []
+    minimum = min(20, max(12, max(map(display_width, items)) + 2))
+    columns = min(columns, len(items), max(1, (width + 2) // minimum))
+    cell = (width + 2) // columns
+    lines = []
+    for offset in range(0, len(items), columns):
+        row = items[offset:offset + columns]
+        cells = [clip_columns(item, cell - 2) for item in row]
+        lines.append(''.join(item + ' ' * (cell - display_width(item)) for item in cells).rstrip())
+    return lines
+
+
+def show_keys():
+    """Read-only RailUI page inside fzf's execute handoff; no session actions."""
+    from t_picker_filters import open_keys
+    helpers = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/t'))
+    original = sys.stdin, sys.stdout
+    with open('/dev/tty') as input_stream, open('/dev/tty', 'w') as output_stream:
+        try:
+            sys.stdin, sys.stdout = input_stream, output_stream
+            ui = helpers['_RailUI']()
+            try:
+                ui.raw(signals=False)
+                ui.out.write('\033[2J\033[H')
+                body = ['      ' + line for line in open_keys(max(12, ui.cols() - 8)).splitlines()[2:-1]]
+                return ui.page('Sessions · All keys', body, ('esc', 'help', 'abort'),
+                               keys='Esc Back · Ctrl-/ Back · Ctrl-C Cancel') == 'abort'
+            finally:
+                ui.restore()
+        finally:
+            sys.stdin, sys.stdout = original
+
+
 if __name__ == '__main__':
+    if sys.argv[1:] == ['--shell-codes']:
+        print(' '.join(role_code(role) for role in ('success', 'heading', 'hint', 'bold', 'reset', 'warning')))
+        sys.exit(0)
+    if sys.argv[1:] == ['--fzf-colors']:
+        print(fzf_colors())
+        sys.exit(0)
     compact = int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24') <= 14
     title = sys.argv[1] if len(sys.argv) > 1 else ''
     sys.stdout.write(chrome(sys.stdin.read(), title, compact))

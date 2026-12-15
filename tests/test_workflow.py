@@ -56,6 +56,16 @@ class Menu(ConfigMenu):
             assert picked is None or isinstance(picked, list) and all(value in dict(rows) for value in picked)
             assert 0 <= default < len(rows)
             return picked
+        if kwargs.get('focused_shortcuts'):
+            picked = next(self.picks)
+            if isinstance(picked, tuple) and len(picked) == 2 and isinstance(picked[1], tuple):
+                action, focus = picked
+                assert action in kwargs['focused_shortcuts'].values()
+                assert focus in kwargs['focused_items']
+            else:
+                assert picked is None or picked in dict(rows), (label, picked, rows)
+            assert 0 <= default < len(rows)
+            return picked
         return super().pick(label, rows, default=default, **kwargs)
 
 
@@ -71,6 +81,13 @@ def workflow(tmp_path, monkeypatch):
     monkeypatch.delenv('VISUAL', raising=False)
     monkeypatch.delenv('EDITOR', raising=False)
     return module
+
+
+def legacy_defaults(workflow):
+    """Seed the pre-stage-plan document for explicit legacy editor coverage."""
+    document = workflow.defaults()
+    document['workflows']['standard'].pop('stage_plan', None)
+    return document
 
 
 def native_paths():
@@ -427,9 +444,10 @@ def test_menu_workflow_save_and_cancel(workflow, t_mod, tmp_path, monkeypatch, c
     monkeypatch.setattr(t_mod, 'zsh_capture', lambda snippet: '')
     cfg = t_mod.Config()
     cfg.repos = {'api': str(tmp_path.resolve() / 'repo')}
-    choices = ['workflow', 'codex', 'defaults', 'back', 'back', 'repos', 'api', 'workflow', 'codex', 'workflow', '__disabled__', 'back', 'back', 'back', '__back__']
-    choices += ['save'] if save else ['cancel', 'discard']
-    ui = Menu(choices)
+    choices = ['workflow', 'customize', 'reset', 'back', 'add', 'back', 'repos', 'api', 'workflow',
+               'name:reviewed', 'back', None, 'back']
+    choices += ['save'] if save else [None, 'discard']
+    ui = Menu(choices, inputs=["reviewed"])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == (0 if save else 130)
     assert ui.restored
@@ -441,8 +459,10 @@ def test_menu_workflow_save_and_cancel(workflow, t_mod, tmp_path, monkeypatch, c
     assert w.config_path().exists() is save
     if save:
         document, _ = w.load()
-        assert document['workflows']['standard'] == w.tool_defaults('codex')['workflows']['standard']
-        assert document['repositories'][cfg.repos['api']]['excluded'] is True
+        expected = copy.deepcopy(w.tool_defaults('codex')['workflows']['standard'])
+        expected.pop('instructions', None)  # Shared defaults use the built-in instruction policy.
+        assert document['workflows']['standard'] == expected
+        assert document['repositories'][cfg.repos['api']]['workflow'] == 'reviewed'
         assert all(path.exists() for path in native_paths())
     else:
         assert not any(path.exists() for path in native_paths())
@@ -524,7 +544,7 @@ def test_combined_config_save_is_one_transaction(workflow, t_mod, tmp_path, monk
     codex.write_text('keep native prose\n')
     if malformed:
         claude.write_text(w.END)
-    ui = Menu(['workflow', 'codex', 'defaults', 'back', 'back', 'tool', selected, 'save'])
+    ui = Menu(['workflow', 'customize', 'reset', 'back', 'back', 'tools', 'tool', selected, 'save'])
     review = []
     ui.page = lambda title, lines, *a, **kw: review.extend(lines) or 'enter'
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
@@ -558,7 +578,7 @@ def test_nested_workflow_commands(workflow, t_mod, monkeypatch, tmp_path, capsys
     assert t_mod.main([*prefix, 'list']) == 0
     output = capsys.readouterr().out
     assert 'Workflow for the global default.' in output and 'recommended defaults (not saved)' in output
-    assert 'Enabled: yes' in output and all(word in output for word in ('STEP', 'MODEL', 'REASONING', 'SOURCE', 'Planning', 'Implementation', 'Review'))
+    assert 'Enabled: yes' in output and all(word in output for word in ('STEP', 'MODEL', 'REASONING', 'SOURCE', 'Plan', 'Review'))
     assert not workflow.config_path().exists()
     for flags in ([], ['--repo', 'api']):
         assert t_mod.main([*prefix, 'list', *flags, '--json']) == 0
@@ -791,6 +811,9 @@ def test_workflow_stage_controls_preserve_launch_settings(workflow, t_mod, monke
     w = workflow
     monkeypatch.setattr(t_mod, '_workflow', lambda: vars(w))
     cfg = SimpleNamespace(repos={'api': str(tmp_path / 'api')}, models={'codex': 'launch'}, efforts={'codex': 'high'})
+    # Opening an old schedule preserves its saved launch settings.
+    t_mod._workflow_session(cfg)
+    cfg._workflow_document['workflows']['standard']['stage_plan']['workflow'] = list(w.MODEL_STAGES)
     discoveries = []
     def discover(agent):
         discoveries.append(agent)
@@ -807,8 +830,9 @@ def test_workflow_stage_controls_preserve_launch_settings(workflow, t_mod, monke
     t_mod._config_workflow_tool(ui, cfg)
     policy = cfg._workflow_document['workflows']['standard']
     assert policy['planning'] == {'model': 'custom-model', 'effort': 'ultra'}
-    assert policy['implementation'] == {'model': 'catalog-model', 'effort': 'medium'}
-    assert policy['review']['effort'] == 'low' and not policy['enabled']
+    assert policy['implementation'] == w.DEFAULT['implementation']
+    assert policy['review'] == {'model': 'catalog-model', 'effort': 'low'}
+    assert not policy['enabled']
     assert cfg.models == {'codex': 'launch'} and cfg.efforts == {'codex': 'high'}
     assert discoveries == ['codex', 'codex']
     assert t_mod._workflow_pending(cfg) and not w.config_path().exists()
@@ -842,13 +866,13 @@ def test_clear_text_instructions_discard_keeps_original(workflow, t_mod, monkeyp
     monkeypatch.setattr(t_mod, 'CONFIG', str(tmp_path / 'absent'))
     monkeypatch.setattr(t_mod, 'zsh_capture', lambda _: '')
     monkeypatch.setattr(workflow, 'save', lambda *args, **kwargs: pytest.fail('discard must not save'))
-    ui = Menu(['workflow', 'codex', 'customize', 'instructions', 'clear', 'back', 'back', 'back', 'back', 'cancel', 'discard'])
+    ui = Menu(['instructions', 'clear', 'back', 'back', 'back', 'back', 'discard'])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     cfg = t_mod.Config()
     t_mod._workflow_session(cfg)
     initial = copy.deepcopy(cfg._workflow_document)
     assert initial['workflows']['standard']['instructions']
-    assert t_mod._config_wizard(cfg) is None
+    assert t_mod._config_wizard(cfg, workflows_only=True, workflow_target=('codex', 'standard')) is None
     assert cfg._workflow_document == initial
     assert not t_mod._workflow_pending(cfg)
     assert not workflow.config_path().exists()
@@ -937,7 +961,7 @@ def test_behavior_options_render_and_copy_independently(workflow, tmp_path, key,
         assert '1. Plan with' not in rendered and 'authorizes sub-agent' not in rendered
         assert 'Model stages are disabled' in rendered
         assert w.catalogue(doc)['workflows']['standard']['behaviors'] == {key: value}
-        doc = w.action(doc, 'add', 'copy')
+        doc = w.action(doc, 'add', 'copy', from_name='standard')
         doc = w.action(doc, 'use', 'copy', repo)
         inline = w.resolved(doc, repo)
         doc = w.update(doc, inline, repo)
@@ -974,7 +998,7 @@ def test_staged_guidance_keeps_main_on_implementation_and_bounds_delegation(work
     assert 'Keep the main conversation on gpt-6.1-sol for routine discussion, coding and follow-ups' in text
     assert 'default reasoning effort: medium' in text
     assert 'Plan with a bounded gpt-6.1-sol sub-agent' in text
-    assert 'Implement in the main conversation with gpt-6.1-sol' in text
+    assert 'The main conversation carries out the work between selected stages' in text
     assert 'Review with a bounded gpt-6-astra sub-agent' in text
     assert 'The main conversation owns fixes' in text
     assert 'explicit model and concrete reasoning settings' in text
@@ -1008,7 +1032,7 @@ def test_stage_toggle_scope_and_precedence(workflow, t_mod, monkeypatch, tmp_pat
     review = '\n'.join(t_mod._workflow_review(doc))
     assert 'Model stages: disabled' in review and 'When to open PR: Only when I ask' in review
     scoped_review = review.split('Repository ' + repo + ':', 1)[1]
-    assert 'Planning:' not in scoped_review and 'saved-model' not in scoped_review
+    assert 'Plan:' not in scoped_review and 'saved-model' not in scoped_review
     policy['stages_enabled'] = True
     doc = w.update(doc, policy, repo)
     rendered = w.render(doc, repository=repo)
@@ -1041,13 +1065,14 @@ def test_behavior_menu_save_or_discard(workflow, t_mod, monkeypatch, tmp_path, s
     local = tmp_path / 'local.zsh'
     local.write_text('# untouched\n')
     monkeypatch.setenv('T_LOCAL_RC', str(local))
-    picks = ['workflow', 'codex', 'customize', 'stages_enabled', [], 'behaviors',
-             'pull_requests', 'pr_review', 'skip', 'pr_open', 'automatic', 'pr_state', 'draft',
-             'pr_merge', 'on_request', 'back',
-             'local_preview', 'local_preview', 'when_ready', 'cli', 'cli_preview', 'install', 'cli_launch', 'automatic', 'back',
-             'frontend', 'frontend_implement_before_approval', 'no', 'frontend_preview', 'fast_reload', 'back', 'back',
-             'tests', 'test_timing', 'pr_ci', 'back', 'back', 'back', 'back', 'back']
-    picks += ['save'] if save else ['cancel', 'discard']
+    picks = ['workflow', 'customize', 'stage_plan', ('toggle', ('stage', 'planning')),
+             ('toggle', ('stage', 'review')), 'back',
+             'preview_pr_approval', 'required', 'pull_requests', 'pr_open', 'automatic',
+             'pr_state', 'draft', 'pr_merge', 'on_request', 'back',
+             'cli_preview', 'cli_preview', 'install', 'cli_launch', 'automatic', 'back',
+             'frontend_design', 'frontend_design', ['html', 'app'], 'frontend_preview', 'fast_reload', 'back',
+             'before_pr', 'test_timing', 'pr_ci', 'back', 'back', 'back']
+    picks += ['save'] if save else [None, 'discard']
     ui = Menu(picks)
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     assert t_mod.cmd_config(t_mod.Config(), SimpleNamespace(show=False)) == (0 if save else 130)
@@ -1055,9 +1080,10 @@ def test_behavior_menu_save_or_discard(workflow, t_mod, monkeypatch, tmp_path, s
     assert local.read_text() == '# untouched\n'
     if save:
         policy = w.load()[0]['workflows']['standard']
-        assert not policy['stages_enabled'] and policy['planning'] == w.DEFAULT['planning']
-        assert policy['behaviors'] == {'pr_review': 'skip', 'pr_open': 'automatic', 'pr_state': 'draft', 'pr_merge': 'on_request',
-                                       'local_preview': 'when_ready', 'frontend_implement_before_approval': 'no', 'cli_preview': 'install', 'cli_launch': 'automatic',
+        assert w.stage_plan(policy, 'workflow') == [] and policy['planning'] == w.DEFAULT['planning']
+        assert policy['behaviors'] == {'preview_pr_approval': 'required', 'frontend_preview_pr_approval': 'required',
+                                       'cli_preview_pr_approval': 'required', 'pr_open': 'automatic', 'pr_state': 'draft', 'pr_merge': 'on_request',
+                                       'frontend_design': 'html_then_app', 'cli_preview': 'install', 'cli_launch': 'automatic',
                                        'frontend_preview': 'fast_reload', 'test_timing': 'pr_ci'}
         instructions = w.render(w.load()[0])
         assert 'Open pull requests as drafts' in instructions
@@ -1070,23 +1096,26 @@ def test_behavior_menu_noop_clear_and_excluded_edit(workflow, t_mod, monkeypatch
     monkeypatch.setattr(t_mod, '_workflow', lambda: vars(w))
     cfg = SimpleNamespace(repos={'api': str(tmp_path / 'api')})
     t_mod._workflow_session(cfg)
+    # Preserve the explicit legacy three-stage no-op and excluded edit.
+    cfg._workflow_document['workflows']['standard']['stage_plan']['workflow'] = list(w.MODEL_STAGES)
+    cfg._workflow_initial = copy.deepcopy(cfg._workflow_document)
     initial = copy.deepcopy(cfg._workflow_document)
     # Picking defaults, cancelling options and clearing an absent choice create no override.
-    t_mod._workflow_policy_menu(Menu(['stages_enabled', ['review'], 'behaviors',
+    t_mod._workflow_policy_menu(Menu(['stage_plan', ('stage', 'planning'), ('stage', 'review'), 'back', 'behaviors',
                                 'pull_requests', 'pr_open', '', 'pr_state', None,
                                 'back', 'back', 'back']), cfg, vars(w), repository=cfg.repos['api'])
     assert cfg._workflow_document == initial and not t_mod._workflow_pending(cfg)
     cfg._workflow_document = w.action(cfg._workflow_document, 'exclude', repository=cfg.repos['api'])
     t_mod._workflow_policy_menu(Menu(['behaviors', 'pull_requests', 'pr_open', 'on_request',
-                                'back', 'back', 'stages_enabled', [], 'back']), cfg, vars(w), repository=cfg.repos['api'])
+                                'back', 'back', 'stage_plan', ('toggle', ('stage', 'planning')), ('toggle', ('stage', 'review')), 'back', 'back']), cfg, vars(w), repository=cfg.repos['api'])
     entry = cfg._workflow_document['repositories'][cfg.repos['api']]
     assert entry['excluded'] and entry['inline']['behaviors'] == {'pr_open': 'on_request'}
-    assert not entry['inline']['stages_enabled']
+    assert w.stage_plan(entry['inline'], 'workflow') == []
     t_mod._workflow_policy_menu(Menu(['behaviors', 'pull_requests', 'pr_open', '', 'back', 'back',
-                                'stages_enabled', ['planning', 'implementation', 'review'], 'back']), cfg, vars(w), repository=cfg.repos['api'])
+                                'stage_plan', ('toggle', ('stage', 'planning')), ('toggle', ('stage', 'review')), 'back', 'back']), cfg, vars(w), repository=cfg.repos['api'])
     entry = cfg._workflow_document['repositories'][cfg.repos['api']]
     assert entry['excluded'] and 'behaviors' not in entry['inline']
-    assert entry['inline']['stages_enabled'] and entry['inline']['planning'] == w.DEFAULT['planning']
+    assert w.stage_plan(entry['inline'], 'workflow') == ['planning', 'review'] and entry['inline']['planning'] == w.DEFAULT['planning']
     assert not w.config_path().exists()
 
 
@@ -1130,13 +1159,13 @@ def test_behavior_menu_narrow_screens(workflow, t_mod, monkeypatch, width, heigh
     monkeypatch.setattr(t_mod, '_workflow', lambda: vars(workflow))
     cfg = SimpleNamespace(repos={})
     t_mod._workflow_session(cfg)
-    # Disable stages, choose automatic PR creation and return through the nested menus.
-    keys = ['j'] * 5 + ['enter', 'space', 'enter', 'j', 'j', 'j', 'j', 'j', 'j', 'enter',
+    # Deselect execution stages, then choose automatic PR creation.
+    keys = ['j'] * 7 + ['enter', 'space', 'enter', 'j', 'j', 'j', 'j', 'j', 'j', 'enter',
             'enter', 'j', 'enter', 'j', 'enter', 'q', 'q', 'q']
     ui = make_ui(t_mod, keys, width, height)
     t_mod._workflow_policy_menu(ui, cfg, vars(workflow), name='standard')
     policy = cfg._workflow_document['workflows']['standard']
-    assert not policy['stages_enabled'] and policy['behaviors'] == {'pr_open': 'automatic'}
+    assert workflow.stage_plan(policy, 'workflow') == [] and policy['behaviors'] == {'pr_open': 'automatic'}
     assert policy['planning'] == workflow.DEFAULT['planning']
     assert not workflow.config_path().exists()
     for frame in ui.frames:
@@ -1292,6 +1321,6 @@ def test_workflow_print_precedence_and_reasoning(workflow, t_mod, monkeypatch, c
     assert 'Design approval' not in text and 'Preview timing: Automatically when ready' in text
     assert 'Implement before approval: No' in text
     assert 'Medium' in text and 'One level below' not in text
-    assert 'Implementation' in text and 'Lead model: gpt-6.1-sol · Medium' in text
+    assert 'Plan' in text and 'Review' in text and 'Lead model: gpt-6.1-sol · Medium' in text
     assert 'starts Medium' not in text
     assert 'one-level-lower' not in text and 'Test runners:' in text and 'Propagation:' in text

@@ -54,6 +54,21 @@ def test_unsaved_defaults_do_not_create_rules_or_model_arguments(cursor, repo):
     assert cursor.EXCLUDE not in (repo / '.git/info/exclude').read_text()
 
 
+def test_shared_catalogue_prepares_inherited_stages_without_cursor_override(cursor, workflow, repo):
+    document = workflow.share_catalogue(workflow.defaults())
+    policy = workflow.scoped(document)
+    policy['stage_plan'] = {'cli': [{'id': 'verify', 'name': 'Verify', 'instructions': 'Inspect the shared CLI.',
+                                   'when': 'After local CLI test'}]}
+    document = workflow.update(document, policy)
+    workflow.save(document, None, propagate=False)
+    assert 'tools' not in document
+    assert cursor.prepare(repo) == []
+    text = (repo / cursor.RULE).read_text()
+    assert 'Inspect the shared CLI.' in text
+    assert 'gpt-' not in text
+    assert cursor.EXCLUDE in (repo / '.git/info/exclude').read_text().splitlines()
+
+
 def test_selected_design_source_reaches_only_workspace_rule(cursor, workflow, repo):
     document = save_cursor(workflow, repo)
     selected = workflow.tool_document(document, 'cursor')

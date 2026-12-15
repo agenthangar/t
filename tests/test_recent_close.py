@@ -80,9 +80,11 @@ def test_close_to_discovery_and_exact_resume(history, monkeypatch, tmp_path, zsh
     view = {'hosts': [{'host': 'local', 'value': {'resume': protocol}}]}
     protocol = list(discovery['candidates'](view, ['api']))
     assert len(protocol) == 3 and all(len(row.split('\t')) == 17 for row in protocol)
-    shell = ('_t_resume_history_candidates() { print -r -- ' + shlex.quote('\n'.join(protocol)) + '; }; '
+    from test_resume_history import shell_candidates
+    shell = (shell_candidates(protocol) +
+
              '_t_fzf_filtered() { print -u2 -- "$1"; print -r -- "${${(f)1}[1]}"; }; '
-             "_t_resume_history_launch() { print -u2 -- \"EXACT $2 $3\"; "
+                      "_t_resume_history_launch() { print -u2 -- \"EXACT $2 $3\"; "
              "printf 'dev-api-99\\t/work/api-99\\t$99:%%99\\n'; }; "
              '_t_history_owner() { [[ $1 == api-99 && $2 == session-2 ]] && print -r -- "$6"; }; '
              '_t_resume api --days all')
@@ -126,7 +128,7 @@ def test_marker_survives_sort_and_filter(history, filters, tmp_path):
     output = (tmp_path / 'current').read_text().splitlines()
     assert output[0].split('\t')[2] == 'session-0'
     assert output[2].split('\t')[2] == 'session-2'
-    assert '↶' in output[2].split('\t')[-1].split('api-3', 1)[0]
+    assert  '↶' in output[2].split('\t')[-1].split('api-3', 1)[0]
     filters.render(tmp_path, 'resume', 'match-agent', 68, identity=('api', '2', 'session-1'))
     assert '↶ ' not in (tmp_path / 'current').read_text()
     filters.render(tmp_path, 'resume', 'reset-filters', 68)

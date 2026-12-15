@@ -1,0 +1,58 @@
+{
+  "sessions": [
+    {
+      "id": "web-19",
+      "title": "Improve keyboard navigation",
+      "agent": "Codex",
+      "host": "This Mac",
+      "status": "\u25cb",
+      "repo": "example",
+      "prs": [
+        {
+          "number": 24,
+          "state": "merged"
+        }
+      ]
+    },
+    {
+      "id": "web-20",
+      "title": "Check form validation",
+      "agent": "Claude Code",
+      "host": "This Mac",
+      "status": "\u25cb \u21bb",
+      "repo": "example",
+      "prs": [
+        {
+          "number": 23,
+          "state": "open",
+          "url": "https://github.com/example/repo/pull/23"
+        }
+      ]
+    },
+    {
+      "id": "api-24",
+      "title": "Review the release notes",
+      "agent": "Cursor",
+      "host": "This Mac",
+      "status": "\u25cb",
+      "repo": "other",
+      "prs": [
+        {
+          "number": 1079,
+          "state": "closed"
+        }
+      ]
+    }
+  ],
+  "unavailableHosts": 2,
+  "hostDetails": [
+    {
+      "host": "mini",
+      "reason": "Offline"
+    },
+    {
+      "host": "mac",
+      "reason": "Connection failed"
+    }
+  ]
+}

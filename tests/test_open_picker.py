@@ -7,7 +7,7 @@ from test_agent_seam import zsh  # noqa: F401 — shared isolated shell fixture
 ROWS = r'''
   _dev_session_rows() {
     [[ $1 == --details ]] || { print -u2 MISSING_DETAILS; return 1; }
-    printf 'sid1\t%s\tapi-2\tattached\tactive\tFirst task · #12 merged, still in progress\tcodex\tgpt-test-astra\t2026-10-23T16:41:07Z\n' "$HOME/code/api"
+    printf 'sid1\t%s\tapi-2\tattached\tactive\tFirst task · #12 merged, still in progress\tcodex\tgpt-test-astra\t2026-10-23T16:41:07Z\tpriority=on\n' "$HOME/code/api"
     printf -- '-\t%s\tapi-4\tapp\tnone\tNo conversation recorded\tcodex\t-\n' "$HOME/code/api"
     printf -- '-\t%s\tweb-6\tdetached\tidle\t(idle — no conversation)\tclaude\t-\n' "$HOME/code/web"
     printf 'sid3\t%s\tweb:abcdef12\tattached\tactive\tForeground task\tclaude\tclaude-test-model\n' "$HOME/code/web"
@@ -26,7 +26,9 @@ if '--help' in sys.argv:
 rows = sys.stdin.read().splitlines()
 open(os.environ['PICKER_LOG'], 'w').write('\n'.join(rows))
 Path(os.environ['PICKER_LOG'] + '.all').write_text(Path(os.environ['T_PICKER_ALL']).read_text())
-Path(os.environ['PICKER_LOG'] + '.header').write_text(Path(os.environ['T_PICKER_CURRENT_HEADER']).read_text())
+initial_header = Path(os.environ['T_PICKER_CURRENT_HEADER']).read_text()
+Path(os.environ['PICKER_LOG'] + '.header-before').write_text(initial_header)
+Path(os.environ['PICKER_LOG'] + '.header').write_text(initial_header)
 for index, action in enumerate(filter(None, os.environ.get('PICK_ACTIONS', '').split(','))):
     subprocess.run(['sh', os.environ['T_PICKER_TOGGLE'], action], check=True)
     Path(os.environ['PICKER_LOG'] + '.header').write_text(Path(os.environ['T_PICKER_CURRENT_HEADER']).read_text())
@@ -80,8 +82,8 @@ def test_bare_open_inside_worktree_scopes_repository(zsh, tmp_path):
     assert all('STATUS' not in row for row in display)
     heading = (tmp_path / 'picker.log.header').read_text().splitlines()[-1]
     assert heading.split() == ['SLOT', 'AGENT', 'HOST', 'UI', 'STATUS', 'MODEL', 'WORKING', 'ON', 'LAST', 'TURN']
-    assert '● ✓ ↻' in display[0] and '› cli' in display[0]
-    assert '⬡ codex' in display[0] and 'gpt-test-astra' in display[0]
+    assert display[0].startswith('●★✓↻') and '› cli' in display[0]
+    assert '⬡' in display[0] and 'gpt-test-astra' in display[0]
     assert 'First task · #12 merged, still in progress' in display[0]
     assert '2026-10-23' in display[0]
     assert '▣ desktop' in display[1] and 'No conversation recorded' in display[1]
@@ -134,7 +136,7 @@ def test_open_cancel_never_falls_through_to_fresh(zsh, tmp_path):
     env = picker_stub(tmp_path, '')
     result = zsh(ROWS + r'''
       _t_dev() { print UNEXPECTED_FRESH; }
-      _t_open; print -r -- "rc=$?"
+      _t_open_picker "" 1 "" 1; print -r -- "rc=$?"
     ''', _tty=True, **env)
     assert 'rc=1' in result.stdout and 'UNEXPECTED' not in result.stdout
 
@@ -169,13 +171,13 @@ def test_open_hotkeys_show_all_and_restore_defaults(zsh, tmp_path, args, actions
     env = picker_stub(tmp_path, selected)
     result = zsh(ROWS + r'''
       _t_dev() { print -r -- "CLI $*"; }
-      _t_open ''' + args, _tty=True, PICK_ACTIONS=actions, **env)
+      _t_open_picker "" 1 "" 1 ''' + ("1" if args else ""), _tty=True, PICK_ACTIONS=actions, **env)
     assert result.returncode == 0, result.stdout
     assert 'CLI ' + selected.replace('-', ' ') + ' --local' in result.stdout
     header = (tmp_path / 'picker.log.header').read_text()
-    assert 'Filters ' + attached.split(':')[0] in header
+    assert ('Filter  Paused' if attached.startswith('OFF') else 'Unattached') in header
     if ': ' in attached:
-        assert attached.split(': ', 1)[1] in header
+        assert attached.split(': ', 1)[1] in header.lower()
     assert header.splitlines()[-1].endswith('LAST TURN')
 
 
@@ -183,7 +185,7 @@ def test_open_attached_view_selects_only_attached_after_show_all(zsh, tmp_path):
     env = picker_stub(tmp_path, 'api-2')
     result = zsh(ROWS + r'''
       _t_dev() { print -r -- "CLI $*"; }
-      _t_open
+      _t_open_picker "" 1 "" 1
     ''', _tty=True, PICK_ACTIONS='first,off,on', **env)
     assert result.returncode == 0, result.stdout
     assert 'CLI api 2 --local' in result.stdout
@@ -191,7 +193,7 @@ def test_open_attached_view_selects_only_attached_after_show_all(zsh, tmp_path):
     assert 'web-6' in (tmp_path / 'picker.log.step1').read_text()
     assert 'web-6' not in (tmp_path / 'picker.log.step2').read_text()
     header = (tmp_path / 'picker.log.header').read_text()
-    assert 'Filters ON' in header and 'attached ·' in header
+    assert 'Filter  Attached' in header and 'Last turn' in header and 'Sessions' in header
 
 
 def test_open_remote_picker_retains_model_and_selected_host(zsh, tmp_path):
@@ -226,7 +228,7 @@ def test_open_hides_attached_and_loaded_desktop_by_default(zsh, tmp_path):
     }''')
     result = zsh(rows + r'''
       _t_dev() { print -r -- "CLI $*"; }
-      _t_open
+      _t_open_picker "" 1 "" 1
     ''', _tty=True, **env)
     assert result.returncode == 0, result.stdout
     rows = (tmp_path / 'picker.log').read_text().splitlines()
@@ -242,7 +244,7 @@ def test_open_all_attached_does_not_create_fresh_session(zsh, tmp_path):
         printf 'sid2\t%s\tapi-4\tapp\tactive\tLoaded desktop\tcodex\tgpt-test-astra\n' "$HOME/code/api"
       }
       _t_dev() { print UNEXPECTED_FRESH; }
-      _t_open
+      _t_open_picker "" 1 "" 1
     ''', _tty=True, **env)
     assert result.returncode == 130, result.stdout
     assert 'UNEXPECTED' not in result.stdout
@@ -303,14 +305,17 @@ def test_open_batch_continues_after_first_window_fails(zsh):
 def test_open_help_describes_simple_picker(t_mod):
     parser = t_mod.build_parser()._subparsers._group_actions[0].choices['open']
     help_text = parser.format_help() + parser.help_details
-    assert 'Ctrl-F toggles filters' in help_text
-    assert 'Ctrl-X resets them' in help_text
-    assert 'repeat to clear' in help_text
+    assert 'Ctrl-F edits filters inline' in help_text
+    assert 'Ctrl-X resets filters' in help_text
+    assert 'Left/Right chooses a filter; Up/Down cycles values' in help_text
+    assert 'Ctrl-F clears filters' in help_text
+    assert 'snapshot order' in help_text
+    assert 'Repeat to clear' in help_text
     assert '--new' in help_text
     assert 'Alt-N' not in help_text and 'LAST TURN' in help_text
-    assert 'Ctrl-/' not in help_text
-    assert 'including the first' in help_text
-    assert 'each open in a new window' in help_text
+    assert 'Ctrl-/ shows all keys' in help_text
+    assert 'Esc clears search, then cancels' in help_text
+    assert 'other terminal tabs' in help_text
 
 
 @pytest.mark.parametrize('width', [200, 120, 80, 44, 32])
@@ -351,7 +356,7 @@ def test_open_local_override_never_scans_remote(zsh, tmp_path):
     result = zsh(ROWS + r'''
       _dev_rows_all() { print -u2 UNEXPECTED_REMOTE; return 1; }
       _t_dev() { print -r -- "CLI $*"; }
-      _t_open --local
+      _t_open_picker "" "" "" 1
     ''', _tty=True, **env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'UNEXPECTED_REMOTE' not in result.stdout + result.stderr
@@ -368,7 +373,7 @@ def test_open_default_and_remote_keep_local_and_remote_duplicate_slots(zsh, tmp_
       }
       _t_dev() { print -r -- "CLI $*"; }
       _dev_open_window() { print -r -- "WINDOW $*"; }
-      _t_open ''' + flag, _tty=True, **env)
+      _t_open --attached ''' + flag, _tty=True, **env)
     assert result.returncode == 0, result.stdout + result.stderr
     rows = (tmp_path / 'picker.log').read_text().splitlines()
     assert [row.split('\t')[:2] for row in rows] == [['local', 'api-2'], ['mini', 'api-2']]
@@ -468,7 +473,7 @@ def test_last_turn_column_stays_visible_and_searchable(t_mod, monkeypatch, width
 
 @pytest.mark.parametrize('args', ['', '--local'])
 def test_open_requests_waited_snapshot_and_keeps_notice_after_toggle(zsh, tmp_path, args):
-    env = picker_stub(tmp_path, 'api-2')
+    env = picker_stub(tmp_path, 'web-6')
     result = zsh(ROWS + r'''
       _t_discovery_rows() {
         [[ $1 == --open && $2 == --notice-file ]] || return 99
@@ -478,18 +483,20 @@ def test_open_requests_waited_snapshot_and_keeps_notice_after_toggle(zsh, tmp_pa
         else print -r -- "$rows" | awk 'NF {print "local\t" $0}'; fi
       }
       _t_dev() { print -r -- "CLI $*"; }
-      _t_open ''' + args, _tty=True, PICK_ACTIONS='toggle-filters', **env)
+      _t_open --attached ''' + args, _tty=True, PICK_ACTIONS='toggle-filters', **env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert 'CLI api 2 --local' in result.stdout
+    assert 'CLI web 6 --local' in result.stdout
     header = (tmp_path / 'picker.log.header').read_text()
-    assert 'Filters OFF' in header and 'Older results' in header
+    before = (tmp_path / 'picker.log.header-before').read_text()
+    assert 'Older results' in before and 'Older results' in header
+    assert ('Filters ON' in before) != ('Filters ON' in header)
 
 
 @pytest.mark.parametrize('rc', [1, 130])
 @pytest.mark.parametrize('args', ['', '--local'])
 def test_open_discovery_cancel_and_error_never_start_fresh(zsh, rc, args):
     result = zsh(r'''
-      _t_discovery_rows() { return ''' + str(rc) + r'''; }
+      _t_resume_history_candidates() { return ''' + str(rc) + r'''; }
       _t_dev() { print UNEXPECTED_FRESH; }
       _t_open ''' + args + '; print rc=$?', _tty=True)
     assert f'rc={rc}' in result.stdout and 'UNEXPECTED' not in result.stdout
@@ -502,7 +509,7 @@ def test_open_incomplete_empty_scope_never_starts_fresh(zsh):
         printf 'local\tsid\t%s\tweb-9\tattached\tactive\tTask\tcodex\n' "$HOME/code/web"
       }
       _t_dev() { print UNEXPECTED_FRESH; }
-      _t_open api; print rc=$?
+      _t_open_picker api 1 "" 1; print rc=$?
     ''', _tty=True)
     assert 'rc=1' in result.stdout and 'UNEXPECTED' not in result.stdout
     assert 'discovery is incomplete' in result.stdout + result.stderr
@@ -517,7 +524,7 @@ def test_open_wait_reports_picker_failure_without_starting_a_session(zsh):
       }
       _t_fzf_filtered() { return 2; }
       _t_dev() { print UNEXPECTED_LAUNCH; }
-      t open -w
+      t open -w --attached
     ''', _tty=True)
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
@@ -553,7 +560,9 @@ def test_local_and_explicit_host_rejected(zsh, args):
 def test_unscoped_new_uses_registered_local_repository_picker(zsh):
     (zsh.home / 'code/api').mkdir(parents=True)
     result = zsh(r'''
-      _t_open_picker() { return 3; }
+      _t_resume_history_candidates() { return 0; }
+      _dev_session_rows() { return 0; }
+      _t_fzf_filtered() { return 3; }
       _t_fzf_single() { cat > "$HOME/repo-choices"; printf 'api\tlocal checkout\n'; }
       _t_dev() { print -r -- "FRESH $*"; }
       _t_open
@@ -566,7 +575,9 @@ def test_unscoped_new_uses_registered_local_repository_picker(zsh):
 def test_unscoped_new_repository_cancel_never_launches(zsh):
     (zsh.home / 'code/api').mkdir(parents=True)
     result = zsh(r'''
-      _t_open_picker() { return 3; }
+      _t_resume_history_candidates() { return 0; }
+      _dev_session_rows() { return 0; }
+      _t_fzf_filtered() { return 3; }
       _t_fzf_single() { return 130; }
       _t_dev() { print UNEXPECTED; }
       _t_open
@@ -577,7 +588,8 @@ def test_unscoped_new_repository_cancel_never_launches(zsh):
 def test_verified_empty_open_stays_in_picker_until_cancel(zsh, tmp_path):
     env = picker_stub(tmp_path, '')
     result = zsh(r'''
-      _t_discovery_rows() { return 0; }
+      _t_resume_history_candidates() { return 0; }
+      _dev_session_rows() { return 0; }
       _t_dev() { print UNEXPECTED_FRESH; }
       _t_open api
     ''', _tty=True, **env)

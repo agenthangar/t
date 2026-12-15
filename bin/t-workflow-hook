@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""Native workflow hook entry point with worktree-scoped source selection."""
+from pathlib import Path
+import json
+import runpy
+import sys
+
+try:
+    installed = Path(__file__).resolve().parent.parent
+    source = runpy.run_path(str(installed / 'libexec/t_dev.py'))['select_root'](installed)
+    # An older worktree can lack this integration while the installed source has it.
+    if not (source / 'libexec/t_workflow_hook.py').is_file():
+        source = installed
+    hook = runpy.run_path(str(source / 'libexec/t_workflow_hook.py'))
+    result = hook['main'](sys.argv[1:])
+except (OSError, ValueError, KeyError, SyntaxError) as error:
+    reason = 'Workflow settings could not be checked. Retry after resolving: ' + str(error)
+    if len(sys.argv) == 3 and sys.argv[2] in ('PreToolUse', 'preToolUse'):
+        response = ({'permission': 'deny', 'agent_message': reason} if sys.argv[1] == 'cursor' else
+                    {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+                                            'permissionDecisionReason': reason}})
+        print(json.dumps(response))
+        result = 0
+    else:
+        print(reason, file=sys.stderr)
+        result = 2
+sys.exit(result)

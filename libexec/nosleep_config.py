@@ -254,7 +254,7 @@ class Rail:
         self.ui.restore()
 
     def style(self, text, code):
-        return f"\x1b[{code}m{text}\x1b[0m" if self.ui.st.c else text
+        return self.ui.st.c + text + self.ui.st.r
 
     def commit(self, lines):
         self.ui.commit(lines)
@@ -263,11 +263,8 @@ class Rail:
         display = []
         label_width = max((len(label) for _, label, _ in body), default=0)
         for index, (name, label, value) in enumerate(body):
-            section = (sections or {}).get(name)
-            if section:
-                if display:
-                    display.append((self.ui.rail, None))
-                display.append((self.ui.section(section), None))
+            self.ui.menu_group(display, label, (sections or {}).get(name),
+                               previous=body[index - 1][0] if index else None)
             display.extend((line, index) for line in self.ui.row(
                 label, value, selected=index == focus, label_width=label_width))
             for detail_label, detail_value in (details or {}).get(name, []):

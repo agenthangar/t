@@ -49,7 +49,8 @@ def test_runner_policy_compatibility_and_resolution(workflow, tmp_path):
     assert w.runners_summary(policy) == '2 targets · defaults: linux, mini'
     assert w.runners_summary(w.DEFAULT) == 'Local snapshot runner'
     copied = w.action(changed, 'add', 'cloud')
-    assert copied['workflows']['cloud']['runners'] == runners()
+    assert 'runners' not in copied['workflows']['cloud']
+    assert w.runners(copied, name='cloud') == runners()
     repository = str(tmp_path.resolve() / 'repo')
     assigned = w.action(copied, 'use', 'cloud', repository)
     assert w.runners(assigned, repository) == runners()
@@ -156,7 +157,7 @@ def test_runner_menu_stages_until_save(workflow, t_mod, monkeypatch, tmp_path):
     policy['runners'] = runners()
     after = w.update(original, policy)
     monkeypatch.setitem(w.__dict__, 'edit_runners', lambda *a: (0, after))
-    t_mod._workflow_policy_menu(Menu(['behaviors', 'tests', 'runners', 'show', 'edit', 'back', 'back', 'back', 'back']), cfg, w.__dict__, name='standard')
+    t_mod._workflow_policy_menu(Menu(['behaviors', 'before_pr', 'runners', 'show', 'edit', 'back', 'back', 'back', 'back']), cfg, w.__dict__, name='standard')
     assert cfg._workflow_document == after and t_mod._workflow_pending(cfg)
     assert not w.config_path().exists()
     assert '2 targets' in '\n'.join(t_mod._workflow_review(after))
@@ -332,6 +333,31 @@ def test_runner_run_commands_and_target_scope(workflow, t_mod, monkeypatch, tmp_
     assert t_mod.main([*command, 'status', 'fixture']) == 130
 
 
+def test_active_session_resolves_inherited_runner_at_each_dispatch(workflow, t_mod, monkeypatch, tmp_path):
+    repository = str(tmp_path.resolve() / 'api')
+    cfg = SimpleNamespace(repos={'api': repository}, agents={}, agent_default='codex', hosts={'mini': 'ci-host'})
+    monkeypatch.setattr(t_mod, '_t_git', lambda *args: repository)
+    monkeypatch.setattr(t_mod, '_t_canonical_root', lambda root: repository)
+    monkeypatch.setattr(t_mod, '_workflow', lambda: vars(workflow))
+    dispatched = []
+    def start(root, config, command, **options):
+        dispatched.append((root, config['default_targets'], options['targets']))
+        return {'id': 'test', 'status': 'succeeded', 'exit_code': 0}
+    selection = t_mod._runners()['select_targets']
+    monkeypatch.setattr(t_mod, '_runners', lambda: {'select_targets': selection, 'start': start})
+    args = t_mod.build_parser().parse_args(['runners', 'runs', 'start', '--json', '--', 'true'])
+    doc = workflow.action(workflow.defaults(), 'add', 'custom')
+    doc = workflow.action(doc, 'use', 'custom', repository)
+    for name in ('linux', 'mini'):
+        defaults = workflow.scoped(doc, name='standard')
+        defaults['runners'] = {**runners(), 'default_targets': [name]}
+        doc = workflow.update(doc, defaults, name='standard')
+        workflow.publish([(workflow.config_path(), workflow.snapshot(workflow.config_path()), workflow.encode(doc))])
+        assert 'runners' not in doc['workflows']['custom']
+        assert t_mod._cmd_workflow_runs(cfg, args) == 0
+    assert dispatched == [(repository, ['linux'], ['linux']), (repository, ['mini'], ['mini'])]
+
+
 def test_runner_receipts_label_outcomes_and_cleanup(t_mod):
     receipt = {'id': 'fixture', 'status': 'failed', 'exit_code': 7,
                'error': 'snapshot error', 'resources': [{'cleanup_error': 'release unavailable'}],
@@ -404,7 +430,7 @@ def test_config_runners_hub_review_or_discard(workflow, t_mod, config_cli, monke
         policy['runners'] = runners()
         return 0, w.update(doc, policy, repo, name)
     monkeypatch.setitem(w.__dict__, 'edit_runners', edit)
-    picks = ['runners', 'codex', 'global', 'edit', 'back', 'back', 'back'] + (['save'] if finish == 'save' else ['cancel', 'discard'])
+    picks = ['advanced', 'runners', 'codex', 'global', 'edit', 'back', 'back', 'back'] + (['save'] if finish == 'save' else ['back', None, 'discard'])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: Menu(picks))
     result = t_mod._config_wizard(cfg)
     assert not t_mod._workflow_pending(cfg)

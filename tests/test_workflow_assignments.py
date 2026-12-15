@@ -46,7 +46,7 @@ def test_batch_assignment_keeps_sources_and_unrelated_settings(workflow, t_mod, 
     cfg = assignment_cfg
     before = copy.deepcopy(cfg._workflow_document)
     ui = ToolMenu(['repositories', 'assign', ['repo:global', 'repo:custom', 'repo:excluded'], 'back',
-                   'behaviors', 'pull_requests', 'pr_review', 'skip', 'back', 'back', 'back'])
+                   'behaviors', 'before_pr', 'pr_review', 'skip', 'back', 'back', 'back'])
     t_mod._workflow_policy_menu(ui, cfg, vars(workflow), name='fast')
     after = cfg._workflow_document
     for alias in ('global', 'custom', 'excluded'):

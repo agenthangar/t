@@ -92,23 +92,76 @@ def test_workflow_catalogue_uses_assignment_labels_without_changing_json(workflo
 
 
 @pytest.mark.parametrize('selected, keys, expected', [
-    (['planning', 'implementation', 'review'], ['space', 'enter'], []),
-    (['planning'], ['j', 'space', 'enter'], []),
-    ([], ['j', 'space', 'enter'], ['planning']),
+    (['planning', 'review'], ['space', '\t', 'space'], []),
+    (['planning'], ['space'], []),
+    ([], ['space', '\t', 'space'], ['planning', 'review']),
+    (['planning'], ['j', 'j', 'j', 'j', 'space', 'k', 'enter'], ['planning']),
 ])
 @pytest.mark.parametrize('width,height', [(80, 24), (44, 20), (32, 12)])
-def test_workflow_stage_picker_one_model_reset_uses_real_checkboxes(workflow, t_mod, selected, keys, expected, width, height):
+def test_workflow_stage_picker_uses_real_checkboxes(workflow, t_mod, selected, keys, expected, width, height):
     document = workflow.defaults()
-    policy = workflow.select_model_stages(document['workflows']['standard'], selected)
+    policy = workflow.select_stage_plan(document['workflows']['standard'], 'workflow', selected)
     document = workflow.update(document, policy, name='standard')
     cfg = SimpleNamespace(repos={}, _workflow_document=document)
-    ui = make_ui(t_mod, ['j'] * 5 + ['enter', *keys, 'q'], width, height)
+    ui = make_ui(t_mod, ['j'] * 7 + ['enter', *keys, 'q'], width, height)
     t_mod._workflow_policy_menu(ui, cfg, vars(workflow), name='standard')
     actual = cfg._workflow_document['workflows']['standard']
-    assert workflow.model_stages(actual) == expected
-    for stage in ('planning', 'implementation', 'review'):
-        assert actual[stage] == policy[stage]
-    assert any('Use lead model' in line for frame in ui.frames for line in frame)
+    assert workflow.stage_plan(actual, 'workflow') == expected
+    assert workflow.model_stages(actual) == workflow.model_stages(policy)
+    assert any('Select stages' in line for frame in ui.frames for line in frame)
+    action = 'space uncheck' if selected else 'space check'
+    assert any(action in line for line in ui.frames[3])
+    assert all(sum(t_mod._term_rows(line, width) for line in frame) <= height for frame in ui.frames)
+    assert not workflow.config_path().exists()
+
+
+@pytest.mark.parametrize('finish, expected', [
+    ('enter', ['checks', 'research']),
+    ('esc', ['research', 'checks']),
+])
+def test_workflow_stage_reorder_and_inline_settings(workflow, t_mod, monkeypatch, finish, expected):
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    monkeypatch.setenv('TERM', 'xterm-256color')
+    document = workflow.defaults()
+    peers = [{'id': identity, 'name': identity.title(), 'when': 'After planning', 'instructions': 'Check the design.'}
+             for identity in ('research', 'checks')]
+    document['workflows']['standard']['stage_plan']['workflow'] = ['planning', *peers, 'review']
+    cfg = SimpleNamespace(repos={}, _workflow_document=document)
+    ui = make_ui(t_mod, ['enter', 'enter', 'j', 'r', 'down', finish, 'q'], 100, 31)
+    t_mod._workflow_stages_menu(ui, cfg, vars(workflow), None, 'standard')
+    first = ui.frames[0]
+    assert any('Plan' in line and 'Decide the approach and checks' in line for line in first)
+    plain = [t_mod._ANSI_RE.sub('', line) for line in first]
+    assert any('1. Plan  Decide the approach and checks' in line for line in plain)
+    assert any('settings · q back' in line for line in plain)
+    assert all('r reorder' not in line for line in plain)
+    assert any('r reorder · x delete' in line for line in ui.frames[3])
+    add = next(i for i, line in enumerate(plain) if '+ Add custom stage' in line)
+    assert not plain[add - 1].strip()
+    for label in ('Run with', 'Model', 'Reasoning effort', 'Speed'):
+        assert all(label not in line for line in first)
+        assert any(label in line for line in ui.frames[1])
+        assert all(label not in line for line in ui.frames[2])
+    assert sum('Run with' in line for line in ui.frames[1]) == 1
+    assert 'Other sections' not in '\n'.join(first)
+    assert any('Select stages · Reorder' in line for frame in ui.frames for line in frame)
+    assert [entry['id'] for entry in workflow.stage_plan(cfg._workflow_document['workflows']['standard'], 'workflow') if isinstance(entry, dict)] == expected
+    if finish == 'esc':
+        assert cfg._workflow_document == document
+
+
+def test_workflow_stage_action_shortcuts_follow_moved_stage(workflow, t_mod):
+    document = workflow.defaults()
+    peers = [{'id': identity, 'name': identity.title(), 'when': 'After planning', 'instructions': 'Check the design.'}
+             for identity in ('research', 'checks')]
+    document['workflows']['standard']['stage_plan']['workflow'] = ['planning', *peers, 'review']
+    cfg = SimpleNamespace(repos={}, _workflow_document=document)
+    ui = make_ui(t_mod, ['j', 'j', 'enter', 'j', 'd', 'x', 'k', 'enter', 'q', 'q'], 90, 26)
+    t_mod._workflow_policy_menu(ui, cfg, vars(workflow), name='standard')
+    actual = cfg._workflow_document['workflows']['standard']
+    assert [entry if isinstance(entry, str) else entry['id']
+            for entry in workflow.stage_plan(actual, 'workflow')] == ['planning', 'checks', 'review']
+    assert any('Delete Research?' in line for frame in ui.frames for line in frame)
     assert not workflow.config_path().exists()
 
 
@@ -165,7 +218,8 @@ def test_workflow_stage_background_row_geometry(workflow, t_mod, monkeypatch, wi
         'planning', {'id': 'verify', 'name': 'Verify in tmux'}, 'review']}
     cfg = SimpleNamespace(repos={}, _workflow_document=workflow.defaults())
     entries = t_mod._workflow_palette_stages(helper, cfg._workflow_document['workflows']['standard'])
-    assert entries == [('planning', 'Plan'), ('verify', 'Verify in tmux'), ('review', 'Review')]
+    assert entries == [('planning', 'Plan'), ('verify', 'Verify in tmux'), ('implementation', 'Build'),
+                       ('review', 'Review'), ('delivery', 'Deliver')]
     stage = ('palette_stage', 'workflow', 'verify')
     rows, swatches = t_mod._workflow_background_rows(helper, {}, entries, 'workflow', stage)
     assert ui.pick('Stages', rows, swatches=swatches, default=2) == ('background', 'workflow', 'verify', 'standard')
@@ -209,24 +263,25 @@ def test_custom_stage_colors_follow_identity(workflow, t_mod):
 
 
 @pytest.mark.parametrize('save', [False, True])
-@pytest.mark.parametrize('direct', [False, True])
-def test_workflow_tui_save_discard(workflow, t_mod, monkeypatch, tmp_path, save, direct):
+@pytest.mark.parametrize('explicit_tool', [False, True])
+def test_workflow_tui_save_discard(workflow, t_mod, monkeypatch, tmp_path, save, explicit_tool):
     cfg, local = config(workflow, t_mod, monkeypatch, tmp_path)
+    cfg.agent_default = 'codex'
     def editor(argv):
         assert Path(argv[-1]).suffix == '.md'
         Path(argv[-1]).write_text('Try it locally before opening a PR.\n')
         return 0
     monkeypatch.setattr(workflow.subprocess, 'call', editor)
-    picks = ([] if direct else ['workflow']) + ['codex', 'customize', 'instructions', 'edit', 'back', 'back']
-    picks += ['save'] if save else ['back', 'back', *([] if direct else ['cancel']), 'discard']
+    picks = ([] if explicit_tool else ['workflow']) + ['codex', 'customize', 'instructions', 'edit', 'back', 'back']
+    picks += ['save'] if save else ['back', 'back', 'discard']
     ui = Menu(picks)
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
-    args = t_mod.build_parser().parse_args(['config', 'workflows'] if direct else ['config'])
+    args = t_mod.build_parser().parse_args(['workflow', 'open', 'standard', *(['--tool', 'codex'] if explicit_tool else [])])
     assert t_mod.cmd_config(cfg, args) == (0 if save else 130)
     assert ui.restored and local.read_text() == '# unchanged\n'
     assert workflow.config_path().exists() is save
     if save:
-        assert workflow.instructions(workflow.load()[0]) == 'Try it locally before opening a PR.\n'
+        assert workflow.instructions(workflow.tool_document(workflow.load()[0], 'codex')) == 'Try it locally before opening a PR.\n'
     else:
         assert not any(path.exists() for path in native_paths())
 
@@ -246,15 +301,15 @@ def test_workflow_tui_route_and_nonterminal(workflow, t_mod, monkeypatch, tmp_pa
 @pytest.mark.parametrize('save', [False, True])
 def test_text_instruction_page_clear_save_or_discard(workflow, t_mod, monkeypatch, tmp_path, save):
     cfg, local = config(workflow, t_mod, monkeypatch, tmp_path)
-    picks = ['codex', 'customize', 'instructions', 'clear', 'back', 'back']
+    picks = ['instructions', 'clear', 'back', 'back']
     picks += ['save'] if save else ['back', 'back', 'discard']
     ui = Menu(picks)
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     monkeypatch.setattr(workflow, 'edit_instructions', lambda *args: pytest.fail('clear must not launch an editor'))
-    args = t_mod.build_parser().parse_args(['config', 'workflows'])
+    args = t_mod.build_parser().parse_args(['workflow', 'open', 'standard', '--tool', 'codex'])
     assert t_mod.cmd_config(cfg, args) == (0 if save else 130)
     if save:
-        assert workflow.instructions(workflow.load()[0]) == ''
+        assert workflow.instructions(workflow.tool_document(workflow.load()[0], 'codex')) == ''
     else:
         assert not workflow.config_path().exists()
     assert local.read_text() == '# unchanged\n'
@@ -277,17 +332,17 @@ def test_workflow_tui_narrow(workflow, t_mod, monkeypatch, tmp_path, width, heig
 
 def test_workflow_tui_review_back_and_keep(workflow, t_mod, monkeypatch, tmp_path):
     cfg, _ = config(workflow, t_mod, monkeypatch, tmp_path)
-    ui = Menu(['codex', 'customize', 'enabled', '0', 'back', 'save', 'back', 'keep', 'save'], pages=['n', 'y'])
+    ui = Menu(['customize', 'open_preview', 'disabled', 'back', 'save', 'back', 'keep', 'save'], pages=['n', 'y'])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     changed = t_mod._config_wizard(cfg, workflows_only=True)
-    assert not changed._workflow_document['workflows']['standard']['enabled']
+    assert changed._workflow_document['workflows']['standard']['behaviors']['cli_enabled'] == 'disabled'
     assert not workflow.config_path().exists()  # Wizard stages; cmd_config publishes.
 
 
 def test_workflow_tui_add_assign_and_repository_scope(workflow, t_mod, monkeypatch, tmp_path):
     cfg, _ = config(workflow, t_mod, monkeypatch, tmp_path)
     cfg.repos = {'api': str(tmp_path / 'api')}
-    ui = Menu(['codex', 'add', 'back', 'choose', 'local', 'repos', 'api', 'workflow', '__disabled__', 'back', 'name:standard', 'back', 'save'], inputs=['local'])
+    ui = Menu(['add', 'back', 'choose', 'local', 'repos', 'api', 'workflow', '__disabled__', 'back', 'name:standard', 'back', 'save'], inputs=['local'])
     assert t_mod._workflow_hub(ui, cfg, standalone=True) == 'save'
     assert cfg._workflow_document['default'] == 'local'
     assert cfg._workflow_document['repositories'][cfg.repos['api']]['excluded']
@@ -314,15 +369,14 @@ def test_workflow_bare_entry(workflow, t_mod, monkeypatch, tmp_path, capsys, ter
 
 
 @pytest.mark.parametrize('menu,field,value', [
-    (['behaviors', 'pull_requests', 'pr_open', 'automatic'], 'behaviors', {'pr_open': 'automatic'}),
+    (['pull_requests', 'pr_open', 'automatic'], 'behaviors', {'pr_open': 'automatic'}),
     (['permissions', 'full'], 'permissions', {'codex': 'full'}),
-    (['implementation', 'effort', 'high'], 'implementation', {'model': 'gpt-6.1-sol', 'effort': 'high'}),
+    (['stage_plan', ('stage', 'review'), 'tool', 'codex', ('field', 'review', 'effort'), 'high'], 'review', {'model': 'gpt-6-astra', 'effort': 'high'}),
 ])
 def test_workflow_ctrl_c_preserves_completed_nested_selections(workflow, t_mod, monkeypatch, tmp_path, menu, field, value):
     cfg, local = config(workflow, t_mod, monkeypatch, tmp_path)
-    if field == 'implementation':
-        t_mod._workflow_session(cfg)['workflows']['standard']['model_stages'] = ['implementation']
-    ui = InterruptMenu(['codex', 'customize', *menu, KeyboardInterrupt, 'save'], pages=['enter'])
+    prefix = ['tool_overrides', 'codex', 'customize'] if field == 'permissions' else ['customize']
+    ui = InterruptMenu([*prefix, *menu, KeyboardInterrupt, 'save'], pages=['enter'])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     changed = t_mod._config_wizard(cfg, workflows_only=True)
     assert changed._workflow_document['workflows']['standard'][field] == value
@@ -344,7 +398,7 @@ def test_workflow_clean_ctrl_c_exits_without_unsaved_prompt(workflow, t_mod, mon
 def test_config_real_abort_key_offers_review_without_publishing(workflow, t_mod, monkeypatch, tmp_path):
     cfg, local = config(workflow, t_mod, monkeypatch, tmp_path)
     cfg.agent_default = 'claude'
-    ui = make_ui(t_mod, ['enter', 'j', 'enter', 'abort', 'j', 'enter', 'enter'])
+    ui = make_ui(t_mod, ['enter', 'enter', 'j', 'enter', 'abort', 'j', 'enter', 'enter'])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     changed = t_mod._config_wizard(cfg)
     assert changed.agent_default == 'codex'
@@ -359,9 +413,9 @@ def test_workflow_editor_interrupt_keeps_prior_staged_edits(workflow, t_mod, mon
     def interrupted_editor(*args):
         raise KeyboardInterrupt
     monkeypatch.setattr(workflow, 'edit_instructions', interrupted_editor)
-    ui = InterruptMenu(['codex', 'customize', 'enabled', '0', 'instructions', 'edit', 'save'], pages=['enter'])
+    ui = InterruptMenu(['enabled', '0', 'instructions', 'edit', 'save'], pages=['enter'])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
-    changed = t_mod._config_wizard(cfg, workflows_only=True)
+    changed = t_mod._config_wizard(cfg, workflows_only=True, workflow_target=('codex', 'standard'))
     assert not changed._workflow_document['workflows']['standard']['enabled']
     assert any('unsaved' in label for label in ui.labels)
     assert ui.restored and not workflow.config_path().exists()
@@ -370,15 +424,15 @@ def test_workflow_editor_interrupt_keeps_prior_staged_edits(workflow, t_mod, mon
 
 def test_workflow_runner_interrupt_keeps_runner_and_behavior_edits(workflow, t_mod, monkeypatch, tmp_path):
     cfg, local = config(workflow, t_mod, monkeypatch, tmp_path)
-    def interrupted_runners(ui, staged, helper, repository, name):
+    def interrupted_runners(ui, staged, helper, repository=None, name=None):
         policy = copy.deepcopy(staged._workflow_document['workflows'][name])
         policy['runners'] = copy.deepcopy(workflow.RUNNER_DEFAULT)
         policy['runners']['timeout_seconds'] = 1234
         staged._workflow_document = workflow.update(staged._workflow_document, policy, repository, name)
         raise KeyboardInterrupt
     monkeypatch.setattr(t_mod, '_workflow_runners_menu', interrupted_runners)
-    ui = InterruptMenu(['codex', 'customize', 'behaviors', 'pull_requests', 'pr_open', 'on_request',
-                        'back', 'tests', 'runners', 'save'], pages=['enter'])
+    ui = InterruptMenu(['customize', 'pull_requests', 'pr_open', 'on_request',
+                        'back', 'before_pr', 'runners', 'save'], pages=['enter'])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     changed = t_mod._config_wizard(cfg, workflows_only=True)
     policy = changed._workflow_document['workflows']['standard']
@@ -391,7 +445,7 @@ def test_workflow_runner_interrupt_keeps_runner_and_behavior_edits(workflow, t_m
 def test_pristine_repository_selector_interrupt_does_not_create_override(workflow, t_mod, monkeypatch, tmp_path):
     cfg, local = config(workflow, t_mod, monkeypatch, tmp_path)
     cfg.repos = {'api': str(tmp_path / 'api')}
-    ui = InterruptMenu(['codex', 'repos', 'api', KeyboardInterrupt])
+    ui = InterruptMenu(['repos', 'api', KeyboardInterrupt])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     with pytest.raises(KeyboardInterrupt):
         t_mod._config_wizard(cfg, workflows_only=True)
@@ -440,7 +494,7 @@ def test_repository_workflow_selector_only_assigns_or_preserves_policy(workflow,
             keys = {key for key, _ in rows}
             assert keys == {'', 'name:standard', 'name:careful', '__disabled__', 'back'} | (
                 {'__current__'} if initial.startswith('inline') else set())
-            assert ('', 'Inherit global · standard') in rows
+            assert ('', 'Follow workflow default · standard') in rows
             return super().pick(label, rows, **kwargs)
 
     t_mod._workflow_repository_selector(Selector([choice]), cfg, vars(workflow), 'api', repository)
@@ -473,3 +527,60 @@ def test_routing_browse_does_not_stage_defaults(workflow,t_mod,monkeypatch,tmp_p
     t_mod._workflow_policy_menu(ui,cfg,vars(workflow),name='standard')
     assert cfg._workflow_document==baseline
     assert not workflow.config_path().exists()
+
+
+@pytest.mark.parametrize('width,height', [(88, 26), (44, 20), (32, 12)])
+def test_build_and_deliver_are_described_and_expand_with_keyboard(workflow, t_mod, width, height):
+    cfg = SimpleNamespace(repos={}, _workflow_document=workflow.defaults())
+    # Enabled, Repositories, Plan, Build. Close Build and expand Deliver.
+    ui = make_ui(t_mod, ['j', 'j', 'j', 'enter', 'enter', 'j', 'j', 'enter', 'j', 'q'], width, height)
+    t_mod._workflow_policy_menu(ui, cfg, vars(workflow), name='standard')
+    frames = ['\n'.join(frame) for frame in ui.frames]
+    assert any('Build' in frame and 'Make the changes' in frame for frame in frames)
+    assert any('Deliver' in frame and 'Final checks' in frame for frame in frames)
+    assert any('Deliver ▾' in frame for frame in frames)
+    assert 'Standard background' in frames[-1]
+    assert not workflow.config_path().exists()
+
+
+def test_shared_workflow_root_browse_has_default_without_tool_rows_or_writes(workflow, t_mod, monkeypatch, tmp_path):
+    cfg, local = config(workflow, t_mod, monkeypatch, tmp_path)
+    before = copy.deepcopy(t_mod._workflow_session(cfg))
+    ui = make_ui(t_mod, ['enter', 'q', 'q'])
+    views, pick = [], ui.pick
+    def capture(label, rows, **kwargs):
+        views.append((label, rows, kwargs))
+        return pick(label, rows, **kwargs)
+    ui.pick = capture
+    assert t_mod._workflow_hub(ui, cfg) is None
+    root = views[0]
+    assert root[0] == 'Workflows'
+    assert root[1][0] == ('customize', 'Default ›')
+    assert not {'codex', 'claude', 'cursor'} & dict(root[1]).keys()
+    editor = next(view for view in views if view[0] == 'Workflow · Default')
+    assert not {'main_model', 'main_effort', 'main_speed', 'permissions', 'inference', 'mcp'} & dict(editor[1]).keys()
+    assert {'stage_plan', 'before_pr', 'pull_requests', 'during_pr', 'after_pr', 'view_instructions'} <= dict(editor[1]).keys()
+    assert cfg._workflow_document == before
+    assert not t_mod._workflow_pending(cfg)
+    assert not workflow.config_path().exists() and local.read_text() == '# unchanged\n'
+
+
+def test_shared_workflow_edit_publishes_one_transaction(workflow, t_mod, monkeypatch, tmp_path):
+    cfg, local = config(workflow, t_mod, monkeypatch, tmp_path)
+    ui = HubMenu(['customize', 'pull_requests', 'pr_open', 'automatic', 'back', 'back', 'save'])
+    monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
+    writes, save = [], workflow.save
+    def record_save(document, *args, **kwargs):
+        writes.append(copy.deepcopy(document))
+        return save(document, *args, **kwargs)
+    monkeypatch.setattr(workflow, 'save', record_save)
+    assert t_mod.cmd_config(cfg, t_mod.build_parser().parse_args(['config', 'workflows'])) == 0
+    assert len(writes) == 1
+    assert t_mod._workflow_review(writes[0], workflow.defaults())[0] == 'Shared workflows'
+    saved, _ = workflow.load()
+    assert saved['shared_catalogue'] is True
+    assert saved['workflows']['standard']['behaviors']['pr_open'] == 'automatic'
+    assert all(workflow.tool_document(saved, tool)['workflows']['standard']['behaviors']['pr_open'] == 'automatic'
+               for tool in ('codex', 'claude', 'cursor'))
+    assert 'tools' not in saved
+    assert local.read_text() == '# unchanged\n'

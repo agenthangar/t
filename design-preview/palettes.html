@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en" data-palette="slate">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>rnnr design reference</title>
+  <link rel="icon" href="../apps/rnnr/Resources/fox-31.png" type="image/png">
+  <link rel="stylesheet" href="palettes.css">
+  <link rel="stylesheet" href="pane-terminal.css">
+  <script defer src="pane-terminal.js"></script>
+  <script defer src="palette-pane.js"></script>
+</head>
+<body><nav class="preview-switch" aria-label="Preview screen"><button type="button" aria-pressed="true">Sessions</button><button type="button" aria-pressed="false">Installer</button></nav>
+  <main class="single-review">
+    <header class="review-heading">
+      <h1>rnnr</h1>
+      <nav class="review-links" aria-label="Preview options">
+
+        <a class="session-source-link" href="?sessions=current">Current sessions</a>
+        <a class="appearance-link" href="?palette=slate&amp;appearance=both">Midnight Slate light &amp; dark</a>
+      </nav>
+    </header>
+    <div class="review">
+      <div class="preview">
+        <div class="pane-column">
+
+          <section class="pane" aria-labelledby="running">
+            <header class="pane-head">
+              <div class="pane-brand">
+                <span class="wordmark"><span class="fox" aria-hidden="true"></span>rnnr</span>
+                <button type="button" class="new" data-command="New" aria-label="New session in a new Terminal window">New <span class="window-arrow" aria-hidden="true">↗</span></button>
+              </div>
+              <div class="pane-heading">
+                <h3 id="running">Running sessions</h3>
+                <span class="session-count" aria-live="polite"></span>
+                <button type="button" class="session-controls-toggle" aria-expanded="false" aria-label="Filter and sort sessions" data-tooltip="Filter and sort sessions">
+                  <svg class="filter-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 4h11M4.5 8h7M6.5 12h3"/></svg>
+                </button>
+              </div>
+              <div class="session-controls" role="group" aria-label="Filter and sort sessions" hidden>
+                <input type="search" class="session-filter" aria-label="Filter by title, session ID, agent, host, or PR number" placeholder="Filter sessions…" autocomplete="off" spellcheck="false">
+                <div class="session-options">
+                  <span class="session-results" role="status"></span>
+                  <label>Sort <select class="session-sort">
+                    <option value="source">Default order</option>
+                    <option value="turn">Last turn</option>
+                    <option value="session">Session ID</option>
+                  </select></label>
+                </div>
+              </div>
+            </header>
+            <div class="session-list">
+              <ul class="sessions"></ul>
+            </div>
+            <footer class="pane-footer">
+              <details class="terminal-actions pane-disclosure">
+                <summary>
+                  <svg class="terminal-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="m4 6 2 2-2 2m4 0h3"/></svg>
+                  <span>Terminal actions</span>
+                  <svg class="disclosure-chevron" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="m4.5 2.75 3 3.25-3 3.25"/></svg>
+                </summary>
+                <div class="terminal-menu pane-menu" role="group" aria-label="Terminal actions">
+                  <button type="button" data-command="All">All sessions <code>rn ls</code><span class="window-arrow" aria-hidden="true">↗</span></button>
+                  <button type="button" data-command="Open">Open session <code>rn open</code><span class="window-arrow" aria-hidden="true">↗</span></button>
+                  <button type="button" data-command="Resume">Resume <code>rn resume</code><span class="window-arrow" aria-hidden="true">↗</span></button>
+                </div>
+              </details>
+              <details class="host-status pane-disclosure" hidden>
+                <summary><span class="host-count"></span><svg class="disclosure-chevron" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="m4.5 2.75 3 3.25-3 3.25"/></svg></summary>
+                <ul class="host-menu pane-menu" aria-label="Unavailable hosts"></ul>
+              </details>
+              <div class="session-freshness" hidden>
+                <span class="cache-status" role="status"></span>
+                <button type="button" class="refresh-sessions">Refresh now</button>
+              </div>
+            </footer>
+          </section>
+          <p class="preview-note session-preview-note">Sample sessions. Terminal actions are simulated.</p>
+        </div>
+      </div>
+    </div>
+  </main>
+  <dialog class="pr-dialog" aria-labelledby="pr-dialog-title">
+    <h2 id="pr-dialog-title"></h2>
+    <p></p>
+    <form method="dialog"><button autofocus>Close</button></form>
+  </dialog>
+  <div class="pane-tooltip" aria-hidden="true" hidden></div>
+<iframe id="installer-preview" hidden title="Installer setup preview" src="setup.html"></iframe>
+</body>
+</html>

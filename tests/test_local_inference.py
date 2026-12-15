@@ -81,15 +81,34 @@ def test_effective_and_catalogue(local,monkeypatch):
     m=local
     monkeypatch.setattr(m,'helper',lambda name: {'load':lambda: ({},True),'tool_document':lambda d,t:d} if name=='t_workflow' else {'launch_policy':lambda *a: {'enabled':True,'inference':{'mode':'automatic'}}})
     assert m.effective('/repo')['mode']=='automatic'
-    for chosen,expect in ((None,None),({'enabled':True},'manual'),({'enabled':False},None)):
+    for chosen,expect in ((None,None),({'enabled':True},'manual'),({'enabled':False},'disabled')):
         monkeypatch.setattr(m,'helper',lambda name: {'load':lambda: ({},True),'tool_document':lambda d,t:d} if name=='t_workflow' else {'launch_policy':lambda *a:chosen})
         result=m.effective('/repo');assert (result['mode'] if result else None)==expect
         if result: assert result['cloud_retry_seconds'] == 300
-    legacy={'hardware':hardware,'report':lambda:{'models':[{'model':'qwen:8b','bytes':4,'fit':True,'score':50}], 'benchmark':{'source':'fixture','release':'2026-01-01'}},'missing_bytes':lambda *a:0}
+    legacy={'hardware':hardware,'report':lambda **kw:{'models':[{'model':'qwen:8b','bytes':4,'fit':True,'reason':'fit','coding_evidence':{'score':50,'source':'fixture','version':'2026-01-01','evaluated_model':'qwen-8b','kind':'base model'}}], 'benchmark':{'source':'fixture','release':'2026-01-01'}},'missing_bytes':lambda *a:0}
     monkeypatch.setattr(m,'helper',lambda name:legacy)
     assert len(m.catalogue()['models'])==9
     assert m.catalogue('livebench-coding')['models'][-1]['benchmark']['score']==50
     with pytest.raises(ValueError):m.catalogue('fake')
+
+
+def test_catalogue_uses_refreshed_scores_for_ollama_and_mlx(local, monkeypatch):
+    m = local
+    helper = m.helper
+    models = helper('t_local_models')
+    identity = m.artifact(m.DEFAULT_MODEL)['base_model']
+    result = {'score': 42, 'source': 'https://example.test/benchmark', 'evaluated_model': identity}
+    legacy = {'models': [{'model': 'qwen3.8:27b', 'bytes': 4, 'fit': True, 'reason': 'fit', 'coding_evidence': None}],
+              'leaderboards': {'swe-bench-pro': {'status': 'checked', 'scores': {identity.casefold(): result}}}}
+    models.update(hardware=hardware, report=lambda **kwargs: legacy, missing_bytes=lambda *args: 0)
+    monkeypatch.setattr(m, 'helper', lambda name: models if name == 't_local_models' else helper(name))
+    view = m.catalogue()
+    matched = [row for row in view['models'] if row['model'] in (m.DEFAULT_MODEL, 'qwen3.8:27b')]
+    assert {row['provider'] for row in matched} == {'ollama', 'lmstudio', 'mlx-vlm'}
+    assert all(row['benchmark'] == result and row['benchmark_lookup']['swe-bench-pro'] == 'found'
+               for row in matched)
+    assert 'deepswe' in next(row for row in matched if row['provider'] == 'lmstudio')['benchmarks']
+    assert view['benchmark_coverage']['sources'] == {'swe-bench-pro': {'status': 'checked'}}
 
 
 def test_runtime_lease(local,monkeypatch):
@@ -131,6 +150,12 @@ def test_install_verify_and_measure(local,monkeypatch):
     monkeypatch.setattr(m,'lms',lambda:'/fake/lms')
     monkeypatch.setattr(m,'helper',lambda n:{'hardware':hardware})
     manifest={'sha':'b'*40,'siblings':[{'rfilename':'weights.safetensors','size':3,'lfs':{'sha256':m.hashlib.sha256(payload).hexdigest()}},{'rfilename':'.hidden'},{'rfilename':'skip.bin'}]}
+    def unexpected_request(*args, **kwargs):
+        pytest.fail('offline verification must not fetch or start a runtime without installed weights')
+    monkeypatch.setattr(m, 'request', unexpected_request)
+    for provider in ('lmstudio', 'mlx-vlm'):
+        with pytest.raises(ValueError, match='files changed or are missing'):
+            m.install(name, provider=provider, require_installed=True)
     monkeypatch.setattr(m,'request',lambda url,*a,**k:manifest if 'huggingface' in url else {'output':[{'type':'message','content':[{'type':'output_text','text':'OK'}]}],'usage':{'completion_tokens':30}})
     def download(cmd,**kw):Path(cmd[cmd.index('-o')+1]).write_bytes(payload)
     monkeypatch.setattr(m.subprocess,'run',download)
@@ -139,7 +164,7 @@ def test_install_verify_and_measure(local,monkeypatch):
     monkeypatch.setattr(m,'managed_runtime',runtime)
     assert m.install(name,True)['downloaded']
     assert not m.receipt(name).get('verified_context')
-    assert m.install(name)['ready']
+    assert m.install(name, require_installed=True)['ready']
     monkeypatch.setattr(m,'run_lms',lambda *a:'fixture-1')
     monkeypatch.setattr(m.platform,'platform',lambda:'fixture-platform')
     ticks=iter(range(8));monkeypatch.setattr(m.time,'monotonic',lambda:next(ticks))
@@ -152,9 +177,12 @@ def test_install_verify_and_measure(local,monkeypatch):
 
 def test_commands(local,t_mod,monkeypatch,capsys):
     m=local;row=dict(m.artifact(m.DEFAULT_MODEL),provider='lmstudio',benchmark=None,fit=True,installed=False,reason='estimated fit')
-    monkeypatch.setattr(m,'catalogue',lambda *a,**k:{'models':[row], 'hardware':hardware(), 'context_tokens':32768})
+    monkeypatch.setattr(m,'catalogue',lambda *a,**k:{'models':[row], 'hardware':hardware(), 'context_tokens':32768,
+                    'benchmark_coverage': {'sources': {}, 'inventory_warning': None}})
     original_helper=m.helper
-    monkeypatch.setattr(m,'helper',lambda n:original_helper(n) if n=='t_model_display' else {'reservation':nullcontext,'refresh':lambda:None})
+    refreshes = []
+    monkeypatch.setattr(m,'helper',lambda n:original_helper(n) if n=='t_model_display' else {
+        'reservation':nullcontext, 'refresh':lambda *, published: refreshes.append(published)})
     monkeypatch.setattr(m,'install',lambda *a,**kw:{'downloaded':True})
     monkeypatch.setattr(m,'measure',lambda *a,**kw:{'median':10})
     for action in ('list','refresh','show','install','measure'):
@@ -163,6 +191,7 @@ def test_commands(local,t_mod,monkeypatch,capsys):
         assert m.command(args)==0
         args.json=True;assert m.command(args)==0
         assert t_mod.main(argv+['--help'])==0
+    assert refreshes == [True, True]
     assert 'Memory' in capsys.readouterr().out or row['model']
     with pytest.raises(ValueError,match='unknown artifact'):
         m.command(SimpleNamespace(models_action='show',model_name='bad'))
@@ -224,7 +253,9 @@ def test_disabled_picker_and_model_details(local,t_mod,monkeypatch,width,height)
         def page(self,*a,**kw):return 'enter'
     assert m.select_model(UI()) is None
     assert 'Publisher benchmarks' in '\n'.join(m.detail_lines(row))
+    assert 'Readiness: Verified' in m.detail_lines(dict(row, installed=True, verified=True, ready=False))
     row.update(ready=True,revision='a'*40,measurement={'median':2,'min':1,'max':3,'metric':'fixture','context_tokens':32768,'stale':True})
+    assert 'Readiness: Ready' in m.detail_lines(row)
     assert 'Stale measurement' in '\n'.join(m.detail_lines(row))
     class Menu:
         def __init__(self,choices):self.choices=iter(choices)
@@ -268,6 +299,18 @@ def test_ollama_measurement_and_provider_identity(local,monkeypatch,tmp_path):
     chosen=m.policy({'provider':'ollama','model':'qwen:8b'})
     with m.provider_runtime(chosen) as (base,name,info):
         assert name=='qwen:8b' and base=='http://127.0.0.1:12345'
+
+
+def test_ollama_pull_progress_and_error(local, tmp_path):
+    phases = []
+    cancel = type('Cancel', (), {})()
+    cancel.report_progress = phases.append
+    with (tmp_path / 'pull.log').open('w+b', buffering=0) as stream:
+        stream.write(b'\x1b[?25l\rpulling 9522070cdffa: 42%')
+        assert local.ollama_pull_progress(stream, cancel) is None
+        assert phases[-1] == 'Downloading model layer (42%)'
+        stream.write(b'\r\nError: request failed for https://example.org/signed-url\r\n')
+        assert local.ollama_pull_progress(stream, cancel) == 'request failed for [remote URL]'
 
 
 def test_download_validation_and_runtime_tools(local,monkeypatch,tmp_path):
@@ -407,7 +450,7 @@ def test_ollama_catalogue_surfaces_measurement_without_starting_runtime(local, m
     assert m.ollama_revision(name) is None and m.ollama_revision('../unsafe:tag') is None
     manifest=Path.home()/'.ollama/models/manifests/registry.ollama.ai/library/qwen/8b'
     manifest.parent.mkdir(parents=True);manifest.write_text('fixture manifest')
-    legacy={'hardware':hardware,'report':lambda:{'models':[{'model':name,'bytes':4,'fit':True,'score':None,'reason':'fit'}], 'benchmark':{}},'missing_bytes':lambda *a:0}
+    legacy={'hardware':hardware,'report':lambda **kw:{'models':[{'model':name,'bytes':4,'fit':True,'coding_evidence':None,'reason':'fit'}], 'benchmark':{}},'missing_bytes':lambda *a:0}
     original_helper = m.helper
     monkeypatch.setattr(m,'helper',lambda n: legacy if n == 't_local_models' else original_helper(n))
     measured={'model':name,'revision':m.ollama_revision(name),'median':20,'min':19,'max':21,'metric':'decode tokens / second','context_tokens':32768,'hardware':hardware()}
@@ -423,8 +466,8 @@ def test_ollama_catalogue_surfaces_measurement_without_starting_runtime(local, m
 
 def test_outage_policy_and_routing(local,monkeypatch):
     m=local
-    assert m.policy()['on_cloud_failure']=='pause'
-    for value in ({'on_cloud_failure':'guess'},{'mode':'disabled','on_cloud_failure':'local'}):
+    assert m.policy()['on_cloud_failure']=='ask'
+    for value in ({'on_cloud_failure':'guess'}, {'cloud_recovery_explicit': 'wrong'}):
         with pytest.raises(ValueError):m.policy(value)
     assert 'connection' in m.instructions({'mode':'automatic','on_cloud_failure':'local'})
     calls=[]
@@ -438,7 +481,7 @@ def test_outage_policy_and_routing(local,monkeypatch):
         def __init__(self,choices):self.choices=iter(choices)
         def pick(self,*a,**kw):return next(self.choices)
     assert m.workflow_menu(UI(['on_cloud_failure','on_cloud_failure','local','back','back']))['on_cloud_failure']=='local'
-    assert m.workflow_menu(UI(['on_cloud_failure','on_cloud_failure','local','back','mode','disabled','back']))['on_cloud_failure']=='pause'
+    assert m.workflow_menu(UI(['on_cloud_failure','on_cloud_failure','local','back','mode','disabled','back']))['on_cloud_failure']=='local'
     assert m.workflow_menu(UI(['on_cloud_failure','on_cloud_failure','ask','back','back']))['on_cloud_failure']=='ask'
 
 
@@ -479,7 +522,7 @@ def test_linked_workspace_trust_follows_canonical_and_preserves_denial(local, tm
 @pytest.mark.parametrize('width,height',[(80,24),(44,20),(32,12)])
 def test_outage_picker_narrow(local,t_mod,width,height):
     from test_tui import make_ui
-    ui=make_ui(t_mod,['j','j','enter','j','enter','j','j','j','enter','q','q'],width,height)
+    ui=make_ui(t_mod,['j','j','enter','j','enter','j','j','enter','q','q'],width,height)
     assert local.workflow_menu(ui)['on_cloud_failure']=='local'
     assert any('Pause' in ''.join(frame) for frame in ui.frames)
 
@@ -652,7 +695,7 @@ def test_model_actions_use_exact_instance_and_report_launch_failures(local,monke
 def test_ollama_readiness_requires_matching_proof(local,monkeypatch):
     m=local;name='qwen:8b';revision='sha256:fixture'
     monkeypatch.setattr(m,'ollama_revision',lambda name:revision)
-    legacy={'hardware':hardware,'report':lambda:{'models':[{'model':name,'bytes':4,'fit':True,'score':None,'reason':'fit'}], 'benchmark':{}},'missing_bytes':lambda *a:0}
+    legacy={'hardware':hardware,'report':lambda **kw:{'models':[{'model':name,'bytes':4,'fit':True,'coding_evidence':None,'reason':'fit'}], 'benchmark':{}},'missing_bytes':lambda *a:0}
     monkeypatch.setattr(m,'helper',lambda name:legacy)
     path=m.measurement_path(name).with_suffix('.ready.json');path.parent.mkdir(parents=True)
     path.write_text(json.dumps({'revision':revision,'context_tokens':32768,'hardware':hardware()}))
@@ -829,7 +872,7 @@ def test_saved_resume_launcher_executes_native_command(local, tmp_path, recovery
     assert 'Saved resume uses native cloud retries' in result.stderr
 
 
-def test_default_retry_launch_prefix_and_disabled_workflow(local, tmp_path):
+def test_default_ask_launch_prefix_and_disabled_workflow(local, tmp_path):
     w = local.helper('t_workflow')
     doc = w['defaults']()
     path = w['config_path']()
@@ -837,7 +880,7 @@ def test_default_retry_launch_prefix_and_disabled_workflow(local, tmp_path):
     env = {k:v for k,v in local.os.environ.items() if not k.startswith('COV_CORE_')}
     result = local.subprocess.run([local.sys.executable, str(local.ROOT/'libexec/t_local_inference.py'),
                                    '--launch-prefix', str(tmp_path)], env=env, text=True, capture_output=True, check=True)
-    assert not result.stdout
+    assert '--lead' in result.stdout
     for enabled in (True, False):
         doc['workflows'][doc['default']]['enabled'] = enabled
         path.write_text(w['encode'](doc))

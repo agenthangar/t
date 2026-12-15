@@ -491,7 +491,8 @@ class Worker:
             if cancel.is_set():
                 status = 'cancelled'
             else:
-                with local['helper']('t_local_status')['Activity'](model) as activity:
+                with local['helper']('t_local_status')['Activity'](model, role='worker',
+                        workspace=task['source_workspace'], sid=task['parent_session_id'], ident=task['task_id']) as activity:
                     leased = None if admitted else local['leased_runtime'](chosen)
                     if leased:
                         task.update(resolved_model=model, revision=leased['revision'], runtime_model=leased['alias'], identity_verified=True)

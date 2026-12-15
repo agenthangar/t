@@ -99,7 +99,7 @@ def sandbox(tmp_path):
         **os.environ,
         "HOME": str(home),
         "XDG_CACHE_HOME": str(home / ".cache"), "T_LOCAL_RC": str(home / ".zshrc.local"),
-        "PATH": f"{bins}:{os.environ.get('PATH', '')}",
+        "PATH": f"{bins}:{REPO_ROOT / 'bin'}:{os.environ.get('PATH', '')}",
         "FAKE_PS": str(table),
         "TMUX_LOG": str(tmp_path / "tmux.log"),
     }
@@ -378,7 +378,7 @@ def zsh(tmp_path):
 
     def call(snippet, _tty=False, **extra):
         env = {"HOME": str(home), "XDG_CACHE_HOME": str(home / ".cache"), "T_LOCAL_RC": str(home / ".zshrc.local"),
-               "PATH": f"{bins}:{os.environ.get('PATH', '')}", "TERM": "dumb",
+               "PATH": f"{bins}:{REPO_ROOT / 'bin'}:{os.environ.get('PATH', '')}", "TERM": "dumb",
                "TMUX_TMPDIR": os.environ.get("TMUX_TMPDIR", "/tmp"), "T_RECOVERY_DISABLE": "1", "T_NO_AUTORELOAD": "1",
                "T_FRESH_REFRESH_DISABLE": "1",
                "T_DISCOVERY_COLLECTOR": os.environ.get("T_DISCOVERY_COLLECTOR", "1"),
@@ -2793,7 +2793,7 @@ def test_open_local_multi_picker(zsh, tmp_path, windows):
         assert action in args, args
     for control in ("Ctrl-F toggle", "Ctrl-X reset", "Ctrl-G agent"):
         assert control in args
-    assert "Filters ON" in args and "unattached" in args
+    assert "Sessions" in args and "Unattached" in args and "Last turn" in args
 
 
 def test_open_picker_cancel_does_not_create_session(zsh, tmp_path):

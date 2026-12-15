@@ -1,0 +1,91 @@
+name: Standalone rnnr release candidate
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Standalone rnnr version (0.x.y)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ github.sha }}
+
+  sign:
+    needs: validate
+    if: needs.validate.outputs.sha == github.sha
+    runs-on: macos-15
+    environment: rnnr-signing
+    env:
+      RNNR_VERSION: ${{ inputs.version }}
+      RNNR_SIGN_IDENTITY: ${{ vars.RNNR_SIGN_IDENTITY }}
+      RNNR_NOTARY_PROFILE: rnnr-candidate
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: swift run --package-path apps/rnnr RnnrCoreChecks
+      - name: Prepare signing credentials on the ephemeral runner
+        env:
+          CERTIFICATE: ${{ secrets.RNNR_SIGNING_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.RNNR_SIGNING_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.RNNR_NOTARY_KEY_P8 }}
+          KEY_ID: ${{ secrets.RNNR_NOTARY_KEY_ID }}
+          ISSUER: ${{ secrets.RNNR_NOTARY_ISSUER_ID }}
+        run: |
+          set -eu
+          umask 077
+          cd "$RUNNER_TEMP"
+          trap 'rm -f signing.p12 notary.p8' EXIT
+          keychain="$RUNNER_TEMP/rnnr.keychain-db"
+          password=$(openssl rand -hex 32)
+          printf '%s' "$CERTIFICATE" | base64 --decode > signing.p12
+          printf '%s' "$NOTARY_KEY" > notary.p8
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import signing.p12 -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security list-keychains -d user -s "$keychain"
+          security default-keychain -d user -s "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
+          xcrun notarytool store-credentials "$RNNR_NOTARY_PROFILE" --key notary.p8 --key-id "$KEY_ID" --issuer "$ISSUER" --keychain "$keychain"
+      - run: python3 apps/rnnr/release.py
+      - if: always()
+        run: |
+          keychain="$RUNNER_TEMP/rnnr.keychain-db"
+          if test -f "$keychain"; then security delete-keychain "$keychain"; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-rnnr
+          path: apps/rnnr/.build/release-*/*
+          if-no-files-found: error
+
+  install:
+    needs: sign
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-rnnr
+          path: candidate
+      - name: Install and verify the signed cask on a fresh Mac
+        env:
+          RNNR_VERSION: ${{ inputs.version }}
+        run: bash apps/rnnr/verify_candidate.sh "$PWD/candidate"

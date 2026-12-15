@@ -26,11 +26,16 @@ def main():
     ui = api['_RailUI']()
     selected = copy.deepcopy(local['DEFAULT'])
     # The actual inference editor uses in-memory sample model choices only.
-    def select_model(ui, current, context):
+    def select_model(ui, current, context, provider='lmstudio'):
         choice = ui.pick('Local model', [(m['key'], m['model']) for m in models] + [('back', 'Back')],
                          model_table=models, benchmark_suite='swe-bench-pro')
         return {'model': choice, 'provider': 'lmstudio'} if choice and choice != 'back' else None
     local['workflow_menu'].__globals__['select_model'] = select_model
+    # Connection recovery now offers model/readiness navigation too. Keep those
+    # paths on the same sample data instead of probing the user's runtime.
+    local['workflow_menu'].__globals__['catalogue'] = lambda **kw: {'models': copy.deepcopy(rows)}
+    local['workflow_menu'].__globals__['model_menu'] = lambda ui, row, context: select_model(
+        ui, row['model'], context, row['provider'])
     cfg = SimpleNamespace(models={'codex':'sample-reasoning'}, efforts={}, fast={})
     catalog = {'codex': [dict(id=key, label=key, resolved=key, efforts=['low','medium','high'],
                             description=description, fast=False, ultrafast=False)

@@ -34,9 +34,10 @@ def _clipper():
 
 
 @contextmanager
-def spinner(message, *, machine=False):
+def spinner(message, *, machine=False, captured_stdout=False):
     """Animate only a quiet wait, never a picker, passthrough, or data stream."""
-    enabled = (not machine and not getattr(_state.local, 'quiet', False) and sys.stdout.isatty() and sys.stderr.isatty()
+    terminal = sys.stdin if captured_stdout else sys.stdout
+    enabled = (not machine and not getattr(_state.local, 'quiet', False) and terminal.isatty() and sys.stderr.isatty()
                and os.environ.get("TERM") != "dumb"
                and not {'--json', '--dump', '--raw', '--statusline', '--quiet', '-q', '__mcp', '__share'} & set(sys.argv[1:]))
     if not enabled or not _state.lock.acquire(blocking=False):

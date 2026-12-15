@@ -3,6 +3,7 @@ import copy
 import importlib.util
 import json
 import os
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -84,6 +85,276 @@ def fake_proxy(sync, monkeypatch, pages, threads, *, fail=None):
             return {}
     monkeypatch.setattr(sync, 'Proxy', Fake)
     return calls
+
+
+def confirm_context(sync, tool, cwd, sid):
+    token = sync.status()['sessions'][tool + ':' + sid]['delivery_token']
+    assert sync.acknowledge_context(tool, str(cwd), sid, token)
+
+
+def test_behavior_only_save_updates_live_context_and_preserves_pinned_scope(sync, monkeypatch, tmp_path):
+    w = sync.workflow()
+    document = w['defaults']()
+    document['workflows']['pinned'] = copy.deepcopy(document['workflows']['standard'])
+    document['workflows']['pinned']['behaviors'] = {'frontend_browser': 'automatic'}
+    inherited, pinned = tmp_path / 'inherited', tmp_path / 'pinned'
+    for folder in (inherited, pinned):
+        folder.mkdir()
+        subprocess.run(['git', 'init', '-q', str(folder)], check=True)
+    document['repositories'][str(pinned)] = {'workflow': 'pinned'}
+    w['save'](document, None, propagate=False)
+    document = w['load']()[0]
+    monkeypatch.setattr(sync, 'discover_sessions', lambda: [])
+    first = sync.boundary_context('codex', str(inherited), 'inherits', boundary='turn')
+    assert 'send the verified local preview link in chat' in first
+    confirm_context(sync, 'codex', inherited, 'inherits')
+    sync.boundary_context('codex', str(pinned), 'pinned', boundary='turn')
+    confirm_context(sync, 'codex', pinned, 'pinned')
+    previous = copy.deepcopy(document)
+    document['workflows']['standard']['behaviors'] = {'frontend_browser': 'automatic'}
+    w['save'](document, w['snapshot'](w['config_path']()), propagate=False)
+    state = sync.changed(previous, w['load']()[0])
+    assert state['settings'] == {}
+    assert state['sessions']['codex:inherits']['status'] == 'pending'
+    assert state['sessions']['codex:pinned']['status'] == 'current'
+    assert sync.boundary_context('codex', str(pinned), 'pinned', boundary='action') == ''
+    refreshed = sync.boundary_context('codex', str(inherited), 'inherits', boundary='action')
+    assert "open the available local preview URL in the user's browser" in refreshed
+    assert sync.status()['sessions']['codex:inherits']['status'] == 'sent'
+    confirm_context(sync, 'codex', inherited, 'inherits')
+    receipt = sync.status()['sessions']['codex:inherits']
+    assert receipt['expected_revision'] == receipt['delivered_revision'] == state['revision']
+    assert receipt['expected_hash'] == receipt['delivered_hash']
+    assert receipt['status'] == 'current' and receipt['receipt'] == 'agent-initiated scoped context read'
+    assert sync.boundary_context('codex', str(inherited), 'inherits', boundary='action') == ''
+
+
+def test_discovered_sessions_require_reload_until_native_boundary(sync, monkeypatch, tmp_path):
+    doc = saved(sync)
+    monkeypatch.setattr(sync, 'discover_sessions', lambda: [
+        {'tool': 'claude', 'sid': 'existing', 'cwd': str(tmp_path), 'label': 'api-3'}])
+    state = sync.changed(doc, doc)
+    row = state['sessions']['claude:existing']
+    assert row['status'] == 'requires_reload'
+    assert 'delivered_hash' not in row
+    assert sync.boundary_context('claude', str(tmp_path), 'existing', boundary='turn')
+    assert sync.status()['sessions']['claude:existing']['status'] == 'sent'
+    confirm_context(sync, 'claude', tmp_path, 'existing')
+    assert sync.status()['sessions']['claude:existing']['status'] == 'current'
+
+
+def test_session_scope_refreshes_after_move_and_preserves_full_context(sync, tmp_path):
+    w = sync.workflow()
+    doc = w['defaults']()
+    doc['workflows']['standard']['instructions'] = 'Keep the complete custom rule.\n' * 1000
+    w['save'](doc, None, propagate=False)
+    original, moved = tmp_path / 'original', tmp_path / 'moved'
+    original.mkdir()
+    moved.mkdir()
+    text = sync.boundary_context('codex', str(original), 'moving', boundary='start')
+    assert text.count('Keep the complete custom rule.') == 1000
+    assert sync.boundary_context('codex', str(original), 'moving', boundary='turn') == text
+    confirm_context(sync, 'codex', original, 'moving')
+    assert sync.boundary_context('codex', str(original), 'moving', boundary='turn') == ''
+    moved_text = sync.boundary_context('codex', str(moved), 'moving', boundary='turn')
+    assert moved_text.count('Keep the complete custom rule.') == 1000
+    row = sync.status()['sessions']['codex:moving']
+    assert row['cwd'] == str(moved) and row['live_refresh'] is True
+
+
+def test_old_session_receipt_cannot_advance_new_revision(sync, monkeypatch, tmp_path):
+    w = sync.workflow()
+    doc = saved(sync)
+    sync.boundary_context('codex', str(tmp_path), 'active', boundary='turn')
+    previous_receipt = copy.deepcopy(sync.status()['sessions']['codex:active'])
+    changed = copy.deepcopy(doc)
+    changed['workflows']['standard']['instructions'] = 'newest preference'
+    w['save'](changed, w['snapshot'](w['config_path']()), propagate=False)
+    monkeypatch.setattr(sync, 'discover_sessions', lambda: [])
+    state = sync.changed(doc, w['load']()[0])
+    assert state['sessions']['codex:active']['status'] == 'pending'
+    assert state['sessions']['codex:active']['delivered_hash'] == previous_receipt['delivered_hash']
+    assert state['sessions']['codex:active']['expected_hash'] != previous_receipt['delivered_hash']
+    assert 'newest preference' in sync.boundary_context('codex', str(tmp_path), 'active', boundary='turn')
+    assert not sync.acknowledge_context('codex', str(tmp_path), 'active', previous_receipt['delivery_token'])
+    confirm_context(sync, 'codex', tmp_path, 'active')
+    assert sync.status()['sessions']['codex:active']['status'] == 'current'
+
+
+def test_session_discovery_absence_keeps_last_seen_and_move_replaces_label(sync, monkeypatch, tmp_path):
+    doc = saved(sync)
+    first = tmp_path / 'api-3'
+    first.mkdir()
+    monkeypatch.setattr(sync, 'discover_sessions', lambda: [
+        {'tool': 'claude', 'sid': 'owner', 'cwd': str(first), 'label': 'api-3'}])
+    state = sync.changed(doc, doc)
+    assert state['sessions']['claude:owner']['presence'] == 'verified_live'
+    monkeypatch.setattr(sync, 'discover_sessions', lambda: [])
+    assert sync.retry()['sessions']['claude:owner']['presence'] == 'last_seen'
+    destination = tmp_path / 'web-7'
+    destination.mkdir()
+    sync.boundary_context('claude', str(destination), 'owner', boundary='start')
+    session = sync.status()['sessions']['claude:owner']
+    assert session['label'] == 'web-7' and session['cwd'] == str(destination)
+    assert session['presence'] == 'reported'
+
+
+def test_context_boundary_does_not_wait_for_writer_or_ack_inflight_revision(sync, tmp_path):
+    saved(sync)
+    with sync.locked():
+        assert sync.boundary_context('codex', str(tmp_path), 'busy', boundary='turn')
+    assert 'sessions' not in sync.status()
+
+
+def test_unchanged_boundary_skips_render_and_journal_write_but_external_edit_refreshes(sync, monkeypatch, tmp_path):
+    w = sync.workflow()
+    doc = saved(sync)
+    sync.boundary_context('codex', str(tmp_path), 'active', boundary='turn')
+    original_resolve = sync._session_resolution
+    with monkeypatch.context() as quiet:
+        quiet.setattr(sync, '_session_resolution', lambda *args: pytest.fail('unchanged action rendered workflow'))
+        quiet.setattr(sync, 'write', lambda *args: pytest.fail('unchanged action wrote journal'))
+        assert sync.boundary_context('codex', str(tmp_path), 'active', boundary='action') == ''
+    doc['workflows']['standard']['instructions'] = 'externally changed policy'
+    w['publish']([(w['config_path'](), w['snapshot'](w['config_path']()), w['encode'](doc))])
+    assert 'externally changed policy' in sync.boundary_context('codex', str(tmp_path), 'active', boundary='action')
+    assert sync._session_resolution is original_resolve
+
+
+def test_unsaved_default_and_stage_change_refresh_existing_session(sync, tmp_path):
+    w = sync.workflow()
+    text = sync.boundary_context('codex', str(tmp_path), 'active', boundary='turn')
+    assert 'Share preview links in chat' in text
+    assert 'Plan with' not in text and 'When to open PR' not in text
+    assert not w['config_path']().exists()
+    doc = w['defaults']()
+    doc['workflows']['standard']['review']['model'] = 'review-model-after-save'
+    w['save'](doc, None, propagate=False)
+    refreshed = sync.boundary_context('codex', str(tmp_path), 'active', boundary='action')
+    assert 'review-model-after-save' in refreshed
+
+
+def test_unactivated_context_confirmation_and_saved_config_deletion_keep_only_universal_rules(sync, tmp_path):
+    w = sync.workflow()
+    baseline = sync.boundary_context('codex', str(tmp_path), 'active', boundary='start')
+    confirm_context(sync, 'codex', tmp_path, 'active')
+    assert 'No saved workflow is active' in baseline
+    assert 'Share preview links in chat' in baseline
+    assert 'Planning speed' not in baseline and 'When to open PR' not in baseline
+    document = w['defaults']()
+    document['workflows']['standard']['instructions'] = 'Explicit activated workflow instruction'
+    w['save'](document, None, propagate=False)
+    assert 'Explicit activated workflow instruction' in sync.boundary_context('codex', str(tmp_path), 'active', boundary='turn')
+    confirm_context(sync, 'codex', tmp_path, 'active')
+    active_token = sync.status()['sessions']['codex:active']['delivery_token']
+    w['config_path']().unlink()
+    assert not sync.acknowledge_context('codex', str(tmp_path), 'active', active_token)
+    fallback = sync.boundary_context('codex', str(tmp_path), 'active', boundary='action')
+    assert 'No saved workflow is active' in fallback
+    assert 'Explicit activated workflow instruction' not in fallback
+    assert 'Planning speed' not in fallback and 'When to open PR' not in fallback
+    confirm_context(sync, 'codex', tmp_path, 'active')
+    assert not w['config_path']().exists()
+
+
+def test_receipt_is_bound_to_session_scope_and_cannot_confirm_unseen_external_change(sync, tmp_path):
+    w = sync.workflow()
+    document = saved(sync)
+    sync.boundary_context('codex', str(tmp_path), 'one', boundary='turn')
+    token = sync.status()['sessions']['codex:one']['delivery_token']
+    assert not sync.acknowledge_context('codex', str(tmp_path), 'other', token)
+    moved = tmp_path / 'moved'
+    moved.mkdir()
+    assert not sync.acknowledge_context('codex', str(moved), 'one', token)
+    document['workflows']['standard']['instructions'] = 'changed before receipt'
+    w['publish']([(w['config_path'](), w['snapshot'](w['config_path']()), w['encode'](document))])
+    assert not sync.acknowledge_context('codex', str(tmp_path), 'one', token)
+    assert sync.status()['sessions']['codex:one']['status'] == 'sent'
+
+
+def test_unresolvable_repository_cannot_keep_current_receipt(sync, monkeypatch, tmp_path):
+    doc = saved(sync)
+    sync.boundary_context('codex', str(tmp_path), 'active', boundary='turn')
+    confirm_context(sync, 'codex', tmp_path, 'active')
+    state = sync.status()
+    state['revision'] += 1
+    def unavailable(*args, **kwargs):
+        raise subprocess.TimeoutExpired('git', 0.1)
+    monkeypatch.setattr(sync, '_session_resolution', unavailable)
+    sync.refresh_sessions(state, doc)
+    assert state['sessions']['codex:active']['status'] == 'pending'
+    assert state['sessions']['codex:active']['expected_revision'] == state['revision']
+    assert 'could not be resolved' in state['sessions']['codex:active']['reason']
+
+
+def test_effective_policy_round_trip_cannot_revive_an_old_receipt(sync, monkeypatch, tmp_path):
+    w = sync.workflow()
+    document = saved(sync)
+    sync.boundary_context('codex', str(tmp_path), 'active', boundary='turn')
+    confirm_context(sync, 'codex', tmp_path, 'active')
+    original = copy.deepcopy(sync.status()['sessions']['codex:active'])
+    monkeypatch.setattr(sync, 'discover_sessions', lambda: [])
+    changed = copy.deepcopy(document)
+    changed['workflows']['standard']['instructions'] = 'temporary intervening preference'
+    for before, after in ((document, changed), (changed, document)):
+        w['save'](after, w['snapshot'](w['config_path']()), propagate=False)
+        sync.changed(before, w['load']()[0])
+    session = sync.status()['sessions']['codex:active']
+    assert session['status'] == 'pending'
+    assert session['expected_generation'] > original['confirmed_generation']
+    assert not sync.acknowledge_context('codex', str(tmp_path), 'active', original['delivery_token'])
+    assert sync.boundary_context('codex', str(tmp_path), 'active', boundary='action')
+    assert sync.status()['sessions']['codex:active']['delivery_token'] != original['delivery_token']
+
+
+def test_move_round_trip_invalidates_token_before_next_hook(sync, tmp_path):
+    document = saved(sync)
+    sync.boundary_context('codex', str(tmp_path), 'active', boundary='turn')
+    confirm_context(sync, 'codex', tmp_path, 'active')
+    original = copy.deepcopy(sync.status()['sessions']['codex:active'])
+    moved = tmp_path / 'moved'
+    moved.mkdir()
+    with sync.locked():
+        state = sync.status()
+        for cwd in (moved, tmp_path):
+            sync.refresh_sessions(state, document, [{'tool': 'codex', 'sid': 'active', 'cwd': str(cwd)}])
+        sync.write(state)
+    assert not sync.acknowledge_context('codex', str(tmp_path), 'active', original['delivery_token'])
+    assert sync.boundary_context('codex', str(tmp_path), 'active', boundary='action')
+
+
+def test_bounded_session_refresh_rotates_past_retained_history(sync, monkeypatch, tmp_path):
+    document = saved(sync)
+    monkeypatch.setattr(sync, 'MAX_THREADS', 2)
+    state = {'revision': 3, 'sessions': {
+        f'codex:old-{i}': {'tool': 'codex', 'sid': f'old-{i}', 'cwd': str(tmp_path), 'presence': 'last_seen'}
+        for i in range(5)}}
+    active = [{'tool': 'codex', 'sid': f'new-{i}', 'cwd': str(tmp_path)} for i in range(5)]
+    for _ in range(5):
+        sync.refresh_sessions(state, document, active)
+    assert all(session.get('expected_hash') for session in state['sessions'].values())
+    assert all(state['sessions'][f'codex:new-{i}']['presence'] == 'verified_live' for i in range(5))
+
+
+def test_session_history_compaction_keeps_recent_live_and_future_saves_work(sync, monkeypatch, tmp_path):
+    document = saved(sync)
+    monkeypatch.setattr(sync, 'MAX_SESSION_BYTES', 8192)
+    state = {'revision': 1, 'sessions': {
+        f'codex:old-{i}': {'tool': 'codex', 'sid': f'old-{i}', 'cwd': str(tmp_path),
+                         'label': 'historical ' + 'x' * 1000, 'presence': 'last_seen', 'last_seen': i}
+        for i in range(1000)}}
+    sync.refresh_sessions(state, document, [{'tool': 'codex', 'sid': 'live', 'cwd': str(tmp_path)}])
+    sync.write(state)
+    assert 'codex:live' in sync.status()['sessions']
+    assert sync.status()['session_history_evicted'] > 0
+    assert sync.state_path().stat().st_size < 16384
+    w = sync.workflow()
+    previous = copy.deepcopy(document)
+    document['workflows']['standard']['instructions'] = 'save after old history'
+    w['save'](document, w['snapshot'](w['config_path']()), propagate=False)
+    result = sync.desired(previous, w['load']()[0])
+    sync.write(result)
+    assert sync.status()['revision'] == 2
 
 
 def test_paginated_root_settings_preserve_tier_permissions_and_stage_agents(sync, monkeypatch):
@@ -540,7 +811,8 @@ def test_sender_scope_batches_and_hosts_advance_without_starvation(sync, monkeyp
     assert {target for target, _ in deliveries} == {'a-bad', 'b', 'c', 'd'}
     assert set(sync.status()['remote_scopes']) == {'a-bad'}
     for host in ('b', 'c', 'd'):
-        entries = set().union(*(set(payload['repositories']) for target, payload in deliveries if target == host))
+        entries = set().union(*(set(payload['repositories']) for target, payload in deliveries
+                                if target == host and 'receipt_poll' not in payload))
         assert len(entries) == 30
 
 
@@ -762,7 +1034,7 @@ def test_issue_policy_migration_queues_effective_scopes_and_refreshes_hash(sync,
     w['sync']()
     state = sync.status()
     assert state['revision'] == 1
-    assert state['scopes'] == [None, repo]
+    assert state['scopes'] == [None, repo, 'tool:claude', f'tool:claude:{repo}']
     assert state['workflow_hash'] == sync.digest(w['load']()[0])
     assert state['context'] == {} and not state['settings']
     w['sync']()

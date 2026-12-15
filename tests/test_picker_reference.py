@@ -55,3 +55,36 @@ def test_picker_reference_uses_native_rows_and_marker_vocab(monkeypatch):
     assert 'Sort paused' in PLAIN.sub('', models['sort']['paused']['0'][0][1][0])
     assert 'Snapshot' not in repr(models['sort']['paused'])
     assert set(models['modelStates']) == {'available', 'downloaded', 'verified', 'ready'}
+
+
+def test_model_sort_matches_column_and_keeps_geometry(monkeypatch, tmp_path):
+    from t_model_library import STATE_COLUMN_WIDTH, columns, sort_key
+    from t_picker_viewport import project
+
+    def row(name, suite=None, value=None, version=None):
+        return {'model': name, 'provider': 'ollama',
+                'benchmarks': {suite: {'score': value, 'version': version}} if suite else {}}
+
+    rows = [row('none'), row('gpqa', 'gpqa', 100), row('classic', 'livebench-coding', 90, '2025-01-01'),
+            row('newer low', 'livebench-coding', 40, '2026-01-01'),
+            row('newer high', 'livebench-coding', 60, '2026-01-01'), row('swe', 'swe-bench-pro', 21)]
+    assert [r['model'] for r in sorted(rows, key=lambda r: sort_key(r, 'livebench-coding'))] == [
+        'classic', 'newer high', 'newer low', 'gpqa', 'none', 'swe']
+    view = {r['model']: [r] for r in rows}
+    paused, records = columns(rows, view, color=False)
+    active, sorted_records = columns(rows, view, color=False, sort='livebench-coding')
+    assert 'LIVEBENCH CODING ↓' in active
+    assert active.replace(' ↓', '  ').rstrip() == paused
+    assert records == sorted_records
+    active, _ = columns(rows, view, color=False, sort='readiness')
+    assert active.startswith('STATUS ↓ ')
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    monkeypatch.setenv('TERM', 'xterm-256color')
+    accented, _ = columns(rows, view, color=True, sort='readiness')
+    assert PLAIN.sub('', accented) == active
+    indicator = '\x1b[1;97;48;5;23m↓\x1b[0m'
+    (tmp_path / 'pan-offset').write_text('8')
+    _, projected = project(tmp_path, [], accented, 36, fixed=STATE_COLUMN_WIDTH)
+    assert f'STATUS {indicator}<' in projected
+    monkeypatch.setenv('NO_COLOR', '1')
+    assert preview.theme.picker_sort_heading('STATUS', STATE_COLUMN_WIDTH, '↓', color=True) == 'STATUS ↓ '

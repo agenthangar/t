@@ -1943,3 +1943,26 @@ def test_runtime_validates_duration_before_power_changes(zsh, setting, value):
     '''.replace('SETTING', setting).replace('VALUE', value))
     assert 'rc=2' in result.stdout and 'unexpected-side-effect' not in result.stdout
     assert 'window must be 1–1440 minutes' in result.stderr
+
+
+@pytest.mark.parametrize('background', ['15;0', '0;15'])
+@pytest.mark.parametrize('optout', ['', 'NO_COLOR', 'CLICOLOR', 'TERM'])
+def test_shell_help_shares_air_palette_and_color_policy(tmp_path, background, optout):
+    env = {key: value for key, value in os.environ.items()
+           if key not in ('NO_COLOR', 'CLICOLOR') and not key.startswith('COV_CORE_')}
+    env.update(HOME=str(tmp_path), ZDOTDIR=str(tmp_path), XDG_CONFIG_HOME=str(tmp_path),
+               TERM='xterm-256color', COLORFGBG=background)
+    if optout:
+        env[optout] = {'NO_COLOR': '', 'CLICOLOR': '0', 'TERM': 'dumb'}[optout]
+    script = f'source {shlex.quote(str(ZSHRC))}; printf "Usage: nosleep\\n" | _nosleep_help_style'
+    result = _run_under_pty(['zsh', '-f', '-c', script], env, timeout=15)
+    assert result.returncode == 0, result.stdout
+    assert 'Usage:' in result.stdout
+    if optout:
+        assert '\x1b[' not in result.stdout
+    else:
+        # A resource row uses the accent; the usage label uses only bold.
+        assert '\x1b[1m' in result.stdout
+        codes = subprocess.check_output(['zsh', '-f', '-c',
+            f'source {shlex.quote(str(ZSHRC))}; _t_air_palette; print -r -- $_T_AIR_CODES[2]'], env=env, text=True)
+        assert codes.strip() == ('34' if background == '0;15' else '36')

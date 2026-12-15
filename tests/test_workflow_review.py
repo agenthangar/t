@@ -151,7 +151,7 @@ def test_workflow_review_repository_copy_shows_only_customized_fields(review, wo
     text = '\n'.join(review(after, before))
     assert 'Source: Global default standard → Custom copy' in text
     assert 'Permissions · Claude: Tool default → Plan only' in text
-    assert 'Planning · Model' not in text and 'Text instructions:' not in text
+    assert 'Plan · Model' not in text and 'Text instructions:' not in text
 
 
 def test_workflow_review_noop_and_activation_are_distinct(review, workflow):
@@ -164,16 +164,16 @@ def test_workflow_review_noop_and_activation_are_distinct(review, workflow):
 
 def test_config_save_review_passes_baseline_without_dumping_workflows(review, workflow, t_mod, config_cli, monkeypatch):
     cfg, local = config_cli
-    ui = Menu(['workflow', 'codex', 'customize', 'enabled', '0', 'back', 'save'])
+    ui = Menu(['workflow', 'customize', 'open_preview', 'disabled', 'back', 'save'])
     pages = []
     ui.page = lambda label, body, *args, **kwargs: pages.append((label, body)) or 'enter'
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     changed = t_mod._config_wizard(cfg)
     text = '\n'.join(pages[0][1])
     assert 'Workflow changes:' in text
-    assert 'Enabled: Enabled → Disabled' in text
+    assert 'CLI preview: Default · Enabled → Disabled' in text
     assert 'Use multiple models' not in text
     assert workflow.issue_policy() not in text and workflow.PRECEDENCE not in text
     assert changed._workflow_initial['workflows']['standard']['enabled']
-    assert not changed._workflow_document['workflows']['standard']['enabled']
+    assert changed._workflow_document['workflows']['standard']['behaviors']['cli_enabled'] == 'disabled'
     assert local.read_text() == '# keep me\n' and not workflow.config_path().exists()

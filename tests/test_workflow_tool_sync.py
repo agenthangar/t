@@ -45,6 +45,59 @@ def test_changed_scopes_preserves_tool_identity(sync):
     assert before == w['defaults']()
 
 
+def test_shared_catalogue_transport_preserves_live_names_stages_and_tool_exceptions(sync, monkeypatch, tmp_path):
+    w = sync.workflow()
+    source = w['share_catalogue'](w['defaults']())
+    source = w['action'](source, 'add', 'careful')
+    source = w['action'](source, 'use', 'careful')
+    source = w['action'](source, 'use', 'standard', '/source')
+    policy = w['scoped'](source)
+    policy['stage_plan'] = {'cli': []}
+    source = w['update'](source, policy)
+    source = tool_model(w, source, 'claude', 'remote-sonnet')
+    monkeypatch.setattr(sync, 'identity', lambda _: 'owner/project')
+    payload, missing = sync.portable(source, [None, '/source', 'tool:claude'])
+    assert not missing and payload['shared_catalogue'] is True
+    assert '/source' not in json.dumps(payload)
+    assert payload['tools']['codex']['default'] == 'careful'
+    assert set(payload['tools']['codex']['workflows']) == {'standard', 'careful'}
+    sync.receive(payload, {'project': str(tmp_path)})
+    received = w['load']()[0]
+    assert received['shared_catalogue'] is True
+    for tool in w['TOOLS']:
+        view = w['tool_document'](received, tool)
+        assert view['default'] == 'careful'
+        assert set(view['workflows']) == {'standard', 'careful'}
+        assert view['repositories'][str(tmp_path)] == {'workflow': 'standard'}
+        assert w['effective'](view)['stage_plan']['cli'] == []
+    assert w['effective'](w['tool_document'](received, 'claude'))['session_defaults'] == {
+        'claude': {'model': 'remote-sonnet'}}
+    policy = w['scoped'](received)
+    policy['stage_plan']['cli'] = [{'id': 'verify', 'name': 'Verify', 'instructions': 'Inspect output.',
+                                    'when': 'After local CLI test'}]
+    received = w['update'](received, policy)
+    for tool in w['TOOLS']:
+        assert w['effective'](w['tool_document'](received, tool))['stage_plan']['cli'] == policy['stage_plan']['cli']
+
+
+def test_shared_tool_only_transport_keeps_canonical_root_and_nondefault_name_changes(sync):
+    w = sync.workflow()
+    before = w['share_catalogue'](w['defaults']())
+    after = w['action'](before, 'add', 'unused')
+    assert None in sync.changed_scopes(before, after)
+    payload, missing = sync.portable(after, ['tool:claude'])
+    assert not missing and payload['shared_catalogue']
+    assert payload['tools']['codex']['global']
+    assert 'unused' in payload['tools']['codex']['workflows']
+
+
+def test_shared_transport_rejects_invalid_marker_and_missing_root(sync):
+    for payload in ({'version': 2, 'shared_catalogue': False, 'tools': {}},
+                    {'version': 2, 'shared_catalogue': True, 'tools': {'claude': {'global': True}}}):
+        with pytest.raises(ValueError, match='shared workflow'):
+            sync.receive(payload, {})
+
+
 def test_source_only_edit_is_a_repository_propagation_change(sync):
     w = sync.workflow()
     before = w['defaults']()

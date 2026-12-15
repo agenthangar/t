@@ -238,9 +238,11 @@ def test_shell_resume_honors_explicit_arguments(zsh, agent, staged):
 
 def test_shell_foreground_uses_repository_defaults(zsh):
     shell_workflow(zsh)
+    native = zsh.home.parent / 'stubbin' / 'codex'
+    native.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    native.chmod(0o755)
     result = zsh('DEV_AGENT_DEFAULT=codex; DEV_WORKTREE[api]=0; '
-                 '_dev_repo_prepare() { :; }; codex() { print -rl -- "$@"; }; '
-                 '_t_dev api new --fg')
+                 '_dev_repo_prepare() { :; }; _t_dev api new --fg')
     assert result.returncode == 0, result.stderr
     assert result.stdout.endswith('--model\nrepo-model\n-c\nmodel_reasoning_effort=high\n--no-daemon\n')
 

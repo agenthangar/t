@@ -57,7 +57,7 @@ def catalogue():
         matches = [o for o in owners if o['sid'] == row['sid'] and o['agent'] == row['agent']]
         holder = auto['find_holding'](row, panes)
         live = len(matches) == 1 and matches[0].get('cwd') == row['cwd']
-        status = 'Restoring' if row.get('restoring') else 'Open pane' if live or holder else 'Status unknown'
+        status = 'Restoring' if row.get('restoring') else 'Open pane' if live else 'Status unknown'
         name = row.get('session', '').removeprefix('dev-')
         repo, _, slot = name.rpartition('-')
         detail = auto['holding_metadata'](row)
@@ -208,16 +208,6 @@ def selected_command(row, cfg, api):
         raise ValueError('Session is restoring. Wait, then refresh recovery.')
     holder = auto['find_holding'](current)
     history = auto['helper']('t_history')['HistoryCommand'](cfg, api)
-    if holder:
-        if not auto['workspace_matches'](current):
-            raise ValueError('Holding workspace changed. Inspect the saved conversation.')
-        socket, pane = holder
-        args = [current['session'], current['cwd'], current['sid'], socket, pane]
-        # Reverify inside the attaching process, closing the selection/attach race.
-        operation = 'switch-client' if os.environ.get('TMUX') else 'attach-session'
-        snippet = ('TMUX='+shlex.quote(socket+',0,0')+' _t_auto_holding_verified '+shlex.join(args)+' && '
-                   + 'tmux -S '+shlex.quote(socket)+' '+operation+' -t '+shlex.quote(pane))
-        return history.shell(snippet)
     owners = [o for o in auto['snapshot']() if o['sid'] == row['sid'] and o['agent'] == row['agent']]
     if len(owners) > 1:
         raise ValueError('Session ownership is uncertain. Refresh recovery.')
@@ -227,6 +217,10 @@ def selected_command(row, cfg, api):
             raise ValueError('Session workspace changed. Refresh recovery.')
         return history.attach_command(dict(host='local', slot=owner['session'].removeprefix('dev-'),
             sid=owner['sid'], agent=owner['agent'], cwd=owner['cwd']))
+    if holder or not current.get('safe'):
+        auto['resume_selected'](current, holder)
+        args = [current['session'].removeprefix('dev-'), current['sid'], current['cwd'], current['agent']]
+        return history.shell('_t_recovery_attach ' + shlex.join(args))
     alias = cfg.repo_of_dir(row['cwd'])[0]
     if not alias:
         raise ValueError('Register this repository before resuming the conversation.')

@@ -103,6 +103,9 @@ jobs:
           "$RUNNER_TEMP/picker-browser/node_modules/.bin/playwright" install --with-deps --only-shell chromium
           python3 scripts/preview_picker.py --output "$RUNNER_TEMP/picker-standard.html"
           NODE_PATH="$RUNNER_TEMP/picker-browser/node_modules" node tests/picker_preview.cjs "$RUNNER_TEMP/picker-standard.html"
+      - name: rnnr pane and guided installer design contract
+        if: matrix.fzf == '0.74.5'
+        run: NODE_PATH="$RUNNER_TEMP/picker-browser/node_modules" node tests/rnnr_design.cjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -195,6 +198,23 @@ jobs:
           path: artifacts/
           if-no-files-found: error
           retention-days: 14
+  design-adherence:
+    name: Terminal design / fzf ${{ matrix.fzf }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        fzf: ['0.44.1', '0.74.5']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/test-runtime
+        with:
+          fzf: ${{ matrix.fzf }}
+      - run: python3 scripts/lint_cli.py
+      - name: Shared colors, geometry and real keyboard flows
+        run: >-
+          python -m pytest tests/test_picker_filters.py tests/test_picker_navigation.py tests/test_picker_ui.py
+          tests/test_tui.py tests/test_help_style.py tests/test_command_patterns.py
   coverage:
     needs: [scope, pytest]
     name: Combined Linux coverage

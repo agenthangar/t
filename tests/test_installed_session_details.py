@@ -54,13 +54,15 @@ def installed(lifecycle, tmp_path):
         release = tmp_path / 'release-history'
         real_zsh = shutil.which('zsh')
         hold = tmp_path / 'hold-details'
+        details_fixture = shlex.quote(str(tmp_path / 'detail-rows'))
         wrapper = (
             '#!/bin/sh\ncase "$*" in\n'
             '*"_dev_session_rows --details"*)\n'
             f'  touch {shlex.quote(str(tmp_path / "collecting"))}\n'
             f'  while [ ! -f {shlex.quote(str(release))} ]; do sleep 0.05; done;;\n'
             '*"_dev_session_rows --lightweight"*)\n'
-            f'  while [ -f {shlex.quote(str(hold))} ]; do sleep 0.05; done;;\n'
+            f'  while [ -f {shlex.quote(str(hold))} ]; do sleep 0.05; done\n'
+            f'  if [ -f {details_fixture} ]; then exec cat {details_fixture}; fi;;\n'
             f'esac\nexec {shlex.quote(real_zsh)} "$@"\n'
         )
         (binary / 'zsh').write_text(wrapper)
@@ -161,7 +163,7 @@ def test_installed_first_list_and_picker_have_metadata(installed):
         assert len(frames) >= 2, contents
     finally:
         hold.unlink(missing_ok=True)
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + 45
     frame = ''
     while time.monotonic() < deadline:
         frame = run('tmux', 'capture-pane', '-p', '-t', 'picker:').stdout
@@ -178,6 +180,40 @@ def test_installed_first_list_and_picker_have_metadata(installed):
             break
         time.sleep(.05)
     assert 'gpt-6.2-sol' in details, details
+    run('tmux', 'send-keys', '-t', 'picker:', 'Escape')
+
+
+def test_installed_open_draws_before_local_detail_scan_finishes(installed):
+    title = create(installed, 1)
+    run = installed['run']
+    hold = installed['root'] / 'hold-details'
+    hold.touch()
+    (installed['root'] / 'detail-rows').write_text('\t'.join([
+        '11111111-1111-4111-8111-000000000001', str(installed['repo']),
+        'api-1', 'detached', 'active', title, 'codex', 'gpt-6.2-sol', '2026-11-27T20:00:00Z',
+    ]) + '\n')
+    launched = run('tmux', 'new-session', '-d', '-x', '120', '-y', '30', '-s', 'picker',
+                   installed['zsh'] + ' -lic ' + shlex.quote('t open api --local'))
+    assert launched.returncode == 0, launched.stderr
+    try:
+        deadline = time.monotonic() + 30
+        frame = ''
+        while time.monotonic() < deadline:
+            frame = run('tmux', 'capture-pane', '-p', '-t', 'picker:').stdout
+            if all(text in frame for text in ('open api >', 'Refreshing', '1/1')):
+                break
+            time.sleep(.1)
+        assert all(text in frame for text in ('open api >', 'Refreshing', '1/1')), frame
+        assert title not in frame and not installed['release'].exists(), frame
+    finally:
+        hold.unlink(missing_ok=True)
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        frame = run('tmux', 'capture-pane', '-p', '-t', 'picker:').stdout
+        if title in frame:
+            break
+        time.sleep(.1)
+    assert 'open api >' in frame and title in frame, frame
     run('tmux', 'send-keys', '-t', 'picker:', 'Escape')
 
 

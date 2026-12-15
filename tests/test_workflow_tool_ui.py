@@ -35,12 +35,12 @@ def test_tool_hub_browsing_does_not_materialize_native_scopes_or_change_launch_t
     cfg = config(workflow)
     before = copy.deepcopy(cfg._workflow_document)
     ui = ToolMenu(['claude', 'back', 'cursor', 'customize', 'back', 'back', 'back'])
-    assert t_mod._workflow_hub(ui, cfg) is None
+    assert t_mod._workflow_tool_picker(ui, cfg) is None
     assert ui.views[0][1][:3] == [('codex', 'Codex ›'), ('claude', 'Claude ›'), ('cursor', 'Cursor ›')]
     assert {key: ui.views[0][2]['values'][key] for key in ('codex', 'claude', 'cursor')} == {
         'codex': 'Default · standard (not activated)', 'claude': 'Default · standard (not activated)', 'cursor': 'Default · standard (not activated)'}
     assert any(label == 'Claude workflows' for label, _, _ in ui.views)
-    cursor = next(view for view in ui.views if view[0] == 'Workflow · standard')
+    cursor = next(view for view in ui.views if view[0] == 'Workflow · Default')
     assert 'main_model' in dict(cursor[1]) and 'main_effort' not in dict(cursor[1])
     assert 'permissions' not in dict(cursor[1])
     assert cfg._workflow_document == before
@@ -56,9 +56,9 @@ def test_tool_hub_changes_only_selected_catalogue_and_reviews_only_that_tool(wor
     monkeypatch.setattr(t_mod, '_workflow', lambda: vars(workflow))
     cfg = config(workflow)
     before = copy.deepcopy(cfg._workflow_document)
-    ui = ToolMenu(['claude', 'customize', 'behaviors', 'pull_requests', 'pr_review', 'skip',
+    ui = ToolMenu(['claude', 'customize', 'behaviors', 'before_pr', 'pr_review', 'skip',
                    'back', 'back', 'back', 'save'])
-    assert t_mod._workflow_hub(ui, cfg, standalone=True) == 'save'
+    assert t_mod._workflow_tool_picker(ui, cfg, standalone=True) == 'save'
     assert workflow.tool_document(cfg._workflow_document, 'codex') == workflow.tool_document(before, 'codex')
     claude = workflow.tool_document(cfg._workflow_document, 'claude')
     assert claude['workflows']['standard']['behaviors']['pr_review'] == 'skip'
@@ -74,9 +74,9 @@ def test_tool_interrupt_merges_completed_nested_edit_into_full_transaction(workf
     monkeypatch.setattr(t_mod, '_workflow', lambda: vars(workflow))
     cfg = config(workflow)
     before = copy.deepcopy(cfg._workflow_document)
-    ui = InterruptMenu(['claude', 'customize', 'behaviors', 'pull_requests', 'pr_review', 'skip', KeyboardInterrupt])
+    ui = InterruptMenu(['claude', 'customize', 'behaviors', 'before_pr', 'pr_review', 'skip', KeyboardInterrupt])
     with pytest.raises(KeyboardInterrupt):
-        t_mod._workflow_hub(ui, cfg)
+        t_mod._workflow_tool_picker(ui, cfg)
     assert workflow.tool_document(cfg._workflow_document, 'claude')['workflows']['standard']['behaviors']['pr_review'] == 'skip'
     assert workflow.tool_document(cfg._workflow_document, 'codex') == workflow.tool_document(before, 'codex')
     assert cfg._workflow_initial == before
@@ -88,7 +88,7 @@ def test_tool_permissions_offer_only_selected_native_tool(workflow, t_mod, monke
     cfg = config(workflow)
     before = copy.deepcopy(cfg._workflow_document)
     ui = ToolMenu(['claude', 'customize', 'permissions', 'manual', 'back', 'save'])
-    assert t_mod._workflow_hub(ui, cfg) == 'save'
+    assert t_mod._workflow_tool_picker(ui, cfg) == 'save'
     permissions = next(view for view in ui.views if view[0] == 'Permissions')
     assert permissions[1][0] == ('', 'Default · Tool permissions')
     assert ('manual', 'Ask for approval') in permissions[1]
@@ -125,7 +125,7 @@ def test_tool_hub_revert_clears_own_pending_but_preserves_other_tool_pending(wor
     ui = ToolMenu(['claude', 'customize', 'behaviors', 'pull_requests', 'pr_open', 'automatic',
         'back', 'back', 'back', 'back', 'claude', 'customize', 'behaviors', 'pull_requests', 'pr_open', '',
         'back', 'back', 'back', 'back', 'back'])
-    assert t_mod._workflow_hub(ui, cfg) is None
+    assert t_mod._workflow_tool_picker(ui, cfg) is None
     tool_views = [view for view in ui.views if view[0] == 'Claude workflows']
     assert tool_views[-1][2]['values']['save'] == ('pending changes' if other_tool_changed else 'no changes')
     assert cfg._workflow_document == expected
@@ -146,7 +146,7 @@ def test_reverting_new_native_scope_restores_absence_and_preserves_other_edits(w
     ui = ToolMenu(['claude', 'customize', 'behaviors', 'pull_requests', 'pr_open', 'automatic',
         'back', 'back', 'back', 'back', 'claude', 'customize', 'behaviors', 'pull_requests', 'pr_open', '',
         'back', 'back', 'back', 'back', 'back'])
-    assert t_mod._workflow_hub(ui, cfg) is None
+    assert t_mod._workflow_tool_picker(ui, cfg) is None
     assert cfg._workflow_document == expected
     assert 'tools' not in cfg._workflow_document
     assert cfg._workflow_document.legacy_snapshots == expected.legacy_snapshots
@@ -160,7 +160,7 @@ def test_save_footer_shortcut_works_without_duplicate_menu_row(workflow, t_mod, 
     cfg, local = config_cli
     cfg.agent_default = 'codex'
     original_text = local.read_text()
-    keys = ['enter', 'j', 'enter', 's', 'enter'] if screen == 'config' else ['s']
+    keys = ['enter', 'enter', 'j', 'enter', 's', 'enter'] if screen == 'config' else ['s']
     ui = make_ui(t_mod, keys)
     calls, pick = [], ui.pick
     def capture(label, rows, **kwargs):
@@ -176,7 +176,7 @@ def test_save_footer_shortcut_works_without_duplicate_menu_row(workflow, t_mod, 
         result = t_mod._workflow_tool_scope(ui, cfg, 'claude', lambda scoped: t_mod._workflow_tool_hub(ui, scoped))
         assert result == 'save'
     else:
-        assert t_mod._workflow_hub(ui, cfg) == 'save'
+        assert t_mod._workflow_tool_picker(ui, cfg) == 'save'
     assert calls and all('save' not in dict(rows) for _, rows, _ in calls)
     assert any(options.get('shortcuts') == {'s': 'save'} and options.get('primary', ())[:2] == ('s', 'SAVE CHANGES')
                for _, _, options in calls)
@@ -192,16 +192,19 @@ def test_claude_stage_choices_come_from_claude_metadata(workflow, t_mod, monkeyp
         return [{'value': 'claude-native', 'supportedEffortLevels': ['low', 'high']}]
     monkeypatch.setattr(t_mod, '_config_live_models', models)
     cfg = config(workflow)
-    ui = ToolMenu(['claude', 'customize', 'stages_enabled', ['implementation'], 'implementation', 'model',
-        'claude-native', 'implementation', 'effort', 'low', 'back', 'back', 'back'])
-    assert t_mod._workflow_hub(ui, cfg) is None
+    legacy = workflow.tool_document(cfg._workflow_document, 'claude')
+    legacy['workflows']['standard']['stage_plan'] = {'workflow': list(workflow.MODEL_STAGES)}
+    cfg._workflow_document = workflow.with_tool_document(cfg._workflow_document, 'claude', legacy)
+    ui = ToolMenu(['claude', 'customize', 'stage_plan', ('stage', 'planning'), ('field', 'planning', 'run_with'), 'worker', ('field', 'planning', 'model'),
+        'claude-native', ('field', 'planning', 'effort'), 'low', 'back', 'back', 'back', 'back'])
+    assert t_mod._workflow_tool_picker(ui, cfg) is None
     assert calls == ['claude']
-    picker = next(view for view in ui.views if view[0] == 'Implementation model')
+    picker = next(view for view in ui.views if view[0] == 'Plan model')
     assert 'gpt-6-astra' not in dict(picker[1]) and 'gpt-6.1-sol' not in dict(picker[1])
-    effort = next(view for view in ui.views if view[0] == 'Implementation reasoning effort')
+    effort = next(view for view in ui.views if view[0] == 'Plan reasoning effort')
     assert dict(effort[1]) == {'auto': 'Agent selects by task', 'low': 'Low', 'high': 'High'}
     policy = workflow.tool_document(cfg._workflow_document, 'claude')['workflows']['standard']
-    assert policy['implementation'] == {'model': 'claude-native', 'effort': 'low'}
+    assert policy['planning'] == {'model': 'claude-native', 'effort': 'low'}
     assert cfg.agent_default == 'codex'
 
 
@@ -209,17 +212,20 @@ def test_cursor_offline_stage_model_supports_native_parameter_ids_without_effort
     monkeypatch.setattr(t_mod, '_workflow', lambda: vars(workflow))
     monkeypatch.setattr(t_mod, '_config_live_models', lambda tool: (_ for _ in ()).throw(ValueError('authentication unavailable')))
     cfg = config(workflow)
+    legacy = workflow.tool_document(cfg._workflow_document, 'cursor')
+    legacy['workflows']['standard']['stage_plan'] = {'workflow': list(workflow.MODEL_STAGES)}
+    cfg._workflow_document = workflow.with_tool_document(cfg._workflow_document, 'cursor', legacy)
     native_id = 'composer[fast](mode=auto,max=true)'
-    ui = ToolMenu(['cursor', 'customize', 'stages_enabled', ['implementation'], 'implementation', 'model',
-                   '__custom__', 'back', 'back', 'back'], inputs=[native_id])
-    assert t_mod._workflow_hub(ui, cfg) is None
-    stage = next(view for view in ui.views if view[0] == 'Implementation · worker')
-    assert stage[1] == [('model', 'Model'), ('speed', 'Speed'), ('reset', 'Reset to defaults'), ('back', 'Back')]
-    picker = next(view for view in ui.views if view[0] == 'Implementation model')
-    assert dict(picker[1]) == {'': 'Inherit default · Tool setting', '__custom__': 'Enter a custom model ID…', '__refresh__': 'Refresh model list'}
+    ui = ToolMenu(['cursor', 'customize', 'stage_plan', ('stage', 'planning'), ('field', 'planning', 'run_with'), 'worker', ('field', 'planning', 'model'),
+                   '__custom__', 'back', 'back', 'back', 'back'], inputs=[native_id])
+    assert t_mod._workflow_tool_picker(ui, cfg) is None
+    stage = next(view for view in ui.views if ('field', 'planning', 'run_with') in dict(view[1]))
+    assert [key[2] for key, _ in stage[1] if isinstance(key, tuple) and key[:2] == ('field', 'planning')] == ['run_with', 'model', 'speed']
+    picker = next(view for view in ui.views if view[0] == 'Plan model')
+    assert dict(picker[1]) == {'': 'Follow lead session · Cursor settings', '__custom__': 'Enter a custom model ID…', '__refresh__': 'Refresh model list'}
     assert any(label == 'unavailable' for label, _ in ui.messages)
     policy = workflow.tool_document(cfg._workflow_document, 'cursor')['workflows']['standard']
-    assert policy['implementation']['model'] == native_id
+    assert policy['planning']['model'] == native_id
     assert not workflow.config_path().exists()
 
 

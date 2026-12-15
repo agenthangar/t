@@ -314,8 +314,9 @@ def test_preflight_never_starts_runtime_and_handles_stale_state(manager, monkeyp
 
 @pytest.mark.parametrize('clients,requests,expected', [([], [], 'available'),
     ([{'id': 'live'}], [], 'unknown'), ([], [{'state': 'running'}], 'unknown')])
-def test_older_manager_preflight_only_allows_idle_upgrade(manager, monkeypatch, clients, requests, expected):
-    monkeypatch.setattr(manager, 'status', lambda: {'manager': 'running', 'protocol': 2,
+@pytest.mark.parametrize('protocol', [2, 5])
+def test_older_manager_preflight_only_allows_idle_upgrade(manager, monkeypatch, clients, requests, expected, protocol):
+    monkeypatch.setattr(manager, 'status', lambda: {'manager': 'running', 'protocol': protocol,
                                                   'clients': clients, 'requests': requests})
     monkeypatch.setattr(manager, 'rpc', lambda *a, **k: pytest.fail('preflight restarted old manager'))
     assert manager.availability()['state'] == expected
@@ -498,6 +499,22 @@ def test_stream_tracker_keeps_only_ids_and_usage(manager):
     assert 'response-2' in engine.responses and job['tokens']==4
     tracker.accept([]); tracker.accept({'response':None}); tracker.accept({'usage':[]})
     tracker.feed(b'x'*(manager.LIMIT+1)); assert not tracker.buffer
+
+
+def test_stream_tracker_reports_input_and_output_without_double_counting(manager):
+    engine=manager.Engine(Providers); lease=register(engine)
+    job={'client':lease['id']}
+    tracker=manager.ResponseTracker(engine,job,{'provider':'ollama','alias':'m'},False)
+    for _ in range(2):
+        tracker.accept({'usage':{'input_tokens':100,'output_tokens':20,'total_tokens':999,
+                                  'input_tokens_details':{'cached_tokens':50}}})
+    assert (job['input_tokens'],job['output_tokens'],job['total_tokens'],job['tokens'])==(100,20,120,20)
+    tracker.accept({'usage':{'prompt_tokens':200,'completion_tokens':30}})
+    assert job['total_tokens']==230
+    for incoming in (True,-1,'200',None):
+        tracker.accept({'usage':{'input_tokens':incoming,'output_tokens':10}})
+        assert job['total_tokens']==230
+    assert job['tokens']==10
 
 
 def test_instance_reuse_and_active_cancellation(manager,monkeypatch):
@@ -936,11 +953,12 @@ def test_only_generation_updates_activity_not_polling(manager):
     assert 'private' not in json.dumps(engine.snapshot())
 
 
-def test_idle_old_manager_upgrades_without_interrupting_clients(manager,monkeypatch):
+@pytest.mark.parametrize('protocol', [1, 5])
+def test_idle_old_manager_upgrades_without_interrupting_clients(manager,monkeypatch,protocol):
     calls=[]
     def rpc(action,**kw):
         calls.append(action)
-        if calls==['status']:return {'protocol':1,'clients':[]}
+        if calls==['status']:return {'protocol':protocol,'clients':[]}
         if action=='shutdown':return {'stopping':True}
         if len(calls)==3:raise FileNotFoundError()
         return {'protocol':manager.VERSION}
@@ -948,7 +966,7 @@ def test_idle_old_manager_upgrades_without_interrupting_clients(manager,monkeypa
     monkeypatch.setattr(manager.subprocess,'Popen',lambda *a,**kw:None)
     assert manager.ensure()['protocol']==manager.VERSION
     assert calls==['status','shutdown','status','status']
-    monkeypatch.setattr(manager,'rpc',lambda *a,**kw:{'protocol':1,'clients':[{'id':'active'}]})
+    monkeypatch.setattr(manager,'rpc',lambda *a,**kw:{'protocol':protocol,'clients':[{'id':'active'}]})
     with pytest.raises(ValueError,match='sessions finish'):manager.ensure()
 
 

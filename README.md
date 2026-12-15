@@ -10,6 +10,16 @@ Redirected and JSON lists stay static. See [workflow evaluations](docs/evaluatio
 session and eval usage view, or `t system usage list --json` to export records.
 Unknown usage and cost remain unavailable; workflow attribution is recorded at launch.
 
+`t models ls` prints installed local models and exits. `t models ls --all` adds
+observed models and the catalogue, with explicit installation/evidence status.
+`t models usage` opens
+model usage with 7/30/90-day windows, provider/model filters, recorded speed and
+cost, benchmark sources, evals and evidenced correction counts. Enter opens details;
+Ctrl-Y changes days. `t models usage --json` and redirected output are static.
+For the isolated working preview, run `python3 scripts/preview_models.py usage`
+from this worktree; use `ls` instead of `usage` to try the plain list.
+See [model usage and evidence limits](docs/model-usage.md).
+
 ![t — coding-agent sessions, under control](docs/media/hero.svg)
 
 **Your sessions. Any terminal.**
@@ -34,6 +44,19 @@ Supported workflows vary by agent; see the [support matrix](#agents).
 [Get started](#install) · [Work from anywhere](#work-from-anywhere) · [Commands](#commands) · [Configuration](#configuration) · [Agent support](#agents) · [Coming soon](#coming-soon) · [AgentHangar](https://agenthangar.ai)
 
 ## Install
+
+### Install the checkout alpha
+
+This tag contains the December worktree consolidation. Install it in a dedicated checkout
+and keep that directory in place because the installer links to its files.
+
+```sh
+git clone --depth 1 --branch v0.6.24-alpha.1 https://github.com/agenthangar/t.git "$HOME/t-alpha"
+"$HOME/t-alpha/install.sh"
+"$HOME/bin/t" --version
+```
+
+### Install the stable release
 
 With Homebrew on macOS or Linux, run:
 
@@ -82,6 +105,8 @@ for dependencies and shell setup details.
 You need **zsh, Python 3, Git, and tmux**. Install `fzf` for the interactive pickers,
 `gh` for GitHub integration, and `rsync`/SSH for moving sessions between hosts.
 The test suite runs on macOS and Linux with Python 3.12.
+Reading retained `.jsonl.zst` transcripts uses Python 3.14's built-in Zstandard
+support. On earlier Python versions, install the `zstd` command to read them.
 
 To try a fresh install and worktree session in a disposable Docker container, see
 the [playground guide](docs/playground.md).
@@ -320,6 +345,8 @@ Use `t session resume api 3 --last` to scope the search to one slot, or
 close and complete discovery. Session open, close, resume, move and list accept
 `-w` (`--wait`) to wait for the selected refresh to complete or fail. Ctrl-C leaves the
 refresh running. Redirected waits stay silent and prompt-free.
+Plain `t open` shows discovery status and cached session details in the picker.
+Local titles, models and last turns update in the background.
 
 Saved Codex candidates use the managed session cache.
 Repeated `t resume` calls reuse unchanged metadata; each invocation checks for new,
@@ -436,7 +463,8 @@ the selected host.
 New aliases, paths, search text and delegated commands keep their literal meaning.
 
 The older spellings still work; `t help aliases` lists them. Bare `t config`
-continues to open its interactive menu.
+opens **Tools & models**, **Repositories**, **Workflows**, and **Advanced**.
+Assign workflows under **Workflows** and manage MCP servers under **Advanced**.
 
 For opening sessions, `t session open --help` shows a concise reference with
 examples; `t help session open` adds session targeting, defaults, and remote
@@ -514,7 +542,7 @@ makes it the default destination for legacy `t beam`; `t session move` still ask
 ports, and jump hosts in `~/.ssh/config`; registering a host saves local
 settings without connecting to it or installing software there.
 
-In `t config open` → **Hosts** → **Add host**, t scans for new online Tailscale
+In `t config open` → **Advanced** → **Hosts** → **Add host**, t scans for new online Tailscale
 hosts each time you open the picker. Choose **Refresh Tailscale hosts** to check
 again while the menu is open, or **Enter SSH host manually** for another target.
 Registered and pending hosts are excluded by their known names and addresses.
@@ -631,7 +659,7 @@ host aliases may attach to the existing owner. Desktop resume remains local.
 
 ### Configuration and tools
 
-For local coding delegation, open **t config → Local worker & models** or run
+For local coding delegation, open **t config → Tools & models → Local worker & models** or run
 `t config local` to see the current delegation state, provider and configured model.
 The model picker starts on that configured worker. To change it, run
 `t config local`. Review installation of Codex/Ollama, select and download a local
@@ -639,9 +667,9 @@ model, and connect the worker to Codex through MCP. The lead keeps its conversat
 workers use isolated repository snapshots and return findings, patches, and test
 evidence. `t config local --show` is read-only. See [local workers](docs/local-workers.md)
 for setup, cancellation, limits, and automated setup examples. In **Workflow →
-Inference & routing → Local model**, downloaded artifacts offer **Test model**
-without downloading them again. Benchmarks and artifact/runtime details have
-separate views. `t config models install MODEL --yes` also reuses completed files
+Inference & routing → Local model**, downloaded artifacts offer **Verify & use**
+without downloading them again. The chooser shows benchmark scores directly;
+source and artifact/runtime details remain available. `t config models install MODEL --yes` also reuses completed files
 and verifies inference; downloaded weights alone do not mean Ready.
 
 Interactive tests first list any sessions using the shared runtime. Choose
@@ -651,7 +679,17 @@ open. The test waits for confirmed release, and progress updates automatically.
 For example, `t workflow open NAME` → **Inference & routing → Local model →
 Test model** checks availability even when another session uses a different model.
 
-Shared local inference: `t config` → **Local worker & models** shows model usage,
+Open `t models` to browse models that fit in memory and have a SWE-bench Pro
+score, highest first. Press **Ctrl-B** to include unscored models while keeping
+the memory filter, or **Ctrl-G** to change the memory filter. **Ctrl-F** clears
+all filters and **Ctrl-X** restores the defaults. Search by artifact, use
+**Alt-I** to review an install or **Alt-V** to verify downloaded weights, and
+check the updated Ready marker in the library. Use `t config models list --json`
+for the full inventory. Run `t config models refresh` to look up published scores
+from SWE-bench Pro, SWE-bench Verified, Terminal-Bench 2, GPQA and LiveBench Coding.
+Press **Ctrl-U** in an open library to reread the refreshed catalog.
+
+Shared local inference: `t config` → **Tools & models** → **Local worker & models** shows model usage,
 requests, provider setup, CLI help and desktop-app launch actions. Use
 `t config models runtime monitor --view cli` or `--view gui` to monitor the same
 runtime. Disable all local inference with `t config models inference disable` and enable
@@ -1093,16 +1131,11 @@ unchanged. Sessions support `main`, `master`, and custom default branches throug
 Configure named staged workflows in `t config open` → **Workflows**, or use
 `t workflow` for the editor (`t help workflow` for command help). The former `t config workflow` routes remain
 compatibility aliases.
-Start with **Codex**, **Claude**, or **Cursor**, then choose a workflow to edit.
-Each tool has its own workflows, default, and repository assignments. Browsing
-a tool's settings does not change which tool starts sessions; the default tool
-and repository tool overrides remain in `t config`.
-Existing workflows stay under Codex. Previously shared Claude preferences get
-an independent copy, retaining Claude model defaults, permissions, delivery
-preferences, instructions and assignments, with Codex model stages removed.
-New Claude and Cursor scopes start with one model and native defaults. Their
-model pickers query their own CLI; an unavailable catalogue still allows
-inheritance or a custom model ID.
+Open **Default** to edit shared settings for Codex, Claude, and Cursor. Open
+**Tool overrides** for native model and permission settings or an existing
+tool-specific assignment. New named workflows inherit each section of Default's
+stage order until that section is customized. **Reset stages** restores its
+inheritance. On Default, the same action restores the recommended stages.
 Workflow rows show **Global default**, **Assigned to N repos**, or **Not assigned**.
 Repository counts include explicit, non-excluded assignments; a disabled definition
 is marked **Disabled**. Being enabled does not mean a workflow is assigned.
@@ -1122,30 +1155,34 @@ Use `t runners runs watch ID --timeout 60 --json` for a bounded wait, or
 `t runners runs watch 'OWNER/REPO#PR@HEAD_SHA' --timeout 60 --json` for checks
 pinned to a PR head. A pending wait does not mean success or cancel the job.
 
-All three stages offer **Agent selects by task**. Before delegating, the agent
-chooses a concrete supported reasoning effort for that stage's worker.
-Task-based Implementation uses a bounded implementation worker; the main session
-coordinates the work and follows up on its results. The main session's fixed
-launch effort is shown separately and does not determine the worker's effort.
-An explicit Implementation effort keeps implementation in the main session at
-that level. Planning and Review use workers when selected. **Pull requests →
-Agent review before PR → Disabled** disables the pre-PR review step, including a
-selected review worker, while retaining its model and effort settings.
-These are delegation instructions for the agent;
-`t` does not change a running turn's effort or run its own task classifier.
-Reasoning pickers group **Agent selects by task** under **Automatic**, and
-explicit levels under **Fixed effort**. These headings are not selectable;
-reopening a picker preserves its selected effort.
-**Use this workflow** enables or suppresses the entire workflow. **Use multiple models**
-opens **Use one model for all work**, followed by checkboxes for **Planning**,
-**Implementation**, and **Review**. Mark the one-model choice with Space to clear
-all separate stages, then press Enter and save. Marking any stage clears the
-one-model choice; clearing the final stage selects it again.
-Unchecked Planning and Review use the main model;
-skipping review is a separate choice under Pull requests.
-Leave Implementation unchecked to use the session's default model and reasoning effort,
-which remain editable alongside any selected stages. Separate stage choices stay
-saved when unchecked. One-model mode uses the editable session model and effort.
+Fresh workflows start with **Plan** and **Review**. The lead session does
+the work between them. Existing workflows keep their saved Plan and Review choices.
+Open **Select stages** and press Space to enable or disable a stage. Enter
+expands its settings. For Plan and Review, **Run with** selects the lead session
+or a separate worker. Build and Deliver are phases of the lead session.
+
+To add a pre-PR check for CLI changes, open **CLI preview → Stages → Add custom
+stage**. Name it **Test installed CLI**, select **Before opening the PR**, and
+enter the instructions the agent should follow. Choose **Apply**, then save the
+workflow. By default the stage runs with the lead’s model and reasoning effort.
+For a human step such as sign-off, choose **Run with → Manual action**. The
+lead asks for confirmation at the selected time and waits before continuing.
+Expand a custom stage for **Move up**, **Move down**, or **Delete**.
+Move orders stages at the same time. Edit **Run when** to change the timing.
+
+Set **Short name** on a workflow or custom stage to choose its status label.
+Clear the field to use its display name. Renaming a stage preserves its order
+and background colors.
+
+Choose **View agent instructions** on a workflow or repository and select a tool
+to read its resolved instructions, including pending edits. After saving, run
+`t workflow context --tool codex` from the repository to see its current policy.
+Saving changes recalculates each known session’s effective workflow. Named
+workflows and repository assignments follow their inherited settings. An
+explicit override keeps its value, even if it matched the previous default.
+The next supported turn or tool hook delivers changed instructions. A runner
+reads the selected targets when a new run starts.
+
 **Model** chooses a model for this workflow. **Inherit default** uses the tool's
 top-level `t config` model and displays that model beside the choice.
 **Reasoning effort** likewise shows a chosen level or the inherited setting.
@@ -1177,7 +1214,7 @@ Every stage accepts `auto` or an explicit effort (`minimal`, `low`, `medium`,
 `high`, `xhigh`, `max`, `ultra`). Older saved `one-level-lower` values for
 Implementation and Review now behave as `auto` without rewriting settings on read.
 
-Open **t workflow → PRs, previews & tests → Tests → Test runners** to configure
+Open **t workflow → Default → Tests & pull requests → Before PR → Test runners** to configure
 runners for the workflow you are editing. **t config → Test runners** also lets you
 choose a global default, named workflow, or registered repository. Use runner settings to test current uncommitted work on
 managed GitHub-hosted Linux/macOS machines or a registered SSH host. One immutable
@@ -1211,10 +1248,16 @@ t workflow delete quick --replacement careful  # move its assignments, then dele
 The compatibility route `t config workflow quick` also opens the named editor.
 Use `--tool codex`, `--tool claude`, or `--tool cursor` to select its catalogue;
 otherwise the account tool is used. Existing verb names take precedence; use
-`open NAME` for a workflow named like a verb. **Delete workflow** in the editor
-stages removal until Save. A default or assigned workflow requires a replacement
+`open NAME` for a workflow named like a verb. In `t workflow` (or `t config` →
+**Workflows**), select a tool, highlight a workflow and press **d** to delete it.
+The footer shows **d delete**; other rows ignore the key. Both this shortcut and
+**Delete workflow** in the editor ask for confirmation, with **Keep workflow**
+selected by default. Esc cancels and returns to the highlighted workflow.
+Confirming stages removal until review and Save; discarding changes retains it.
+A default or assigned workflow requires a replacement before confirmation
 (including excluded assignments, whose exclusion is retained); the last workflow
-cannot be deleted. `t workflow delete NAME` deletes an unassigned definition.
+cannot be deleted. The direct command `t workflow delete NAME` deletes an
+unassigned definition without the editor's confirmation or staged save.
 
 Repository settings open one workflow selector: **Inherit global**, the named
 workflows, or **Disabled**. Selecting a named workflow applies that definition;
@@ -1449,7 +1492,7 @@ preserve your edits or deliberate removal. Repository/task rules still take
 precedence, and excluded workflows suppress their supplied instructions.
 
 
-The implementation stage asks agents to inherit the parent's current speed
+Workflow stages that delegate ask workers to inherit the parent's current speed
 (including Fast or Ultrafast), independently of model and reasoning effort, and
 recheck it at delegation or a supported subsequent-turn boundary. Actual selection
 and inheritance depend on the runtime's exposed controls or documented behavior.
@@ -1480,17 +1523,17 @@ boolean (defaults to true) or `behaviors` object (defaults to no preferences).
 Optional `model_stages` selects any nonempty combination of `planning`,
 `implementation`, and `review`. Deselecting all stages sets
 `stages_enabled=false` while retaining the saved selection. Legacy
-`separate_stages` still selects planning/review helpers with Implementation active;
-old settings keep their behavior and reads never rewrite them.
-The optional `session_defaults` object stores `codex` and `claude` model/effort
-defaults when Implementation is unchecked or all stages are off. Optional `permissions` maps `codex` to `ask`,
+`separate_stages` still selects Plan and Review helpers. Legacy
+`implementation` settings are accepted for launch compatibility, and older
+stage lists omit that step when resolved. The optional `session_defaults`
+object stores `codex` and `claude` model and effort defaults. Optional `permissions` maps `codex` to `ask`,
 `auto`, `full`, or `read_only`, and `claude` to `manual`, `acceptEdits`, `auto`,
 `bypassPermissions`, or `plan`. Omitted agents keep native permission defaults;
 permissions apply independently of model stages and are suppressed when the
 workflow is disabled or excluded. Inside `behaviors`, independent keys are
 `pr_review`, `pr_open`, `pr_state`, `pr_merge`, `frontend_enabled`, `cli_enabled`, `local_preview`, `cli_preview`, `cli_launch`,
 `frontend_implement_before_approval`, `frontend_design`, `design_system`,
-`cli_planning_preview`, `cli_planning_approval`, `frontend_preview`, `frontend_browser`, and `test_timing`.
+`cli_planning_preview`, `cli_planning_approval`, `frontend_preview`, `frontend_browser`, `computer_use`, and `test_timing`.
 `design_system` accepts `auto` (default) or `off`; `repo` remains a compatibility spelling for `auto`; CLI planning timing accepts `before_implementation`
 or `on_request`, and approval accepts `required` or `not_required`. A repository entry
 may independently contain `"design_system": {"path": "DESIGN.md"}` or `"design_system": {"mode": "off"}`. Omitting this setting inherits the workflow default. Paths are relative
@@ -1909,20 +1952,28 @@ per-user background worker; `status` reads results and `disable` stops it.
 No boot service is installed. See the advisory documentation for supported
 package identities, unknown coverage, local notices and OSV request metadata.
 
-Workflow changes automatically publish native instructions and attempt bounded
-propagation to supported running sessions and registered hosts. Inspect status with
-`t workflow list`. Later saves and session starts retry pending updates automatically.
-Live instruction reload and current-turn model changes cannot be verified or forced.
+Use `t workflow list` to check delivery on this machine and registered hosts.
+**Current · confirmed** means the session returned its current revision through
+a scoped workflow read. **Awaiting confirmation** means its native hook prepared
+the updated context. **Requires reload** identifies a discovered client that has
+yet to report a supported live refresh. **Last seen** describes a prior observation.
+Launch-only settings take effect at the next supported launch or resume.
+
+**Advanced → Computer Use & Chrome** sets the shared default. A workflow can
+override it. The default requires an explicit request. **Open in browser** is a
+separate frontend preference and defaults to **Send link only**. The managed
+hooks check current settings for recognized browser tools, direct openers and
+preview commands with auto-open flags. Codex code-mode `exec` shell calls reach
+the same checks through the client's native Bash hook. Native clients must load and trust the
+hooks for these checks to run. Arbitrary programs can launch a browser internally
+outside these hook checks.
 See [the terminal contract](ui/README.md) for scope, retries and runtime limits.
 
 
-Run `t workflow` in a terminal to open the workflow editor, or `t workflow NAME`
-to open a named definition directly. In **Use multiple models**, Enter or Back
-(q/Esc) retains the checked choices as pending edits; Save still reviews and
-publishes the transaction. Choose a named
-workflow under its CLI tool, edit its model steps, work and delivery choices, or text instructions,
-then review and save. Repository assignments and the global default share this
-transaction. Cancel leaves saved settings unchanged.
+Run `t workflow` in a terminal to open the shared workflow editor, or
+`t workflow NAME` to open a named definition directly. Choose **Select stages**,
+use Space to check stages, and press Enter to open a stage's settings. Going
+back retains pending edits. Repository assignments and Default use the same save review.
 Use the footer's **Save changes** action (`s`) to review pending edits. The
 workflow and config menus do not repeat it as a menu row.
 Explicit commands accept `--tool codex|claude|cursor`, for example

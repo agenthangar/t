@@ -28,6 +28,8 @@ LEGACY_SHORTCUTS = frozenset({
 SHARE_COMMAND = "share"
 # Reviewed private-idea entry point; durable commands live in the idea family.
 IDEATE_COMMAND = "ideate"
+# The interactive local model library is a reviewed root entry point.
+MODELS_COMMAND = "models"
 ISSUE_VERBS = {"list", "status", "start", "open"}
 # These established families route to compatibility parsers. Freeze their
 # accepted verbs so extending one requires an intentional contract review.
@@ -208,7 +210,7 @@ def check(parser, command_groups, instructions):
     if top is None:
         return ["root command parser has no noun/verb dispatch"]
     public = set(top.choices)
-    unsupported = public - set(command_groups) - LEGACY_SHORTCUTS - {SHARE_COMMAND, IDEATE_COMMAND}
+    unsupported = public - set(command_groups) - LEGACY_SHORTCUTS - {SHARE_COMMAND, IDEATE_COMMAND, MODELS_COMMAND}
     if unsupported:
         errors.append("new public top-level command lacks a noun/verb group: " +
                       ", ".join(sorted(unsupported)))
@@ -390,7 +392,7 @@ def check_command_patterns(parser, command_groups, contract, *, root=ROOT):
         errors.append("command patterns must define the ten approved behavior types")
     registry_routes = {" ".join(path): route for path, route in command_routes(command_groups)}
     routes = (set(registry_routes)
-              | {SHARE_COMMAND, IDEATE_COMMAND, "share targets", "share inbox", "share read", "workflow", "eval", "eval config"})
+              | {SHARE_COMMAND, IDEATE_COMMAND, MODELS_COMMAND, "share targets", "share inbox", "share read", "workflow", "eval", "eval config"})
     top = _subparsers(parser)
     commands = contract.get("commands", {})
     if set(commands) != routes:
@@ -712,6 +714,31 @@ def check_picker_boundaries(*, root=ROOT):
     return errors
 
 
+def check_visual_design(contract, *, root=ROOT):
+    """Require production renderers and their regression evidence to share Air."""
+    errors = []
+    design = contract.get('visual_design', {})
+    if design.get('theme') != 'libexec/t_picker_theme.py':
+        errors.append('visual design must name the shared terminal theme')
+    references = design.get('tests', [])
+    if len(references) < 4:
+        errors.append('visual design needs color, geometry, inline and real picker tests')
+    for reference in references:
+        errors.extend(_check_test_reference(reference, root))
+    for path, required in {
+        'bin/t': ("_theme_helpers()['ansi']", "_theme_helpers()['key_grid']"),
+        'ui/fzf.sh': ('--fzf-colors', 'CLICOLOR'),
+        'libexec/t_picker_filters.py': ('from t_picker_theme import', 'key_grid'),
+    }.items():
+        source = (root / path).read_text()
+        if not all(token in source for token in required):
+            errors.append(f'{path} must use the shared terminal theme and layout')
+    source = (root / 'ui/fzf.sh').read_text()
+    if re.search(r"--color=['\"][^'\"]*(?:fg\+|bg\+|header:)", source):
+        errors.append('fzf palette must come from the shared terminal theme')
+    return errors
+
+
 def check_listing_aliases(module):
     """Aliases resolve to a single read-only inventory route at command boundaries."""
     errors = []
@@ -833,7 +860,7 @@ def check_help_page(name, body, parser, policy, *, width=80, detailed=False):
     return errors
 
 
-def check_help_color(name, plain, rendered, *, enabled):
+def check_help_color(name, plain, rendered, *, enabled, light=False):
     """Compare exact layout and independently require color on heading labels only."""
     # OSC titles affect the terminal tab, not help text or its color policy.
     rendered = re.sub(r"\x1b\]0;[^\x00-\x1f\x7f-\x9f]*\x07", "", rendered)
@@ -846,10 +873,10 @@ def check_help_color(name, plain, rendered, *, enabled):
         heading = re.match(r"^(usage:|[A-Z][A-Z ()/+-]*:?)($|(?<=:) )", line.rstrip("\n"))
         if heading and enabled:
             label = heading.group(1)
-            line = "\033[1m\033[36m" + label + "\033[0m" + line[len(label):]
+            line = ("\033[1m\033[34m" if light else "\033[1m\033[36m") + label + "\033[0m" + line[len(label):]
         expected.append(line)
     if rendered != "".join(expected):
-        errors.append(f"t {name} help must use bold cyan headings only" if enabled
+        errors.append(f"t {name} help must use bold {'blue' if light else 'cyan'} headings only" if enabled
                       else f"t {name} help must not emit ANSI when color is disabled")
     return errors
 
@@ -867,7 +894,7 @@ def check_help_style(module, parser, contract):
             module.shutil.get_terminal_size = lambda fallback=(80, 24): module.os.terminal_size((width, 24))
             for detailed in (False, True):
                 module.os.environ.update(TERM="xterm-256color")
-                for key in ("NO_COLOR", "CLICOLOR"):
+                for key in ("NO_COLOR", "CLICOLOR", "COLORFGBG"):
                     module.os.environ.pop(key, None)
                 with contextlib.redirect_stdout(_HelpOutput()):
                     surfaces = {path: (body, target) for path, body, target in
@@ -883,9 +910,10 @@ def check_help_style(module, parser, contract):
                             errors.append(f"t {' '.join(path)} must be discoverable in parent help")
                 for tty, overrides in ((True, {}), (False, {}), (True, {"NO_COLOR": ""}),
                                        (True, {"NO_COLOR": "1"}), (True, {"TERM": "dumb"}),
-                                       (True, {"CLICOLOR": "0"}), (False, {"CLICOLOR": "1"})):
+                                       (True, {"CLICOLOR": "0"}), (False, {"CLICOLOR": "1"}),
+                                       (True, {"COLORFGBG": "0;15"})):
                     module.os.environ.update(TERM="xterm-256color")
-                    for key in ("NO_COLOR", "CLICOLOR"):
+                    for key in ("NO_COLOR", "CLICOLOR", "COLORFGBG"):
                         module.os.environ.pop(key, None)
                     module.os.environ.update(overrides)
                     with contextlib.redirect_stdout(_HelpOutput(tty)):
@@ -893,7 +921,8 @@ def check_help_style(module, parser, contract):
                                    help_surfaces(module, parser, detailed=detailed, tty=tty)}
                     for path, (plain, _) in surfaces.items():
                         errors.extend(check_help_color(" ".join(path), plain, colored.get(path, ""),
-                                                       enabled=tty and not overrides))
+                                                       enabled=tty and (not overrides or 'COLORFGBG' in overrides),
+                                                       light='COLORFGBG' in overrides))
     finally:
         module.shutil.get_terminal_size = original
         module.os.environ.clear()
@@ -953,6 +982,7 @@ def main():
         errors.extend(check_command_patterns(module.build_parser(), module.COMMAND_GROUPS, contract))
         errors.extend(check_help_style(module, module.build_parser(), contract))
         errors.extend(check_standalone_commands(contract))
+        errors.extend(check_visual_design(contract))
     errors.extend(check_picker_boundaries())
     for path in (ROOT / "AGENTS.md", ROOT / "CONTRIBUTING.md"):
         if "ui/command-contract.json" not in path.read_text():

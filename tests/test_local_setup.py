@@ -105,6 +105,7 @@ def test_interactive_review(setup, t_mod, monkeypatch):
         def raw(self): pass
         def restore(self): pass
         def done(self, *a): pass
+        def commit(self, *a): pass
         def cols(self): return 80
         def page(self, *a, **kw): return 'y'
         def pick(self, label, rows, **kw): return rows[0][0]

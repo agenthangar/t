@@ -115,12 +115,12 @@ def summarize(requests):
     return result
 
 
-def transcript(path, agent):
+def transcript(path, agent, *, limit=None):
     requests, meta, previous, model, provider = [], {}, None, None, None
     seen = {}
     pending_models, pending_providers = set(), set()
     needles = (b'"session_meta"', b'"turn_context"', b'"token_count"') if agent == 'codex' else (b'"assistant"',)
-    for offset, row in events(path, limit=None, needles=needles):
+    for offset, row in events(path, limit=limit, needles=needles):
         kind = row.get('type')
         payload = row.get('payload') or {}
         if not isinstance(payload, dict):
@@ -143,14 +143,14 @@ def transcript(path, agent):
             # add an entire new cumulative total or attribute it to the last model.
             if previous and any(usage[k] < previous[k] for k in usage):
                 previous = usage
-                requests.append(dict(id=str(offset), offset=offset, model=model, provider=provider, location=location(provider), usage=None))
+                requests.append(dict(id=str(offset), offset=offset, timestamp=row.get('timestamp'), model=model, provider=provider, location=location(provider), usage=None))
                 continue
             observed_model = model if len(pending_models) <= 1 else None
             observed_provider = provider if len(pending_providers) <= 1 else None
             pending_models.clear(); pending_providers.clear()
             delta = {k: usage[k] - (previous[k] if previous else 0) for k in usage}
             previous = usage
-            requests.append(dict(id=str(offset), offset=offset, model=observed_model, provider=observed_provider, location=location(observed_provider), usage=delta))
+            requests.append(dict(id=str(offset), offset=offset, timestamp=row.get('timestamp'), model=observed_model, provider=observed_provider, location=location(observed_provider), usage=delta))
         elif agent == 'claude' and kind == 'assistant':
             message = row.get('message') or {}
             if not isinstance(message, dict):
@@ -171,7 +171,7 @@ def transcript(path, agent):
                 else:
                     usage['input_tokens'] += cache + created
                     usage['cached_input_tokens'] = cache
-            request = dict(id=ident, offset=offset, model=model, provider='anthropic', location='cloud', usage=usage)
+            request = dict(id=ident, offset=offset, timestamp=row.get('timestamp'), model=model, provider='anthropic', location='cloud', usage=usage)
             if ident in seen:
                 previous_message = requests[seen[ident]]
                 request['offset'] = previous_message['offset']

@@ -249,3 +249,30 @@ def test_metadata_probe_animates_existing_header_and_stops(snapshot, close, monk
     count = len(commands)
     threading.Event().wait(.2)
     assert len(commands) == count
+
+
+@pytest.mark.parametrize('cancel', [True, False])
+def test_keys_spawns_only_owned_abort_after_terminal_handoff(close, snapshot, monkeypatch, cancel):
+    import t_picker_theme
+    monkeypatch.setattr(t_picker_theme, 'show_keys', lambda: cancel)
+    monkeypatch.setenv('COV_CORE_SOURCE', 'must-not-forward')
+    spawned = []
+    def spawn(argv, **kwargs):
+        spawned.append((argv, kwargs))
+        return SimpleNamespace(pid=123)
+    monkeypatch.setattr(close.subprocess, 'Popen', spawn)
+    close.keys(snapshot)
+    assert bool(spawned) == cancel
+    if cancel:
+        assert spawned[0][0][-1] == 'abort'
+        assert 'COV_CORE_SOURCE' not in spawned[0][1]['env']
+        assert (snapshot / 'update.pid').read_text() == '123'
+
+
+def test_keys_abort_uses_authenticated_picker_and_cleans_worker(close, snapshot, monkeypatch):
+    requests = []
+    monkeypatch.setattr(close, 'Picker', lambda count: SimpleNamespace(request=requests.append))
+    (snapshot / 'update.pid').write_text('123')
+    close.abort(snapshot)
+    assert requests == ['abort']
+    assert not (snapshot / 'update.pid').exists()

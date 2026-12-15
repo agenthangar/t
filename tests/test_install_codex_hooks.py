@@ -14,6 +14,12 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 HOOK_CMD = "$HOME/bin/t-session-start --agent codex"
 
 
+def workflow_events():
+    return {event: [{"hooks": [{"type": "command", "command":
+            '"$HOME/bin/t-workflow-hook" codex ' + event, "timeout": 30}]}]
+            for event in ("UserPromptSubmit", "PreToolUse")}
+
+
 @pytest.fixture
 def box(tmp_path):
     """(checkout, home): a seeded single-tree checkout on main + an empty HOME."""
@@ -23,6 +29,10 @@ def box(tmp_path):
     git("config", "user.email", "t@t.t", cwd=co)
     git("config", "user.name", "T", cwd=co)
     _seed_worktree(co)
+    # Hook registration tests must never discover or migrate real tmux owners.
+    (co / 'libexec/t_runtime.py').write_text(
+        'def reconcile(**kwargs):\n    return dict(protocol=1, results=[], failed=False)\n')
+    (co / 'libexec/t_auto_recovery.py').write_text('def migrate():\n    return None\n')
     git("add", "-A", cwd=co)
     git("commit", "-qm", "seed", "--no-verify", cwd=co)
     home = tmp_path / "home"
@@ -36,6 +46,8 @@ def relink(co, home, **extra):
         "HOME": str(home),
         "XDG_CONFIG_HOME": str(home / ".config"),
         "XDG_DATA_HOME": str(home / ".local" / "share"),
+        "XDG_STATE_HOME": str(home / ".local" / "state"),
+        "XDG_CACHE_HOME": str(home / ".cache"),
         "T_LINKS_ONLY": "1",
         "T_NO_MCP": "1",
         "T_NO_PERMISSIONS": "1",
@@ -69,8 +81,7 @@ def test_seeds_hooks_json_when_codex_home_exists(box):
     assert data == {"hooks": {
         "SessionStart": [{"hooks": [{"type": "command", "command": HOOK_CMD}]}],
         "UserPromptSubmit": [{"hooks": [{"type": "command", "command": HOOK_CMD + " --status-turn"}]}],
-        "Stop": [{"hooks": [{"type": "command", "command": HOOK_CMD + " --status-turn"}]}],
-    }}
+        "Stop": [{"hooks": [{"type": "command", "command": HOOK_CMD + " --status-turn"}]}],}}
 
 
 def test_quiet_update_only_reports_new_hook_setup(box):
@@ -138,7 +149,7 @@ def test_existing_stamp_entry_is_left_alone(box):
     r = relink(co, home)
     assert r.returncode == 0 and "Registered the SessionStart" not in r.stdout
     assert "/opt/bin/claude-stamp-tmux --agent codex --quiet" in r.stdout
-    assert hooks_of(home) == mine
+    assert hooks_of(home) == {"hooks": {**mine["hooks"], **workflow_events()}}
 
 
 def test_invalid_json_is_never_repaired(box):

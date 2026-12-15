@@ -3,6 +3,18 @@
 typeset -g _NOSLEEP_ROOT="${${(%):-%x}:A:h:h}"
 zmodload zsh/datetime
 
+# Shell renderers share Python's semantic palette. Cache numeric SGR codes per
+# background hint; no terminal probes, config writes or per-frame Python work.
+_t_air_palette() {
+  if [[ ${_T_AIR_BACKGROUND-unset} != "${COLORFGBG-}" || ${#_T_AIR_CODES} != 6 ]]; then
+    local codes
+    codes=$(python3 "$_NOSLEEP_ROOT/libexec/t_picker_theme.py" --shell-codes) || return 1
+    typeset -ga _T_AIR_CODES
+    _T_AIR_CODES=( ${=codes} )
+    typeset -g _T_AIR_BACKGROUND="${COLORFGBG-}"
+  fi
+}
+
 _nosleep_help_for() {
   local name="${1:?_nosleep_help_for: need a function name}"
   awk -v fn="$name" '
@@ -24,7 +36,10 @@ _nosleep_help_for() {
 # terminal test (so `cmd -h | cat` still comes out plain).
 _nosleep_help_style() {
   local b='' d='' c='' r=''
-  [[ -t 1 && -z ${NO_COLOR:-} && ${TERM:-} != dumb ]] && { b=$'\e[1m' d=$'\e[2m' c=$'\e[36m' r=$'\e[0m'; }
+  if [[ -t 1 && ${+NO_COLOR} == 0 && ${CLICOLOR:-} != 0 && ${TERM:-} != dumb ]] && _t_air_palette; then
+    b=$'\e['"${_T_AIR_CODES[4]}m" d=$'\e['"${_T_AIR_CODES[3]}m"
+    c=$'\e['"${_T_AIR_CODES[2]}m" r=$'\e['"${_T_AIR_CODES[5]}m"
+  fi
   awk -v b="$b" -v d="$d" -v c="$c" -v r="$r" '
     # Pass 1: buffer every line, detecting two-column rows and the widest term so
     # descriptions can align to a common column regardless of input spacing. A line
@@ -686,7 +701,8 @@ _nosleep_status() {
   local heading_style=1 agent_style=33 network_style=36 next_style=36
   local sleep_style=0 notice_style=33
   local -a rows styles config_labels config_values config_styles
-  (( _NOSLEEP_TTY )) && [[ -z ${NO_COLOR:-} ]] && styled=1
+  (( _NOSLEEP_TTY )) && [[ ${+NO_COLOR} == 0 && ${CLICOLOR:-} != 0 && ${TERM:-} != dumb ]] && styled=1
+  (( ! styled )) || _t_air_palette || styled=0
   if (( dim )); then
     display_text='Dim'
   elif (( display_on )); then
@@ -879,6 +895,9 @@ _nosleep_status() {
   _nosleep_status_clear
   for line in "${rows[@]}"; do
     (( ++row ))
+    # Existing state decisions select semantic ANSI roles; map their heading
+    # component through Air for light terminals, including bold headings.
+    if (( styled )); then styles[row]=${styles[row]//36/${_T_AIR_CODES[2]}}; fi
     # Leave one column spare to avoid terminal autowrap breaking cursor-up redraws.
     if (( _NOSLEEP_TTY && width > 0 && ${#line} > width )); then
       line="${line[1,$(( width - 1 ))]}…"

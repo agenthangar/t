@@ -46,6 +46,58 @@ def test_restart_command(t_mod, restart_slot, monkeypatch, capsys):
     assert "Restarted" not in capsys.readouterr().out
 
 
+@pytest.mark.skipif(not shutil.which('zsh'), reason='zsh required')
+@pytest.mark.parametrize('failure', ['', 'validate', 'released'])
+def test_model_switch_validates_before_stop_and_verifies_release_before_fresh_launch(tmp_path, failure):
+    log=tmp_path/'model-switch-actions'
+    code=f'''
+T_HOME={shlex.quote(str(ROOT))}
+dir={shlex.quote(str(tmp_path))}
+log={shlex.quote(str(log))}
+tmux() {{
+  print -r -- "tmux $*" >> "$log"
+  case $1 in
+    display-message)
+      case ${{@: -1}} in
+        *session_path*) print -r -- "$dir" ;;
+        *pane_id*) print '%1' ;;
+        *pane_dead*) print 1 ;;
+      esac ;;
+    list-panes) print '%1' ;;
+    capture-pane) print 'visible draft' ;;
+    show-options) print off ;;
+  esac
+  return 0
+}}
+_dev_agent_of_session() {{ print codex; }}
+_dev_session_sid() {{ print {SID}; }}
+_dev_session_claude_pid() {{ print 99999; }}
+ps() {{ [[ $* == '-ww -o args= -p '* ]] && print 'codex --no-daemon' || print 1; }}
+kill() {{ print -r -- "signal $*" >> "$log"; [[ $1 == -TERM ]]; }}
+python3() {{
+  print -r -- "helper $2" >> "$log"
+  [[ $2 == {shlex.quote(failure or 'none')} ]] && return 1
+  [[ $2 == validate ]] && print 'codex --no-daemon --model sample'
+  return 0
+}}
+_t_lifecycle_run() {{ print -r -- "launch:${{1}}:sid=${{4}}:remain=${{@: -1}}" >> "$log"; }}
+_t_restart_slot dev-api-1 "$dir" {SID} codex restart-inference 99999 '' /sample/receipt
+'''
+    result=run_shell(tmp_path,code)
+    actions=log.read_text()
+    assert (result.returncode==0)==(not failure),result.stderr
+    assert actions.index('capture-pane')<actions.index('helper validate')
+    if failure=='validate':
+        assert 'signal -TERM' not in actions
+    else:
+        assert actions.index('helper validate')<actions.index('signal -TERM')<actions.index('helper released')
+    if failure:
+        assert 'launch:' not in actions
+    else:
+        assert 'launch:replace:sid=:remain=on' in actions
+        assert actions.index('helper released')<actions.index('launch:replace')
+
+
 @pytest.mark.parametrize("problem", ["agent", "sid", "cwd", "ambiguous", "failure"])
 def test_restart_preflight_and_failure(t_mod, restart_slot, monkeypatch, capsys, problem):
     cfg, row = restart_slot

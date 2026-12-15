@@ -5,7 +5,9 @@ import pytest
 
 def test_registry_covers_the_public_groups(t_mod):
     assert tuple(t_mod.COMMAND_GROUPS) == (
-        "idea", "eval", "mcp", "remote", "issue", "session", "repo", "cursor", "hosts", "agentcore", "config", "workflow", "runners", "profile", "policy", "agent", "system")
+        "idea",
+        "models",
+        "eval", "mcp", "remote", "issue", "session", "repo", "cursor", "hosts", "agentcore", "config", "workflow", "runners", "profile", "policy", "agent", "system")
     for path, legacy in t_mod._command_routes():
         assert t_mod._canonical_argv([*path, "payload"]) == [*legacy, "payload"]
 
@@ -45,7 +47,7 @@ def test_root_and_group_help_wrap_at_narrow_width(t_mod, monkeypatch):
     assert max(map(len, t_mod._group_help("session").splitlines())) <= 40
 
 
-@pytest.mark.parametrize("group", ["issue", "session", "repo", "cursor", "hosts", "profile", "policy", "agent", "system"])
+@pytest.mark.parametrize("group", ["models", "issue", "session", "repo", "cursor", "hosts", "profile", "policy", "agent", "system"])
 def test_bare_group_and_group_help_have_no_side_effects(t_mod, monkeypatch, capsys, group):
     monkeypatch.setattr(t_mod, "Config", lambda: pytest.fail("help loaded config"))
     assert t_mod.main([group]) == 0

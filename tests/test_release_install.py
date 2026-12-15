@@ -5,13 +5,16 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import shlex
 import shutil
+import sys
 import subprocess
 import tarfile
 
 import pytest
 
 from _install_helpers import runtime_assets
+from _install_helpers import ASSETS
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("t_release_installer", ROOT / "scripts/install-release.py")
@@ -31,6 +34,8 @@ def sandbox(tmp_path, monkeypatch):
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(home / ".local/state"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(home / ".cache"))
     monkeypatch.setenv("T_NO_MCP", "1")
     monkeypatch.setenv("T_NO_CODEX_HOOKS", "1")
     monkeypatch.setenv("T_NO_PERMISSIONS", "1")
@@ -81,7 +86,7 @@ def test_release_installs_without_git_and_preserves_user_settings(sandbox):
     root = release.install(archive, sums, base, home)
     assert root == base / "releases/v1.2.3"
     assert not (root / ".git").exists()
-    assert len([1 for _, dst in release.OWNED_LINKS if (home / dst).is_symlink()]) == 9
+    assert all((home / dst).is_symlink() for _, dst in release.OWNED_LINKS)
     assert (home / "bin/t").resolve() == root / "bin/t"
     assert (home / ".zshrc").read_text().startswith("# mine\n# >>> t shell integration >>>")
     assert (home / ".config/t/local.zsh").is_file()
@@ -202,6 +207,8 @@ def test_build_archive_is_deterministic_and_runtime_only(tmp_path):
     with tarfile.open(one, "r:gz") as tar:
         names = {member.name for member in tar}
     assert "t/LICENSE" in names
+    assert "t/bin/t-workflow-hook" in names
+    assert "t/libexec/t_workflow_hook.py" in names
     assert "t/libexec/t_runners.py" in names
     assert "t/libexec/t_runner_job.py" in names
     assert "t/share/runners/broker.yml" in names
@@ -394,3 +401,56 @@ def test_release_validator_accepts_pre_credential_discovery(tmp_path):
     for name in release.NOSLEEP_CREDENTIAL_ASSETS:
         (tmp_path / name).unlink()
     assert release.validate_tree(tmp_path) == 'v1.2.3'
+
+
+def test_concurrent_rn_install_configures_only_cli(sandbox, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    home, base = sandbox
+    monkeypatch.setenv('ZDOTDIR', str(home))
+    commands = home / 'fixture-bin'
+    commands.mkdir()
+    (commands / 'python3').symlink_to(sys.executable)
+    fixture_path = str(commands) + ':/usr/bin:/bin'
+    (home / '.zshrc').write_text('# existing\nexport PATH=' + shlex.quote(fixture_path))
+    archive, sums = artifact()
+    with ThreadPoolExecutor(2) as executor:
+        installs = [executor.submit(release.install_rn, archive, sums, base, home) for _ in range(2)]
+        assert all(f.result() == home / 'bin/rn' for f in installs)
+    assert (home / 'bin/rn').resolve() == base / 'releases/v1.2.3/bin/t'
+    rc = (home / '.zshrc').read_text()
+    assert rc.startswith('# existing\n') and rc.count('# rnnr CLI path') == 1
+    assert list((home / 'bin').iterdir()) == [home / 'bin/rn']
+    assert not (home / '.config').exists()
+    assert not list((base / 'releases').glob('.install-*'))
+    shell = shutil.which('zsh')
+    if shell:
+        fresh = subprocess.run([shell, '-lic', 'command rn --version'], cwd=home,
+                               capture_output=True, text=True, check=True)
+        assert 't v1.2.3' in fresh.stdout
+
+
+def test_rn_install_preserves_collisions_and_existing_path(sandbox, monkeypatch):
+    home, base = sandbox
+    bindir = home / '.local/bin'
+    bindir.mkdir(parents=True)
+    monkeypatch.setenv('PATH', str(bindir) + os.pathsep + os.environ['PATH'])
+    archive, sums = artifact()
+    link = bindir / 'rn'
+    link.symlink_to('someone-elses-command')
+    with pytest.raises(ValueError, match='checksum'):
+        release.install_rn(archive + b'x', sums, base, home)
+    with pytest.raises(ValueError, match='refusing'):
+        release.install_rn(archive, sums, base, home)
+    assert str(link.readlink()) == 'someone-elses-command'
+    link.unlink()
+    assert release.install_rn(archive, sums, base, home) == link
+    assert not (home / '.zshrc').exists()
+
+
+def test_rn_install_rejects_unrunnable_cli(sandbox):
+    home, base = sandbox
+    archive, sums = artifact(changed={'bin/t': b'#!/bin/sh\nexit 127\n'})
+    with pytest.raises(ValueError, match='could not run'):
+        release.install_rn(archive, sums, base, home)
+    assert not (base / 'releases/v1.2.3').exists()
+    assert not os.path.lexists(home / 'bin/rn')

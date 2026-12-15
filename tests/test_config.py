@@ -104,7 +104,10 @@ class Menu:
 
     def pick(self, label, rows, default=0, **kwargs):
         pick = next(self.picks)
-        assert pick is None or pick in dict(rows) or pick in kwargs.get('shortcuts', {}).values(), (label, pick, rows)
+        if isinstance(pick, list) and kwargs.get("multi"):
+            assert all(value in dict(rows) for value in pick), (label, pick, rows)
+        else:
+            assert pick is None or pick in dict(rows) or pick in kwargs.get('shortcuts', {}).values(), (label, pick, rows)
         assert 0 <= default < len(rows)
         return pick
 
@@ -161,7 +164,7 @@ def test_config_clean_ctrl_c_exits_130_without_save_prompt(t_mod, config_cli, mo
 @pytest.mark.parametrize('finish', ['save', 'discard'])
 def test_config_dirty_ctrl_c_uses_existing_unsaved_chooser(t_mod, config_cli, monkeypatch, finish):
     cfg, local = config_cli
-    ui = InterruptMenu(['tool', 'codex', KeyboardInterrupt, finish], pages=['enter'])
+    ui = InterruptMenu(['tools', 'tool', 'codex', KeyboardInterrupt, finish], pages=['enter'])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     changed = t_mod._config_wizard(cfg)
     assert (changed is not None) == (finish == 'save')
@@ -173,7 +176,7 @@ def test_config_dirty_ctrl_c_uses_existing_unsaved_chooser(t_mod, config_cli, mo
 
 def test_config_repeated_ctrl_c_and_interrupted_review_keep_pending_edits(t_mod, config_cli, monkeypatch):
     cfg, local = config_cli
-    ui = InterruptMenu(['tool', 'codex', KeyboardInterrupt, KeyboardInterrupt, 'save',
+    ui = InterruptMenu(['tools', 'tool', 'codex', KeyboardInterrupt, KeyboardInterrupt, 'save',
                         'keep', 'save'], pages=[KeyboardInterrupt, 'enter'])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     changed = t_mod._config_wizard(cfg)
@@ -186,9 +189,9 @@ def test_config_repeated_ctrl_c_and_interrupted_review_keep_pending_edits(t_mod,
 def test_config_nested_ctrl_c_preserves_prior_selections(t_mod, config_cli, monkeypatch, boundary):
     cfg, local = config_cli
     if boundary == 'input':
-        ui = InterruptMenu(['tool', 'codex', 'worktrees', 'root', 'save'], inputs=[KeyboardInterrupt], pages=['enter'])
+        ui = InterruptMenu(['tools', 'tool', 'codex', 'back', 'repos', ('worktrees',), 'root', 'save'], inputs=[KeyboardInterrupt], pages=['enter'])
     else:
-        ui = InterruptMenu(['tool', 'codex', 'codex', 'model', 'save'], pages=['enter'])
+        ui = InterruptMenu(['tools', 'tool', 'codex', 'codex', 'model', 'save'], pages=['enter'])
         def interrupted_catalogue(agent):
             raise KeyboardInterrupt
         monkeypatch.setattr(t_mod, '_config_live_models', interrupted_catalogue)
@@ -381,14 +384,14 @@ def test_local_config_resolves_env_cache_then_fallback(t_mod, tmp_path, monkeypa
 
 def test_config_menu_save_then_cancel(t_mod, config_cli, monkeypatch):
     cfg, local = config_cli
-    ui = Menu(["tool", "codex", "codex", "model", "__custom__", "back", "claude", "model", "opus", "back", "save"], ["local/model"])
+    ui = Menu(["tools", "tool", "codex", "codex", "model", "__custom__", "back", "claude", "model", "opus", "back", "save"], ["local/model"])
     monkeypatch.setattr(t_mod, "_RailUI", lambda: ui)
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == 0
     assert ui.restored
     text = local.read_text()
     assert text.startswith("# keep me\n") and "DEV_AGENT_DEFAULT=codex" in text
     assert "DEV_MODEL[codex]=local/model" in text and "DEV_MODEL[claude]=opus" in text
-    ui = Menu(["tool", "claude", "cancel"])
+    ui = Menu(["tools", "tool", "claude", "back", None])
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == 130
     assert local.read_text() == text and ui.restored
 
@@ -396,7 +399,7 @@ def test_config_menu_save_then_cancel(t_mod, config_cli, monkeypatch):
 def test_config_menu_custom_validation_back_reset_and_no_change(t_mod, config_cli, monkeypatch):
     cfg, local = config_cli
     cfg.models = {"codex": "old"}
-    ui = Menu(["tool", None, "codex", "model", "__custom__", "__custom__", "model", "", "back", "save"],
+    ui = Menu(["tools", "tool", None, "codex", "model", "__custom__", "__custom__", "model", "", "back", "save"],
               ["bad model", ""])
     monkeypatch.setattr(t_mod, "_RailUI", lambda: ui)
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == 0
@@ -419,10 +422,10 @@ def test_config_show_and_non_tty_never_write(t_mod, config_cli, monkeypatch, cap
     assert local.read_text() == "# keep me\n"
 
 
-def test_config_main_menu_shows_repo_aliases(t_mod, config_cli, monkeypatch):
+def test_config_main_menu_shows_four_groups(t_mod, config_cli, monkeypatch):
     cfg, _ = config_cli
     cfg.repos = {"t": "/code/t", "api": "/code/my-api"}
-    ui = Menu(["cancel"])
+    ui = Menu([])
     def pick(label, rows, **kwargs):
         assert label == "Local settings"
         assert kwargs["values"]["repos"] == "api, t"
@@ -495,23 +498,28 @@ def test_recovery_save_rebinds_running_service_to_current_source(t_mod, config_c
 
 def test_config_group_navigation_retains_focus(t_mod, config_cli, monkeypatch):
     cfg, local = config_cli
-    ui = Menu(["workflow", "repos", "worktrees", "hosts", "cancel"])
+    ui = Menu(["workflow", "repos", ("worktrees",), "__back__", "advanced", "hosts", "back", None])
     pick = ui.pick
-    previous = "tool"
     visited = []
+    focus = []
     def choose(label, rows, **kwargs):
-        nonlocal previous
-        assert rows[kwargs["default"]][0] == previous
-        previous = pick(label, rows, **kwargs)
-        return previous
+        focus.append((label, rows[kwargs["default"]][0]))
+        if label == "Advanced":
+            assert "mcp" in dict(rows)
+        else:
+            assert "mcp" not in dict(rows)
+        return pick(label, rows, **kwargs)
     ui.pick = choose
     monkeypatch.setattr(t_mod, "_workflow_hub", lambda ui, cfg, **kwargs: visited.append("workflow"))
-    for key in ("repos", "worktrees", "hosts"):
-        monkeypatch.setattr(t_mod, "_config_" + key,
-                            lambda ui, cfg, key=key: visited.append(key))
+    monkeypatch.setattr(t_mod, "_config_worktrees", lambda ui, cfg, options: visited.append("worktrees"))
+    monkeypatch.setattr(t_mod, "_config_hosts", lambda ui, cfg: visited.append("hosts"))
     monkeypatch.setattr(t_mod, "_RailUI", lambda: ui)
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == 130
-    assert visited == ["workflow", "repos", "worktrees", "hosts"]
+    assert visited == ["workflow", "worktrees", "hosts"]
+    assert focus == [("Local settings", "tools"), ("Local settings", "workflow"),
+                     ("Repositories", "__add__"), ("Repositories", ("worktrees",)),
+                     ("Local settings", "repos"), ("Advanced", "mcp"), ("Advanced", "hosts"),
+                     ("Local settings", "advanced")]
     assert local.read_text() == "# keep me\n" and ui.restored
 
 
@@ -532,6 +540,41 @@ def test_local_worker_entry_keeps_shared_manager(t_mod, config_cli, monkeypatch)
     assert local.read_text() == '# keep me\n'
 
 
+def test_local_worker_handoff_clears_parent_screen(t_mod, config_cli, monkeypatch):
+    from test_tui import make_ui
+    cfg, local = config_cli
+    ui = make_ui(t_mod, ['j'] * (2 + len(t_mod.AGENTS)) + ['enter', 'q', 'q'], 100, 40)
+    monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
+    assert t_mod._config_wizard(cfg) is None
+    worker_frames = [frame for frame in ui.frames if frame and t_mod._ANSI_RE.sub('', frame[0]).strip() == 'Local worker & models']
+    assert len(worker_frames) == 1
+    assert not any('SAVE CHANGES' in line for line in worker_frames[0])
+    assert any('Delegation' in line for line in worker_frames[0])
+    assert ui.restored
+    assert local.read_text() == '# keep me\n'
+
+
+def test_config_accepts_released_inference_limits_without_rewriting(t_mod, config_cli, monkeypatch):
+    import json
+    cfg, shell_config = config_cli
+    helper = t_mod._workflow()
+    document = helper['defaults']()
+    saved = {'mode': 'automatic', 'timeout_seconds': 900, 'max_timeout_seconds': 1800,
+             'inactivity_timeout_seconds': 300, 'queue_timeout_seconds': 300,
+             'cloud_retry_seconds': 120}
+    document['workflows'][document['default']]['inference'] = saved
+    path = helper['config_path']()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(document))
+    before = path.read_bytes()
+    ui = Menu(['cancel'])
+    monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
+    assert t_mod._config_wizard(cfg) is None
+    loaded, _ = helper['load']()
+    assert loaded['workflows'][loaded['default']]['inference'] == saved
+    assert path.read_bytes() == before and shell_config.read_text() == '# keep me\n'
+
+
 @pytest.mark.parametrize('width,height', [(80, 24), (44, 20), (32, 12)])
 def test_config_grouped_menu_narrow_navigation(t_mod, config_cli, monkeypatch, width, height):
     from test_tui import make_ui
@@ -540,7 +583,7 @@ def test_config_grouped_menu_narrow_navigation(t_mod, config_cli, monkeypatch, w
     cfg.models = {agent: "long-model-name-with-context-window" for agent in t_mod.AGENTS}
     before = t_mod._config_state(cfg)
     # Visit each row in both directions without entering settings or saving.
-    moves = len(t_mod.AGENTS) + 14
+    moves = 4
     ui = make_ui(t_mod, ["j"] * moves + ["k"] * moves + ["q"], width, height)
     monkeypatch.setattr(t_mod, "_RailUI", lambda: ui)
     assert t_mod._config_wizard(cfg) is None
@@ -618,11 +661,11 @@ def test_config_hosts_remove_save_and_cancel(t_mod, config_cli, monkeypatch):
     local.write_text("REMOTE_HOSTS[retired]=old.example\nREMOTE_HOSTS[mini]=mini.example\n"
                      "export TBEAM_HOST=old.example\nMINI_HOST=old.example\n")
     before = local.read_text()
-    ui = Menu(["hosts", "retired", "remove", "__back__", "cancel", "discard"])
+    ui = Menu(["advanced", "hosts", "retired", "remove", "__back__", "back", None, "discard"])
     monkeypatch.setattr(t_mod, "_RailUI", lambda: ui)
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == 130
     assert local.read_text() == before and "retired" in cfg.hosts
-    ui = Menu(["hosts", "retired", "remove", "__back__", "save"])
+    ui = Menu(["advanced", "hosts", "retired", "remove", "__back__", "save"])
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == 0
     assert t_mod._local_entries(local.read_text()) == ({}, {"mini": "mini.example"}, False)
     assert "unset MINI_HOST" in local.read_text()
@@ -630,7 +673,7 @@ def test_config_hosts_remove_save_and_cancel(t_mod, config_cli, monkeypatch):
 
 def test_config_hosts_add_edit_and_default(t_mod, config_cli, monkeypatch):
     cfg, local = config_cli
-    ui = Menu(["hosts", "__add__", "__manual__", "lab", "beam", "lab", "target", "__back__", "save", "later"],
+    ui = Menu(["advanced", "hosts", "__add__", "__manual__", "lab", "beam", "lab", "target", "__back__", "save", "later"],
               ["old.example", "lab", "new.example"])
     monkeypatch.setattr(t_mod, "_RailUI", lambda: ui)
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == 0
@@ -733,8 +776,8 @@ def test_config_discovered_host_requires_review_and_can_be_discarded(t_mod, conf
     before = local.read_bytes()
     monkeypatch.setattr(t_mod, '_host_discovery',
                         lambda: ([{'alias': 'new', 'target': 'new.tail.test'}], []))
-    tail = ['save', 'later'] if save else ['cancel', 'discard']
-    ui = Menu(['hosts', '__add__', 'tailscale:new.tail.test', '__back__', *tail])
+    tail = ['save', 'later'] if save else ['back', None, 'discard']
+    ui = Menu(['advanced', 'hosts', '__add__', 'tailscale:new.tail.test', '__back__', *tail])
     reviews = []
     def review(label, lines, *args, **kwargs):
         assert local.read_bytes() == before
@@ -760,8 +803,8 @@ def test_config_host_review_back_then_discard_never_writes(t_mod, config_cli, mo
     before = local.read_bytes()
     monkeypatch.setattr(t_mod, '_host_discovery',
                         lambda: ([{'alias': 'new', 'target': 'new.tail.test'}], []))
-    ui = Menu(['hosts', '__add__', 'tailscale:new.tail.test', '__back__',
-               'save', 'cancel', 'discard'], pages=['esc'])
+    ui = Menu(['advanced', 'hosts', '__add__', 'tailscale:new.tail.test', '__back__',
+               'save', 'back', None, 'discard'], pages=['esc'])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == 130
     assert local.read_bytes() == before and cfg.hosts == {} and ui.restored
@@ -806,7 +849,7 @@ def test_config_host_discovery_interrupt_restores_terminal_without_writes(t_mod,
     def interrupt():
         raise KeyboardInterrupt
     monkeypatch.setattr(t_mod, '_host_discovery', interrupt)
-    ui = Menu(['hosts', '__add__'])
+    ui = Menu(['advanced', 'hosts', '__add__'])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == 130
     assert ui.restored and cfg.hosts == {} and local.read_text() == '# keep me\n'
@@ -837,7 +880,7 @@ def test_config_repos_edit_overrides_unregister_and_add(t_mod, config_cli, monke
     cfg.branches = {"retired": "main"}
     cfg.worktree = {"retired": "0"}
     ui = Menu(["repos", "api", "tool", "codex", "worktree", "0",
-               "branch", "custom", "path", "back", "retired", "remove",
+               "branch", "custom", "path", "back", "retired", "remove", "remove",
                "__add__", "__back__", "save"], ["dev/custom", str(tmp_path / "new api"), str(web), "web"])
     monkeypatch.setattr(t_mod, "_RailUI", lambda: ui)
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == 0
@@ -851,7 +894,7 @@ def test_config_repos_edit_overrides_unregister_and_add(t_mod, config_cli, monke
 def test_config_worktree_defaults_and_beam_clear(t_mod, config_cli, monkeypatch, tmp_path):
     cfg, local = config_cli
     cfg.beam_host = "old.example"
-    ui = Menu(["worktrees", "enabled", "0", "root", "branch", "back", "beam", "", "save"],
+    ui = Menu(["repos", ("worktrees",), "enabled", "0", "root", "branch", "back", "__back__", "advanced", "beam", "", "save"],
               [str(tmp_path / "trees"), "dev/shared"])
     monkeypatch.setattr(t_mod, "_RailUI", lambda: ui)
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == 0
@@ -932,7 +975,7 @@ def test_config_repo_short_name_cancel_discards_changes(t_mod, config_cli, monke
     cfg, local = config_cli
     cfg.repos = {"site": "/code/site", "taken": "/code/other"}
     before = t_mod._config_state(cfg)
-    ui = Menu(["repos", "site", "alias", "back", "__back__", "cancel", "discard"], [new_alias])
+    ui = Menu(["repos", "site", "alias", "back", "__back__", None, "discard"], [new_alias])
     monkeypatch.setattr(t_mod, "_RailUI", lambda: ui)
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == 130
     assert t_mod._config_state(cfg) == before
@@ -941,7 +984,7 @@ def test_config_repo_short_name_cancel_discards_changes(t_mod, config_cli, monke
 
 def test_config_review_can_back_out_or_cancel(t_mod, config_cli, monkeypatch):
     cfg, local = config_cli
-    ui = Menu(["tool", "codex", "save", "save", "cancel", "discard"], pages=["n", "q"])
+    ui = Menu(["tools", "tool", "codex", "save", "save", "back", None, "discard"], pages=["n", "q"])
     monkeypatch.setattr(t_mod, "_RailUI", lambda: ui)
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == 130
     assert local.read_text() == "# keep me\n"
@@ -959,7 +1002,7 @@ def test_config_editor_uses_argument_list_and_checks_syntax(t_mod, monkeypatch):
 
 def test_config_editor_requires_pending_changes_to_be_saved(t_mod, config_cli, monkeypatch):
     cfg, local = config_cli
-    ui = Menu(["tool", "codex", "edit", "cancel", "discard"])
+    ui = Menu(["tools", "tool", "codex", "back", "advanced", "edit", "back", None, "discard"])
     monkeypatch.setattr(t_mod, "_RailUI", lambda: ui)
     monkeypatch.setattr(t_mod, "_config_editor", lambda: pytest.fail("must not open editor"))
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == 130
@@ -968,7 +1011,7 @@ def test_config_editor_requires_pending_changes_to_be_saved(t_mod, config_cli, m
 
 def test_config_selects_and_persists_model_specific_effort(t_mod, config_cli, monkeypatch):
     cfg, local = config_cli
-    ui = Menu(["claude", "model", "opus", "effort", "max", "back",
+    ui = Menu(["tools", "claude", "model", "opus", "effort", "max", "back",
                "codex", "model", "test-model", "effort", "ultra", "back", "save"])
     monkeypatch.setattr(t_mod, "_RailUI", lambda: ui)
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == 0
@@ -980,7 +1023,7 @@ def test_config_selects_and_persists_model_specific_effort(t_mod, config_cli, mo
 def test_config_switching_to_non_effort_model_clears_effort(t_mod, config_cli, monkeypatch):
     cfg, local = config_cli
     cfg.models, cfg.efforts = {"claude": "opus"}, {"claude": "max"}
-    ui = Menu(["claude", "model", "haiku", "effort", "", "back", "save"])
+    ui = Menu(["tools", "claude", "model", "haiku", "effort", "", "back", "save"])
     monkeypatch.setattr(t_mod, "_RailUI", lambda: ui)
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == 0
     assert "DEV_EFFORT[claude]=''" in local.read_text()
@@ -995,10 +1038,10 @@ def test_config_model_lookup_is_lazy_and_refreshable(t_mod, config_cli, monkeypa
             raise ValueError("offline")
         return [{"model": "new-model", "supportedReasoningEfforts": [{"reasoningEffort": "ultra"}]}]
     monkeypatch.setattr(t_mod, "_config_live_models", discover)
-    ui = Menu(["cancel"])
+    ui = Menu([None])
     monkeypatch.setattr(t_mod, "_RailUI", lambda: ui)
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == 130 and not calls
-    ui = Menu(["codex", "model", "__refresh__", "new-model", "effort", "ultra", "back", "save"])
+    ui = Menu(["tools", "codex", "model", "__refresh__", "new-model", "effort", "ultra", "back", "save"])
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == 0
     assert calls == ["codex", "codex"]  # one retry, then reuse within this menu
     assert "DEV_MODEL[codex]=new-model" in local.read_text()
@@ -1009,16 +1052,16 @@ def test_config_unavailable_metadata_keeps_custom_and_native_choices(t_mod, conf
     def unavailable(agent):
         raise FileNotFoundError(agent)
     monkeypatch.setattr(t_mod, "_config_live_models", unavailable)
-    ui = Menu(["codex", "model", "__custom__", "effort", "", "back", "save"], ["private/model"])
+    ui = Menu(["tools", "codex", "model", "__custom__", "effort", "", "back", "save"], ["private/model"])
     monkeypatch.setattr(t_mod, "_RailUI", lambda: ui)
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == 0
     assert "DEV_MODEL[codex]=private/model" in local.read_text()
 
 
-@pytest.mark.parametrize('quit_choice', ['cancel', None])
+@pytest.mark.parametrize('quit_choice', [None])
 def test_dirty_exit_keeps_edits_unless_discard_is_explicit(t_mod, config_cli, monkeypatch, quit_choice):
     cfg, local = config_cli
-    ui = Menu(['tool', 'codex', quit_choice, None, quit_choice, 'keep', quit_choice, 'save'])
+    ui = Menu(['tools', 'tool', 'codex', 'back', quit_choice, None, quit_choice, 'keep', quit_choice, 'save'])
     original_pick = ui.pick
     def pick(label, rows, default=0, **kwargs):
         if 'unsaved' in label:
@@ -1032,13 +1075,13 @@ def test_dirty_exit_keeps_edits_unless_discard_is_explicit(t_mod, config_cli, mo
 
 def test_fast_mode_persists_per_tool_and_can_be_disabled_or_inherited(t_mod, config_cli, monkeypatch):
     cfg, local = config_cli
-    ui = Menu(['claude', 'model', 'opus', 'fast', '1', 'back',
+    ui = Menu(['tools', 'claude', 'model', 'opus', 'fast', '1', 'back',
                'codex', 'model', 'test-model', 'fast', 'fast', 'back', 'save'])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == 0
     assert 'DEV_FAST[claude]=1' in local.read_text() and 'DEV_FAST[codex]=fast' in local.read_text()
     cfg.fast = {'claude': '1', 'codex': '1'}
-    ui = Menu(['claude', 'fast', '0', 'back', 'codex', 'fast', '', 'back', 'save'])
+    ui = Menu(['tools', 'claude', 'fast', '0', 'back', 'codex', 'fast', '', 'back', 'save'])
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == 0
     assert 'DEV_FAST[claude]=0' in local.read_text() and "DEV_FAST[codex]=''" in local.read_text()
 
@@ -1046,7 +1089,7 @@ def test_fast_mode_persists_per_tool_and_can_be_disabled_or_inherited(t_mod, con
 def test_unsupported_model_does_not_offer_fast_and_switching_disables_it(t_mod, config_cli, monkeypatch):
     cfg, local = config_cli
     cfg.models, cfg.fast = {'claude': 'opus'}, {'claude': '1'}
-    ui = Menu(['claude', 'model', 'haiku', 'fast', '0', 'back', 'save'])
+    ui = Menu(['tools', 'claude', 'model', 'haiku', 'fast', '0', 'back', 'save'])
     original_pick = ui.pick
     def pick(label, rows, default=0, **kwargs):
         if 'Fast mode' in label:
@@ -1064,7 +1107,7 @@ def test_ultrafast_menu_save_reload_and_show(t_mod, config_cli, monkeypatch, cap
     cfg.models = {'codex': 'both'}
     monkeypatch.setattr(t_mod, '_config_live_models', lambda agent: [
         {'model': 'both', 'serviceTiers': [{'id': 'priority'}, {'id': 'ultrafast'}]}])
-    ui = Menu(['codex', 'fast', 'ultrafast', 'back', 'save'])
+    ui = Menu(['tools', 'codex', 'fast', 'ultrafast', 'back', 'save'])
     original_pick = ui.pick
     def pick(label, rows, default=0, **kwargs):
         if 'Speed' in label:
@@ -1113,11 +1156,11 @@ def test_config_tui_enables_and_displays_automatic_trust(t_mod, tmp_path, monkey
             if 'trust' in (kwargs.get('values') or {}):
                 seen.append(kwargs['values']['trust'])
             return super().pick(label, rows, default, **kwargs)
-    menu = TrustMenu(['trust', '1', 'save'])
+    menu = TrustMenu(['advanced', 'trust', '1', 'save'])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: menu)
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == 0
     assert 'export T_AUTO_TRUST=1' in local.read_text()
-    assert [v.split()[0] for v in seen] == ['disabled', 'enabled']
+    assert [v.split()[0] for v in seen] == ['Disabled', 'Enabled']
     assert t_mod._config_assignment('T_AUTO_TRUST', '0') == 'export T_AUTO_TRUST=0'
     with pytest.raises(ValueError, match='automatic trust'):
         t_mod._config_assignment('T_AUTO_TRUST', 'yes')
@@ -1158,7 +1201,7 @@ def test_config_host_rename_review_save_or_discard(t_mod, config_cli, monkeypatc
     cfg.beam_host = 'old'
     cfg.mini_host = 'alice@mini.example'
     before = local.read_text()
-    ui = Menu(['hosts', 'old', 'alias', '__back__'] + (['save'] if save else ['cancel', 'discard']), ['mini'])
+    ui = Menu(['advanced', 'hosts', 'old', 'alias', '__back__'] + (['save'] if save else ['back', None, 'discard']), ['mini'])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == (0 if save else 130)
     assert cfg.hosts == {'old': 'alice@mini.example'}
@@ -1208,7 +1251,7 @@ def test_config_mcp_registration_review(t_mod, monkeypatch, pending, answer, exp
 
 def test_config_mcp_hub_returns_to_same_row(t_mod, config_cli, monkeypatch):
     cfg, local = config_cli
-    ui = Menu(['mcp', 'cancel'])
+    ui = Menu(['advanced', 'mcp', 'back', None])
     calls = []
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     monkeypatch.setattr(t_mod, '_config_mcp', lambda ui, pending: calls.append(pending))
@@ -1373,7 +1416,7 @@ def test_config_editor_defaults_followup_reports_partial_failure(t_mod, native_d
 @pytest.mark.parametrize('dirty', [False, True])
 def test_config_nosleep_opens_shared_editor_only_with_clean_hub(t_mod, config_cli, monkeypatch, dirty):
     cfg, _ = config_cli
-    ui = Menu(['trust', '1' if cfg.auto_trust != '1' else '0', 'nosleep', 'cancel', 'discard'] if dirty else ['nosleep', 'cancel'])
+    ui = Menu(['advanced', 'trust', '1' if cfg.auto_trust != '1' else '0', 'nosleep', 'back', None, 'discard'] if dirty else ['advanced', 'nosleep', 'back', None])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     calls = []
     monkeypatch.setattr(t_mod, '_nightr_module', lambda: {'installed': lambda: '0.1.0', 'CLI': '/fixture/companion-cli'})
@@ -1481,12 +1524,12 @@ def stage_continuation_workflow(t_mod, monkeypatch):
 def test_config_local_save_continues_and_rebases(t_mod, local_continuation, monkeypatch, kind):
     cfg, local, opened, offers, synced = local_continuation
     stage_continuation_workflow(t_mod, monkeypatch)
-    prefix = (['trust', '1'] if kind in ('shell', 'mixed') else [])
+    prefix = (['advanced', 'trust', '1', 'back'] if kind in ('shell', 'mixed') else [])
     if kind in ('workflow', 'mixed'):
         prefix += ['workflow']
     if kind == 'native':
-        prefix += ['codex', 'model', 'test-model', 'effort', 'high', 'back']
-    ui = ContinuationMenu(prefix + ['local', 'save', 'save'], pages=['enter'])
+        prefix += ['tools', 'codex', 'model', 'test-model', 'effort', 'high', 'back']
+    ui = ContinuationMenu(prefix + ([] if kind == 'native' else ['tools']) + ['local', 'save', 'save'], pages=['enter'])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     assert t_mod.cmd_config(cfg, t_mod.build_parser().parse_args(['config'])) == 0
     assert len(opened) == 1
@@ -1511,8 +1554,8 @@ def test_config_local_save_continues_and_rebases(t_mod, local_continuation, monk
 def test_config_local_discard_or_back_preserves_transaction_rules(t_mod, local_continuation, monkeypatch, action):
     cfg, local, opened, _, synced = local_continuation
     stage_continuation_workflow(t_mod, monkeypatch)
-    tail = ['save'] if action == 'discard' else ['cancel', 'discard']
-    ui = ContinuationMenu(['trust', '1', 'workflow', 'local', action] + tail)
+    tail = ['save'] if action == 'discard' else ['back', None, 'discard']
+    ui = ContinuationMenu(['advanced', 'trust', '1', 'back', 'workflow', 'tools', 'local', action] + tail)
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     result = t_mod._config_wizard(cfg)
     assert len(opened) == int(action == 'discard')
@@ -1528,7 +1571,7 @@ def test_config_local_discard_or_back_preserves_transaction_rules(t_mod, local_c
 def test_config_local_review_cancel_keeps_edits(t_mod, local_continuation, monkeypatch, review_key):
     cfg, local, opened, _, _ = local_continuation
     interrupted = review_key in ('abort', KeyboardInterrupt)
-    picks = ['trust', '1', 'local', 'save'] + (['keep', 'save'] if interrupted else ['back', 'save'])
+    picks = ['advanced', 'trust', '1', 'back', 'tools', 'local', 'save'] + (['keep', 'save'] if interrupted else ['back', 'save'])
     ui = ContinuationMenu(picks, pages=[review_key, 'enter'])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     edited = t_mod._config_wizard(cfg)
@@ -1539,11 +1582,11 @@ def test_config_local_review_cancel_keeps_edits(t_mod, local_continuation, monke
 
 def test_config_local_clean_entry_and_repeated_entry_have_no_prompt(t_mod, local_continuation, monkeypatch):
     cfg, _, opened, _, synced = local_continuation
-    ui = ContinuationMenu(['local', 'local', 'save'])
+    ui = ContinuationMenu(['tools', 'local', 'local', 'save'])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     t_mod._config_wizard(cfg)
     assert len(opened) == 2 and not synced and not ui.reviews
-    assert all(label == 'Local settings' for label in ui.labels)
+    assert ui.labels == ['Local settings', 'Tools & models', 'Tools & models', 'Tools & models']
     assert ui.frames[-1][1] == 'local'
 
 
@@ -1557,7 +1600,7 @@ def test_config_local_failed_save_retains_edits_and_retries(t_mod, local_continu
             raise OSError('sample storage unavailable')
         return original(*args)
     monkeypatch.setattr(t_mod, '_config_persist_changes', persist)
-    picks = ['trust', '1', 'local', 'save', retry, 'save']
+    picks = ['advanced', 'trust', '1', 'back', 'tools', 'local', 'save', retry, 'save']
     ui = ContinuationMenu(picks, pages=['enter', 'enter'])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     result = t_mod._config_wizard(cfg)
@@ -1575,7 +1618,7 @@ def test_config_local_failed_save_retains_edits_and_retries(t_mod, local_continu
 
 def test_config_local_save_then_second_save_uses_new_baseline(t_mod, local_continuation, monkeypatch):
     cfg, local, opened, offers, synced = local_continuation
-    ui = ContinuationMenu(['trust', '1', 'local', 'save', 'trust', '0', 'save'], pages=['enter', 'enter'])
+    ui = ContinuationMenu(['advanced', 'trust', '1', 'back', 'tools', 'local', 'save', 'back', 'advanced', 'trust', '0', 'save'], pages=['enter', 'enter'])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     assert t_mod.cmd_config(cfg, t_mod.build_parser().parse_args(['config'])) == 0
     assert len(opened) == 1 and 'T_AUTO_TRUST=1' in opened[0][0]
@@ -1604,7 +1647,7 @@ def test_config_local_post_save_failure_keeps_saved_baseline(t_mod, local_contin
             monkeypatch.setattr(t_mod, '_workflow', lambda: helper)
             return result
         monkeypatch.setattr(t_mod, '_config_persist_changes', persist)
-    ui = ContinuationMenu(['trust', '1', 'local', 'save', 'cancel'], pages=['enter', 'enter'])
+    ui = ContinuationMenu(['advanced', 'trust', '1', 'back', 'tools', 'local', 'save', 'back', None], pages=['enter', 'enter'])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     assert t_mod.cmd_config(cfg, t_mod.build_parser().parse_args(['config'])) == 130
     assert 'T_AUTO_TRUST=1' in local.read_text() and not opened
@@ -1617,7 +1660,7 @@ def test_config_local_post_save_failure_keeps_saved_baseline(t_mod, local_contin
 def test_config_local_changed_host_verification_is_offered_once(t_mod, local_continuation, monkeypatch):
     cfg, local, opened, offers, synced = local_continuation
     monkeypatch.setattr(t_mod, '_config_hosts', lambda ui, edited: edited.hosts.update({'sample': 'sample.invalid'}))
-    ui = ContinuationMenu(['hosts', 'local', 'save', 'local', 'save'], pages=['enter'])
+    ui = ContinuationMenu(['advanced', 'hosts', 'back', 'tools', 'local', 'save', 'local', 'save'], pages=['enter'])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     assert t_mod.cmd_config(cfg, t_mod.build_parser().parse_args(['config'])) == 0
     assert offers == [['sample.invalid']] and synced == ['_t_sync_config']
@@ -1628,7 +1671,7 @@ def test_config_local_changed_host_verification_is_offered_once(t_mod, local_con
 def test_config_local_workflow_save_then_shell_save_keeps_file_baseline(t_mod, local_continuation, monkeypatch):
     cfg, local, opened, _, _ = local_continuation
     stage_continuation_workflow(t_mod, monkeypatch)
-    ui = ContinuationMenu(['workflow', 'local', 'save', 'trust', '1', 'save'], pages=['enter', 'enter'])
+    ui = ContinuationMenu(['workflow', 'tools', 'local', 'save', 'back', 'advanced', 'trust', '1', 'save'], pages=['enter', 'enter'])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     assert t_mod.cmd_config(cfg, t_mod.build_parser().parse_args(['config'])) == 0
     assert opened[0][0] == '# keep me\n'
@@ -1637,7 +1680,7 @@ def test_config_local_workflow_save_then_shell_save_keeps_file_baseline(t_mod, l
 
 def test_config_local_conflict_does_not_overwrite_or_open_worker(t_mod, local_continuation, monkeypatch):
     cfg, local, opened, offers, synced = local_continuation
-    ui = ContinuationMenu(['trust', '1', 'local', 'save', 'back', 'back', 'cancel', 'discard'], pages=['enter', 'n'])
+    ui = ContinuationMenu(['advanced', 'trust', '1', 'back', 'tools', 'local', 'save', 'back', 'back', 'back', None, 'discard'], pages=['enter', 'n'])
     original_page = ui.page
     def review(*args, **kwargs):
         local.write_text('# concurrent edit\n')
@@ -1681,3 +1724,31 @@ def test_cleanup_interval_stages_only_valid_minutes(t_mod, config_cli, monkeypat
     assert ('T_TERMINAL_CLOSE_RETRY_MINUTES=30' in local.read_text()) == save
     assert t_mod._cleanup_interval('1439') == '1439'
     assert t_mod._cleanup_interval('1440') is None
+
+
+def test_config_cursor_custom_model_is_staged_in_default_workflow(t_mod, config_cli, monkeypatch):
+    cfg, local = config_cli
+    monkeypatch.setattr(t_mod, '_config_live_models', lambda tool: [])
+    ui = Menu(['tools', 'cursor', 'model', '__custom__', 'save'], ['private/cursor-model'])
+    monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
+    changed = t_mod._config_wizard(cfg)
+    helper = t_mod._workflow()
+    document = helper['tool_document'](changed._workflow_document, 'cursor')
+    assert helper['main_session_settings'](helper['resolved'](document), 'cursor')['model'] == 'private/cursor-model'
+    assert 'cursor' not in changed.models
+    assert local.read_text() == '# keep me\n'
+
+
+@pytest.mark.parametrize('default,expected', [('1', 'Separate worktree per session'), ('0', 'Shared checkout'), ('off', 'Shared checkout')])
+def test_repository_worktree_values_follow_current_parent_and_preserve_pin(t_mod, default, expected):
+    cfg = SimpleNamespace(worktree_default=default, worktree={}, branches={}, branch='main',
+                          agents={}, agent_default='codex')
+    cfg.agent_for = lambda repo: cfg.agents.get(repo) or cfg.agent_default
+    assert t_mod._config_repo_value(cfg, 'api', 'worktree') == expected + ' · from Worktree defaults'
+    assert t_mod._config_repo_value(cfg, 'api', 'tool') == 'Codex · from Default tool'
+    assert t_mod._config_repo_value(cfg, 'api', 'branch') == 'main · from Worktree defaults'
+    cfg.worktree['api'] = default
+    cfg.worktree_default = '0' if default == '1' else '1'
+    assert t_mod._config_repo_value(cfg, 'api', 'worktree') == expected
+    cfg.worktree.pop('api')
+    assert t_mod._config_repo_value(cfg, 'api', 'worktree') != expected + ' · from Worktree defaults'

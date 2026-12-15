@@ -97,6 +97,66 @@ def test_fields_fit_and_preserve_activity(status, tmp_path, monkeypatch, width, 
 def test_watcher_blocks_and_empty_activity(status, tmp_path, monkeypatch):
     pane = info(width=80)
     monkeypatch.setattr(status, 'pane_info', lambda *a: pane)
+    monkeypatch.setattr(status, 'watcher_status', lambda *a: 'Stale · stale watch-123456789abc')
+    alone = status.render('right', tmp_path, '/socket', '%1')
+    assert 'Stale' in alone and status.FIELD_STYLES['warning'] in alone
+    record = status.record_path(tmp_path, '/socket', '%1')
+    data = dict(pane_pid=123, updated=time.time(), state='inferring', model='sample/model')
+    record.write_text(json.dumps(data))
+    together = status.render('right', tmp_path, '/socket', '%1')
+    assert 'Stale' in together and 'local inferring' in together
+    assert status._DISPLAY['display_width'](plain(together)) <= 50
+    record.write_text(json.dumps(dict(data, updated=time.time()-20)))
+    assert status.render('right', tmp_path, '/socket', '%1') == alone
+    record.unlink()
+    monkeypatch.setattr(status, 'watcher_status', lambda *a: '')
+    assert status.render('right', tmp_path, '/socket', '%1') == ''
+    assert status.field('', 10) == status.field('text', 3) == ''
+
+
+def test_fields_escape_content_and_respect_no_color(status, monkeypatch):
+    text = '#[bg=red]#{pane_id}\n\x1b'
+    result = status.field(text, 80, 'identity')
+    assert '##[bg=red]##{pane_id}' in result
+    assert '\n' not in result and '\x1b' not in result
+    monkeypatch.setenv('NO_COLOR', '')
+    assert status.field('local working', 20) == ' local working  '
+    monkeypatch.delenv('NO_COLOR')
+    monkeypatch.setenv('TERM', 'dumb')
+    assert status.field('local working', 20) == ' local working  '
+
+
+@pytest.mark.parametrize('width', [32, 44, 80, 120, 180])
+@pytest.mark.parametrize('state', ['loading', 'inferring', 'working', 'idle', 'failed', 'queued', 'waiting', 'cancelling'])
+def test_fields_fit_and_preserve_activity(status, tmp_path, monkeypatch, width, state):
+    pane = info(width=width)
+    pane[3] = '界面修复 long session title that cannot fit | t-13'
+    monkeypatch.setattr(status, 'pane_info', lambda *a: pane)
+    monkeypatch.setattr(status, 'watcher_status', lambda *a: '')
+    status.record_path(tmp_path, '/socket', '%1').write_text(json.dumps({
+        'pane_pid': 123, 'updated': time.time(), 'state': state,
+        'model': 'sample/A-very-long-model-label-8bit'}))
+    left = status.render('left', tmp_path, '/socket', '%1')
+    right = status.render('right', tmp_path, '/socket', '%1')
+    measure = status._DISPLAY['display_width']
+    assert measure(plain(left)) <= min(50, width // 3)
+    assert measure(plain(right)) <= min(70, width - min(50, width // 3) - 4)
+    assert state in plain(right)
+    if width >= 44:
+        assert 'local' in plain(right)
+    assert '…' in plain(left)
+    assert left.endswith('#[default] ') and right.endswith('#[default] ')
+    if width < 100:
+        assert 'model' not in plain(right) and 't/t-13' not in plain(left)
+    else:
+        assert 'A-very' in plain(right) and 't/t-13' in plain(left)
+    role = 'failed' if state == 'failed' else 'warning' if state in ('queued', 'waiting', 'cancelling') else 'context' if state == 'idle' else 'active'
+    assert status.FIELD_STYLES[role] in right
+
+
+def test_watcher_blocks_and_empty_activity(status, tmp_path, monkeypatch):
+    pane = info(width=80)
+    monkeypatch.setattr(status, 'pane_info', lambda *a: pane)
     monkeypatch.setattr(status, 'watcher_status', lambda *a: 'Stale PR #659')
     alone = status.render('right', tmp_path, '/socket', '%1')
     assert 'Stale' in alone and status.FIELD_STYLES['warning'] in alone
@@ -180,6 +240,39 @@ def test_activity_is_optional_and_heartbeat_expires(status, tmp_path, monkeypatc
     assert activity.path.stat().st_mode & 0o777 == 0o600
     monkeypatch.setattr(m, 'pane_info', lambda *a: (_ for _ in ()).throw(OSError('gone')))
     with m.Activity('model') as unowned: assert unowned.path is None
+
+
+def test_session_ledger_bridge_reports_usage_without_terminal_ancestry(status,monkeypatch):
+    m=status;calls=[]
+    monkeypatch.delenv('T_RECOVERY_DISABLE',raising=False)
+    class Session:
+        def __init__(self,*args):calls.append(args)
+        def start(self):calls.append('start')
+        def update(self,*args):calls.append(args)
+    monkeypatch.setattr(m.runpy,'run_path',lambda *a:{'Activity':Session})
+    with m.Activity('Qwen',role='worker',workspace='/repo',sid='thread',ident='task') as activity:
+        assert activity.path is None
+        activity.update('inferring')
+        activity.usage({'input':3,'output':2,'total':5})
+    assert calls[0]==('Qwen','worker','/repo','thread','task')
+    assert ('inferring',{'input':3,'output':2,'total':5}) in calls
+    assert calls[-1]==('idle',)
+    def fail(*args):raise OSError('optional ledger unavailable')
+    monkeypatch.setattr(Session,'update',fail)
+    with m.Activity('Qwen',role='worker') as activity:
+        activity.update('working');activity.usage({'total':5})
+    monkeypatch.setattr(Session,'start',fail)
+    with m.Activity('Qwen',role='worker') as activity:assert activity.session is None
+
+
+def test_session_status_prefers_ledger_and_displays_installed_key(status,tmp_path,monkeypatch):
+    m=status
+    monkeypatch.setattr(m,'pane_info',lambda *a:info())
+    monkeypatch.setattr(m,'tmux',lambda *a:SimpleNamespace(stdout='M-m\n'))
+    monkeypatch.setattr(m.runpy,'run_path',lambda *a:{'snapshot':lambda *a:{'verified':'ledger'},
+                                                  'render':lambda data:'C 24.8k · L 8.2k ' if data else ''})
+    assert m.render('left',tmp_path,'/socket','%1')=='Parser fix t-13 [prefix M-m] '
+    assert m.render('right',tmp_path,'/socket','%1')=='C 24.8k · L 8.2k '
 
 
 def test_http_stream_activity_and_failures(status, tmp_path):

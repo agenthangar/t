@@ -429,13 +429,15 @@ def test_section_spacing_and_finish_remain_navigable(isolated, columns, lines):
     assert b'On close' in output and b'Nosleep' in output
 
 
-def test_frame_inserts_nonselectable_breaks_between_sections():
-    from types import SimpleNamespace
+def test_frame_inserts_nonselectable_breaks_between_sections(t_mod):
+    from test_tui import make_ui
     frames = []
     rail = object.__new__(config.Rail)
-    rail.ui = SimpleNamespace(rail='  │', section=lambda label: label,
-                              row=lambda label, value, **kw: [label],
-                              frame=lambda *args, **kw: frames.append(args))
+    rail.ui = make_ui(t_mod, [])
+    rail.ui.rail = '  │'
+    rail.ui.section = lambda label: label
+    rail.ui.row = lambda label, value, **kw: [label]
+    rail.ui.frame = lambda *args, **kw: frames.append(args)
     rail.frame('Settings', [('a', 'First', ''), ('b', 'Second', '')], 1,
                sections={'a': 'ONE', 'b': 'TWO'})
     assert frames[0][1] == [('ONE', None), ('First', 0), ('  │', None), ('TWO', None), ('Second', 1)]
@@ -984,16 +986,18 @@ def test_availability_is_nonselectable_and_visible_when_fallback_off(monkeypatch
     assert frame[3]['details']['hotspot_ssid'] == [('Availability', 'Unknown · open Nearby networks to check')]
 
 
-def test_readonly_details_use_shared_row_without_selection_index():
-    from types import SimpleNamespace
+def test_readonly_details_use_shared_row_without_selection_index(t_mod):
+    from test_tui import make_ui
     frames = []
     rail = object.__new__(config.Rail)
-    rail.ui = SimpleNamespace(rail='  │', section=lambda label: label,
-                              row=lambda label, value, **kw: [label],
-                              frame=lambda *args, **kw: frames.append(args))
+    rail.ui = make_ui(t_mod, [])
+    rail.ui.rail = '  │'
+    rail.ui.row = lambda label, value, **kw: [label]
+    rail.ui.frame = lambda *args, **kw: frames.append(args)
     rail.frame('Hotspot', [('ssid', 'Saved hotspot', 'Phone'), ('back', 'Back', None)], 1,
                details={'ssid': [('Availability', 'Unknown')]}, primary='')
-    assert frames[0][1] == [('Saved hotspot', 0), ('Availability', None), ('Back', 1)]
+    assert frames[0][1] == [('Saved hotspot', 0), ('Availability', None),
+                            ('  │', rail.ui._back_gap), ('Back', 1)]
 
 
 def test_config_write_failure_keeps_draft_and_credential_choice_for_retry(monkeypatch, credentials):

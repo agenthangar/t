@@ -1,5 +1,6 @@
 """Private, durable conversation history and guarded exact-conversation resume."""
 from contextlib import closing, contextmanager, nullcontext, redirect_stdout
+from functools import lru_cache
 import ast
 import datetime
 import fcntl
@@ -28,10 +29,12 @@ _codex_rows = _CODEX_STORE["rows"]
 
 _LIFECYCLE = runpy.run_path(str(Path(__file__).with_name("t_lifecycle.py")))
 _CLIENT_STOP = runpy.run_path(str(Path(__file__).with_name('t_client_stop.py')))
+_TRANSCRIPT_IO = runpy.run_path(str(Path(__file__).with_name('t_transcript_io.py')))
 
 VERSION = 1
 PARSER_VERSION = 9
 _DISPLAY = runpy.run_path(str(Path(__file__).with_name('t_session_details.py')))
+_TRANSCRIPT_PRIORITY = runpy.run_path(str(Path(__file__).with_name('t_session_appearance.py')))['transcript_priority']
 _CACHE_REQUEST = runpy.run_path(str(Path(__file__).with_name('t_session_cache.py')))['request']
 _RESUME_SOURCE = runpy.run_path(str(Path(__file__).with_name('t_resume_source.py')))
 display_width = _DISPLAY['display_width']
@@ -57,6 +60,10 @@ class HistoryError(ValueError):
 
 class HistoryCancelled(HistoryError):
     """The user left a history selection without choosing work."""
+
+
+class ChooseLocalConversation(HistoryError):
+    """Several recently used conversations are available for this slot."""
 
 
 class WriterBusy(HistoryError):
@@ -200,6 +207,32 @@ def generation(workspace, *, timeout=30):
 
 
 class Store:
+    @staticmethod
+    def retained_compressed_rollouts(known):
+        """Read indexed Codex conversations omitted by a pre-compression collector."""
+        state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
+        database = state / 't/history/v1/history.sqlite3'
+        if not database.is_file():
+            return
+        codex = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex').resolve()
+        roots = (codex / 'sessions', codex / 'archived_sessions')
+        try:
+            with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=.1)) as db:
+                rows = db.execute("select record from conversations where json_extract(record, '$.agent') = 'codex'").fetchall()
+        except (OSError, sqlite3.Error):
+            return
+        for (raw,) in rows:
+            record = json.loads(raw)
+            if (record['repo'], record['agent'], record['sid']) in known or not record.get('title'):
+                continue
+            associations = [a for a in record.get('associations', []) if a.get('host') == 'local']
+            sources = [s for s in record.get('sources', []) if s.get('host') == 'local'
+                       and any(Path(s['path']).is_relative_to(root) for root in roots)]
+            if associations and sources:
+                retained = compressed_metadata({**record, 'sources': sources, 'associations': associations})
+                if retained:
+                    yield retained
+
     def __init__(self, directory=None):
         self.directory = Path(directory or Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 't/history/v1')
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -324,6 +357,7 @@ class Store:
         return merged
 
     def scan(self, path, agent, *, metadata_only=False):
+        path = _TRANSCRIPT_IO['resolve_transcript'](path)
         info = path.stat()
         stamp = json.dumps([info.st_ino, info.st_size, info.st_mtime_ns])
         key = str(path) + ('#resume' if metadata_only else '')
@@ -335,10 +369,11 @@ class Store:
         # Append-only transcripts are rescanned only when changed. Keep the durable
         # record independent of this disposable discovery cache.
         previous = cached if cached and cached.get('_scan', {}).get('parser') == PARSER_VERSION else None
-        if previous and previous.get('_scan', {}).get('inode') != info.st_ino:
+        if path.suffix == '.zst' or previous and previous.get('_scan', {}).get('inode') != info.st_ino:
             previous = None
         value = transcript(path, agent, previous, metadata_only=True) if metadata_only else transcript(path, agent, previous)
-        value['last_turn'] = _DISPLAY['transcript_last_turn'](path, agent)
+        if path.suffix != '.zst':
+            value['last_turn'] = _DISPLAY['transcript_last_turn'](path, agent)
         _CACHE_REQUEST('artifact', {'key': key, 'value': {'stamp': stamp, 'record': value}})
         return value
 
@@ -610,6 +645,9 @@ def pr_output_line(output):
 
 
 def transcript(path, agent, previous=None, *, metadata_only=False):
+    path = _TRANSCRIPT_IO['resolve_transcript'](path)
+    if path.suffix == '.zst':
+        previous = None
     record = dict(agent=agent, sid='', title='', summary='', summary_source='unknown', model='-', model_source='unknown', interface='unknown', updated=0, associations=[], prs=[], mentions=[])
     state = previous.get('_scan', {}) if previous else {}
     if previous and state.get('offset', 0) <= path.stat().st_size:
@@ -619,9 +657,11 @@ def transcript(path, agent, previous=None, *, metadata_only=False):
     pending, polls, executions = state.get('pending', {}), state.get('polls', {}), state.get('executions', {})
     tools, cwd, branch, commit = state.get('tools', {}), state.get('cwd', ''), state.get('branch', ''), state.get('commit', '')
     offset = state.get('offset', 0)
+    turn_active = False
     try:
-        with path.open('rb') as stream:
-            stream.seek(offset)
+        with _TRANSCRIPT_IO['open_transcript'](path, 'rb') as stream:
+            if offset:
+                stream.seek(offset)
             for raw in stream:
                 if not raw.endswith(b'\n'):
                     break
@@ -640,6 +680,14 @@ def transcript(path, agent, previous=None, *, metadata_only=False):
                 payload = row.get('payload', {}) if agent == 'codex' else row
                 if not isinstance(payload, dict):
                     continue
+                if agent == 'codex' and row.get('type') == 'event_msg':
+                    event = payload.get('type')
+                    if event == 'task_started' or event == 'user_message' and not turn_active:
+                        record['last_turn'] = _DISPLAY['_turn_timestamp'](row.get('timestamp'))
+                    if event == 'task_started':
+                        turn_active = True
+                    elif event in ('task_complete', 'turn_aborted'):
+                        turn_active = False
                 if row.get('type') == 'session_meta':
                     incoming_sid = payload.get('id', '')
                     if record['sid'] and record['sid'] != incoming_sid:
@@ -676,6 +724,11 @@ def transcript(path, agent, previous=None, *, metadata_only=False):
                 content = message.get('content', [])
                 blocks = content if isinstance(content, list) else [{'text': content}]
                 text = ' '.join(str(b.get('text', '')) for b in blocks if isinstance(b, dict))
+                if (agent == 'claude' and role == 'user' and not any(row.get(key) for key in
+                        ('isMeta', 'isSidechain', 'isCompactSummary')) and text.strip()
+                        and not any(b.get('type') == 'tool_result' for b in blocks if isinstance(b, dict))
+                        and not re.match(r'<(?:command-name|local-command-stdout|local-command-stderr|local-command-caveat|system-reminder)(?:>|\s)', text.lstrip())):
+                    record['last_turn'] = _DISPLAY['_turn_timestamp'](row.get('timestamp'))
                 if role == 'user' and not record['title'] and text.strip() and not text.lstrip().startswith(('<', '# AGENTS.md instructions')):
                     record.update(title=clean(text)[:200], title_kind='prompt', title_updated=record['updated'])
                 if role == 'user' and text.strip() and not text.lstrip().startswith(('<', '# AGENTS.md instructions')):
@@ -787,6 +840,56 @@ def recorded_slot(workspace):
     if match:
         return match[1]
     return path.name if re.fullmatch(r'[1-9][0-9]*', path.name) else ''
+
+
+def transcript_files(root, pattern):
+    """Prefer a plain rollout when both retained representations are present."""
+    yield from root.glob(pattern)
+    for path in root.glob(pattern + '.zst'):
+        if not Path(str(path).removesuffix('.zst')).is_file():
+            yield path
+
+
+@lru_cache(maxsize=4096)
+def _compressed_identity(path, signature, agent, sid, expected_size):
+    try:
+        size = _TRANSCRIPT_IO['transcript_size'](path)
+        if size is None or size != expected_size:
+            return False
+        with _TRANSCRIPT_IO['open_transcript'](path) as stream:
+            first = json.loads(stream.readline())
+        actual = (first.get('payload') or {}).get('id') if agent == 'codex' else first.get('sessionId')
+        return actual == sid
+    except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
+        return False
+
+
+def compressed_metadata(record, path=None):
+    """Reuse indexed metadata after compression without decoding the full rollout."""
+    for source in record.get('sources', []):
+        if source.get('host') != 'local':
+            continue
+        original = Path(source.get('path', ''))
+        resolved = _TRANSCRIPT_IO['resolve_transcript'](original)
+        if path is not None and resolved != Path(path):
+            continue
+        if resolved.suffix != '.zst' or not resolved.is_file():
+            continue
+        try:
+            before = resolved.stat()
+            expected = source.get('uncompressed_size', source.get('size'))
+            signature = before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns
+            if not _compressed_identity(str(resolved), signature, record['agent'], record['sid'], expected):
+                continue
+            info = resolved.stat()
+            if (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns) != signature:
+                continue
+        except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+            continue
+        return {**record, 'associations': [a for a in record.get('associations', []) if a.get('host') == 'local'],
+                'sources': [{**source, 'path': str(resolved), 'available': True,
+                'size': info.st_size, 'uncompressed_size': expected}]}
+    return None
 
 
 def history_display(row, alias=''):
@@ -986,6 +1089,7 @@ class HistoryCommand:
         self.reservation_token = uuid.uuid4().hex
         self.reservation = None
         self.local_open = False
+        self.close_hosts = set()
         self.repair_writer = None
         self.prepared_destination = None
         self.discovery_identities = dict(getattr(self.store, 'identities', {}))
@@ -1115,10 +1219,12 @@ class HistoryCommand:
             self.discover(alias, metadata_only=True)
             repositories.setdefault(identity, dict(repo=identity, alias=alias, path=path))
         codex = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
+        known = {source['path'].removesuffix('.zst'): row for row in self.store.records()
+                 for source in row.get('sources', []) if source.get('host') == 'local'}
         for folder in ('sessions', 'archived_sessions'):
-            for path in (codex / folder).glob('**/rollout-*.jsonl'):
+            for path in transcript_files(codex / folder, '**/rollout-*.jsonl'):
                 try:
-                    with path.open() as stream:
+                    with _TRANSCRIPT_IO['open_transcript'](path) as stream:
                         first = json.loads(stream.readline())
                     payload = first.get('payload', {})
                     if payload.get('thread_source') == 'subagent' or isinstance(payload.get('source'), dict) and 'subagent' in payload['source']:
@@ -1127,13 +1233,15 @@ class HistoryCommand:
                     if not raw_identity:
                         continue
                     identity = self.canonical_identity(raw_identity)
-                    value = self.store.scan(path, 'codex', metadata_only=True)
+                    value = (compressed_metadata(known.get(str(path).removesuffix('.zst'), {}), path)
+                             if path.suffix == '.zst' else None) or self.store.scan(path, 'codex', metadata_only=True)
                     if not value.get('sid') or not self.same_repository(value.get('recorded_repo', ''), identity):
                         continue
                     value.pop('_scan', None)
                     value.update(repo=identity, archived=folder == 'archived_sessions')
-                    value['associations'] = [{**a, 'host': 'local', 'slot': recorded_slot(a['workspace'])} for a in value['associations']]
-                    value['sources'] = [dict(host='local', path=str(path), updated=path.stat().st_mtime, size=path.stat().st_size)]
+                    value['associations'] = [{**a, 'host': 'local', 'slot': a.get('slot') or recorded_slot(a['workspace'])} for a in value['associations']]
+                    value['sources'] = [{**next(iter(value.get('sources', [])), {}), 'host': 'local',
+                        'path': str(path), 'updated': path.stat().st_mtime, 'size': path.stat().st_size}]
                     value['updated'] = max(value.get('updated', 0), path.stat().st_mtime)
                     self.store.merge(value)
                     repositories.setdefault(identity, dict(repo=identity, alias=identity, path=''))
@@ -1184,7 +1292,7 @@ class HistoryCommand:
                 (claude / 'projects', '*/*.jsonl', 'claude', False),
                 (codex / 'sessions', '**/rollout-*.jsonl', 'codex', False),
                 (codex / 'archived_sessions', '**/rollout-*.jsonl', 'codex', True)):
-            for path in root.glob(pattern):
+            for path in transcript_files(root, pattern):
                 try:
                     info = path.stat()
                 except FileNotFoundError:
@@ -1193,7 +1301,7 @@ class HistoryCommand:
         for row in native:
             if '"subagent"' in str(row.get('source', '')) or not row.get('rollout_path'):
                 continue
-            path = Path(row['rollout_path'])
+            path = _TRANSCRIPT_IO['resolve_transcript'](row['rollout_path'])
             if str(path) in paths:
                 continue
             try:
@@ -1209,6 +1317,8 @@ class HistoryCommand:
         self.catalog_changed_paths = {name for name in set(paths) | set(old.get('files', {}))
                                       if paths.get(name) != old.get('files', {}).get(name)}
         self.catalog_paths = set(paths)
+        known = {source['path'].removesuffix('.zst'): record for record in self.store.records()
+                 for source in record.get('sources', []) if source.get('host') == 'local'}
         for name, stamp in paths.items():
             if old.get('files', {}).get(name) == stamp:
                 continue
@@ -1216,7 +1326,7 @@ class HistoryCommand:
             identity = None
             if agent == 'codex':
                 try:
-                    with path.open() as stream:
+                    with _TRANSCRIPT_IO['open_transcript'](path) as stream:
                         payload = json.loads(stream.readline()).get('payload', {})
                 except (OSError, ValueError, TypeError, AttributeError):
                     # Half-written new headers are reconsidered next time.
@@ -1230,7 +1340,8 @@ class HistoryCommand:
                     identity = next((repo for alias, repo in self.discovery_identities.items()
                                      if association_matches(dict(workspace=payload.get('cwd', '')), self.cfg, alias) is not None), None)
             try:
-                value = self.store.scan(path, agent, metadata_only=True)
+                value = (compressed_metadata(known.get(name.removesuffix('.zst'), {}), path)
+                         if path.suffix == '.zst' else None) or self.store.scan(path, agent, metadata_only=True)
             except (HistoryError, OSError):
                 continue
             if not value.get('sid'):
@@ -1242,9 +1353,10 @@ class HistoryCommand:
                 continue
             value.pop('_scan', None)
             value.update(repo=identity, archived=archived)
-            value['associations'] = [{**a, 'host': 'local', 'slot': recorded_slot(a['workspace'])}
+            value['associations'] = [{**a, 'host': 'local', 'slot': a.get('slot') or recorded_slot(a['workspace'])}
                                      for a in value.get('associations', [])]
-            value['sources'] = [dict(host='local', path=name, updated=stamp[2] / 1e9, size=stamp[1])]
+            value['sources'] = [{**next(iter(value.get('sources', [])), {}), 'host': 'local',
+                'path': name, 'updated': stamp[2] / 1e9, 'size': stamp[1]}]
             value['updated'] = max(value.get('updated', 0), stamp[2] / 1e9)
             if not identity.startswith('local:'):
                 value['prs'] = value.get('prs', []) + [dict(repo=p.get('repo') or identity, number=p['number'],
@@ -1254,7 +1366,7 @@ class HistoryCommand:
         by_source = {s['path']: record for record in self.store.records() for s in record.get('sources', [])
                      if s.get('host') == 'local' and s.get('path') in paths}
         for row in native:
-            name = row.get('rollout_path')
+            name = str(_TRANSCRIPT_IO['resolve_transcript'](row['rollout_path'])) if row.get('rollout_path') else None
             original = by_source.get(name)
             if (not original or original['agent'] != 'codex' or original['sid'] != row.get('id')
                     or '"subagent"' in str(row.get('source', ''))):
@@ -1292,6 +1404,11 @@ class HistoryCommand:
             row.pop('display', None)
             if not row['sources'] or not row['associations']:
                 continue
+            source = max(row['sources'], key=lambda value: (value.get('updated', 0), value.get('size', 0)))
+            if _TRANSCRIPT_PRIORITY(source['path'], row['sid'], row['agent']):
+                row['priority'] = True
+            else:
+                row.pop('priority', None)
             repositories.setdefault(row['repo'], dict(repo=row['repo'], alias=row['repo'], path=''))
             rows.append(row)
         if self.catalog_changed_paths or not old:
@@ -1361,7 +1478,7 @@ class HistoryCommand:
                                   'zsh -lic ' + shlex.quote(command)], timeout=20)
                 self.import_catalog(json.loads(output), host)
             except (HistoryError, ValueError, TypeError, AttributeError) as error:
-                if os.environ.get('T_RESUME_LAST_CLOSED'):
+                if self.close_metadata_required(host):
                     raise HistoryError(f'{host} metadata unavailable; last close cannot be verified') from error
                 # Older hosts retain the scoped protocol for locally known repos.
                 for alias in self.cfg.repos:
@@ -1486,13 +1603,16 @@ class HistoryCommand:
                 if value.get('agent') != 'codex' or not self.same_repository(value.get('recorded_repo', ''), identity):
                     continue
                 slot = recorded_slot(association.get('workspace', ''))
+            if source and Path(source).suffix == '.zst':
+                slot = association.get('slot') or slot
             association.update(slot=slot, host=host)
             associations.append(association)
         if not associations:
             return
         value.update(repo=identity, associations=associations)
         if source:
-            value['sources'] = [dict(host=host, path=str(source), available=Path(source).is_file(), updated=value.get('updated') or Path(source).stat().st_mtime, size=Path(source).stat().st_size)]
+            retained = next((s for s in value.get('sources', []) if s.get('path') == str(source)), {})
+            value['sources'] = [{**retained, **dict(host=host, path=str(source), available=Path(source).is_file(), updated=value.get('updated') or Path(source).stat().st_mtime, size=Path(source).stat().st_size)}]
             value['updated'] = max(value.get('updated', 0), Path(source).stat().st_mtime)
         try:
             self.store.merge(value)
@@ -1505,17 +1625,19 @@ class HistoryCommand:
         home = Path.home()
         codex = Path(os.environ.get('CODEX_HOME') or home / '.codex')
         native_names = _CODEX_STORE['session_names'](codex)
+        known = {source['path'].removesuffix('.zst'): row for row in self.store.records()
+                 for source in row.get('sources', []) if source.get('host') == 'local'}
         for directory, pattern, agent in [(home / '.claude/projects', '*/*.jsonl', 'claude'),
                                            (codex / 'sessions', '**/rollout-*.jsonl', 'codex'),
                                            (codex / 'archived_sessions', '**/rollout-*.jsonl', 'codex')]:
-            for path in directory.glob(pattern):
+            for path in transcript_files(directory, pattern):
                 if agent == 'claude':
                     encoded_roots = [re.sub(r'[^A-Za-z0-9]', '-', self.cfg.repos[alias]), re.sub(r'[^A-Za-z0-9]', '-', str(Path(self.cfg.worktree_root) / Path(self.cfg.repos[alias]).name))]
                     if not any(path.parent.name == root or path.parent.name.startswith(root + '-') for root in encoded_roots):
                         continue
                 else:
                     try:
-                        with path.open() as stream:
+                        with _TRANSCRIPT_IO['open_transcript'](path) as stream:
                             first = json.loads(stream.readline())
                         payload = first.get('payload', {})
                         if payload.get('thread_source') == 'subagent' or isinstance(payload.get('source'), dict) and 'subagent' in payload['source']:
@@ -1528,7 +1650,10 @@ class HistoryCommand:
                     except (OSError, ValueError, AttributeError):
                         continue
                 try:
-                    value = self.store.scan(path, agent, metadata_only=True) if metadata_only else self.store.scan(path, agent)
+                    value = (compressed_metadata(known.get(str(path).removesuffix('.zst'), {}), path)
+                             if metadata_only and path.suffix == '.zst' else None)
+                    if value is None:
+                        value = self.store.scan(path, agent, metadata_only=True) if metadata_only else self.store.scan(path, agent)
                 except (HistoryError, OSError):
                     continue
                 if value.get('sid'):
@@ -1544,7 +1669,7 @@ class HistoryCommand:
                         continue
                     sid = row.get('id', '')
                     metadata = codex_title(row, native_names.get(sid, {}))
-                    value = dict(agent='codex', sid=sid, **metadata, summary=metadata['title'], summary_source='index', model=clean(row.get('model')) or '-', model_source='index' if row.get('model') else 'unknown', updated=timestamp(row.get('updated_at')), archived=bool(row.get('archived')), associations=[dict(workspace=row.get('cwd', ''), branch=clean(row.get('git_branch')), commit=row.get('git_sha') or '', evidence='index', observed=timestamp(row.get('updated_at')))], sources=[dict(host='local', path=row.get('rollout_path') or '', available=Path(row.get('rollout_path') or '').is_file())])
+                    value = dict(agent='codex', sid=sid, **metadata, summary=metadata['title'], summary_source='index', model=clean(row.get('model')) or '-', model_source='index' if row.get('model') else 'unknown', updated=timestamp(row.get('updated_at')), archived=bool(row.get('archived')), associations=[dict(workspace=row.get('cwd', ''), branch=clean(row.get('git_branch')), commit=row.get('git_sha') or '', evidence='index', observed=timestamp(row.get('updated_at')))], sources=[dict(host='local', path=str(_TRANSCRIPT_IO['resolve_transcript'](row.get('rollout_path') or '')), available=_TRANSCRIPT_IO['resolve_transcript'](row.get('rollout_path') or '').is_file())])
                     self.ingest(value, alias)
                 break
             except sqlite3.Error:
@@ -1605,22 +1730,33 @@ class HistoryCommand:
                         row[field] = [{**value, 'host': host} for value in row.get(field, [])]
                     self.store.merge(row)
             except (HistoryError, ValueError, TypeError, AttributeError) as error:
-                if os.environ.get('T_RESUME_LAST_CLOSED'):
+                if self.close_metadata_required(host):
                     raise HistoryError(f'{host} metadata unavailable; last close cannot be verified') from error
                 print(f't resume: {host} unavailable; retained cached history', file=sys.stderr)
 
-    def open_local_slot(self, alias, slot, path):
+    def open_local_slot(self, alias, slot, path, *, choose=False):
         """Return the verified original conversation's attach receipt, or None for an unknown slot."""
         if alias not in self.cfg.repos or not re.fullmatch(r'[1-9][0-9]*', slot):
             raise HistoryError('invalid local slot')
         records = self.store.records()
+        identity = self.identity(alias)
+        if choose:
+            cutoff = time.time() - 30 * 86400
+            workspace = os.path.realpath(path)
+            eligible = {(row['sid'], row['agent']) for row in records
+                        if row['repo'] == identity and row.get('title')
+                        and row.get('updated', 0) >= cutoff and row.get('sources')
+                        and any(a.get('host') == 'local' and a.get('slot') == slot
+                                and os.path.realpath(a['workspace']) == workspace
+                                for a in row.get('associations', []))}
+            if len(eligible) > 1:
+                raise ChooseLocalConversation
         occupants = self.workspace_occupants(path, records)
         if not occupants:
             return None
         if len(occupants) != 1:
             raise HistoryError('local slot has conflicting conversation records; select one with t session resume')
         sid, agent = occupants.pop()
-        identity = self.identity(alias)
         rows = [row for row in records if (row['sid'], row['agent'], row['repo']) == (sid, agent, identity)]
         if len(rows) != 1:
             raise HistoryError('local slot repository identity changed; select the saved conversation again')
@@ -1633,6 +1769,21 @@ class HistoryCommand:
             self.local_open = False
         return f'{sid}\t{agent}\t{receipt}'
 
+    def close_metadata_required(self, host):
+        return bool(os.environ.get('T_RESUME_LAST_CLOSED') and
+                    (os.environ.get('T_RESUME_PICKER_CLOSE') != '1' or host in self.close_hosts))
+
+    def close_owner_scope(self):
+        return ('_T_RESUME_REQUIRED_HOSTS=' + shlex.quote('\n'.join(sorted(self.close_hosts))) + ' '
+                if self.close_hosts else '')
+
+    def require_close_hosts(self, row):
+        hosts = {entry.get('host') for entry in row['associations'] + row['sources']} - {None, '', 'local'}
+        if hosts - self.cfg.hosts.keys():
+            raise HistoryError('selected last close has a source on an unconfigured host. Refresh and select it again.')
+        targets = {self.cfg.hosts[host] for host in hosts}
+        self.close_hosts.update(host for host, target in self.cfg.hosts.items() if target in targets)
+
     def owners(self, all_hosts=False):
         if self.local_open:
             local = run(self.shell('_DEV_PS_AT=0; _DEV_PS_COMM=(); _dev_session_rows --ownership'))
@@ -1640,7 +1791,9 @@ class HistoryCommand:
             snapshot = discovery['discover'](self.cfg, fields=['rows'], observe=True)
             remote = discovery['rows'](snapshot, remote_only=True)
             return self.api['_parse_rows'](local) + self.api['_parse_rows'](remote, host_prefixed=True)
-        all_rows = '_dev_rows_all --ownership' if os.environ.get('T_RESUME_LAST_CLOSED') else '_dev_rows_all --best-effort --ownership'
+        strict = os.environ.get('T_RESUME_LAST_CLOSED') and os.environ.get('T_RESUME_PICKER_CLOSE') != '1'
+        all_rows = ('_dev_rows_all --ownership' if strict else
+                    self.close_owner_scope() + '_dev_rows_all --best-effort --ownership')
         snippet = '_DEV_PS_AT=0; _DEV_PS_COMM=(); ' + (all_rows if all_hosts else "_dev_session_rows --ownership | awk 'NF {print \"local\\t\" $0}'")
         text = run(self.shell(snippet))
         return self.api['_parse_rows'](text, host_prefixed=True)
@@ -1869,10 +2022,11 @@ class HistoryCommand:
 
     def source(self, row, *, required=True):
         for source in sorted(row['sources'], key=lambda source: (source.get('updated', 0), source.get('size', 0)), reverse=True):
-            if source.get('host') == 'local' and Path(source.get('path', '')).is_file():
-                value = self.store.scan(Path(source['path']), row['agent'])
+            local_path = _TRANSCRIPT_IO['resolve_transcript'](source.get('path', ''))
+            if source.get('host') == 'local' and local_path.is_file():
+                value = self.store.scan(local_path, row['agent'])
                 if self.verify_source(value, row):
-                    return Path(source['path'])
+                    return local_path
             if source.get('host') in self.cfg.hosts and source.get('path', '').startswith('/'):
                 basename = Path(source['path']).name
                 if row['agent'] == 'codex' and (not basename.startswith('rollout-') or row['sid'] not in basename):
@@ -2144,16 +2298,17 @@ class HistoryCommand:
             try:
                 matches = _codex_rows(database, 'select rollout_path from threads where id=?', (row['sid'],), timeout=.2)
                 record = matches[0] if matches else None
-                if record and record[0] and Path(record[0]).is_file():
-                    value = transcript(Path(record[0]), 'codex')
+                if record and record[0] and _TRANSCRIPT_IO['resolve_transcript'](record[0]).is_file():
+                    value = transcript(_TRANSCRIPT_IO['resolve_transcript'](record[0]), 'codex')
                     if self.verify_source(value, row):
-                        return Path(record[0])
+                        target = Path(record[0])
+                        return target.with_suffix('') if target.suffix == '.zst' else target
             except sqlite3.Error:
                 continue
         for source in row['sources']:
-            path = Path(source.get('path', ''))
+            path = _TRANSCRIPT_IO['resolve_transcript'](source.get('path', ''))
             if source.get('host') == 'local' and path.is_file() and self.verify_source(transcript(path, 'codex'), row):
-                return path
+                return path.with_suffix('') if path.suffix == '.zst' else path
         return default
 
     @contextmanager
@@ -2209,11 +2364,13 @@ class HistoryCommand:
 
     def install_transcript(self, row, source, destination):
         before = source.lstat()
-        data = source.read_bytes()
+        original = source.read_bytes()
+        with _TRANSCRIPT_IO['open_transcript'](source, 'rb') as stream:
+            data = stream.read()
         if source.is_symlink() or not self.verify_source(transcript(source, row['agent']), row):
             raise HistoryError('selected transcript changed or is a symlink; no session started')
         after = source.lstat()
-        if (before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns) or source.read_bytes() != data:
+        if (before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns) or source.read_bytes() != original:
             raise HistoryError('selected transcript changed during verification; no session started')
         if row['agent'] == 'codex':
             codex_home = str(Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex'))
@@ -2224,14 +2381,15 @@ class HistoryCommand:
                 # The validated stdio unarchive contract requires its original cwd.
                 # A removed workspace may be materialized separately, never rewritten.
                 archive = Path(codex_home) / 'archived_sessions'
-                archived_target = self.codex_target(row, archive / source.name)
+                name = source.name.removesuffix('.zst')
+                archived_target = self.codex_target(row, archive / name)
                 if not archived_target.resolve().is_relative_to(archive.resolve()):
-                    archived_target = archive / source.name
+                    archived_target = archive / name
                 self.publish_transcript(archived_target, data, row)
                 source = archived_target
                 helper['unarchive_thread'](row['sid'], cwd, codex_home=codex_home, rollout=str(source), process_cwd=destination)
                 return source
-            target = self.codex_target(row, Path(codex_home) / 'sessions/history' / source.name)
+            target = self.codex_target(row, Path(codex_home) / 'sessions/history' / source.name.removesuffix('.zst'))
         else:
             encoded = re.sub(r'[^A-Za-z0-9]', '-', destination)
             target = Path.home() / '.claude/projects' / encoded / (row['sid'] + '.jsonl')
@@ -2335,11 +2493,21 @@ class HistoryCommand:
         _LIFECYCLE['verify_fresh_resume_source'](row['sid'], str(source), workspace=workspace)
         return revision, source
 
+    def verified_close(self, row, expected):
+        current = [value for value in self.records(row['repo'])
+                   if value['sid'] == row['sid'] and value['agent'] == row['agent']]
+        if len(current) != 1 or _SORT['closed_time'](current[0]) != expected:
+            raise HistoryError('selected last close changed; no conversation was resumed')
+        return {**current[0], **{k: v for k, v in row.items() if k.startswith('_')}}
+
     def resume(self, alias, row, *, detached=False, prepare_only=False, return_owner=False, fresh=None):
         expected_close = os.environ.get('T_RESUME_LAST_CLOSED')
+        picker_close = bool(expected_close and os.environ.get('T_RESUME_PICKER_CLOSE') == '1')
         if expected_close:
             if expected_close == '-':
                 raise HistoryError('selected conversation has no verified close')
+            if picker_close:
+                self.require_close_hosts(row)
             if alias in self.cfg.repos:
                 self.discover(alias, metadata_only=True)
                 self.refresh(alias)
@@ -2347,17 +2515,18 @@ class HistoryCommand:
                 self.discover_catalog()
             # Re-read lifecycle evidence for the exact identity on every attempt,
             # including Repair. A changed selection is never replaced.
-            current = [value for value in self.records(row['repo'])
-                       if value['sid'] == row['sid'] and value['agent'] == row['agent']]
-            if len(current) != 1 or _SORT['closed_time'](current[0]) != expected_close:
-                raise HistoryError('selected last close changed; no conversation was resumed')
-            row = {**current[0], **{k: v for k, v in row.items() if k.startswith('_')}}
+            row = self.verified_close(row, expected_close)
+            if picker_close:
+                self.require_close_hosts(row)
+                _RESUME_SOURCE['selected'](row, error=HistoryError)
         owners = self.owners(True)
         matches = [o for o in owners if o['sid'] == row['sid'] and o['agent'] == row['agent']]
         if len(matches) > 1:
             raise HistoryError('conversation has multiple reported owners; resolve ownership before resuming')
         owner_options = dict(detached=detached, prepare_only=prepare_only, return_owner=return_owner, fresh=fresh)
         if matches:
+            if picker_close:
+                raise HistoryError('selected last close became live. Select its current owner to attach.')
             return self.existing_owner(matches[0], **owner_options)
         destination_alias = alias if alias in self.cfg.repos else self.repository_alias(row['repo'])
         if not self.worktree_enabled(destination_alias):
@@ -2415,6 +2584,8 @@ class HistoryCommand:
             owners = self.owners(True)
             matches = [o for o in owners if o['sid'] == row['sid'] and o['agent'] == row['agent']]
             if matches:
+                if picker_close:
+                    raise HistoryError('selected last close became live. Select its current owner to attach.')
                 if len(matches) == 1:
                     fcntl.flock(lock, fcntl.LOCK_UN)
                     return self.existing_owner(matches[0], **owner_options)
@@ -2449,6 +2620,8 @@ class HistoryCommand:
                         raise HistoryError('original workspace ownership changed before restore')
                     if not self.same_repository(self.identity(alias), row['repo']):
                         raise HistoryError('repository identity changed before restore')
+                    if picker_close:
+                        self.verified_close(row, expected_close)
                     # The rollout retains its creation cwd even after that slot
                     # is reused. Check sibling writers in our claimed destination.
                     launch_args = [f'dev-{alias}-{slot}', destination, row['sid'], row['agent'], 'history']
@@ -2461,7 +2634,8 @@ class HistoryCommand:
                     self.install_transcript(row, source, destination)
                     # Python holds the same POSIX cwd/SID locks as the zsh wrapper;
                     # use the claimed helper, never recursively acquire those locks.
-                    snippet = '_T_RESUME_ALLOW_UNAVAILABLE=1 T_HISTORY_TOKEN=' + shlex.quote(self.reservation_token) + ' _dev_resume_session_claimed ' + shlex.join(launch_args)
+                    snippet = (self.close_owner_scope() + '_T_RESUME_ALLOW_UNAVAILABLE=1 T_HISTORY_TOKEN='
+                               + shlex.quote(self.reservation_token) + ' _dev_resume_session_claimed ' + shlex.join(launch_args))
                     if self.local_open:
                         # The claimed launch runs in a dedicated login shell. Its final
                         # preflight still scans all local writers and tmux workspaces.

@@ -180,6 +180,43 @@ print -r -- "CHECKS=$checks"
     assert result.stdout == 'CHECKS=9\n' and not result.stderr
 
 
+def test_open_discovery_wait_spins_with_captured_rows(zsh, tmp_path):
+    probe = tmp_path / 'open-discovery.py'
+    probe.write_text("""import os
+import runpy
+import time
+
+main = runpy.run_path(os.path.join(os.environ['T_HOME'], 'bin/t'))['_main']
+
+def wait(*args, **options):
+    time.sleep(.45)
+    return {}, ''
+
+main.__globals__['_session_discovery'] = lambda: {
+    'require_open_network': lambda *args, **options: None,
+    'bounded_snapshot': wait,
+    'announce': lambda view: None,
+    'rows': lambda *args, **options: 'fixture row\\n',
+}
+raise SystemExit(main(['__cache-rows', '--open', '--local', '--wait']))
+""")
+    script = '''
+_t_open_picker_impl() {
+  local rows
+  rows=$(python3 "$PROBE") || return $?
+  print -r -- "CAPTURED=$rows"
+}
+_t_open_picker
+'''
+    interactive = zsh(script, _tty=True, TERM='xterm-256color', PROBE=str(probe))
+    assert interactive.returncode == 0
+    assert '⠋ Refreshing sessions' in interactive.stdout
+    assert '\x1b[2K' in interactive.stdout and 'CAPTURED=fixture row' in interactive.stdout
+    redirected = zsh(script, TERM='xterm-256color', PROBE=str(probe))
+    assert redirected.returncode == 0
+    assert redirected.stdout == 'CAPTURED=fixture row\n' and not redirected.stderr
+
+
 @pytest.mark.parametrize('delay, result_code', [(0.03, 0), (0.3, 7), (0.03, 130)])
 def test_spinner_never_runs_callers_session_save_hooks(zsh, tmp_path, delay, result_code):
     temporary = tmp_path / 'spinner'

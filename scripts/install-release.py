@@ -26,6 +26,7 @@ OWNED_LINKS = (
     ("bin/t", "bin/t"),
     ("bin/nosleep", "bin/nosleep"),
     ("bin/t-session-start", "bin/t-session-start"),
+    ("bin/t-workflow-hook", "bin/t-workflow-hook"),
     ("bin/claude-stamp-tmux", "bin/claude-stamp-tmux"),
     ("bin/cursor-beam", "bin/cursor-beam"),
     ("claude/commands/tpush.md", ".claude/commands/tpush.md"),
@@ -314,10 +315,73 @@ def install(archive, checksums, base, home, requested_version=None):
         return _install_locked(archive, checksums, base, Path(home), requested_version)
 
 
+def ensure_rn_path(home, bindir):
+    if str(bindir) in os.environ.get('PATH', '').split(os.pathsep):
+        return
+    # The fallback installation directory is always ~/bin. Append it so other
+    # commands already on PATH retain precedence in future login shells.
+    rc = Path(os.environ.get('ZDOTDIR') or home) / '.zshrc'
+    if rc.is_symlink() and not rc.exists():
+        raise ValueError('cannot configure PATH through a dangling .zshrc symlink')
+    rc.parent.mkdir(parents=True, exist_ok=True)
+    line = 'case ":$PATH:" in *":$HOME/bin:"*) ;; *) export PATH="$PATH:$HOME/bin" ;; esac'
+    with rc.open('a+', encoding='utf-8', newline='') as file:
+        fcntl.flock(file, fcntl.LOCK_EX)
+        file.seek(0)
+        existing = file.read()
+        if line not in existing.splitlines():
+            file.write(('\n' if existing and not existing.endswith('\n') else '') +
+                       '# rnnr CLI path\n' + line + '\n')
+
+
+def install_rn(archive, checksums, base, home, requested_version=None):
+    """Install only the CLI runtime and rn entry point for the remote user."""
+    if hashlib.sha256(archive).hexdigest() != expected_digest(checksums):
+        raise ValueError('release checksum mismatch')
+    releases = base / 'releases'
+    releases.mkdir(parents=True, exist_ok=True)
+    search = os.environ.get('PATH', '').split(os.pathsep)
+    bindir = next((path for path in (home / 'bin', home / '.local/bin') if str(path) in search), home / 'bin')
+    bindir.mkdir(parents=True, exist_ok=True)
+    link = bindir / 'rn'
+    with (base / '.install.lock').open('a+b') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with tempfile.TemporaryDirectory(dir=releases, prefix='.install-') as temp:
+            staging = Path(temp) / 'runtime'
+            staging.mkdir()
+            version = extract_verified(archive, staging, requested_version)
+            root = releases / version
+            target = root / 'bin/t'
+            if os.path.lexists(link) and not (link.is_symlink() and link.readlink() == target):
+                raise ValueError(f'{link} already exists; refusing to replace it')
+            if root.exists():
+                if root.is_symlink() or not trees_match(root, staging):
+                    raise ValueError('existing rnnr runtime differs from the verified release')
+            else:
+                probe = subprocess.run([str(staging / 'bin/t'), '--version'], cwd=staging,
+                                       capture_output=True, text=True, timeout=20)
+                if probe.returncode or not re.search(r'^t v?\d+\.\d+\.\d+\b', probe.stdout, re.M):
+                    raise ValueError('the release CLI could not run on this host')
+                staging.rename(root)
+        # Create without replacing: even a concurrent unrelated install wins safely.
+        created = not link.is_symlink()
+        if created:
+            link.symlink_to(target)
+        try:
+            ensure_rn_path(home, bindir)
+        except (OSError, ValueError):
+            if created and link.is_symlink() and link.readlink() == target:
+                link.unlink()
+            raise
+    return link
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Install a verified t release without Git checkout")
     parser.add_argument("--version", help="exact release tag, for example v1.2.3")
     parser.add_argument("--install-dir", help="base directory containing releases/")
+    parser.add_argument('--rn-only', action='store_true',
+                        help='install only the per-user rnnr CLI, without agent integrations')
     args = parser.parse_args(argv)
     if args.version and not VERSION.fullmatch(args.version):
         parser.error("--version must be vX.Y.Z")
@@ -326,8 +390,15 @@ def main(argv=None):
     try:
         archive = download(prefix + "t.tar.gz")
         checksums = download(prefix + "SHA256SUMS")
-        install(archive, checksums, install_base(args.install_dir), Path.home(), args.version)
-    except (OSError, ValueError, tarfile.TarError, subprocess.CalledProcessError) as error:
+        if args.rn_only:
+            home = Path.home()
+            data = Path(os.environ.get('XDG_DATA_HOME') or home / '.local/share')
+            base = Path(args.install_dir).expanduser() if args.install_dir else data / 'rnnr'
+            entry = install_rn(archive, checksums, base.resolve(), home, args.version)
+            print('Installed rnnr CLI at ' + str(entry))
+        else:
+            install(archive, checksums, install_base(args.install_dir), Path.home(), args.version)
+    except (OSError, ValueError, tarfile.TarError, subprocess.SubprocessError) as error:
         print("t release install: " + str(error), file=sys.stderr)
         return 1
     return 0

@@ -34,10 +34,13 @@ NODES = (
     'tests/test_session_lifecycle.py::test_public_remote_open_uses_login_shell_and_reattaches[codex]',
     'tests/test_session_lifecycle.py::test_public_resume_revives_saved_thread_once[codex-False-repo-1]',
     'tests/test_session_lifecycle.py::test_public_resume_revives_saved_thread_once[claude-True-1]',
-    'tests/test_auto_recovery.py::test_holding_panes_resume_exact_conversation_with_offline_peer',
-    'tests/test_auto_recovery.py::test_holding_notice_explains_local_scan_failure_without_ssh_diagnostics',
+    'tests/test_auto_recovery.py::test_direct_resume_exact_conversation_with_offline_peer',
+    'tests/test_auto_recovery.py::test_ownership_failure_retries_without_using_launch_failure_budget',
     'tests/test_open_recovery.py::test_captured_recovery_shell_preserves_terminal_foreground',
     'tests/test_offline_open.py::test_interactive_numbered_open_on_incomplete_scan_uses_resume_picker[selected-0]',
+    'tests/test_workflow_hooks.py::test_t3_chrome_launch_uses_latest_policy_and_one_explicit_request',
+    'tests/test_offline_journeys.py::test_running_session_offers_local_with_workers_disabled',
+    'tests/test_offline_journeys.py::test_running_session_transfers_screenshot',
     # Small policy checks keep the smoke/nightly and publication boundaries gated.
     'tests/test_ci_policy.py::test_routine_scope_ignores_changed_paths',
     'tests/test_ci_policy.py::test_required_gate_rejects_failures_and_skips',
@@ -53,7 +56,6 @@ MACOS_NODES = {
         'tests/test_installed_session_details.py::test_installed_first_list_and_picker_have_metadata',
         'tests/test_installed_session_details.py::test_installed_61_slots_have_metadata_while_history_is_blocked',
         'tests/test_agent_seam.py::test_sweep_preserves_detached_agent_cwd_until_exit[daemon-False]',
-        'tests/test_nightr_packaging.py::test_darwin_process_identity_uses_kernel_birth_and_boot_session',
     ),
     'terminal': (
         'tests/test_terminal_close.py::test_real_terminal_loss_differs_from_detach',

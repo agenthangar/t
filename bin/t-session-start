@@ -124,7 +124,7 @@ fi
 # relying on dotfiles/launchd. The helper is bounded and never blocks a launch.
 workflow_helper="${history_helper%/*}/t_workflow_sync.py"
 if [[ -f $workflow_helper ]]; then
-  python3 "$workflow_helper" >/dev/null 2>&1 || true
+  python3 "$workflow_helper" --schedule "$agent" "$cwd" >/dev/null 2>&1 || true
 fi
 
 # Codex: remember where this session's rollout lives (sid → transcript_path). The

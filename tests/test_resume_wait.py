@@ -484,3 +484,67 @@ def test_settled_picker_accepts_work_revision_without_rebuilding_other_columns(t
     assert calls == [[], ['resume', 'catalog']]
     displayed[15] = 'complete'
     assert source.read_text() == '\t'.join(displayed) + '\n'
+
+
+@pytest.mark.parametrize('changed', [False, True])
+def test_observer_publishes_rows_and_header_in_one_action(t_mod, monkeypatch, tmp_path, changed):
+    (tmp_path / 'discovery-status').write_text('{}')
+    (tmp_path / 'source').write_text('old row\n')
+    requests = []
+
+    def stage(snapshot):
+        (snapshot / 'source').write_text('new row\n' if changed else 'old row\n')
+
+    class Picker:
+        deadline = 0
+
+        def request(self, action):
+            requests.append(action)
+            assert action.startswith('execute-silent(T_PICKER_ADOPT=1')
+            if changed:
+                assert action.index('transform-header(') < action.index('reload-sync(')
+            else:
+                assert 'reload-sync(' not in action
+            assert action.index('" current') < action.index('observed/ready') < action.index('transform-header(')
+            t_mod._resume_picker_adopt(tmp_path)
+            (tmp_path / 'observed/ready').touch()
+
+    monkeypatch.delenv('T_PICKER_CLEAR_MARKS', raising=False)
+    t_mod._resume_picker_update(tmp_path, Picker(), {'hosts': []}, stage)
+    assert len(requests) == 1
+    assert (tmp_path / 'source').read_text() == ('new row\n' if changed else 'old row\n')
+    assert not (tmp_path / 'observed').exists()
+
+
+def test_unified_refresh_restores_reordered_focus_without_blocking_input(t_mod, monkeypatch, tmp_path):
+    monkeypatch.setenv('T_PICKER_UNIFIED', '1')
+    monkeypatch.setenv('T_PICKER_TRACK', 'track-current+')
+    first, second = ('\t'.join(['api', slot, 'sid' + slot, '/api', '-', title, 'here', 'api', '-', 'codex'])
+                     for slot, title in [('3', 'First'), ('4', 'Second')])
+    before, after = [first, second], [second, first]
+    for name in ('all', 'source'):
+        (tmp_path / name).write_text('\n'.join(before) + '\n')
+    (tmp_path / 'discovery-status').write_text('{}')
+    actions = []
+
+    def stage(snapshot):
+        (snapshot / 'source').write_text('\n'.join(after) + '\n')
+
+    class Picker:
+        def request(self, action=None):
+            if action is None:
+                rows = after if actions else before
+                return dict(query='', position=1 if len(actions) == 1 else 0, selected=[], matches=[{'text': row} for row in rows],
+                            reading=False, totalCount=len(rows))
+            actions.append(action)
+            if 'reload-sync' in action:
+                assert action.index('observed/focus') < action.index('T_PICKER_ADOPT=1')
+                # The user moved to the second row after the initial HTTP read.
+                (tmp_path / 'observed/focus').write_text(second)
+                t_mod._resume_picker_adopt(tmp_path)
+                (tmp_path / 'current').write_text((tmp_path / 'source').read_text())
+                (tmp_path / 'observed/ready').touch()
+
+    t_mod._resume_picker_update(tmp_path, Picker(), {}, stage)
+    assert 'track-current' not in actions[0]
+    assert actions[1:] == ['pos(1)']

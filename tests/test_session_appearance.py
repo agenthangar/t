@@ -136,15 +136,15 @@ def test_refresh_restores_priority_in_new_pane_and_skips_other_thread(appearance
     socket, tmux = server
     path = tmp_path / 'conversation' / 't-priority.log'
     appearance.save_priority(path, True)
-    target = {'sid': 'verified-thread', 'pid': '123', 'start': 'new-agent'}
+    target = {'sid': 'conversation', 'pid': '123', 'start': 'new-agent', 'agent': 'codex'}
     monkeypatch.setattr(appearance, 'verified_target', lambda *_: target)
-    monkeypatch.setattr(appearance, 'priority_path', lambda _: path)
+    monkeypatch.setattr(appearance, 'conversation_transcript', lambda _: tmp_path / 'rollout.jsonl')
     monkeypatch.setattr(appearance, 'workflow_for', lambda _: (appearance.helper('t_workflow'), {}))
     recovery = appearance.helper('t_recovery')
     monkeypatch.setenv('XDG_CACHE_HOME', str(tmp_path / 'cache'))
     appearance.refresh(recovery, socket, '%0', 'another-thread', '123')
     assert not appearance.get(tmux, '%0', 'window-active-style')
-    appearance.refresh(recovery, socket, '%0', 'verified-thread', '123')
+    appearance.refresh(recovery, socket, '%0', 'conversation', '123')
     assert appearance.get(tmux, '%0', 'window-active-style').endswith('bg=#452563')
 
 
@@ -179,6 +179,55 @@ def test_toggle_paints_before_verification_and_only_persists_verified_changes(
         assert appearance.get(tmux, '%0', appearance.PRIORITY) == '0'
         assert not appearance.get(tmux, '%0', 'window-active-style')
         assert appearance.get(tmux, '%0', 'window-style') == 'fg=cyan'
+    assert not appearance.get(tmux, '%0', appearance.PENDING)
+
+
+@pytest.mark.parametrize('verified', [True, False])
+def test_click_during_verification_saves_latest_selection(appearance, server, tmp_path, monkeypatch, verified):
+    socket, tmux = server
+    recovery = appearance.helper('t_recovery')
+    path = tmp_path / 'thread' / 't-priority.log'
+    workflow = appearance.helper('t_workflow')
+    monkeypatch.setenv('XDG_CACHE_HOME', str(tmp_path / 'cache'))
+    monkeypatch.setattr(appearance, 'priority_path', lambda _: path)
+    monkeypatch.setattr(appearance, 'workflow_for', lambda _: (workflow, {}))
+    command = appearance.priority_click_command(socket, '%0', ['true'])
+    def click():
+        subprocess.run(command, shell=True, check=True)
+
+    click()
+    assert appearance.get(tmux, '%0', appearance.REQUESTED) == '1'
+
+    def check_owner(*_):
+        click()
+        assert appearance.get(tmux, '%0', appearance.REQUESTED) == '0'
+        return {'sid': 'thread', 'start': 'current'} if verified else None
+
+    monkeypatch.setattr(appearance, 'verified_target', check_owner)
+    if verified:
+        appearance.save_requested_priority(recovery, socket, '%0')
+        assert appearance.get(tmux, '%0', appearance.PRIORITY) == '0'
+    else:
+        with pytest.raises(ValueError, match='verified'):
+            appearance.save_requested_priority(recovery, socket, '%0')
+    assert not appearance.priority(path)
+    assert not appearance.get(tmux, '%0', appearance.REQUESTED)
+    assert not appearance.get(tmux, '%0', appearance.PENDING)
+
+
+def test_observed_model_tracks_turns_and_process_identity(appearance, tmp_path):
+    import json
+    transcript = tmp_path / 'rollout.jsonl'
+    pid = str(os.getpid())
+    start = appearance.helper('t_recovery')['process'](pid)['start']
+    def report(layout):
+        return appearance.render_observed_model('codex', 'thread', pid, start, transcript, layout)
+    for model in ('gpt-6.2-astra', 'gpt-6.2-sol'):
+        with transcript.open('a') as fh:
+            fh.write(json.dumps({'type': 'turn_context', 'payload': {'model': model}}) + '\n')
+        assert report('wide').strip() == 'Current ' + model
+    assert report('compact').strip() == 'Now 6.2-sol'
+    assert appearance.render_observed_model('codex', 'thread', pid, 'old process', transcript, 'wide') == ''
 
 
 def test_prefix_binding_preserves_user_keys_and_targets_one_pane(appearance, server):
@@ -200,8 +249,8 @@ def test_prefix_binding_preserves_user_keys_and_targets_one_pane(appearance, ser
 def test_status_badge_is_idempotent_and_preserves_status_controls(appearance, server):
     socket, tmux = server
     recovery = appearance.helper('t_recovery')
-    option = 'status-format[0]'
-    template = tmux('show-options', '-gv', option).stdout.rstrip('\n')
+    option = 'status-format[1]'
+    template = tmux('show-options', '-gv', 'status-format[0]').stdout.rstrip('\n')
     existing_mouse = tmux('list-keys', '-T', 'root', 'MouseDown1Status').stdout
     assert tmux('set-option', '-g', 'status-right', 'Custom clock %H:%M').returncode == 0
     for _ in range(2):
@@ -214,9 +263,9 @@ def test_status_badge_is_idempotent_and_preserves_status_controls(appearance, se
     assert (configured.replace(left, appearance.STATUS_LEFT)
             .replace(right, appearance.STATUS_RIGHT)
             .replace(appearance.MANAGED_CURRENT_WINDOW, appearance.CURRENT_WINDOW)) == template
-    assert tmux('show-options', '-qv', '-t', 'dev-colors-1:', 'status').stdout.strip() == '2'
+    assert tmux('show-options', '-qv', '-t', 'dev-colors-1:', 'status').stdout.strip() == '3'
     assert tmux('show-options', '-gv', 'status').stdout.strip() == 'on'
-    assert tmux('show-options', '-qv', '-t', 'dev-colors-1:', 'status-format[1]').stdout.strip() == appearance.STATUS_MODELS
+    assert tmux('show-options', '-qv', '-t', 'dev-colors-1:', 'status-format[2]').stdout.strip() == appearance.STATUS_MODELS
     old_widths = configured.replace(appearance.MANAGED_LEADING, appearance.PREVIOUS_STAGE_LEADING).replace(
         appearance.MANAGED_TRAILING, appearance.PREVIOUS_STAGE_TRAILING)
     tmux('set-option', '-t', 'dev-colors-1:', option, old_widths).check_returncode()
@@ -238,31 +287,86 @@ def test_status_badge_is_idempotent_and_preserves_status_controls(appearance, se
     assert tmux('set-option', '-t', 'dev-colors-1:', option, previous).returncode == 0
     appearance.install(recovery, socket, 'dev-colors-1')
     assert tmux('show-options', '-v', '-t', 'dev-colors-1:', option).stdout.rstrip('\n') == configured
+    previous_two_row = configured.replace(appearance.PRIORITY_ACTION, appearance.PREVIOUS_PRIORITY_ACTION)
+    previous_two_row = previous_two_row.replace(appearance.ACTION_SPACE, appearance.PREVIOUS_ACTION_SPACE)
+    assert tmux('set-option', '-t', 'dev-colors-1:', option, previous_two_row).returncode == 0
+    appearance.install(recovery, socket, 'dev-colors-1')
+    assert tmux('show-options', '-v', '-t', 'dev-colors-1:', option).stdout.rstrip('\n') == configured
     assert tmux('list-keys', '-T', 'root', 'MouseDown1Status').stdout == existing_mouse
     assert appearance.TOGGLE in tmux('list-keys', '-T', 'root', appearance.STATUS_KEY).stdout
     assert appearance.get(tmux, '%0', appearance.CLICK) == '1'
 
 
+def test_managed_status_edge_replaces_stock_green_only_in_managed_panes(appearance, server):
+    _, tmux = server
+    target = 'dev-colors-1:'
+    # Older tmux versions use green and black instead of theme aliases.
+    stock = 'bg=green,fg=black'
+    tmux('set-option', '-g', 'status-style', stock).check_returncode()
+    appearance.set_option(tmux, '%0', appearance.COMMAND, 'managed')
+    appearance.install_status_badge(tmux, 'dev-colors-1', '%0')
+    base = tmux('show-options', '-qv', '-t', target, 'status-style').stdout.strip()
+    for theme, color in zip(('light', 'dark'), appearance.STATUS_COLORS['identity']):
+        resolved = tmux('display-message', '-p', '-t', '%0', base.replace('#{theme}', theme)).stdout.strip()
+        assert 'bg=' + color in resolved and 'green' not in resolved
+    tmux('new-window', '-d', '-t', target, 'sleep 20').check_returncode()
+    assert tmux('display-message', '-p', '-t', '%1', '#{E:status-style}').stdout.strip() == stock.replace(',', ' ')
+    assert tmux('show-options', '-gv', 'status-style').stdout.strip() == stock
+
+
+@pytest.mark.parametrize('scope', ['-g', '-t'])
+def test_managed_status_edge_preserves_custom_status_style(appearance, server, scope):
+    _, tmux = server
+    flags = ['-g'] if scope == '-g' else ['-t', 'dev-colors-1:']
+    tmux('set-option', *flags, 'status-style', 'bg=red,fg=white').check_returncode()
+    appearance.install_status_badge(tmux, 'dev-colors-1', '%0')
+    assert tmux('show-options', '-Aqv', '-t', 'dev-colors-1:', 'status-style').stdout.strip() == 'bg=red,fg=white'
+
+
+def test_upgrade_recolors_existing_status_format_without_losing_custom_fields(appearance, server):
+    _, tmux = server
+    appearance.install_status_badge(tmux, 'dev-colors-1', '%0')
+    target = 'dev-colors-1:'
+    current = tmux('show-options', '-v', '-t', target, 'status-format[0]').stdout.rstrip()
+    old = current.replace(appearance.MANAGED_LEADING, appearance.managed_leading(appearance.PREVIOUS_STAGE_HINT))
+    old = old.replace(appearance.MANAGED_TRAILING, appearance.TRAILING_STYLE + appearance.PREVIOUS_PRIORITY_ACTION)
+    assert old != current
+    tmux('set-option', '-t', target, 'status-format[0]', old + ' custom').check_returncode()
+    appearance.install_status_badge(tmux, 'dev-colors-1', '%0')
+    assert tmux('show-options', '-v', '-t', target, 'status-format[0]').stdout.rstrip() == current + ' custom'
+
+
 def test_rendered_action_and_title_follow_the_active_pane(appearance, server):
     socket, tmux = server
     appearance.install(appearance.helper('t_recovery'), socket, 'dev-colors-1')
-    line = tmux('show-options', '-v', '-t', 'dev-colors-1:', 'status-format[0]').stdout.rstrip()
+    line = tmux('show-options', '-v', '-t', 'dev-colors-1:', 'status-format[1]').stdout.rstrip()
 
     def render(width=80):
         return tmux('display-message', '-p', '-t', 'dev-colors-1:', line.replace('#{client_width}', str(width))).stdout
 
     tmux('select-pane', '-t', '%0', '-T', '⠋ Color terminal stages | colors-1')
     text = render()
-    assert text.index('colors-1') < text.index('Color terminal stages') < text.index('☆ priority')
-    assert text.count('Color terminal stages') == 1
+    assert text.index('colors-1') < text.index('color terminal stages') < text.index('☆ priority')
+    assert text.count('color terminal stages') == 1
+    appearance.set_option(tmux, '%0', appearance.ACTIVE_LABEL, 'deliver')
+    with_stage = re.sub(r'#\[[^\]]*\]', '', render())
+    assert 'color terminal stages   active deliver' in with_stage
+    appearance.set_option(tmux, '%0', appearance.ACTIVE_LABEL, None)
     assert not re.search(r'\d\d:\d\d', text)
     assert not re.search(r'\d\d-\w{3}-\d\d', text)
     assert all(item not in text for item in ('0:sleep', 'Shift-P', '⠋', '[colors-1]', '[ ★', '[ ☆'))
     appearance.set_option(tmux, '%0', appearance.PRIORITY, '1')
-    compact = render(36)
-    assert '★ priority' in compact and 'Col' in compact and '…' in compact
+    compact = re.sub(r'#\[[^\]]*\]', '', render(36))
+    assert '★ priority' in compact and 'col' in compact and '…' in compact
+    # The native window-list markers disappear when there are no hidden tabs.
+    assert len(compact.replace('<>', '').rstrip('\n')) <= 36
+    assert tmux('set-option', '-pF', '-t', '%0', appearance.PENDING, appearance.CLOCK_SECONDS).returncode == 0
+    appearance.set_option(tmux, '%0', appearance.REQUESTED, '0')
+    assert 'Mark priority' in render() and '☆ Priority' in re.sub(r'#\[[^\]]*\]', '', render(36))
+    appearance.set_option(tmux, '%0', appearance.PENDING, '1')
+    assert 'Clear priority' in render()
     tmux('select-pane', '-t', '%0', '-T', 'Revised | other')
-    assert 'Revised | other' in render()
+    assert 'revised | other' in render()
     tmux('new-window', '-d', '-n', 'shell', '-t', 'dev-colors-1:', 'sleep 20')
     assert '1:shell' in render()
     tmux('select-window', '-t', 'dev-colors-1:1')
@@ -278,7 +382,7 @@ def test_status_badge_respects_existing_mouse_binding(appearance, server):
     assert not appearance.get(tmux, '%0', appearance.CLICK)
     assert appearance.get(tmux, '%0', appearance.SHORTCUT) == appearance.PRIORITY_LABEL
     assert 'display-message user' in tmux('list-keys', '-T', 'root', appearance.STATUS_KEY).stdout
-    assert appearance.PRIORITY_ACTION in tmux('show-options', '-v', '-t', 'dev-colors-1:', 'status-format[0]').stdout
+    assert appearance.PRIORITY_ACTION in tmux('show-options', '-v', '-t', 'dev-colors-1:', 'status-format[1]').stdout
 
 
 def test_workflow_line_uses_resolved_models_and_active_palette(appearance, server):
@@ -293,6 +397,9 @@ def test_workflow_line_uses_resolved_models_and_active_palette(appearance, serve
     appearance.paint_workflow(tmux, '%0', workflow, policy, 'codex', 'workflow', 'planning')
 
     def render(theme, width):
+        for role in appearance.STATUS_COLORS:
+            appearance.set_option(tmux, '%0', '@t-appearance-color-' + role,
+                                  appearance.status_color(role).replace('#{theme}', theme))
         expression = appearance.STATUS_MODELS.replace('#{theme}', theme)
         # The stored pane format is dynamically evaluated at the client width.
         stage_format = appearance.get(tmux, '%0', appearance.WORKFLOW_STATUS)
@@ -330,24 +437,26 @@ def test_workflow_line_uses_resolved_models_and_active_palette(appearance, serve
     assert all(label not in single for label in ('plan', 'build', 'ship', '+1'))
 
 
-@pytest.mark.parametrize('status', ['off', 'on', '2', '3'])
-def test_custom_status_rows_are_not_replaced(appearance, server, status):
+
+@pytest.mark.parametrize(('status', 'index'), [('off', 1), ('on', 1), ('on', 2), ('2', 1), ('3', 1)])
+def test_custom_status_rows_are_not_replaced(appearance, server, status, index):
     socket, tmux = server
     target = 'dev-colors-1:'
     tmux('set-option', '-t', target, 'status', status)
-    tmux('set-option', '-t', target, 'status-format[1]', 'User status')
+    option = f'status-format[{index}]'
+    tmux('set-option', '-t', target, option, 'User status')
     appearance.install(appearance.helper('t_recovery'), socket, 'dev-colors-1')
     assert tmux('show-options', '-qv', '-t', target, 'status').stdout.strip() == status
-    assert tmux('show-options', '-qv', '-t', target, 'status-format[1]').stdout.strip() == 'User status'
+    assert tmux('show-options', '-qv', '-t', target, option).stdout.strip() == 'User status'
 
 
-def test_failed_two_row_install_restores_inherited_status(appearance, server):
+def test_failed_status_install_restores_inherited_status(appearance, server):
     _, tmux = server
     target = '=dev-colors-1:'
     before = tmux('show-options', '-Aqv', '-t', target, 'status-format').stdout
 
     def fail_final_write(*args):
-        if args == ('set-option', '-t', target, 'status', '2'):
+        if args == ('set-option', '-t', target, 'status', '3'):
             return subprocess.CompletedProcess(args, 1, '', 'Test failure')
         return tmux(*args)
 
@@ -654,3 +763,192 @@ def test_native_turn_fast_verification_rejects_reused_owner(appearance, server, 
     assert not appearance.verified_target(recovery, socket, '%0', dict(cached, owner=['thread', 'old']))
     tmux('set-environment', '-t', 'dev-colors-1', 'CLAUDE_RESUME_ID', 'replacement')
     assert not appearance.verified_target(recovery, socket, '%0', cached)
+
+def test_reported_handoffs_change_stage_model_and_background(appearance, server, tmp_path, monkeypatch):
+    import json
+    socket, tmux = server
+    recovery = appearance.helper('t_recovery')
+    workflow = appearance.helper('t_workflow')
+    policy = workflow['defaults']()['workflows']['standard']
+    policy['planning'].update(model='gpt-6.2-astra', effort='high')
+    policy['implementation'].update(model='gpt-6.2-sol', effort='high')
+    policy['model_stages'] = ['planning', 'implementation']
+    policy['stage_plan'] = {'workflow': ['planning', {
+        'id': 'sign-off', 'name': 'Approval', 'short_name': 'sign-off', 'manual': True,
+        'instructions': 'Ask for sign-off', 'when': 'After implementation'}]}
+    policy['stage_backgrounds'] = {'workflow': {
+        stage: {'standard': color} for stage, color in
+        [('planning', '#112233'), ('implementation', '#223344'),
+         ('sign-off', '#334455'), ('delivery', '#445566')]}}
+    target = dict(sid='parent', pid='123', start='owner-start', agent='codex', cwd=str(tmp_path))
+    monkeypatch.setattr(appearance, 'verified_target', lambda *_: target)
+    monkeypatch.setattr(appearance, 'workflow_for', lambda _: (workflow, policy))
+    monkeypatch.setattr(appearance, 'priority_path', lambda _: tmp_path / 'priority')
+    monkeypatch.setenv('XDG_CACHE_HOME', str(tmp_path / 'cache'))
+    worker = tmp_path / 'worker.jsonl'
+    worker.write_text(json.dumps({'type': 'session_meta', 'payload': {
+        'id': 'worker', 'source': {'subagent': {'thread_spawn': {
+            'parent_thread_id': 'parent', 'agent_path': '/root/planning'}}}}}) + '\n')
+    monkeypatch.setattr(appearance, 'worker_transcript', lambda _: worker)
+    for stage, model, color in [('planning', '6.2-astra', '#112233'),
+                                 ('implementation', '6.2-sol', '#223344'),
+                                 ('sign-off', 'manual', '#334455'),
+                                 ('delivery', '6.2-sol', '#445566')]:
+        event = dict(sid='parent', owner_start='owner-start', stage=stage, state='enter')
+        if stage == 'planning':
+            event['worker_sid'] = 'worker'
+        appearance.report(recovery, socket, '%0', json.dumps(event))
+        assert appearance.stage_for(tmux, '%0', target) == ('workflow', stage)
+        assert appearance.get(tmux, '%0', 'window-active-style').endswith('bg=' + color)
+        row = appearance.get(tmux, '%0', appearance.WORKFLOW_STATUS)
+        expanded = tmux('display-message', '-p', '-t', '%0', row.replace('#{client_width}', '180')).stdout
+        active = expanded.split('bg=#57462c bold]', 1)[1].split('bg=#202836', 1)[0]
+        assert model in active
+        assert appearance.get(tmux, '%0', appearance.ACTIVE_LABEL) == {
+            'planning': 'plan', 'implementation': 'build', 'sign-off': 'sign-off', 'delivery': 'deliver'}[stage]
+    appearance.report_event(recovery, socket, '%0', dict(event, state='waiting'))
+    assert appearance.stage_for(tmux, '%0', target) == ('session', 'waiting')
+    appearance.report_event(recovery, socket, '%0', dict(event, state='resume'))
+    assert appearance.stage_for(tmux, '%0', target) == ('workflow', 'delivery')
+    appearance.report_event(recovery, socket, '%0', dict(event, state='complete'))
+    assert appearance.stage_for(tmux, '%0', target) == ('session', 'idle')
+    with pytest.raises(ValueError, match='owner'):
+        appearance.report_event(recovery, socket, '%0', dict(event, sid='other'))
+    worker.write_text(worker.read_text().replace('parent_thread_id": "parent', 'parent_thread_id": "other'))
+    with pytest.raises(ValueError, match='worker'):
+        appearance.report_event(recovery, socket, '%0', dict(event, stage='planning', worker_sid='worker'))
+
+
+def test_stage_names_inheritance_disabled_and_overflow(appearance):
+    workflow = appearance.helper('t_workflow')
+    policy = workflow['defaults']()['workflows']['standard']
+    policy['model_stages'] = ['planning', 'implementation']
+    policy['implementation'].update(model='gpt-6.2-sol', effort='high')
+    policy['stage_plan'] = {'workflow': ['planning',
+        dict(id='check', name='Quality check', instructions='Check', when='After implementation'),
+        dict(id='hidden', name='Hidden', enabled=False, instructions='Skip', when='After implementation'),
+        dict(id='approve', name='Approval', short_name='sign-off', manual=True,
+             instructions='Wait', when='After implementation')]}
+    rows = appearance.stage_rows(workflow, policy, 'codex')
+    check = next(row for row in rows if row[0] == 'check')
+    assert check[1:4] == ('quality check', '6.2-sol', 'high')
+    assert 'hidden' not in [row[0] for row in rows]
+    assert next(row for row in rows if row[0] == 'approve')[1:4] == ('sign-off', '', 'manual')
+    policy['stage_plan']['workflow'][1]['short_name'] = 'qa'
+    renamed = appearance.stage_rows(workflow, policy, 'codex')
+    assert next(row for row in renamed if row[0] == 'check')[1] == 'qa'
+    assert [row[0] for row in renamed] == ['lead', 'planning', 'implementation', 'check', 'approve', 'delivery']
+    for width in (36, 48, 60, 80, 120, 180):
+        layout = appearance.workflow_layout(renamed, ('workflow', 'delivery'), width)
+        plain = re.sub(r'#\[[^\]]*\]', '', layout)
+        # Theme format expansions remain inside removed style sequences.
+        assert 'deliver 6.2-sol high' in plain
+        assert len(plain) <= width
+        if width >= 60:
+            assert 'lead 6.2-sol high' in plain
+    assert appearance.stage_rows(workflow, dict(policy, enabled=False), 'codex') == []
+
+
+def test_reporting_context_is_scoped_and_uses_stable_ids(appearance, tmp_path, monkeypatch):
+    monkeypatch.setenv('TMUX', '/tmp/sample.sock,1,0')
+    monkeypatch.setenv('TMUX_PANE', '%3')
+    target = dict(sid='thread', start='start', agent='codex', cwd=str(tmp_path))
+    monkeypatch.setattr(appearance, 'verified_target', lambda *_: target)
+    workflow = appearance.helper('t_workflow')
+    policy = workflow['defaults']()['workflows']['standard']
+    monkeypatch.setattr(appearance, 'workflow_for', lambda _: (workflow, policy))
+    text = appearance.reporting_context('codex', tmp_path)
+    assert 'workflow/implementation' in text and 'workflow/delivery' in text
+    assert 'thread start' in text and 'waiting' in text and 'complete' in text
+    assert appearance.reporting_context('claude', tmp_path) == ''
+    assert appearance.reporting_context('codex', tmp_path / 'other') == ''
+
+
+def test_rapid_priority_clicks_and_wait_restore_saved_palette(appearance, server, tmp_path, monkeypatch):
+    socket, tmux = server
+    recovery = appearance.helper('t_recovery')
+    workflow = appearance.helper('t_workflow')
+    policy = workflow['defaults']()['workflows']['standard']
+    policy['stage_backgrounds'] = {'workflow': {'delivery': {'priority': '#112244'}}}
+    target = dict(sid='thread', start='owner', agent='codex')
+    path = tmp_path / 'priority'
+    monkeypatch.setenv('XDG_CACHE_HOME', str(tmp_path / 'cache'))
+    monkeypatch.setattr(appearance, 'verified_target', lambda *_: target)
+    monkeypatch.setattr(appearance, 'workflow_for', lambda _: (workflow, policy))
+    monkeypatch.setattr(appearance, 'priority_path', lambda _: path)
+    command = appearance.priority_click_command(socket, '%0', ['true'])
+    for _ in range(21):
+        subprocess.run(command, shell=True, check=True)
+    assert appearance.get(tmux, '%0', appearance.REQUESTED) == '1'
+    appearance.save_requested_priority(recovery, socket, '%0')
+    assert appearance.priority(path)
+    event = dict(sid='thread', owner_start='owner', stage='delivery', state='enter')
+    appearance.report_event(recovery, socket, '%0', event)
+    assert appearance.get(tmux, '%0', 'window-active-style').endswith('bg=#112244')
+    appearance.report_event(recovery, socket, '%0', dict(event, state='waiting'))
+    assert appearance.get(tmux, '%0', 'window-active-style').endswith('bg=#72532a')
+    appearance.report_event(recovery, socket, '%0', dict(event, state='resume'))
+    assert appearance.get(tmux, '%0', 'window-active-style').endswith('bg=#112244')
+    assert path.read_text() == 'on\n'
+
+
+def test_maximum_stage_list_keeps_tmux_formats_bounded(appearance, server):
+    _, tmux = server
+    workflow = appearance.helper('t_workflow')
+    policy = workflow['defaults']()['workflows']['standard']
+    policy['stage_plan'] = {'workflow': [dict(id='stage-' + str(i), name='Stage ' + str(i),
+        instructions='Check', when='After implementation') for i in range(32)]}
+    appearance.paint_workflow(tmux, '%0', workflow, policy, 'codex', 'workflow', 'stage-31')
+    value = appearance.get(tmux, '%0', appearance.WORKFLOW_STATUS)
+    assert len(value) < 16000
+    text = tmux('display-message', '-p', '-t', '%0', value.replace('#{client_width}', '80')).stdout
+    assert 'stage 31' in text and '+' in text
+
+
+def test_recovery_repairs_nested_legacy_status_and_keeps_its_own_stage_row(appearance, server):
+    socket, tmux = server
+    recovery = appearance.helper('t_recovery')
+    session = 'dev-colors-1'
+    target = session + ':'
+    primary, secondary = 'status-format[0]', 'status-format[1]'
+
+    def status(option):
+        return tmux('show-options', '-Av', '-t', target, option).stdout.rstrip('\n')
+
+    appearance.install(recovery, socket, session)
+    expected = status(secondary)
+    amber = status('status-format[2]')
+    assert tmux('set-option', '-t', target, 'status', '2').returncode == 0
+    assert tmux('set-option', '-u', '-t', target, 'status-format[2]').returncode == 0
+    prefix = '#{?#{@t-appearance-command},'
+    legacy = amber.replace(appearance.WORKFLOW_STATUS, '@t-appearance-workflow')
+    # The old installer wrapped both visible fragments after an out-of-tree resume.
+    corrupted = expected
+    for fragment, fallback in ((appearance.MANAGED_LEADING, appearance.STATUS_LEFT),
+                               (appearance.MANAGED_TRAILING, appearance.STATUS_RIGHT)):
+        managed = prefix + fragment + ',' + fallback + '}'
+        corrupted = corrupted.replace(managed, prefix + fragment + ',' + managed + '}', 1)
+    assert tmux('set-option', '-t', target, primary, corrupted).returncode == 0
+    assert tmux('set-option', '-t', target, secondary, legacy).returncode == 0
+    appearance.install(recovery, socket, session)
+    assert status(primary) == appearance.STATUS_DIVIDER
+    assert status(secondary) == expected
+    assert status('status-format[2]') == amber != legacy
+    assert tmux('set-option', '-p', '-t', '%0', '@t-appearance-workflow', 'Plan Astra Build Sol').returncode == 0
+    assert 'Plan Astra Build Sol' not in tmux('display-message', '-p', '-t', '%0', status('status-format[2]')).stdout
+
+
+@pytest.mark.parametrize(('width', 'theme', 'color'), [(36, 'light', '#67758c'), (115, 'dark', '#728198')])
+def test_top_divider_spans_the_terminal_in_one_row(appearance, server, width, theme, color):
+    socket, tmux = server
+    appearance.install(appearance.helper('t_recovery'), socket, 'dev-colors-1')
+    target = 'dev-colors-1:'
+    assert tmux('show-options', '-v', '-t', target, 'status').stdout.strip() == '3'
+    rows = [tmux('show-options', '-v', '-t', target, f'status-format[{i}]').stdout.rstrip('\n')
+            for i in range(3)]
+    assert appearance.PRIORITY_ACTION in rows[1]
+    assert rows[2] == appearance.STATUS_MODELS
+    expression = rows[0].replace('#{theme}', theme).replace('#{client_width}', str(width))
+    rendered = tmux('display-message', '-p', '-t', '%0', expression).stdout.rstrip('\n')
+    assert f'fg={color}' in rendered
+    assert re.sub(r'#\[[^\]]*\]', '', rendered) == '─' * width

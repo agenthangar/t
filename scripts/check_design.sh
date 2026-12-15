@@ -21,4 +21,5 @@ if [[ $version == 0.74.5 ]]; then
     "$scratch/node_modules/.bin/playwright" install --only-shell chromium
     python3 scripts/preview_picker.py --output "$scratch/picker.html"
     NODE_PATH="$scratch/node_modules" node tests/picker_preview.cjs "$scratch/picker.html"
+    NODE_PATH="$scratch/node_modules" node tests/rnnr_design.cjs
 fi

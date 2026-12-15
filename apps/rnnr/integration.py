@@ -1,6 +1,7 @@
 """Inspect or explicitly add this app's sessions MCP registration."""
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -44,8 +45,34 @@ def known_legacy(command):
             and any(old == candidate.resolve() for candidate in candidates))
 
 
+def codex_installation(executable):
+    if not executable:
+        return "missing"
+    try:
+        version = run([executable, "--version"]).strip()
+    except (OSError, subprocess.SubprocessError):
+        return "invalidCli"
+    return "installed" if re.fullmatch(r"codex-cli \d+\.\d+\.\d+(?:[-+][\w.+-]+)?", version) else "invalidCli"
+
+
 def state(client, action):
     executable = shutil.which(client)
+    if client == "codex":
+        installed = codex_installation(executable)
+        if installed == "missing" and action == "install":
+            try:
+                subprocess.run([RN, "install", "codex", "--yes", "--no-login", "--no-hosts"],
+                               cwd="/", stdin=subprocess.DEVNULL, capture_output=True, timeout=240, check=True)
+            except (OSError, subprocess.SubprocessError):
+                return "installFailed"
+            executable = shutil.which(client)
+            installed = codex_installation(executable)
+            if installed == "missing":
+                return "installFailed"
+        if action == "detect" or installed != "installed":
+            return installed
+        if action == "install":
+            action = "connect"
     if not executable:
         return "missing"
     entry = registration(client, executable)
@@ -111,12 +138,21 @@ def state(client, action):
 
 
 if __name__ == "__main__":
-    client, action = sys.argv[1:]
-    if client not in {"codex", "claude"} or action not in {"check", "connect"}:
+    if len(sys.argv) not in (3, 4):
         sys.exit(2)
+    client, action = sys.argv[1:3]
+    actions = {"check", "connect", "migrate"}
+    if client == "codex":
+        actions.update({"install", "detect"})
+    if client not in {"codex", "claude"} or action not in actions:
+        sys.exit(2)
+    if len(sys.argv) == 4:
+        if client != "codex" or not os.path.isabs(sys.argv[3]):
+            sys.exit(2)
+        RN = sys.argv[3]
     home = Path.home()
     os.environ["PATH"] = os.pathsep.join(map(str, [BIN, home / ".local/bin", "/opt/homebrew/bin",
-                                                  "/usr/local/bin", os.defpath]))
+                                                  "/usr/local/bin", os.environ.get("PATH", os.defpath)]))
     try:
         result = state(client, action)
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):

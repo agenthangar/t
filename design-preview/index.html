@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>rnnr — design preview</title>
+  <link rel="icon" href="identity/assets/fox-31.png" type="image/png">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="identity-31.css">
+  <script defer src="model.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#content">Skip to preview</a>
+  <header class="review-bar">
+    <div class="review-brand"><span class="review-dot"></span><strong>rnnr</strong><span>Design review</span></div>
+    <nav aria-label="Preview surfaces" id="surface-nav">
+      <button data-view="website" aria-current="page">Website</button>
+      <button data-view="desktop">Mac app</button>
+      <button data-view="integrations">Plugins & MCP</button>
+      <button data-view="icons">Identity</button>
+      <button data-view="hangar">AgentHangar</button>
+      <button data-view="readme">README</button>
+    <a href="setup.html">Set Up rnnr…</a></nav>
+    <button class="reset-review" data-action="reset" title="Reset all preview state">Reset preview</button>
+  </header>
+  <div class="review-note"><span class="label">INTERACTIVE PROTOTYPE</span><span>Fictional sessions. Actions are simulated; nothing runs on your machine.</span><button data-action="tour">What to try <span aria-hidden="true">↗</span></button></div>
+  <main id="content" tabindex="-1"></main>
+  <div id="announcer" class="sr-only" role="status" aria-live="polite"></div>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <dialog id="dialog" aria-labelledby="dialog-title"><div id="dialog-content"></div></dialog>
+  <noscript><p class="no-script">Enable JavaScript to explore this isolated interactive design preview. <a href="README.md">Read the preview guide</a>.</p></noscript>
+</body>
+</html>

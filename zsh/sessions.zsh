@@ -1063,7 +1063,10 @@ _dev_list() {
     return 0
   fi
   local g c y b r0=
-  if [[ -t 1 ]]; then g=$'\e[32m'; c=$'\e[36m'; y=$'\e[2m'; b=$'\e[1m'; r0=$'\e[0m'; fi
+  if [[ -t 1 && ${+NO_COLOR} == 0 && ${CLICOLOR:-} != 0 && ${TERM:-} != dumb ]] && _t_air_palette; then
+    g=$'\e['"${_T_AIR_CODES[1]}m" c=$'\e['"${_T_AIR_CODES[2]}m" y=$'\e['"${_T_AIR_CODES[3]}m"
+    b=$'\e['"${_T_AIR_CODES[4]}m" r0=$'\e['"${_T_AIR_CODES[5]}m"
+  fi
   # widest name (dev slot sans dev-, plus foreground "<repo>:fg" labels) so WORKING ON lines up
   local s short name_w=7
   while IFS= read -r s; do [[ -n $s ]] || continue; short="${s#dev-}"; (( ${#short} > name_w )) && name_w=${#short}; done <<< "$names"
@@ -1151,7 +1154,7 @@ _dev_session_rows_scoped() {
 # Browsing boundary only. Ownership scanners below always remain live.
 _t_discovery_rows() {
   if [[ ${T_DISCOVERY_COLLECTOR:-} != 1 ]]; then
-    _t_with_progress "Reading session details" python3 "$T_HOME/bin/t" __cache-rows "$@"
+    _t_with_progress "Loading sessions" python3 "$T_HOME/bin/t" __cache-rows "$@"
   elif [[ ${(M)@:#--local} != '' ]]; then
     local rows; rows=$(_dev_session_rows --details) || return $?
     if [[ ${(M)@:#--unprefixed} != '' ]]; then print -r -- "$rows"
@@ -1285,6 +1288,21 @@ _dev_session_rows_cli() {
     done
   fi
   _dev_ps_snapshot
+  local tmux_format='#{session_name}|#{?session_attached,attached,detached}|#{session_path}'
+  if [[ -n ${T_DISCOVERY_CUSTOM_TMUX:-} ]]; then
+    if ! tmux_rows=$(LC_ALL=C tmux list-sessions -F "$tmux_format" 2>&1); then
+      if [[ $tmux_rows == 'no sessions' ||
+            ( $T_DISCOVERY_CUSTOM_TMUX == 0 &&
+              $tmux_rows == ('no server running on '*|*' (No such file or directory)') ) ]]; then
+        tmux_rows=''
+      else
+        print -ru2 -- "${tmux_rows:-tmux session scan failed}"
+        return 1
+      fi
+    fi
+  else
+    tmux_rows=$(tmux list-sessions -F "$tmux_format" 2>/dev/null)
+  fi
   # tmux replaces literal tabs in -F with `_` on macOS 3.7c. Keep the
   # variable-length path last so read retains any `|` in a worktree name.
   local inventory
@@ -1437,7 +1455,7 @@ sys.exit(result.returncode)
 
 # Warnings belong on stderr; scanner stdout remains the unstyled wire protocol.
 _t_warn() {
-  if [[ -t 2 && ${TERM:-dumb} != dumb && ${+NO_COLOR} == 0 ]]; then
+  if [[ -t 2 && ${TERM:-dumb} != dumb && ${+NO_COLOR} == 0 && ${CLICOLOR:-} != 0 ]]; then
     print -u2 -r -- $'\e[33m'"warning: $*"$'\e[0m'
   else
     print -u2 -r -- "warning: $*"
@@ -1497,7 +1515,7 @@ _dev_rows_all_impl() {
   done
   scan_pids=()
 
-  local host file rc line failed=0 local_failed=0
+  local host file rc line failed=0 local_failed=0 required_failed=0
   for host in local ${(k)REMOTE_HOSTS}; do
     if [[ $host == local ]]; then
       file="$tmpd/.local"
@@ -1538,6 +1556,9 @@ print("".join(c if c.isprintable() else " " for c in text), end="")
 ' "$tmpd/$host.stderr" 2>/dev/null)
         [[ -z $diagnostic ]] || _t_warn "dev: $host SSH diagnostic: $diagnostic"
         failed=1
+        if [[ $'\n'${_T_RESUME_REQUIRED_HOSTS:-}$'\n' == *$'\n'"$host"$'\n'* ]]; then
+          required_failed=1
+        fi
         continue
       fi
     fi
@@ -1546,10 +1567,10 @@ print("".join(c if c.isprintable() else " " for c in text), end="")
       printf '%s\t%s\n' "$host" "$line"
     done < "$file"
   done
-  if (( failed )) && [[ -n $best_effort && ${_T_RESUME_ALLOW_UNAVAILABLE:-} == 1 ]]; then
+  if (( failed && ! required_failed )) && [[ -n $best_effort && ${_T_RESUME_ALLOW_UNAVAILABLE:-} == 1 ]]; then
     _t_warn 't resume: ownership on unavailable hosts could not be verified; checking local and reachable owners only'
   fi
-  (( ! local_failed && ( ! failed || ${#best_effort} ) ))
+  (( ! local_failed && ! required_failed && ( ! failed || ${#best_effort} ) ))
   } always {
     # Also reap the scan workers if selection was interrupted while waiting.
     for scan_pid in $scan_pids; do kill "$scan_pid" 2>/dev/null || :; done
@@ -1583,7 +1604,10 @@ _dev_list_remote() {
     return 0
   fi
   local g c y b r0=
-  if [[ -t 1 ]]; then g=$'\e[32m'; c=$'\e[36m'; y=$'\e[2m'; b=$'\e[1m'; r0=$'\e[0m'; fi
+  if [[ -t 1 && ${+NO_COLOR} == 0 && ${CLICOLOR:-} != 0 && ${TERM:-} != dumb ]] && _t_air_palette; then
+    g=$'\e['"${_T_AIR_CODES[1]}m" c=$'\e['"${_T_AIR_CODES[2]}m" y=$'\e['"${_T_AIR_CODES[3]}m"
+    b=$'\e['"${_T_AIR_CODES[4]}m" r0=$'\e['"${_T_AIR_CODES[5]}m"
+  fi
   # widest HOST and SESSION cells so both columns line up (headers are the floor:
   # "HOST"=4, "SESSION"=7). HOST is its own column, SESSION stays the bare slot.
   local host sid cwd slot state context summary agent host_w=4 name_w=7
@@ -2382,7 +2406,7 @@ _dev_launch_preflight() {
   done < <(_dev_fg_rows --ownership 2>/dev/null)
   [[ -n $sid ]] || return 0
   local -a scan_args
-  # Only the explicit resume flow tolerates unavailable hosts. Fresh launches,
+  # Exact resume and recovery can check reachable peers. Fresh launches,
   # transfer ownership checks, and other callers retain strict discovery.
   [[ ${_T_RESUME_ALLOW_UNAVAILABLE:-} == 1 ]] && scan_args+=(--best-effort)
   rc=0
@@ -2390,6 +2414,7 @@ _dev_launch_preflight() {
   (( rc == 130 )) && return 130
   if (( rc )); then
     _t_warn 't: saved conversation ownership is unknown because a local or configured host scan failed'
+    [[ ${_T_RECOVERY_SCAN:-} == 1 ]] && return 75
     return 1
   fi
   while IFS=$'\t' read -r host row_sid row_cwd row_name row_tail; do
@@ -2615,6 +2640,14 @@ _t_history_owner() {
     fi
     sleep 0.25
   done
+}
+
+_t_recovery_attach() {
+  local terminal
+  terminal=$(tmux display-message -p -t "=dev-$1:" '#{session_id}:#{pane_id}') || return 1
+  [[ $terminal == \$<->:%<-> ]] || return 1
+  _t_history_owner "$@" wait "$terminal" >/dev/null || return $?
+  _t_history_attach "$@" "$terminal"
 }
 
 # Attach-only history action: no generic open path can create a replacement owner.
@@ -2914,14 +2947,21 @@ _t_dev() {
 
   # A recorded local occupant can reopen from this machine alone. Only a
   # missing record falls through to the ordinary remote-slot lookup.
-  if [[ $slot == <-> && -z $no_tmux && -z $agent_over && -z $local_only &&
+  if [[ $slot == <-> && -z $no_tmux && -z $agent_over &&
+        ( -z $local_only || ${T_OPEN_CHOOSE_SAVED:-} == 1 ) &&
         -z ${T_OPEN_RECOVERY_ACTIVE:-} ]] && (( ! ${pos[(Ie)new]} )) &&
      _dev_worktree_enabled "$repo" && ! _dev_local_slot_live "$repo" "$slot"; then
     local saved_path saved_receipt saved_rc=0
     saved_path=$(_dev_worktree_path "$repo" "$slot") || return 1
     if [[ -d "$saved_path" ]]; then
       saved_receipt=$(T_RESUME_OWNER_RECEIPT=1 _t_with_progress 'Finding saved conversations' python3 "$T_HOME/bin/t" __open-local-slot "$repo" "$slot" "$saved_path") || saved_rc=$?
-      if (( saved_rc != 3 )); then
+      if (( saved_rc == 4 )); then
+        local -x T_REMOTE_QUERY_LOCAL=${T_REMOTE_QUERY_LOCAL:-0}
+        [[ -z $local_only ]] || T_REMOTE_QUERY_LOCAL=1
+        _T_OPEN_FAILED_REPO=
+        _T_UNIFIED_REQUEST=1 _t_resume "$repo" "$slot" --cli
+        return $?
+      elif (( saved_rc != 3 )); then
         _T_OPEN_FAILED_REPO=
         (( saved_rc == 0 )) || return $saved_rc
         local -a owner=("${(@ps:\t:)saved_receipt}")
@@ -3115,6 +3155,18 @@ _t_dev() {
   mkdir -p "$logdir"
 
   if tmux has-session -t "=$session:" 2>/dev/null; then
+    local marker socket pane
+    marker=$(tmux show-options -qv -t "=$session:" @t_recovery_holding)
+    if [[ -n $marker ]]; then
+      _T_OPEN_FAILED_REPO=
+      socket=$(tmux display-message -p -t "=$session:" '#{socket_path}') || return 1
+      pane=$(tmux display-message -p -t "=$session:" '#{pane_id}') || return 1
+      local recovered_agent directory
+      directory=$(tmux display-message -p -t "$pane" '#{session_path}') || return 1
+      recovered_agent=$(python3 "$T_HOME/libexec/t_auto_recovery.py" resume-holder "$session" "$marker" "$socket" "$pane") || return 1
+      _t_recovery_attach "${session#dev-}" "$marker" "$directory" "$recovered_agent"
+      return $?
+    fi
     local live_agent; live_agent=$(_dev_agent_of_session "$session")
     if [[ -n $agent_over && $agent_over != $live_agent ]]; then
       echo "Reattaching $session (it is live as $live_agent — --$agent_over applies to a fresh slot only)"
@@ -3123,7 +3175,7 @@ _t_dev() {
     fi
     # resume logging if it stopped (e.g. after server restart)
     tmux pipe-pane -t "=$session:" -o "cat >> $logfile"
-    [[ -n $(tmux show-options -qv -t "=$session:" @t_recovery_holding) ]] || _dev_recovery_watch "$session"
+    _dev_recovery_watch "$session"
     _t_session_attach "$session" "$live_agent" || {
       print -u2 -- "t open: could not attach $session; inspect $logfile"
       return 1

@@ -13,6 +13,7 @@ import pytest
 
 from conftest import REPO_ROOT, load_script
 from _install_helpers import git
+from native_agent_fixture import write_native_agent
 from test_recovery_tmux import terminal, until
 
 SID = '01234567-89ab-cdef-0123-456789abcdef'
@@ -137,7 +138,7 @@ def test_explicit_pause_close_and_backoff_prevent_restore(auto, tmp_path, change
 
 def test_live_owners_are_reused_and_failed_owner_is_stopped_before_restore(auto, tmp_path):
     enable(auto)
-    row = session(auto, tmp_path)
+    row = session(auto, tmp_path, boot=auto.boot(), argv_verified=True)
     runtime = FakeRuntime([row])
     auto.Engine(runtime).tick()
     assert not runtime.started
@@ -624,7 +625,7 @@ def test_mac_boot_reads_stable_session_uuid(auto, monkeypatch):
     assert seen == [['sysctl', '-n', 'kern.bootsessionuuid']]
 
 
-def test_holding_panes_resume_exact_conversation_with_offline_peer(terminal, monkeypatch):
+def test_direct_resume_exact_conversation_with_offline_peer(terminal, monkeypatch):
     _, tmux, _, env, home = terminal
     auto = load_script(REPO_ROOT/'libexec/t_auto_recovery.py', 'holding_real')
     (home/'.zshrc').write_text(f'''
@@ -654,59 +655,29 @@ _dev_fg_rows() {{ :; }}
     monkeypatch.setenv('TMUX', socket+',0,0')
     env['TMUX'] = socket+',0,0'
     enable(auto)
-    for i in range(1, 4):
-        work = home/f'work-{i}'
-        work.mkdir()
-        sid = f'{SID[:-1]}{i}'
-        row = dict(agent='claude', sid=sid, cwd=str(work.resolve()), workspace=auto.workspace(work),
-                   open=True, paused=False, phase='unknown', generation=f'original-{i}', boot='prior-boot',
-                   executable='claude', options=[], safe=False, argv_verified=True, session=f'dev-api-{i}')
-        auto.update(lambda data: data['sessions'].update({auto.key('claude', sid): row}))
+    row = session(auto, home, phase='running', argv_verified=True, safe=False,
+                  options=['--permission-mode', 'bypassPermissions'])
     monkeypatch.setattr(auto.Runtime, 'live', lambda self: [])
-    for _ in range(2):
-        auto.Engine().tick()
-        holders = auto.holding_panes()
-        assert {p[1] for p in holders} == {f'dev-api-{i}' for i in range(1, 4)}, auto.status()
-        assert len({p[2] for p in holders}) == 3
-    for _, name, pane, sid in holders:
-        until(lambda: 'Recovery' in tmux('capture-pane', '-p', '-t', pane).stdout)
-        assert tmux('display-message', '-p', '-t', pane, '#{session_attached}').stdout.strip() == '0'
-        assert sid in tmux('capture-pane', '-p', '-t', pane).stdout
-    first, second, third = sorted(holders, key=lambda pane: pane[1])
-
-    def keys(holder, *keys):
-        assert tmux('send-keys', '-t', holder[2], *keys).returncode == 0
-
-    def wait_for(holder, title):
-        until(lambda: title in tmux('capture-pane', '-p', '-t', holder[2]).stdout,
-              detail=lambda: tmux('capture-pane', '-p', '-t', holder[2]).stdout)
-
-    scans = home/'ssh-scans'
-    scans.write_text('')
-    (home/'known-owner').write_text(f'{first[3]}\t/other/worktree\tdemo-9\tdetached\tactive\tExisting writer\tclaude\n')
-    keys(first, 'Enter')
-    wait_for(first, 'This conversation is already open in demo-9 on offline.')
-    failed_frame = tmux('capture-pane', '-p', '-t', first[2]).stdout
-    assert 'Retry' in failed_frame
-    assert 'Traceback' not in failed_frame
-    assert not (home/'resumed').exists()
-    assert tmux('show-options', '-qv', '-t', '='+first[1]+':', '@t_recovery_holding').stdout.strip() == first[3]
-    (home/'known-owner').unlink()
-    keys(first, 'Enter')
-    until(lambda: (home/'resumed').exists(), detail=lambda: tmux('capture-pane', '-p', '-t', first[2]).stdout)
-    assert 'offline.invalid' in scans.read_text()
-    assert (home/'resumed').read_text().splitlines() == [first[2], '--resume', first[3]]
-    keys(second, 'Down', 'Enter')
-    wait_for(second, 'Dismiss this holding pane?')
-    keys(second, 'Down', 'Enter')
-    until(lambda: not auto.detail('claude', second[3])['open'])
-    monkeypatch.setattr(auto.Runtime, 'live', lambda self: [dict(agent='claude', sid=first[3])])
+    peer = home/'known-owner'
+    peer.write_text(f'{SID}\t/other/worktree\tdemo-9\tdetached\tactive\tExisting writer\tclaude\n')
     auto.Engine().tick()
-    assert auto.holding_panes() == [third]
+    assert 'already live' in auto.detail('claude', SID)['reason']
+    assert not (home/'resumed').exists()
+    assert not auto.holding_panes()
+    peer.unlink()
+    auto.update(lambda data: data['sessions'][auto.key('claude', SID)].update(next_retry=0))
+    auto.Engine().tick()
+    until(lambda: (home/'resumed').exists(), detail=lambda: auto.detail('claude', SID))
+    pane = tmux('display-message', '-p', '-t', '='+row['session']+':', '#{pane_id}').stdout.strip()
+    auto.Engine().tick()
+    assert (home/'resumed').read_text().splitlines() == [pane, '--resume', SID]
+    assert not auto.holding_panes()
+    assert 'offline.invalid' in (home/'ssh-scans').read_text()
 
 
 @pytest.mark.skipif(not shutil.which('tmux') or not shutil.which('zsh'), reason='tmux and zsh required')
-def test_holding_resume_uses_controller_helpers_in_older_worktree(terminal, monkeypatch):
+@pytest.mark.parametrize('source', ['worker', 'open'])
+def test_holding_resume_uses_controller_helpers_in_older_worktree(terminal, monkeypatch, source):
     _, tmux, tmux_command, env, home = terminal
     installed = home/'installed'
     installed.mkdir()
@@ -755,7 +726,7 @@ _dev_fg_rows() {{ :; }}
 
     resumed = home/'resumed.jsonl'
     codex = bins/'codex'
-    codex.write_text(f'''#!{sys.executable}
+    write_native_agent(codex, f'''#!{sys.executable}
 import fcntl, json, os, runpy, socket, sys, time
 from pathlib import Path
 
@@ -786,7 +757,6 @@ else:
     while os.read(0, 1):
         pass
 ''')
-    codex.chmod(0o755)
     codex_home = Path(env['CODEX_HOME'])
     (codex_home/'thread-writer-locks').mkdir(parents=True)
     rollout = codex_home/f'sessions/2026/11/25/rollout-2026-11-25T00-00-00-{SID}.jsonl'
@@ -801,7 +771,10 @@ else:
     row = session(auto, home, agent='codex', cwd=str(work), workspace=auto.workspace(work),
                   transcript=str(rollout), phase='unknown', safe=False,
                   options=['--sandbox', 'danger-full-access', '--ask-for-approval', 'never'])
-    auto.Runtime().hold(row)
+    # Recreate an older installation's pane, including its original marker.
+    command = [sys.executable, str(installed/'libexec/t_auto_recovery.py'), 'holding', 'codex', SID, row['generation']]
+    assert tmux('new-session', '-d', '-s', row['session'], '-c', str(work), *command).returncode == 0
+    assert tmux('set-option', '-t', '='+row['session']+':', '@t_recovery_holding', SID).returncode == 0
     [(holding_socket, name, pane, sid)] = auto.holding_panes()
     assert (holding_socket, name, sid) == (socket, row['session'], SID)
 
@@ -810,8 +783,16 @@ else:
             return tmux('capture-pane', '-p', '-t', pane).stdout
         until(lambda: label in capture(), timeout=10, detail=capture)
 
-    visible('Resume conversation')
-    assert tmux('send-keys', '-t', pane, 'Enter').returncode == 0
+    if source == 'open':
+        for key, value in [('DEV_AGENT', 'codex'), ('CLAUDE_RESUME_ID', sid)]:
+            assert tmux('set-environment', '-t', '='+name+':', key, value).returncode == 0
+        (home/'local.zsh').write_text('DEV_REPOS[api]='+auto.shlex.quote(str(work))+'\n')
+        opened = subprocess.run(['zsh', '-lic', 't open api 1'], cwd=home, capture_output=True, text=True,
+                                env={**env, 'TMUX': socket+',0,0', 'T_MCP_DETACHED': '1',
+                                     'T_NO_UPDATE_CHECK': '1', 'T_NO_AUTORELOAD': '1'}, timeout=60)
+        assert opened.returncode == 0 and 'Available:' in opened.stdout, opened.stderr
+    else:
+        auto.Engine().tick()
     visible('Conversation resumed')
     assert not auto.holding_panes()
     assert tmux('display-message', '-p', '-t', pane, '#{session_name}|#{pane_id}|#{pane_current_path}').stdout.strip() == (
@@ -819,16 +800,43 @@ else:
     assert [json.loads(line) for line in resumed.read_text().splitlines()] == [[pane, str(work), {'threadId': SID}]]
 
 
-def test_holding_notice_explains_local_scan_failure_without_ssh_diagnostics(auto):
-    diagnostics = ('warning: dev: local session scan failed (rc=1)\n'
-                   'warning: dev: peer SSH diagnostic: connection timed out\n'
-                   'warning: t: saved conversation ownership is unknown because a local or configured host scan failed')
-    assert auto.holding_resume_notice(ValueError(diagnostics)) == (
-        'Couldn’t check whether this conversation is already open on this computer. '
-        'Choose Resume conversation to try again.')
-    assert auto.holding_resume_notice(ValueError('warning: dev: peer SSH diagnostic: timeout\n'
-                                                't recovery: workspace changed before recovery')) == (
-        'Couldn’t resume. workspace changed before recovery')
+@pytest.mark.parametrize('agent', ['codex', 'claude', 'cursor'])
+def test_unknown_settings_discard_partial_options_and_prompt(auto, tmp_path, monkeypatch, agent):
+    row = session(auto, tmp_path, agent=agent, executable='/old/custom', argv_verified=True,
+                  safe=False, options=['--model', 'partial'])
+    runtime = auto.Runtime()
+    calls = []
+    monkeypatch.setattr(auto, 'find_holding', lambda row: None)
+    monkeypatch.setattr(runtime, 'shell', lambda row, task, launch, generation: calls.append(auto.shlex.split(launch)))
+    runtime.restore(row, 'must not be sent')
+    args = calls[0][calls[0].index('launch')+2:]
+    assert args == (['codex', 'resume', SID, '--no-daemon'] if agent == 'codex' else
+                    ['cursor-agent' if agent == 'cursor' else 'claude', '--resume', SID])
+
+
+def test_stale_holder_process_is_preserved(auto, tmp_path, monkeypatch):
+    enable(auto)
+    row = session(auto, tmp_path)
+    native = {'argv': ['/bin/sleep', '60'], 'cwd': row['cwd']}
+    monkeypatch.setattr(auto, 'helper', lambda name: {'process_detail': lambda pid: native})
+    with pytest.raises(ValueError, match='pane changed'):
+        auto.verify_holder('claude', SID, row['generation'], '123')
+
+
+def test_ownership_failure_retries_without_using_launch_failure_budget(auto, tmp_path):
+    enable(auto)
+    session(auto, tmp_path, safe=False, argv_verified=True)
+    runtime = FakeRuntime()
+    def unavailable(row, prompt):
+        raise auto.OwnershipUnavailable('Waiting for ownership checks')
+    runtime.restore = unavailable
+    engine = auto.Engine(runtime)
+    for _ in range(4):
+        engine.tick(force=True)
+    row = auto.enrolled('claude', SID)
+    assert row['phase'] == 'running' and not row.get('failures')
+    auto.Engine(FakeRuntime()).tick(force=True)
+    assert 'waiting for native' in auto.detail('claude', SID)['reason']
 
 
 def test_supervisor_inflight_and_changed_generation_prevent_second_launch(auto, tmp_path, monkeypatch):
@@ -916,10 +924,11 @@ def test_runtime_restore_uses_strict_locked_launcher_and_preserves_flags(auto, t
     auto.Runtime().restore(row, 'continue')
     args, kw = calls[0]
     assert args[:2] == ['zsh', '-lic']
-    assert '_T_RESUME_ALLOW_UNAVAILABLE=0' in args[2]
+    assert '_T_RESUME_ALLOW_UNAVAILABLE=1' in args[2]
     assert '_dev_with_launch_locks' in args[2] and '_t_auto_restore_claimed' in args[2]
     assert SID in args[2] and '--resume' in args[2]
-    with pytest.raises(ValueError, match='settings'):
+    monkeypatch.setattr(auto, 'find_holding', lambda row: None)
+    with pytest.raises(ValueError, match='identity'):
         auto.Runtime().restore({**row, 'safe': False}, '')
     with pytest.raises(ValueError, match='identity'):
         auto.Runtime().restore({**row, 'workspace': {}}, '')

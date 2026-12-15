@@ -20,7 +20,7 @@ def safe(path):
 def repositories(document):
     roots = set(document['repositories'])
     for catalogue in document.get('tools', {}).values():
-        roots.update(catalogue['repositories'])
+        roots.update(catalogue.get('repositories', {}))
     api = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/t'))
     roots.update(api['Config']().repos.values())
     result = set()
@@ -43,11 +43,12 @@ def migrate_defaults(document):
                    *(entry['inline'] for entry in after['repositories'].values() if 'inline' in entry)]:
         if (all(policy[key] == value for key, value in old.items()) and
                 not any(key in policy for key in ('stages_enabled', 'model_stages', 'separate_stages',
-                                                  'session_defaults', 'inference'))):
+                                                  'session_defaults', 'inference', 'implementation_worker', 'stage_plan'))):
             policy['planning'] = {'model': 'gpt-6.1-sol', 'effort': 'medium'}
             policy['implementation'] = {'model': 'gpt-6.1-sol', 'effort': 'medium'}
             policy['review'] = {'model': 'gpt-6-astra', 'effort': 'medium'}
             policy['model_stages'] = ['review']
+            policy['stage_plan'] = {'workflow': ['planning', 'review']}
             policy['session_defaults'] = {'codex': {'model': 'gpt-6.1-sol', 'effort': 'medium'}}
     return after
 
