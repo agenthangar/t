@@ -1341,6 +1341,11 @@ def _resume_picker_update(directory, picker, status, rebuild=None, *, preserve_m
             if time.monotonic() >= picker.deadline:
                 raise TimeoutError('picker update timed out')
             time.sleep(.01)
+        if unified and not reload_rows and (directory / 'marked.json').exists():
+            # Legacy fzf can drop the native selection after a delayed search
+            # reload. A health-only redraw has no load event. Ask the existing
+            # relay to reconcile visible marks once this publication completes.
+            (directory / 'marks-reload').touch()
         if restore:
             picker.count = len((directory / 'all').read_text().splitlines()) + 1
             if unified and (directory / 'marked.json').exists():

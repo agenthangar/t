@@ -814,8 +814,10 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
             origin = directory / 'open-search-origin'
             if facet and not previous:
                 write_changed(origin, focus_file.read_text() if focus_file.exists() else '[]')
-            elif not facet and previous and origin.exists():
-                if not (directory / 'current').read_text().strip():
+            elif not facet and previous:
+                if identity:
+                    write_changed(focus_file, json.dumps(identity))
+                elif origin.exists() and not (directory / 'current').read_text().strip():
                     write_changed(focus_file, origin.read_text())
                 origin.unlink(missing_ok=True)
         write_changed(query_file, facet or '')

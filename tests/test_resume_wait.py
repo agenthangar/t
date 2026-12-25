@@ -551,3 +551,21 @@ def test_unified_refresh_restores_reordered_focus_without_blocking_input(t_mod, 
     t_mod._resume_picker_update(tmp_path, Picker(), {}, stage)
     assert 'track-current' not in actions[0]
     assert actions[1:] == ['pos(1)']
+
+
+def test_host_health_refresh_reconciles_marks_without_reloading(t_mod, monkeypatch, tmp_path):
+    monkeypatch.setenv('T_PICKER_UNIFIED', '1')
+    (tmp_path / 'discovery-status').write_text('{}')
+    original = '[["api", "5", "saved", "/fixture", "-", "codex"]]'
+    (tmp_path / 'marked.json').write_text(original)
+
+    class Picker:
+        def request(self, action):
+            assert 'reload-sync(' not in action
+            t_mod._resume_picker_adopt(tmp_path)
+            (tmp_path / 'observed/ready').touch()
+
+    t_mod._resume_picker_update(tmp_path, Picker(), {'hosts': []})
+    assert (tmp_path / 'marked.json').read_text() == original
+    assert (tmp_path / 'marks-reload').exists()
+    assert not (tmp_path / 'observed').exists()

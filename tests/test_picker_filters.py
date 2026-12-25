@@ -1442,3 +1442,20 @@ def test_empty_unified_search_restores_selection_before_partial_matches(filters,
     assert (tmp_path / 'current').read_text() == ''
     assert render('search', '') == '2'
     assert not (tmp_path / 'open-search-origin').exists()
+
+
+def test_escape_uses_current_child_when_focus_event_was_for_previous_results(filters, monkeypatch, tmp_path):
+    import t_picker_viewport
+    rows = unified_snapshot(filters, monkeypatch, tmp_path)
+    stale = next(row for row in rows if 'Restore keyboard navigation' in row)
+    child = next(row for row in rows if 'Trace slow requests' in row)
+    monkeypatch.setattr(t_picker_viewport, 'search',
+                        lambda items, query: [child] if query else items)
+    filters.render(tmp_path, 'resume', 'focus', 120, facet=stale)
+    filters.render(tmp_path, 'resume', 'search', 120, facet='Trace')
+    filters.render(tmp_path, 'resume', 'search', 120, facet='',
+                   identity=filters.unified_picker.identity(child))
+    current = (tmp_path / 'current').read_text().splitlines()
+    position = int((tmp_path / 'open-position').read_text())
+    assert 'Fix token refresh' in current[position - 1]
+    assert not any('Trace slow requests' in row for row in current)

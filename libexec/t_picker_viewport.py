@@ -686,8 +686,11 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                 (directory / 'pan-query').write_text(before['query'])
             action = 'search' if operation == 'clear-search' else operation if operation in ('expand', 'collapse') else 'current'
             facet = '' if operation == 'clear-search' else focused_row if unified else None
+            # fzf can reuse the highlighted index after a search reload without
+            # firing focus for its new identity. Use the actual result at Escape.
+            current = focus if unified and operation == 'clear-search' and focus else ()
             render(directory, os.environ.get('T_PICKER_SESSION_FILTERS', 'resume'), action,
-                   max(3, width - inset), os.environ.get('T_PICKER_COLUMNS', ''), facet)
+                   max(3, width - inset), os.environ.get('T_PICKER_COLUMNS', ''), facet, identity=current)
             projected = (directory / 'current').read_text()
             if projected != previous or operation == 'clear-search':
                 # Focus callbacks from the reloaded first row may rewrite this
