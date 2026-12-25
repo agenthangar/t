@@ -3250,6 +3250,11 @@ _t_dev() {
 # MCP lifecycle calls stay detached unless a separate viewer is requested.
 _t_session_attach() {
   local target=${4:-"=$1:"}
+  if [[ ${T_CORE_DETACH:-} == 1 ]]; then
+    tmux has-session -t "$target" || return 1
+    [[ -n ${T_CORE_RESULT:-} ]] && print -r -- "$1" > "$T_CORE_RESULT"
+    return 0
+  fi
   _t_terminal_close_install "$1"
   # Fresh lifecycle completion already queues discovery; its launch applied the
   # resolved policy, so the live-attach advisory has no pending work to report.

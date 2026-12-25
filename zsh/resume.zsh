@@ -143,7 +143,7 @@ _t_resume_history_candidates() {
 # workspace allocator. Stdout contains only the actual allocated tmux owner.
 _t_resume_history_launch() {
   # Local browsing limits the list. A saved launch still checks known owners.
-  T_REMOTE_QUERY_LOCAL=0 T_RESUME_OWNER_RECEIPT=1 python3 "$T_HOME/bin/t" __resume-saved "$1" "$2" "$3" "${4:-launch}" "${5:--}" "${@:6}"
+  T_RESUME_HEADLESS=${T_CORE_DETACH:-0} T_REMOTE_QUERY_LOCAL=0 T_RESUME_OWNER_RECEIPT=1 python3 "$T_HOME/bin/t" __resume-saved "$1" "$2" "$3" "${4:-launch}" "${5:--}" "${@:6}"
 }
 
 _t_resume_close_owner() {
@@ -1534,7 +1534,7 @@ _t_resume() {
     history_session=$history_owner[1]
     slot=${history_session##*-}; repo=${${history_session#dev-}%-*}
     _t_resume_history_registered "$repo" || return 1
-    if [[ ${T_MCP_DETACHED:-0} == 1 ]]; then
+    if [[ ${T_MCP_DETACHED:-0} == 1 || ${T_CORE_DETACH:-} == 1 ]]; then
       _t_history_owner "${history_session#dev-}" "$sid" "$history_owner[2]" "$agent" attach "$history_owner[3]" >/dev/null || return $?
       _t_session_attach "$history_session" "$agent" fresh "${history_owner[3]#*:}"
     elif [[ -z $TMUX && -t 0 && -t 1 ]]; then

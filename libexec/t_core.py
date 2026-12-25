@@ -262,6 +262,8 @@ class Core:
             controls = 'typeset T_CORE_DETACH=1 T_CORE_RESULT=' + shlex.quote(str(result_path)) + '; typeset +x T_CORE_DETACH T_CORE_RESULT; '
             result = subprocess.run(self.shell(controls + snippet), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                     capture_output=True, text=True, start_new_session=True, timeout=90)
+            if result.returncode == 78 and '_t_resume ' in snippet:
+                raise CoreError('review_required', 'Saved revision unavailable. Review the fallback in t session resume.')
             if result.returncode == 75:
                 raise CoreError('stale_target', 'selected owner changed; refresh before reviewing the action')
             if result.returncode:

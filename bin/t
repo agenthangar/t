@@ -17944,6 +17944,9 @@ def _main(argv):
             return 130
         except helper['ChooseLocalConversation']:
             return 4
+        except helper['HistoryReviewRequired'] as error:
+            print('t resume: ' + str(error), file=sys.stderr)
+            return 78
         except helper['HistoryError'] as error:
             print('t resume: ' + str(error), file=sys.stderr)
             return 1

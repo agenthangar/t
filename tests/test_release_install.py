@@ -259,8 +259,14 @@ def test_packaged_install_loads_function_in_fresh_shell_and_repairs_missing_rc(s
     home, base = sandbox
     root = release.install(*artifact(), base, home)
     env = env_for(home)
+    # Isolate authentication and version probes from real host clients on the login PATH.
+    for executable in ('codex', 'claude', 'cursor-agent'):
+        probe = home / 'bin' / executable
+        probe.write_text('#!/bin/sh\necho 1.2.3\n')
+        probe.chmod(0o755)
+    env['PATH'] = str(home / 'bin') + os.pathsep + env['PATH']
     for command in ('t doctor', 't system diagnose'):
-        result = subprocess.run(['zsh', '-lic', 'whence -w t; '+command],
+        result = subprocess.run(['zsh', '-lic', 'export PATH="$HOME/bin:$PATH"; whence -w t; '+command],
                                 env=env, cwd=home, capture_output=True, text=True, timeout=45)
         assert result.returncode == 0, result.stderr
         assert 't: function' in result.stdout

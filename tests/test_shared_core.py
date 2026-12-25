@@ -260,13 +260,16 @@ def test_bridge_wire_and_private_errors(core, monkeypatch):
 from test_session_lifecycle import lifecycle, _run, _until, SID
 
 
-def _bridge_call(base, env, method, params):
+def _bridge_call(base, env, method, params, *, error=None):
     request = json.dumps({'version': 1, 'id': 1, 'method': method, 'params': params}) + '\n'
     process = subprocess.run([sys.executable, str(ROOT / 'libexec/t_bridge.py')],
                              env=env, cwd=base, input=request, capture_output=True,
                              text=True, timeout=110)
     assert process.returncode == 0, process.stderr
     response = [json.loads(line) for line in process.stdout.splitlines() if 'event' not in json.loads(line)][-1]
+    if error:
+        assert response['error']['code'] == error, response
+        return response['error']
     assert 'error' not in response, response
     return response['result']
 
@@ -300,7 +303,8 @@ def test_real_bridge_allocate_attach_and_close(lifecycle):
     assert _run([tmux, 'has-session', '-t', '=' + session], env=env, cwd=base).returncode != 0
 
 
-def test_real_bridge_resume_preserves_saved_conversation(lifecycle):
+@pytest.mark.parametrize('has_revision', [True, False])
+def test_real_bridge_resume_preserves_saved_conversation(lifecycle, has_revision):
     import sqlite3
     base, env = lifecycle
     worktree = base / 'worktrees' / 'repo' / '1'
@@ -309,7 +313,12 @@ def test_real_bridge_resume_preserves_saved_conversation(lifecycle):
                    'dev/repo-1', str(worktree), 'origin/main'], env=env, cwd=base)
     assert result.returncode == 0, result.stderr
     transcript = base / 'codex' / ('rollout-2026-10-11T00-00-00-' + SID + '.jsonl')
-    transcript.write_text(json.dumps({'type': 'session_meta', 'payload': {'id': SID, 'cwd': str(worktree), 'source': 'cli', 'cli_version': '0.160.0'}}) + '\n' + json.dumps({'type': 'response_item', 'payload': {'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': 'Resume my saved work'}]}}) + '\n')
+    metadata = {'id': SID, 'cwd': str(worktree), 'source': 'cli', 'cli_version': '0.160.0'}
+    if has_revision:
+        tip = _run(['git', 'rev-parse', 'HEAD'], env=env, cwd=worktree)
+        tip.check_returncode()
+        metadata['git'] = {'branch': 'dev/repo-1', 'commit_hash': tip.stdout.strip()}
+    transcript.write_text(json.dumps({'type': 'session_meta', 'payload': metadata}) + '\n' + json.dumps({'type': 'response_item', 'payload': {'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': 'Resume my saved work'}]}}) + '\n')
     with sqlite3.connect(base / 'codex' / 'state_5.sqlite') as db:
         db.execute('create table threads (id text, rollout_path text, cwd text, name text, title text, updated_at integer, archived integer, source text, first_user_message text)')
         db.execute('insert into threads values (?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -320,10 +329,21 @@ def test_real_bridge_resume_preserves_saved_conversation(lifecycle):
     with sqlite3.connect(base / 'codex' / 'state_5.sqlite') as db:
         db.execute('insert into threads values (?, ?, ?, ?, ?, ?, ?, ?, ?)',
                    (newer_sid, str(newer), str(worktree), None, 'Newer history', 2, 0, 'cli', 'A different conversation'))
+        if has_revision:
+            db.execute('alter table threads add column git_sha text')
+            db.execute('alter table threads add column git_branch text')
+            db.execute('update threads set git_sha=?, git_branch=?', (tip.stdout.strip(), 'dev/repo-1'))
     (base / 'cache' / 'claude-sessions').mkdir(parents=True)
     prepared = _bridge_call(base, env, 'sessions.resume', {'repo': 'repo', 'slot': '1', 'sid': SID})
+    if not has_revision:
+        _bridge_call(base, env, 'operations.apply', {'operationId': prepared['operationId']},
+                     error='review_required')
+        assert transcript.exists() and not (base / 'agents.log').exists()
+        return
     resumed = _bridge_call(base, env, 'operations.apply', {'operationId': prepared['operationId']})
-    assert resumed['attachment']['validation']['session'] == 'dev-repo-1'
+    # The newer conversation still occupies slot 1. Follow the allocated owner.
+    assert resumed['attachment']['validation']['session'] == 'dev-repo-2'
+    assert worktree.exists() and newer.exists()
     log = base / 'agents.log'
     _until(lambda: log.exists() and log.read_text())
     assert '|resume|' + SID in log.read_text()
@@ -597,7 +617,7 @@ def test_destructive_shell_guard_refuses_same_pane_changed_conversation(lifecycl
     tmux = str(base / 'bin/tmux')
     assert _run([tmux, 'set-environment', '-t', '=dev-repo-1', 'CLAUDE_RESUME_ID', replacement], env=env, cwd=base).returncode == 0
     args = (['_dev_kill_one', owner['session'], '1', owner['identity'], owner['sid'], owner['agent'], owner['clientPid']]
-            if action == 'close' else ['_t_restart_slot', owner['session'], str(base / 'worktrees/repo/repo-1'), owner['sid'], owner['agent'], 'restart', owner['clientPid'], '', owner['identity']])
+            if action == 'close' else ['_t_restart_slot', owner['session'], str(base / 'worktrees/repo/repo-1'), owner['sid'], owner['agent'], 'restart', owner['clientPid'], '', '', owner['identity']])
     command = 'source ' + str(ROOT / 't.plugin.zsh') + '; ' + __import__('shlex').join(args)
     guarded = _run(['zsh', '-lic', command], env=env, cwd=base)
     assert guarded.returncode == 75, guarded.stdout + guarded.stderr

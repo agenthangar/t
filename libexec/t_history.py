@@ -58,6 +58,10 @@ class HistoryError(ValueError):
     pass
 
 
+class HistoryReviewRequired(HistoryError):
+    """A noninteractive caller cannot select an alternate revision."""
+
+
 class HistoryCancelled(HistoryError):
     """The user left a history selection without choosing work."""
 
@@ -2243,6 +2247,8 @@ class HistoryCommand:
         return 130 if any(r['code'] == 130 for r in results) else int(failed)
 
     def fallback(self, alias):
+        if os.environ.get('T_RESUME_HEADLESS') == '1':
+            raise HistoryReviewRequired('Saved revision unavailable. Review the fallback in t session resume.')
         options = [dict(repo=self.identity(alias), sid=name, agent='revision', title=title, updated=0, associations=[], sources=[], prs=[], mentions=[]) for name, title in [('main', 'Historical revision unavailable: start from current main'), ('cancel', 'Cancel and keep history available')]]
         selected, _, _ = self.pick(options, alias + ' · revision unavailable')
         if not selected or selected['sid'] != 'main':
