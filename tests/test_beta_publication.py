@@ -12,7 +12,7 @@ from scripts import release_beta as beta
 @pytest.fixture
 def channel(tmp_path, monkeypatch):
     sha = 'f' * 40
-    for key, value in dict(GITHUB_SHA=sha, GITHUB_REF='refs/heads/' + beta.BRANCH,
+    for key, value in dict(GH_TOKEN='test-only', GITHUB_SHA=sha, GITHUB_REF='refs/heads/' + beta.BRANCH,
                            GITHUB_REPOSITORY=beta.REPO, GITHUB_EVENT_NAME='push',
                            GITHUB_RUN_ID='92', GITHUB_RUN_ATTEMPT='2').items():
         monkeypatch.setenv(key, value)
@@ -38,28 +38,52 @@ def channel(tmp_path, monkeypatch):
                 'git/ref/heads/' + beta.BRANCH: {'object': {'sha': state.head}},
                 'git/ref/tags/' + beta.BASE: {'object': {'sha': beta.BASE_SHA}},
                 'git/matching-refs/tags/' + beta.TAG: state.refs,
+                'releases/2': state.items[-1],
                 'releases/tags/' + beta.TAG: state.items[-1],
                 'commits/' + beta.TAG: {'sha': state.sha}}[route]
 
     def run(*argv):
-        assert argv[:2] == ('gh', 'release') and argv[3:6] == (beta.TAG, '--repo', beta.REPO)
-        verb = argv[2]
-        state.calls.append(verb)
-        if verb == 'create':
-            assert '--draft' in argv and '--prerelease' in argv and '--latest=false' in argv
-            assert argv[argv.index('--target') + 1] == sha
+        assert argv[:3] == ('gh', 'api', '--method')
+        assert 'make_latest=false' in argv and 'prerelease=true' in argv
+        if argv[3] == 'POST':
+            assert argv[4] == f'repos/{beta.REPO}/releases'
+            assert f'tag_name={beta.TAG}' in argv and 'draft=true' in argv
+            assert f'target_commitish={sha}' in argv
+            state.calls.append('create')
+            body, = [field[5:] for field in argv if field.startswith('body=')]
             state.items.append(dict(id=2, tag_name=beta.TAG, target_commitish=sha, draft=True,
-                                    prerelease=True, assets=[], body=argv[-1], html_url='fixture'))
-        elif verb == 'upload':
-            for path in map(Path, argv[6:]):
-                assert path.name not in state.assets
-                state.assets[path.name] = path.read_bytes()
-                state.items[-1]['assets'].append({'name': path.name, 'id': len(state.assets)})
+                                    prerelease=True, assets=[], body=body, html_url='fixture'))
         else:
-            assert verb == 'edit'
-            assert argv[6:] == ('--draft=false', '--prerelease', '--latest=false')
+            assert argv[3:5] == ('PATCH', f'repos/{beta.REPO}/releases/2')
+            assert 'draft=false' in argv
+            state.calls.append('edit')
             state.items[-1]['draft'] = False
+        return json.dumps(state.items[-1])
 
+    class Upload:
+        def __init__(self, host, timeout):
+            assert host == 'uploads.github.com' and 0 < timeout < 180
+
+        def request(self, method, route, body, headers):
+            assert method == 'POST'
+            assert headers['Authorization'] == 'Bearer test-only'
+            prefix = f'/repos/{beta.REPO}/releases/2/assets?name='
+            assert route.startswith(prefix)
+            name = route[len(prefix):]
+            assert name in beta.NAMES and name not in state.assets
+            state.calls.append('upload')
+            state.assets[name] = body
+            self.asset = dict(name=name, id=len(state.assets), state='uploaded', size=len(body))
+            state.items[-1]['assets'].append(self.asset)
+
+        def getresponse(self):
+            return SimpleNamespace(status=getattr(state, 'upload_status', 201),
+                                   read=lambda: json.dumps(self.asset).encode())
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(beta, 'HTTPSConnection', Upload)
     monkeypatch.setattr(release, 'api', api)
     monkeypatch.setattr(release, 'run', run)
     monkeypatch.setattr(beta, 'download', lambda asset: state.assets[asset['name']])
@@ -69,12 +93,12 @@ def channel(tmp_path, monkeypatch):
 def test_publish_checks_exact_assets_and_keeps_stable(channel):
     state, folder, proof = channel
     beta.publish(folder, proof)
-    assert state.calls == ['create', 'upload', 'edit']
+    assert state.calls == ['create', 'upload', 'upload', 'upload', 'edit']
     assert state.items[0] == state.stable
     assert state.assets == beta.checked_payload(folder)
     with pytest.raises(ValueError, match='reserved'):
         beta.publish(folder, proof)
-    assert state.calls == ['create', 'upload', 'edit']
+    assert state.calls == ['create', 'upload', 'upload', 'upload', 'edit']
 
 
 @pytest.mark.parametrize('failure', ['trigger', 'head', 'tag', 'latest', 'attempt', 'commit',
@@ -115,6 +139,41 @@ def test_bad_upload_remains_private_and_matching_draft_can_resume(channel, monke
         transient.setattr(beta, 'download', lambda asset: b'wrong')
         with pytest.raises(ValueError, match='differ'):
             beta.publish(folder, proof)
-    assert state.items[-1]['draft'] and state.calls == ['create', 'upload']
+    assert state.items[-1]['draft'] and state.calls == ['create', 'upload', 'upload', 'upload']
     beta.publish(folder, proof)
-    assert state.calls == ['create', 'upload', 'edit']
+    assert state.calls == ['create', 'upload', 'upload', 'upload', 'edit']
+
+
+def test_new_draft_can_publish_before_list_propagation(channel, monkeypatch):
+    state, folder, proof = channel
+    monkeypatch.setattr(beta.release, 'releases', lambda repo: [state.stable])
+    beta.publish(folder, proof)
+    assert state.assets == beta.checked_payload(folder)
+    assert state.calls == ['create', 'upload', 'upload', 'upload', 'edit']
+
+
+def test_changed_draft_id_never_receives_assets(channel, monkeypatch):
+    state, folder, proof = channel
+    old = beta.release.api
+
+    def swap(repo, route):
+        result = old(repo, route)
+        return dict(result, id=3) if route == 'releases/2' else result
+
+    monkeypatch.setattr(beta.release, 'api', swap)
+    with pytest.raises(ValueError, match='reserved'):
+        beta.publish(folder, proof)
+    assert state.calls == ['create']
+    assert state.items[-1]['draft']
+
+
+def test_interrupted_upload_rechecks_saved_asset_then_continues(channel):
+    state, folder, proof = channel
+    state.upload_status = 502
+    with pytest.raises(ValueError, match='upload'):
+        beta.publish(folder, proof)
+    assert state.calls == ['create', 'upload'] and state.items[-1]['draft']
+    state.upload_status = 201
+    beta.publish(folder, proof)
+    assert state.calls == ['create', 'upload', 'upload', 'upload', 'edit']
+    assert state.assets == beta.checked_payload(folder)

@@ -1,6 +1,8 @@
 """Publish only the pinned beta after a full, same-attempt GitHub validation."""
 
 import hashlib
+from http.client import HTTPSConnection
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -42,10 +44,34 @@ def find_draft(sha, marker):
     if not matching:
         return None
     draft, = matching
-    if (not draft['draft'] or not draft['prerelease'] or draft['target_commitish'] != sha
-            or marker not in (draft['body'] or '')):
+    return require_draft(draft, sha, marker)
+
+
+def require_draft(draft, sha, marker, expected_id=None):
+    if (draft['tag_name'] != TAG or not draft['draft'] or not draft['prerelease']
+            or draft['target_commitish'] != sha or marker not in (draft['body'] or '')
+            or (expected_id is not None and draft['id'] != expected_id)):
         raise ValueError('The beta name is already reserved for another release')
     return draft
+
+
+def upload(draft_id, name, data):
+    # Drafts may not be discoverable by tag yet. Never resolve the target a
+    # second time by name or send the job token to a server from a response.
+    connection = HTTPSConnection('uploads.github.com', timeout=60)
+    try:
+        connection.request('POST', f'/repos/{REPO}/releases/{draft_id}/assets?name={name}',
+                           body=data, headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+                                               'User-Agent': 't-beta-release',
+                                               'Content-Type': 'application/octet-stream'})
+        response = connection.getresponse()
+        if response.status != 201:
+            raise ValueError(f'Beta upload failed for {name} (HTTP {response.status})')
+        asset = json.loads(response.read())
+        if asset['name'] != name or asset['state'] != 'uploaded' or asset['size'] != len(data):
+            raise ValueError(f'Incomplete beta upload for {name}')
+    finally:
+        connection.close()
 
 
 def download(asset):
@@ -67,29 +93,34 @@ def publish(folder, validation):
     if draft is None:
         notes = Path('docs/beta.md').read_text().rstrip()
         evidence = f"https://github.com/{REPO}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
-        release.run('gh', 'release', 'create', TAG, '--repo', REPO, '--target', sha,
-                    '--draft', '--prerelease', '--latest=false', '--title', f't {TAG}',
-                    '--notes', f'{notes}\n\n[Validation for {sha[:12]}]({evidence})\n\n{marker}')
-        draft = find_draft(sha, marker)
-        if draft is None:
-            raise ValueError('The new prerelease draft could not be verified')
-    # A failed upload may be retried only on our matching draft. Never replace files.
+        # Read the creation response directly. The release list can lag behind
+        # it, and draft lookups by tag can pick the wrong release on a retry.
+        created = json.loads(release.run(
+            'gh', 'api', '--method', 'POST', f'repos/{REPO}/releases',
+            '-f', f'tag_name={TAG}', '-f', f'target_commitish={sha}', '-f', f'name=t {TAG}',
+            '-f', f'body={notes}\n\n[Validation for {sha[:12]}]({evidence})\n\n{marker}',
+            '-F', 'draft=true', '-F', 'prerelease=true', '-f', 'make_latest=false'))
+        draft = require_draft(created, sha, marker)
+    draft_id = int(draft['id'])
+    route = f'releases/{draft_id}'
+    draft = require_draft(release.api(REPO, route), sha, marker, draft_id)
+    # Resume by filling gaps only. Do not replace or remove a draft asset.
     names = {asset['name'] for asset in draft['assets']}
-    if names - payload.keys():
+    if names - payload.keys() or len(names) != len(draft['assets']):
         raise ValueError('Draft contains unrelated assets')
-    missing = [str(folder / name) for name in NAMES if name not in names]
-    if missing:
-        release.run('gh', 'release', 'upload', TAG, '--repo', REPO, *missing)
-    uploaded = find_draft(sha, marker)
-    if uploaded is None or uploaded['id'] != draft['id']:
-        raise ValueError('Draft changed during upload')
+    for name in NAMES:
+        if name not in names:
+            upload(draft_id, name, payload[name])
+    uploaded = require_draft(release.api(REPO, route), sha, marker, draft_id)
     assets = {asset['name']: asset for asset in uploaded['assets']}
-    if assets.keys() != payload.keys() or any(download(assets[name]) != payload[name] for name in NAMES):
+    if (len(uploaded['assets']) != len(payload) or assets.keys() != payload.keys()
+            or any(download(assets[name]) != payload[name] for name in NAMES)):
         raise ValueError('Draft assets differ from the tested files')
     check_refs(sha)
-    release.run('gh', 'release', 'edit', TAG, '--repo', REPO, '--draft=false', '--prerelease', '--latest=false')
-    result = release.api(REPO, 'releases/tags/' + TAG)
-    if (result['id'] != draft['id'] or result['draft'] or not result['prerelease']
+    result = json.loads(release.run(
+        'gh', 'api', '--method', 'PATCH', f'repos/{REPO}/{route}',
+        '-F', 'draft=false', '-F', 'prerelease=true', '-f', 'make_latest=false'))
+    if (result['id'] != draft_id or result['tag_name'] != TAG or result['draft'] or not result['prerelease']
             or release.api(REPO, 'commits/' + TAG)['sha'] != sha
             or release.api(REPO, 'releases/latest')['tag_name'] != BASE):
         raise ValueError('Verify published prerelease and stable version before proceeding')
