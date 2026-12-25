@@ -736,6 +736,80 @@ def test_watcher_reexecs_after_source_update(recovery, target, monkeypatch, publ
         recovery.fcntl.flock(lock, recovery.fcntl.LOCK_EX | recovery.fcntl.LOCK_NB)
 
 
+@pytest.mark.parametrize('case', ['superseded', 'adopted', 'unverified', 'multiple', 'invalid'])
+def test_watcher_start_preserves_existing_owners(recovery, target, monkeypatch, case):
+    monkeypatch.delenv('T_RECOVERY_DISABLE')
+    socket = target['socket']
+    previous = socket + '-legacy'
+    lockpath = recovery.cache(previous) / 'watch.lock'
+    witness = recovery.cache(previous) / 'watch.runtime.json'
+    calls = []
+
+    def canonical(value):
+        assert value == previous
+        if case == 'invalid':
+            raise ValueError('socket was replaced')
+        return socket
+
+    helper = dict(
+        canonical_socket=canonical, socket_aliases=lambda value: [socket, previous],
+        worker_paths=lambda *_: [previous, socket] if case == 'multiple' else [previous],
+        worker_lock=lambda path, _: path, lock_held=lambda path: True,
+        read=lambda path: {'token': 'existing', 'path': str(path)},
+        adopt_worker_record=lambda role, value, path: calls.append(('adopt', role, value, path))
+        or case != 'unverified',
+        complete_migration=lambda *args: calls.append(('verify', *args)) or case == 'adopted',
+        defer_migration=lambda *args: calls.append(('defer', *args)),
+    )
+    monkeypatch.setattr(recovery.runpy, 'run_path', lambda _: helper)
+    monkeypatch.setattr(recovery.subprocess, 'Popen', lambda *a, **kw: pytest.fail('started another watcher'))
+    with lockpath.open('w') as lock:
+        recovery.fcntl.flock(lock, recovery.fcntl.LOCK_EX | recovery.fcntl.LOCK_NB)
+        assert recovery.start(target['session'], previous) == int(case == 'invalid')
+    if case == 'invalid':
+        assert not calls
+    elif case == 'multiple':
+        assert calls == [('defer', 'recoverywatcher', socket, 'server',
+                          'multiple historical recovery owners are preserved')]
+    else:
+        assert calls.pop(0) == ('adopt', 'recoverywatcher', socket, witness)
+        if case != 'unverified':
+            assert calls.pop(0) == ('verify', 'recoverywatcher', socket, 'server',
+                                    {'token': 'existing', 'path': str(witness)}, (witness, socket, None))
+        assert calls == ([] if case == 'adopted' else [
+            ('defer', 'recoverywatcher', socket, 'server', 'waiting for the existing recovery watcher safe boundary'),
+        ])
+
+
+def test_watcher_discards_failed_reload_without_releasing_the_owner(recovery, target, monkeypatch):
+    socket = target['socket']
+    reload = recovery.cache(socket) / 'watch.reload.json'
+    reload.write_text('{}')
+    record = {'token': 'existing'}
+    attempts = []
+    helper = dict(
+        publish=lambda *args, **kwargs: record,
+        complete_migration=lambda *args: False,
+        replacement=lambda path, published, role: {'source': '/managed/new'},
+        dispatcher=lambda: '/managed/dispatch.py',
+    )
+
+    def execv(program, argv):
+        attempts.append(argv)
+        raise OSError('replacement disappeared')
+
+    def poll(_):
+        assert not reload.exists()
+        return False
+
+    monkeypatch.setattr(recovery.runpy, 'run_path', lambda _: helper)
+    monkeypatch.setattr(recovery.os, 'execv', execv)
+    monkeypatch.setattr(recovery.Watcher, 'poll', poll)
+    assert recovery.watch(socket, record['token']) == 0
+    assert attempts == [[recovery.sys.executable, '/managed/dispatch.py', '/managed/new',
+                         'libexec/t_recovery.py', 'watch-resume', socket, 'existing']]
+
+
 def test_source_version_ignores_missing_and_empty_file(recovery, tmp_path, monkeypatch):
     source = tmp_path / "temporarily-unavailable.py"
     monkeypatch.setattr(recovery, "__file__", str(source))

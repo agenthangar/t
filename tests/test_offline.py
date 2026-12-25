@@ -33,6 +33,58 @@ def started(m, tmp_path):
     return c
 
 
+def test_local_screenshot_checkpoint_deduplicates_files_and_inline_input(offline, tmp_path):
+    checkpoint_dir = tmp_path / 'checkpoint'
+    checkpoint_dir.mkdir()
+    checkpoint = offline.Checkpoint(checkpoint_dir, tmp_path)
+    image = b'\x89PNG\r\n\x1a\nfixture'
+    (tmp_path / 'screenshot.png').write_bytes(image)
+
+    checkpoint.capture_image({'type': 'localImage', 'path': 'screenshot.png'})
+    checkpoint.capture_image({'type': 'image',
+                              'url': 'data:image/png;base64,' + base64.b64encode(image).decode()})
+
+    path, = map(Path, checkpoint.attachment_paths())
+    assert path.parent == checkpoint_dir and path.suffix == '.png'
+    assert path.read_bytes() == image
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert 'screenshot.png' not in str(checkpoint.attachments)
+
+
+@pytest.mark.parametrize('case,error', [
+    ('pipe', 'regular file'),
+    ('unsupported-encoding', 'unsupported screenshot encoding'),
+    ('remote', 'not a supported local screenshot'),
+    ('different-type', 'only PNG and JPEG'),
+    ('count-budget', 'too many screenshots'),
+    ('byte-budget', 'exceeds the checkpoint budget'),
+])
+def test_screenshot_checkpoint_rejects_unsafe_or_over_budget_input(offline, tmp_path, case, error):
+    checkpoint = offline.Checkpoint(tmp_path, tmp_path)
+    if case == 'pipe':
+        path = tmp_path / 'screenshot.pipe'
+        os.mkfifo(path)
+        item = {'type': 'localImage', 'path': str(path)}
+    elif case == 'unsupported-encoding':
+        item = {'type': 'image', 'url': 'data:image/png,fixture'}
+    elif case == 'remote':
+        item = {'type': 'image', 'url': 'https://example.invalid/screenshot.png'}
+    else:
+        item = {'type': 'image', 'url': 'data:image/png;base64,ZmFrZQ=='}
+    if case == 'count-budget':
+        checkpoint.attachments = [{'bytes': 1}] * 8
+    elif case == 'byte-budget':
+        checkpoint.attachments = [{'bytes': 32 * 1024**2}]
+    before = checkpoint.attachments.copy()
+
+    with pytest.raises(ValueError, match=error):
+        checkpoint.capture_image(item)
+
+    assert checkpoint.attachments == before
+    assert not list(tmp_path.glob('*.png'))
+    assert not list(tmp_path.glob('*.jpg'))
+
+
 def event(c, method, **params):
     c.server({'method':method,'params':{'threadId':'main','turnId':'turn',**params}})
 

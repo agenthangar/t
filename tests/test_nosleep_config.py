@@ -215,7 +215,8 @@ config.key = ready_read_key
 raise SystemExit(config.main([]))
 ''')
     code, output = run_terminal([sys.executable, str(harness), str(MODULE)], env,
-                                tmp_path, (42, 10), [('<test-read-ready>', b'\x03')])
+                                tmp_path, (42, 10), [('<test-read-ready>', b'\x03')],
+                                measure_checkout=True)
     assert code == 0, output
     assert 'Settings unchanged.' in output
     assert not path.exists()
@@ -1035,7 +1036,7 @@ raise SystemExit(config.main([]))
         tmp_path, (80, 24), [('Nosleep', b'jjj\r\r'), ('Choose fallback', b'\x1b[B\r'),
         ('Wi-Fi name (blank cancels)', b'My test phone\n'),
         ('Password (blank cancels)', b'private-test-password\n'),
-        ('Pending save', b's'), ('Review changes', b'y')])
+        ('Pending save', b's'), ('Review changes', b'y')], measure_checkout=True)
     assert code == 0, output
     assert output.count('Password (blank cancels)') == 1
     assert 'private-test-password' not in output

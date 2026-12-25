@@ -1342,3 +1342,94 @@ def test_explicit_live_refresh_also_refreshes_history_for_unified_picker(engine,
     memory.handle('discover', request)
     assert scans == [{'explicit': True}]
     assert len(jobs) == int(unified)
+
+
+def test_discovery_observations_retain_last_failure_after_success(cache, monkeypatch):
+    monkeypatch.setattr(cache.time, 'time', lambda: 120)
+    old = dict(attempt=100, duration=1, checked=100, count=2, socket='/prior/socket',
+               error='collector unavailable', retry_at=130)
+    cache._report('inventory', old.copy())
+    assert any('collector used a different socket' in row
+               for row in cache._doctor_inventory(1, '/current/socket', None))
+    assert any('Retry' in row and '10s' in row
+               for row in cache._doctor_inventory(1, '/prior/socket', None))
+
+    cache._report('inventory', dict(attempt=115, duration=1, checked=116, count=3, socket='/current/socket'))
+    rows = cache._doctor_inventory(4, '/current/socket', None)
+    assert any('numbered-slot count changed' in row for row in rows)
+    assert any('Last failure' in row and 'collector unavailable' in row for row in rows)
+    assert any('Live snapshot' in row and '4s old' in row for row in rows)
+    assert any('Enrichment' in row and 'no readable observation' in row for row in rows)
+    assert not any('Retry' in row for row in rows)
+
+
+def test_display_cache_reads_only_requested_safe_markers(cache, tmp_path):
+    identity = cache._client_context()
+    load = cache._display_evidence
+    assert load(identity, {'kind': 'opened', 'all': True}) == {'values': {}}
+    assert load(identity, {'kind': 'opened', 'publish': True, 'sid': 'marked'}) == {'published': True}
+    opened = tmp_path / 'cache/claude-sessions/opened/marked'
+    assert opened.stat().st_mode & 0o777 == 0o600
+    os.utime(opened, (1, 1))
+    load(identity, {'kind': 'opened', 'publish': True, 'sid': 'marked'})
+    assert opened.stat().st_mtime != 1
+    assert load(identity, {'kind': 'opened', 'all': True}) == {
+        'values': {'marked': {'checked': opened.stat().st_mtime, 'text': ''}},
+    }
+
+    rollout = tmp_path / 'cache/claude-sessions/rollouts'
+    rollout.mkdir()
+    (rollout / 'safe').write_text('verified\n')
+    (rollout / 'link').symlink_to(rollout / 'safe')
+    (rollout / 'oversize').write_text('x' * 8193)
+    (rollout / 'binary').write_bytes(b'\xff')
+    assert load(identity, {'kind': 'rollout', 'sids': ['safe', 'link', 'oversize', 'binary', '../escape']}) == {
+        'values': dict(safe={'checked': (rollout / 'safe').stat().st_mtime, 'text': 'verified'},
+                       link={}, oversize={}, binary={}, **{'../escape': {}}),
+    }
+    with pytest.raises(ValueError, match='unknown display evidence'):
+        load(identity, {'kind': 'other'})
+    with pytest.raises(ValueError, match='invalid opened session ID'):
+        load(identity, {'kind': 'opened', 'publish': True, 'sid': '../escape'})
+    with pytest.raises(ValueError, match='session IDs required'):
+        load(identity, {'kind': 'opened', 'sids': 'marked'})
+
+
+@pytest.mark.parametrize('case', ['verified', 'foreign-db', 'ambiguous', 'reused', 'relative-home', 'unreadable'])
+def test_darwin_legacy_cache_retires_only_exact_database_owner(cache, tmp_path, monkeypatch, case):
+    script = '/previous/libexec/t_session_cache.py'
+    database = tmp_path / 'cache/t/discovery/cache.sqlite3'
+    socket_dir = tmp_path / f't-sessions-{os.getuid()}-0123456789abcdef'
+    address = socket_dir / 'service.sock'
+    owner = {'argv': ['/usr/bin/python3', script, 'serve'], 'executable': '/usr/bin/python3',
+             'birth': 'original', 'cwd': str(tmp_path)}
+    scans = []
+
+    def inspect(pid, *, timeout):
+        assert (pid, timeout) == (321, 3)
+        scans.append(pid)
+        return owner | ({'birth': 'reused'} if case == 'reused' and len(scans) > 1 else {})
+
+    def list_files(argv, **options):
+        assert argv == ['lsof', '-n', '-p', '321', '-Fn']
+        assert options == dict(capture_output=True, text=True, timeout=3, check=True)
+        if case == 'unreadable':
+            raise OSError('lsof failed')
+        names = [database if case != 'foreign-db' else tmp_path / 'other.sqlite3', address]
+        if case == 'ambiguous':
+            names.append(tmp_path / f't-sessions-{os.getuid()}-0123456789abcdee/service.sock')
+        return subprocess.CompletedProcess(argv, 0, 'p321\n' + ''.join('n' + str(name) + '\n' for name in names), '')
+
+    monkeypatch.setattr(cache.sys, 'platform', 'darwin')
+    monkeypatch.setattr(cache.runpy, 'run_path', lambda _: {'process_detail': inspect})
+    monkeypatch.setattr(cache.subprocess, 'run', list_files)
+    monkeypatch.setattr(cache, '_writer_environment', lambda pid: {
+        b'HOME': 'relative' if case == 'relative-home' else str(tmp_path), b'XDG_CACHE_HOME': 'cache',
+    })
+
+    if case in {'verified', 'foreign-db'}:
+        assert cache._writer_socket('321', script) == (address if case == 'verified' else None)
+        assert len(scans) == (2 if case == 'verified' else 1)
+    else:
+        with pytest.raises(cache._WriterUnverified):
+            cache._writer_socket('321', script)

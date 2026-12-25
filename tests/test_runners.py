@@ -955,3 +955,88 @@ def test_active_jobs_reports_receipts_processes_and_uncertainty(runners, tmp_pat
     assert {(row['id'], row['status']) for row in rows} == {
         (None, 'running'), (owned.name, 'running'), (remote.name, 'running'), (stale.name, 'unknown')}
     assert [row['pid'] for row in rows if row['provider'] == 'process'] == [os.getpid()]
+
+
+def test_active_jobs_keeps_unverified_remote_receipt_and_skips_invalid_processes(runners, tmp_path, monkeypatch):
+    source = tmp_path / 'repo'
+    foreign = tmp_path / 'foreign'
+    now = 1000
+    job = str(uuid.uuid4())
+    data = dict(id=job, root=str(source), created_at=100, updated_at=150, status='running',
+                timeout=90, queue_timeout=30, command=['pytest'],
+                targets={'mini': {'type': 'ssh', 'status': 'running'}})
+    folder = runners.state_path() / 'jobs' / job
+    runners._write(folder / 'receipt.json', data)
+    direct = {10: (str(source), ['pytest']), 11: (str(source), ['npm', 'test']),
+              12: (str(foreign), ['pytest']), 13: (str(source), ['pytest'])}
+
+    def run(argv, *, timeout):
+        if argv[0] == 'git':
+            path = argv[2]
+            return f'{path}\n{path}/.git\n'
+        return {'10': '1-02:03:04', '11': '', '13': '00:05'}[argv[2]]
+
+    monkeypatch.setattr(runners.time, 'time', lambda: now)
+    monkeypatch.setattr(runners, '_test_processes', lambda: ({13: 10}, direct, {}))
+    monkeypatch.setattr(runners, 'status', lambda identifier, state: data)
+    monkeypatch.setattr(runners, '_run', run)
+
+    rows = runners.active_jobs({'sample': str(source)})
+
+    assert [(row['id'], row['pid'], row['status'], row['observed_at'], row['elapsed_seconds']) for row in rows] == [
+        (job, None, 'unknown', 150, 900),
+        (None, 10, 'running', now, 93784),
+    ]
+
+
+@pytest.mark.parametrize('mode', ['terminal', 'json', 'empty'])
+def test_active_job_command_reports_local_and_remote_rows_without_lookup(t_mod, monkeypatch, capsys, mode):
+    rows = [
+        dict(id=None, pid=4321, target='local', worktree='/fixtures/repo-1', status='running',
+             elapsed_seconds=3, observed_at=100, provider='process', command=['python', '-m', 'pytest']),
+        dict(id='fixture-run', pid=None, target='mini', worktree='/fixtures/repo-2', status='unknown',
+             elapsed_seconds=60, observed_at=88, provider='ssh', command=['npm', 'test', 'with space']),
+    ] if mode != 'empty' else []
+    repos = {'fixture': '/fixtures/repo'}
+
+    def active_jobs(scopes):
+        assert scopes == repos
+        return rows
+
+    monkeypatch.setattr(t_mod, '_runners', lambda: {'active_jobs': active_jobs})
+    monkeypatch.setattr(t_mod.time, 'time', lambda: 100)
+    args = ['runners', 'runs', 'list', '--active'] + (['--json'] if mode == 'json' else [])
+    parsed = t_mod.build_parser().parse_args(t_mod._canonical_argv(args))
+    assert t_mod._cmd_workflow_runs(SimpleNamespace(repos=repos), parsed) == 0
+
+    output = capsys.readouterr().out
+    if mode == 'json':
+        assert json.loads(output) == rows
+    elif mode == 'empty':
+        assert output.strip() == 'No active test jobs.'
+    else:
+        assert '4321' in output and 'repo-1' in output and 'python -m pytest' in output
+        assert 'fixture-run' in output and 'unknown (reported 12s ago)' in output
+        assert "npm test 'with space'" in output
+
+
+@pytest.mark.parametrize('identity,expected', [
+    ('Darwin\narm64\n', ('macos', 'arm64')),
+    ('Linux\naarch64\n', ('linux', 'arm64')),
+    ('Linux\nx86_64\n', ('linux', 'x64')),
+    ('Linux\nriscv64\n', None),
+    ('log message\nLinux\nx86_64\n', None),
+])
+def test_ssh_runner_probe_requires_exact_supported_platform(runners, monkeypatch, identity, expected):
+    def ssh(host, command, *, timeout):
+        assert (host, command, timeout) == ('fixture@runner', 'uname -s; uname -m', 8)
+        return identity
+    monkeypatch.setattr(runners, '_ssh', ssh)
+    if expected:
+        system, arch = expected
+        assert runners.probe_ssh_target('mini', 'fixture@runner') == {
+            'provider': 'ssh', 'host': 'mini', 'os': system, 'arch': arch, 'capabilities': ['tests'],
+        }
+    else:
+        with pytest.raises(runners.RunnerError, match='Unsupported runner OS or architecture'):
+            runners.probe_ssh_target('mini', 'fixture@runner')

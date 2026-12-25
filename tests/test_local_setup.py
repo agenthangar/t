@@ -98,6 +98,30 @@ def test_invalid_and_nonterminal(setup, t_mod, monkeypatch):
     assert setup.run(SimpleNamespace(yes=True, local_model='test'), vars(t_mod)) == 130
 
 
+@pytest.mark.parametrize('model,provider,disabled,expected', [
+    (None, 'lmstudio', False, '--provider requires --model'),
+    ('gpt-oss:20b', None, True, '--model and --disable cannot be combined'),
+    ('gpt-oss:20b', 'lmstudio', False, 'provider does not match'),
+    ('mlx-community/Qwen3.8-27B-8bit', 'ollama', False, 'provider does not match'),
+    ('mlx-community/Qwen3.8-27B-8bit', 'lmstudio', False, None),
+    ('mlx-community/Qwen3.8-27B-8bit', None, False, None),
+])
+def test_setup_dispatch_checks_artifact_provider_before_installing(
+        setup, t_mod, monkeypatch, capsys, model, provider, disabled, expected):
+    calls = []
+    monkeypatch.setattr(setup, 'setup_mlx', lambda *args: calls.append(args))
+    monkeypatch.setattr(setup, 'setup', lambda *args: pytest.fail('unexpected Ollama installation'))
+    monkeypatch.setattr(setup, 'disable', lambda: pytest.fail('unexpected disable'))
+    selection = SimpleNamespace(local_model=model, local_provider=provider, disable_local=disabled, yes=True)
+
+    assert setup.run(selection, vars(t_mod)) == int(expected is not None)
+    if expected:
+        assert expected in capsys.readouterr().err
+        assert not calls
+    else:
+        assert calls == [(model, 'lmstudio')]
+
+
 def test_interactive_review(setup, t_mod, monkeypatch):
     monkeypatch.setattr(setup.sys.stdin, 'isatty', lambda: True)
     monkeypatch.setattr(setup.sys.stdout, 'isatty', lambda: True)

@@ -238,6 +238,33 @@ def test_local_lead_fails_closed(local,monkeypatch,tmp_path):
     assert len(calls)==count
 
 
+@pytest.mark.parametrize('fit', [None, False, True])
+def test_local_ollama_lead_requires_matching_ready_model(local, monkeypatch, tmp_path, fit):
+    model = 'gpt-oss:20b'
+    candidates = [{'provider': 'ollama', 'model': 'other', 'fit': True}]
+    if fit is not None:
+        candidates.append({'provider': 'ollama', 'model': model, 'fit': fit, 'reason': 'memory budget'})
+    policy = dict(mode='local-only', provider='ollama', model=model)
+    launches = []
+    helpers = {
+        't_offline': {'launch_options': lambda *a: []},
+        't_session_models': {'run': lambda *a: launches.append(a) or 8},
+    }
+    monkeypatch.setenv('TMUX_PANE', '%1')
+    monkeypatch.setattr(local.os, 'isatty', lambda fd: fd in (0, 1))
+    monkeypatch.setattr(local, 'helper', helpers.__getitem__)
+    monkeypatch.setattr(local, 'leased_runtime', lambda chosen: None)
+    monkeypatch.setattr(local, 'catalogue', lambda **options: {'models': candidates})
+    argv = ['/fixture/codex', 'hello']
+    if fit is not True:
+        with pytest.raises(ValueError, match='memory budget' if fit is False else 'installed model'):
+            local.lead(argv, cwd=str(tmp_path), chosen=policy)
+        assert not launches
+    else:
+        assert local.lead(argv, cwd=str(tmp_path), chosen=policy) == 8
+        assert launches == [(argv, local.policy(policy), str(tmp_path))]
+
+
 @pytest.mark.parametrize('width,height',[(80,24),(44,20),(32,12)])
 def test_disabled_picker_and_model_details(local,t_mod,monkeypatch,width,height):
     from test_tui import make_ui
@@ -826,6 +853,35 @@ def test_pause_launch_compatibility(local, monkeypatch, capsys):
         local.lead(['codex','--profile','saved'], chosen={'on_cloud_failure':'local'})
     monkeypatch.setattr(local, 'helper', lambda name: {'enabled':lambda:False} if name == 't_auto_recovery' else {'launch_options':lambda *args:None, 'supervise':lambda *args:9})
     assert local.lead(['codex'], chosen={'on_cloud_failure':'pause'}) == 9
+
+
+@pytest.mark.parametrize('mode,flags,supervised', [
+    ('pause', ['resume', 'selected'], False),
+    ('pause', ['--profile', 'saved'], False),
+    ('ask', ['--profile', 'saved'], False),
+    ('local', ['--profile', 'saved'], None),
+    ('pause', ['--no-daemon'], True),
+])
+def test_recovery_watcher_only_gets_compatible_cloud_options(local, monkeypatch, tmp_path, mode, flags, supervised):
+    calls = []
+    offline = local.helper('t_offline')
+    helpers = {
+        't_offline': offline,
+        't_auto_recovery': {
+            'enabled': lambda: True,
+            'launch': lambda agent, argv, *, chosen: calls.append((agent, argv, chosen)) or 7,
+        },
+    }
+    monkeypatch.setattr(local, 'helper', helpers.__getitem__)
+    argv = ['/fixture/codex', *flags]
+    chosen = {'on_cloud_failure': mode}
+    if supervised is None:
+        with pytest.raises(ValueError):
+            local.lead(argv, cwd=str(tmp_path), chosen=chosen)
+        assert not calls
+    else:
+        assert local.lead(argv, cwd=str(tmp_path), chosen=chosen) == 7
+        assert calls == [('codex', argv, local.policy(chosen) if supervised else None)]
 
 
 @pytest.mark.parametrize('recovery', ['pause', 'ask', 'local'])

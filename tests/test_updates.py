@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -14,6 +15,96 @@ ROOT = Path(__file__).resolve().parent.parent
 SPEC = importlib.util.spec_from_file_location("t_updates", ROOT / "libexec" / "t_updates.py")
 updates = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(updates)
+
+
+@pytest.mark.parametrize('case', ['upstream-ahead', 'cannot-spawn', 'upgrade-failed'])
+def test_update_cli_preserves_package_source_and_reports_brew_failures(t_mod, monkeypatch, capsys, tmp_path, case):
+    args = SimpleNamespace(check=case == 'upstream-ahead', dev=False, relink=False)
+    active = str(tmp_path / 'homebrew/libexec')
+    formula = 'agenthangar/tap/t'
+    installation = {'kind': 'brew', 'current': 'v0.6.21', 'source': active}
+    state = {'checked': True, 'available': case != 'upstream-ahead',
+             'unreleased': {'version': 'v0.6.21', 'count': 3}}
+    monkeypatch.setattr(t_mod, 'HOME', str(tmp_path))
+    monkeypatch.setattr(t_mod, '_t_source_root', lambda: active)
+    monkeypatch.setattr(t_mod, '_t_check_update', lambda *, force: (installation, state))
+    monkeypatch.setattr(t_mod, '_t_homebrew', lambda source: {
+        'opt_libexec': active, 'brew': '/fixture/brew', 'formula': formula,
+    })
+    monkeypatch.setattr(t_mod, '_t_release_version', lambda source: 'v0.6.21')
+    monkeypatch.setattr(t_mod, '_t_update_pending', lambda source: tmp_path / 'pending')
+    monkeypatch.setattr(t_mod, '_t_updates', lambda: {'check': lambda *args, **kwargs: state})
+    monkeypatch.setattr(t_mod, '_t_relink', lambda *args, **kwargs: pytest.fail('failed upgrade relinked the install'))
+
+    def upgrade(argv):
+        assert case != 'upstream-ahead'
+        assert argv == ['/fixture/brew', 'upgrade', formula, '--quiet']
+        if case == 'cannot-spawn':
+            raise OSError('brew unavailable')
+        return SimpleNamespace(returncode=23)
+
+    monkeypatch.setattr(t_mod.subprocess, 'run', upgrade)
+    assert t_mod._cmd_update_t(None, args) == {'upstream-ahead': 0, 'cannot-spawn': 1, 'upgrade-failed': 23}[case]
+    output = capsys.readouterr()
+    if case == 'upstream-ahead':
+        assert '3 commit(s) not included in v0.6.21' in output.out
+        assert '/compare/v0.6.21...main' in output.out
+    elif case == 'cannot-spawn':
+        assert 'could not start Homebrew' in output.err
+    assert not (tmp_path / 'pending').exists()
+
+
+@pytest.mark.parametrize('case', ['current', 'new-version', 'same-link', 'foreign-link', 'updater-error', 'missing'])
+def test_release_update_reports_the_verified_installation(t_mod, tmp_path, monkeypatch, case):
+    releases = tmp_path / 'releases'
+    before, after = releases / 'v0.6.21', releases / 'v0.6.22'
+    for root in (before, after):
+        (root / 'bin').mkdir(parents=True)
+        (root / 'bin/t').touch()
+    (before / 'scripts').mkdir()
+    updater = before / 'scripts/install-release.py'
+    if case != 'missing':
+        updater.touch()
+    (tmp_path / 'bin').mkdir()
+    link = tmp_path / 'bin/t'
+    link.symlink_to(before / 'bin/t')
+    updates = []
+    calls = []
+
+    def version(source):
+        return Path(source).name if Path(source) in {before, after} else None
+
+    def run(argv, *, env):
+        assert argv == [sys.executable, str(updater)]
+        assert env['T_UPDATE_QUIET'] == '1'
+        calls.append(argv)
+        if case in {'new-version', 'foreign-link'}:
+            link.unlink()
+            link.symlink_to((after if case == 'new-version' else tmp_path / 'foreign') / 'bin/t')
+        if case == 'updater-error':
+            raise OSError('permission denied')
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(t_mod, 'HOME', str(tmp_path))
+    monkeypatch.setattr(t_mod, '_t_source_root', lambda: str(before))
+    monkeypatch.setattr(t_mod, '_t_homebrew', lambda source: None)
+    monkeypatch.setattr(t_mod, '_t_release_version', version)
+    monkeypatch.setattr(t_mod, '_t_update_linked', lambda source: link.resolve() == Path(source) / 'bin/t')
+    monkeypatch.setattr(t_mod, '_t_updates', lambda: {'check': lambda *a, **kw:
+                          dict(checked=True, available=case != 'current')})
+    monkeypatch.setattr(t_mod, '_t_update_result', lambda args, *result: updates.append(result) or 0)
+    monkeypatch.setattr(t_mod.subprocess, 'run', run)
+    args = SimpleNamespace(dev=False, relink=False)
+
+    assert t_mod._cmd_update_t(None, args) == int(case in {'updater-error', 'missing'})
+    assert len(calls) == int(case not in {'current', 'missing'})
+    if case == 'current':
+        assert updates == [('up to date', str(before))]
+    elif case in {'new-version', 'same-link', 'foreign-link'}:
+        assert updates == [('up to date' if case == 'same-link' else 'updated',
+                            str(after if case == 'new-version' else before), [str(before)])]
+    else:
+        assert not updates
 
 
 @pytest.fixture(autouse=True)
