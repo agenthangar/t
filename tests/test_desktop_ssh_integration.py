@@ -15,6 +15,7 @@ import struct
 import sys
 import time
 import termios
+import tempfile
 
 import pytest
 
@@ -25,7 +26,19 @@ from test_desktop_core_integration import (
 
 
 @pytest.fixture
-def loopback_sshd(lifecycle):
+def authorized_keys():
+    # Keep StrictModes enabled. sshd rejects an authorized key below /tmp
+    # because it checks every parent directory, including the pytest root.
+    if sys.platform == 'darwin':
+        parent = subprocess.check_output(['getconf', 'DARWIN_USER_TEMP_DIR'], text=True).strip()
+    else:
+        parent = os.environ.get('RUNNER_TEMP') or os.environ.get('XDG_RUNTIME_DIR') or Path.home()
+    with tempfile.NamedTemporaryFile(dir=parent, prefix='t-ssh-test-') as public_key:
+        yield Path(public_key.name)
+
+
+@pytest.fixture
+def loopback_sshd(lifecycle, authorized_keys):
     base, env = lifecycle
     sshd, ssh = shutil.which("sshd") or "/usr/sbin/sshd", shutil.which("ssh")
     if not Path(sshd).is_file() or not ssh or not shutil.which("ssh-keygen"):
@@ -39,7 +52,7 @@ def loopback_sshd(lifecycle):
         port = reservation.getsockname()[1]
     key = (directory / "host.pub").read_text().split()[:2]
     (directory / "known_hosts").write_text(f"[127.0.0.1]:{port} " + " ".join(key) + "\n")
-    (base / "bin" / "t").symlink_to(ROOT / "bin/t")
+    assert (base / "bin" / "t").resolve() == (ROOT / "bin/t").resolve()
     tmux = base / "bin" / "tmux"
     tmux.write_text("#!/bin/sh\n" + tmux.read_text().splitlines()[-1] + "\n")
     allowed = ("HOME", "ZDOTDIR", "SHELL", "PATH", "CODEX_HOME", "TMUX_TMPDIR")
@@ -53,9 +66,11 @@ def loopback_sshd(lifecycle):
                          "\nos.execve('/bin/zsh', ['zsh','-d','-f','-c',os.environ.get('SSH_ORIGINAL_COMMAND','')], env)\n")
     bootstrap.chmod(0o700)
     config = directory / "sshd_config"
+    # Retain StrictModes and keep the private key in the disposable test home.
+    authorized_keys.write_bytes((directory / "client.pub").read_bytes())
     config.write_text(
         f"Port {port}\nListenAddress 127.0.0.1\nHostKey {directory}/host\n"
-        f"PidFile {directory}/pid\nAuthorizedKeysFile {directory}/client.pub\n"
+        f"PidFile {directory}/pid\nAuthorizedKeysFile \"{authorized_keys}\"\n"
         "UsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nStrictModes yes\nLogLevel ERROR\nDisableForwarding yes\nPermitUserRC no\n"
         f"SetEnv HOME={base}/home ZDOTDIR={base}/home\nForceCommand {shlex.quote(str(bootstrap))}\n")
     with (directory / "sshd.log").open("w+") as log:
