@@ -646,6 +646,7 @@ _t_resume_history_candidates() {
         def keys(*values):
             return tmux('send-keys', *values)
         keys.capture = lambda: tmux('capture-pane', '-p').stdout
+        keys.pane_width = lambda: int(tmux('display-message', '-p', '#{pane_width}').stdout)
         keys.styled = lambda: tmux('capture-pane', '-ep').stdout
         keys.has_pan_barrier = lambda: any(root.glob('t-picker.*/pan-sync-request-*'))
         def enable_ack_drop():
@@ -1094,9 +1095,12 @@ def test_open_simple_rows_and_focused_marks(picker, width, height, monochrome):
 @pytest.mark.parametrize('stale_columns', [None, 160])
 def test_open_search_details_stay_hidden_in_wide_and_resized_terminals(picker, stale_columns):
     start, wait, keys, finish = picker
+    # Legacy fzf reserves one more cell at the right of its header.
+    capabilities = subprocess.check_output(['fzf', '--help'], text=True)
+    inset = 6 if '--header-border' in capabilities else 7
     width = 160 if stale_columns is None else 420
     start(profile='public-open', width=width, stale_columns=stale_columns)
-    screen = wait('1/1 (0)', absent=('Last turn:',), min_width=width - 6)
+    screen = wait('1/1 (0)', absent=('Last turn:',), min_width=width - inset)
     assert screen.count('No conversation recorded') == 1
     keys('C-a')
     wait('2/2 (0)')
@@ -1105,7 +1109,11 @@ def test_open_search_details_stay_hidden_in_wide_and_resized_terminals(picker, s
     # Preserve query and selection while growing and shrinking the viewport.
     for width in (420, 100, 360):
         keys.resize(width, 26)
-        screen = wait('1/2 (0)', absent=('Last turn:',), min_width=width - 6)
+        assert keys.pane_width() == width
+        # Legacy fzf keeps the initial viewport and clips rather than
+        # reflowing it. Both versions must keep the search fields hidden.
+        screen = wait('1/2 (0)', absent=('Last turn:',), focused='First task',
+                      min_width=width - inset if '--id-nth' in capabilities else 0)
         assert screen.count('First task') == 1
     assert finish() == ['api 2 --local']
 
@@ -1132,7 +1140,8 @@ def test_open_removed_shortcuts_never_launch_or_preview(picker, empty, source):
 def test_inline_filters_keep_the_list_visible_and_repeat_clears(picker, width, height, profile):
     start, wait, keys, finish = picker
     start(profile=profile, width=width, height=height)
-    screen = wait('2/2 (0)')
+    # The count can arrive a terminal write before fzf paints its first row.
+    screen = wait('2/2 (0)', focused='')
     assert ('Filters ON' if profile == 'public-kill' else 'Unattached') in screen and '▸' in screen
     if profile == 'public-kill':
         assert 'Sort: OFF' in screen
@@ -1144,14 +1153,14 @@ def test_inline_filters_keep_the_list_visible_and_repeat_clears(picker, width, h
     else:
         wait('All keys')
     keys('C-g')
-    screen = wait('1/1 (0)')
+    screen = wait('1/1 (0)', focused='')
     assert 'Filters >' not in screen and '▸' in screen
     if width >= 80 and (height > 14 or profile == 'public-kill'):
         assert 'agent=codex' in screen
     keys('C-g')
     wait('2/2 (0)')
     keys('C-f' if profile == 'public-kill' else 'C-a')
-    screen = wait('4/4 (0)')
+    screen = wait('4/4 (0)', focused='')
     assert ('Filters OFF' if profile == 'public-kill' else 'Paused') in screen and 'Filters >' not in screen
     keys('C-f' if profile == 'public-kill' else 'C-l')
     wait('2/2 (0)')
@@ -1974,6 +1983,19 @@ def test_open_changes_history_period_with_query_and_hidden_mark(picker):
     keys('C-e', 'C-e')
     wait('open api>', ordered=('HISTORY PERIOD  30 days', '1 marked', 'Retained at cutoff'), absent=('Older than cutoff',))
     assert finish('Enter', status=99) == ['RESUME api old']
+
+
+@pytest.mark.fzf_compat
+def test_escape_then_filter_in_one_read_uses_the_cleared_search(picker):
+    start, wait, keys, finish = picker
+    start(profile='public-unified-facets', mode='resume', width=154, height=46)
+    wait('Ctrl-] Last closed', focused='Fix token refresh')
+    keys('-l', 'missing')
+    wait('open api> missing', ordered=('0/0 (0)', 'No matching conversations'))
+    keys('-H', '1b', '1d')  # Escape followed by Ctrl-] in the same terminal write.
+    wait('Revisit closed child', focused='Revisit closed child', ordered=('1/1 (0)',),
+         absent=('open api> missing', 'Fix token refresh', 'Review sibling', 'No matching conversations'))
+    assert finish('Enter', status=99) == ['RESUME api closed-child']
 
 
 @pytest.mark.fzf_compat

@@ -817,6 +817,14 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                 # hitbox for mouse events later in this same terminal read.
                 def decoded():
                     for byte in data:
+                        # A control byte cannot complete a pending arrow, Alt
+                        # letter or mouse report. Settle Escape first so a fast
+                        # filter shortcut cannot land on the previous query.
+                        if unified and not mouse.paste and byte < 32 and mouse.pending == b'\x1b':
+                            mouse.flush()
+                            update(operation='escape')
+                            if finishing:
+                                return
                         yield from mouse.feed(bytes([byte]), in_table)
                 direction = 0
                 for event in decoded():
