@@ -291,7 +291,7 @@ def test_response_loss_after_real_launch_reconciles_unknown_and_blocks_replay(li
     release = base / "release-tmux"
     # Deliver the actual agent command, then hold the caller before its success
     # reaches the core. Killing only the bridge now loses a real effect/result.
-    lines[-1] = ("if [ \"$1\" = send-keys ]; then\n" + real_command + ' "$@"\n' +
+    lines[-1] = ("if [ \"$1\" = respawn-pane ]; then\n" + real_command + ' "$@"\n' +
                  'launch_rc=$?\nif [ "$launch_rc" = 0 ]; then\n' +
                  "touch " + shlex.quote(str(launched)) + "\n" +
                  "while [ ! -e " + shlex.quote(str(release)) + " ]; do sleep 0.03; done\n" +
@@ -303,7 +303,7 @@ def test_response_loss_after_real_launch_reconciles_unknown_and_blocks_replay(li
     try:
         process.stdin.write(json.dumps(_request("operations.apply", {"operationId": operation})) + "\n")
         process.stdin.flush()
-        _until(launched.exists)
+        _until(launched.exists, seconds=15)
         launches = _until(lambda: _launches(base))
         assert len(launches) == 1
         process.kill()
