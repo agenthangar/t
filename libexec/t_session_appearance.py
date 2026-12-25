@@ -181,7 +181,7 @@ PRIORITY_PENDING = f'#{{&&:#{{{PENDING}}},#{{<:{PENDING_AGE},{PENDING_TIMEOUT}}}
 DISPLAY_ON = f'#{{?{PRIORITY_PENDING},#{{==:#{{{REQUESTED}}},1}},{PRIORITY_ON}}}'
 PRIORITY_ACTION = PRIORITY_RANGE + CHIP_STYLE + f' #{{?{DISPLAY_ON},★,☆}} priority #[norange]'
 LOWER_TITLE = '#{' + ';'.join(f's/{chr(c)}/{chr(c + 32)}/g' for c in range(65, 91)) + ':' + TITLE + '}'
-ACTIVE_TEXT = f'#{{?#{{{ACTIVE_LABEL}}},   active #{{{ACTIVE_LABEL}}},}}'
+ACTIVE_TEXT = f'#{{?#{{{WORKFLOW_STATUS}}},,#{{?#{{{ACTIVE_LABEL}}},   active #{{{ACTIVE_LABEL}}},}}}}'
 ACTIVE_WIDTH = f'#{{w:{ACTIVE_TEXT}}}'
 WAIT_MARK = f'#{{?#{{{WAITING}}}, ·,}}'
 TITLE_BUDGET = f'#{{e|-:{MANAGED_TITLE_SPACE},#{{e|+:{ACTIVE_WIDTH},#{{w:{WAIT_MARK}}}}}}}'
@@ -1175,10 +1175,14 @@ def refresh_appearance(tmux, pane, target):
 def priority_click_command(socket, pane, callback):
     # tmux evaluates each click against the displayed state in its command queue.
     # Only the first click in a burst starts ownership verification.
-    flip = f"set-option -pF -t {pane} {REQUESTED} '#{{?{DISPLAY_ON},0,1}}'"
-    start = (f"{flip} ; set-option -pF -t {pane} {PENDING} '{CLOCK_SECONDS}' ; "
+    # An older pane may not have installed the native row's clock option yet.
+    now = '#{T:#{l:%s}}'
+    pending = PRIORITY_PENDING.replace(CLOCK_SECONDS, now)
+    display = DISPLAY_ON.replace(CLOCK_SECONDS, now)
+    flip = f"set-option -pF -t {pane} {REQUESTED} '#{{?{display},0,1}}'"
+    start = (f"{flip} ; set-option -pF -t {pane} {PENDING} '{now}' ; "
              f"run-shell -b {shlex.quote(shlex.join(callback))}")
-    return shlex.join(['tmux', '-S', socket, 'if-shell', '-F', '-t', pane, PRIORITY_PENDING, flip, start])
+    return shlex.join(['tmux', '-S', socket, 'if-shell', '-F', '-t', pane, pending, flip, start])
 
 
 def save_requested_priority(recovery, socket, pane):

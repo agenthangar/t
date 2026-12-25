@@ -133,9 +133,9 @@ def test_workflow_stage_reorder_and_inline_settings(workflow, t_mod, monkeypatch
     assert any('Plan' in line and 'Decide the approach and checks' in line for line in first)
     plain = [t_mod._ANSI_RE.sub('', line) for line in first]
     assert any('1. Plan  Decide the approach and checks' in line for line in plain)
-    assert any('settings · q back' in line for line in plain)
+    assert all(any(label in line for line in plain) for label in ('settings', 'q back'))
     assert all('r reorder' not in line for line in plain)
-    assert any('r reorder · x delete' in line for line in ui.frames[3])
+    assert all(any(label in line for line in ui.frames[3]) for label in ('r reorder', 'x delete'))
     add = next(i for i, line in enumerate(plain) if '+ Add custom stage' in line)
     assert not plain[add - 1].strip()
     for label in ('Run with', 'Model', 'Reasoning effort', 'Speed'):
@@ -185,20 +185,20 @@ def config(workflow, t_mod, monkeypatch, tmp_path):
 def test_stage_background_picker_save_discard(workflow, t_mod, monkeypatch, tmp_path, save):
     cfg, local = config(workflow, t_mod, monkeypatch, tmp_path)
     monkeypatch.setenv('TMUX', f'{tmp_path}/unused.sock,0,0')
-    picks = ['codex', 'customize', ('palette_stage', 'workflow', 'planning'),
+    picks = [('palette_stage', 'workflow', 'planning'),
              ('background', 'workflow', 'planning', 'priority'), 'hex', 'hex', 'back']
     picks += ['save'] if save else ['back', 'back', 'discard']
     ui = HubMenu(picks)
     ui.inputs = iter(['#bad', '#4C5471'])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
-    args = t_mod.build_parser().parse_args(['config', 'workflows'])
+    args = t_mod.build_parser().parse_args(['workflow', 'open', 'standard', '--tool', 'codex'])
     assert t_mod.cmd_config(cfg, args) == (0 if save else 130)
     assert workflow.config_path().exists() is save
     assert local.read_text() == '# unchanged\n'
     if save:
         policy = workflow.load()[0]['workflows']['standard']
         assert policy['stage_backgrounds'] == {'workflow': {'planning': {'priority': '#4c5471'}}}
-    detail = next(view for view in ui.views if view[0] == 'Workflow · standard')
+    detail = next(view for view in ui.views if view[0] == 'Workflow · Default')
     assert not detail[2]['swatches']
     expanded = next(view for view in ui.views if ('background', 'workflow', 'planning', 'standard') in dict(view[1]))
     assert expanded[2]['swatches'] == {
@@ -272,7 +272,7 @@ def test_workflow_tui_save_discard(workflow, t_mod, monkeypatch, tmp_path, save,
         Path(argv[-1]).write_text('Try it locally before opening a PR.\n')
         return 0
     monkeypatch.setattr(workflow.subprocess, 'call', editor)
-    picks = ([] if explicit_tool else ['workflow']) + ['codex', 'customize', 'instructions', 'edit', 'back', 'back']
+    picks = ['instructions', 'edit', 'back', 'back']
     picks += ['save'] if save else ['back', 'back', 'discard']
     ui = Menu(picks)
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
@@ -532,8 +532,8 @@ def test_routing_browse_does_not_stage_defaults(workflow,t_mod,monkeypatch,tmp_p
 @pytest.mark.parametrize('width,height', [(88, 26), (44, 20), (32, 12)])
 def test_build_and_deliver_are_described_and_expand_with_keyboard(workflow, t_mod, width, height):
     cfg = SimpleNamespace(repos={}, _workflow_document=workflow.defaults())
-    # Enabled, Repositories, Plan, Build. Close Build and expand Deliver.
-    ui = make_ui(t_mod, ['j', 'j', 'j', 'enter', 'enter', 'j', 'j', 'enter', 'j', 'q'], width, height)
+    # Enabled, Repositories, Select stages, Plan, Build. Close Build and expand Deliver.
+    ui = make_ui(t_mod, ['j', 'j', 'j', 'j', 'enter', 'enter', 'j', 'j', 'enter', 'j', 'q'], width, height)
     t_mod._workflow_policy_menu(ui, cfg, vars(workflow), name='standard')
     frames = ['\n'.join(frame) for frame in ui.frames]
     assert any('Build' in frame and 'Make the changes' in frame for frame in frames)

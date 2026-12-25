@@ -563,7 +563,8 @@ fi
     while subprocess.run(['ps', '-p', popup_pid], capture_output=True).returncode == 0:
         assert time.monotonic() < deadline, 'Back did not close the model panel'
         time.sleep(.03)
-    lines = frame(lambda rows: [line.strip() for line in rows[:-2] if line.strip()] == ['Unsent conversation draft'])
+    lines = frame(lambda rows: rows[-3].strip() == '─' * width and
+                                [line.strip() for line in rows[:-3] if line.strip()] == ['Unsent conversation draft'])
     assert not contains(lines, 'Traceback')
     assert json.loads(settings_path.read_text()) == saved
     # A following normal key is also a synchronization point. Bytes leaked

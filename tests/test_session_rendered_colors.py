@@ -140,7 +140,7 @@ def test_fullscreen_pane_and_status_edges_render_stage_colors(appearance, server
                 while time.monotonic() < deadline:
                     frame = grid('capture-pane', '-epN', '-t', 'display').stdout
                     rows = list(styled_cells(frame))
-                    if len(rows) == 24 and 'DEFAULT AGAIN' in rows[3][0] and 'Build task' in rows[-2][0]:
+                    if len(rows) == 24 and 'DEFAULT AGAIN' in rows[3][0] and 'build task' in rows[-2][0]:
                         priority_colors = text_colors(rows[-2], button)
                         if (rows[0][1][0][1] == expected and priority_colors and
                                 priority_colors[0][1] == chip_background and text_colors(rows[-1], model_label) and

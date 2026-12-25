@@ -4211,8 +4211,12 @@ _WORKFLOW_OPEN_SECTIONS = {
 def _workflow_policy_menu(ui, cfg, helper, repository=None, name=None, entry=(), *, native_only=False, shared=False):
     config_layout = shared and name is not None
     default = cfg._workflow_document["default"]
-    title = f"Workflow · {name}" if name else "Customize only this repository"
-    focus = 'enabled'
+    title = (f"Workflow · {'Default' if name == default else name}" if name else
+             "Customize only this repository")
+    if native_only:
+        title = f"{getattr(cfg, '_workflow_tool', 'codex').title()} settings · " + ("Default" if name == default else name)
+    config_layout = shared and name is not None
+    focus = 'stage_plan' if config_layout else 'enabled'
     expanded_stage = None
     undo_clear = []
     try:
@@ -4303,6 +4307,11 @@ def _workflow_policy_menu(ui, cfg, helper, repository=None, name=None, entry=(),
             reset = (_workflow_shared_reset(document, policy, helper, repository, name) if shared else
                      helper['reset_policy'](policy, tool=agent))
             values['reset'] = _workflow_reset_value(policy, reset)
+            stage_plan = helper["stage_plan"](policy, "workflow")
+            values["stage_plan"] = ", ".join(_workflow_stage_title_for(item) for item in stage_plan
+                                               if helper["stage_enabled"](item)) or "No stages"
+            if name:
+                values["short_name"] = helper["workflow_short_name"](policy, "Default" if name == default else name)
             model_key = next((key for key, _ in rows if key in ('stages_enabled', 'inference')), None)
             sections = {'frontend_design': 'Behavior', 'edit': 'Manage'}
             if stage_rows:
@@ -4311,6 +4320,31 @@ def _workflow_policy_menu(ui, cfg, helper, repository=None, name=None, entry=(),
                 sections[model_key] = 'Models'
             if first in ('models', 'manage'):
                 focus, first = (model_key if first == 'models' else 'edit'), None
+            if config_layout:
+                rows = [("stage_plan", "Select stages ›"), ("short_name", "Short name"), ("open_preview", "Open preview"),
+                        ("preview_pr_approval", "Require review approval before PR"),
+                        ("computer_use", "Computer Use & Chrome")]
+                rows.extend((key, label + " ›") for key, (label, _, _) in _CONFIG_WORKFLOW_SECTIONS.items())
+                if name != default:
+                    rows.append(("repositories", "Repositories using this workflow ›"))
+                rows.extend([("tool_overrides", "Tool overrides ›"), ("session_backgrounds", "Session colors ›"),
+                             ("view_instructions", "View agent instructions ›"),
+                             ("reset", "Reset workflow to defaults")])
+                if name != default:
+                    rows.append(("delete", "Delete workflow"))
+                rows.append(("back", "Back"))
+                sections = {"open_preview": "Preview & approval", "before_pr": "Tests & pull requests",
+                            "repositories" if name != default else "tool_overrides": "Manage"}
+                previews = [helper["preview_enabled"](selected, kind) for kind in ("frontend", "cli")]
+                values["open_preview"] = "Enabled" if all(previews) else "Mixed" if any(previews) else "Disabled"
+                raw = document["workflows"][name]
+                inherited_access = name != default and raw.get("stage_inherit") and "computer_use" not in helper["effective_behaviors"](raw.get("behaviors", {}))
+                access = helper["resolved_behaviors"](policy.get("behaviors", {}))["computer_use"]
+                values["computer_use"] = helper["BEHAVIORS"]["computer_use"]["choices"][access][0] + (" · from Default workflow" if inherited_access else "")
+                approvals = {helper["preview_preferences"](selected, kind)["approval"]["value"]
+                             for kind in ("frontend", "cli")}
+                values["preview_pr_approval"] = ("Mixed" if len(approvals) > 1 else
+                                                  "Yes" if "required" in approvals else "No")
             choice = _workflow_pick_entry(ui, first, title, rows, values=values, accents={"delete": "w"},
                                           sections=sections, swatches=swatches,
                                           default=next((i for i, row in enumerate(rows) if row[0] == focus), 0))
@@ -4332,13 +4366,35 @@ def _workflow_policy_menu(ui, cfg, helper, repository=None, name=None, entry=(),
                         cfg._workflow_document = helper['update'](document, changed, repository, name)
                     continue
                 choice = target[0]
+            if config_layout and choice in _CONFIG_WORKFLOW_SECTIONS:
+                _workflow_config_section(ui, cfg, helper, name, choice)
+                continue
+            if choice == "tool_overrides":
+                _workflow_config_tool_overrides(ui, cfg, helper, name)
+                continue
+            if choice in ("open_preview", "preview_pr_approval", "computer_use"):
+                raw = document["workflows"][name]
+                inherits = name != default and raw.get("stage_inherit")
+                if choice == "open_preview":
+                    changed = _workflow_config_preview_open(ui, helper, policy, inherits)
+                else:
+                    fallback = helper["resolved_behaviors"](helper["scoped"](document, name=default).get("behaviors", {})) if inherits else None
+                    changed = _workflow_config_behavior(ui, helper, policy, raw, choice, inherits, fallback)
+                if changed != policy or getattr(changed, "behavior_explicit_keys", set()):
+                    cfg._workflow_document = helper["update"](document, changed, name=name)
+                continue
+            if choice == "view_instructions":
+                _workflow_view_agent_instructions(ui, cfg, helper, repository, name)
+                continue
             if choice == 'repositories':
                 _workflow_repositories_menu(ui, cfg, helper, name)
                 continue  # Assignments and source edits already share the staged document.
             if choice == 'instructions':
                 _workflow_text_instructions_menu(ui, cfg, helper, repository, name, undo_clear)
                 continue
-            if choice == 'session_backgrounds':
+            if choice == 'short_name':
+                changed = _workflow_short_name_input(ui, helper, policy)
+            elif choice == 'session_backgrounds':
                 changed = _workflow_session_backgrounds(ui, helper, policy)
             elif choice == 'reset':
                 changed = reset
@@ -4377,6 +4433,8 @@ def _workflow_policy_menu(ui, cfg, helper, repository=None, name=None, entry=(),
             elif choice == "behaviors":
                 changed = _workflow_behaviors_menu(ui, helper, policy,
                     runners=lambda current: _workflow_behavior_runners(ui, cfg, helper, current, repository, name),
+                    stages=lambda current, section: _workflow_context_stages(ui, cfg, helper, current,
+                                                                            repository, name, section, shared),
                     entry=child_entry)
                 document = cfg._workflow_document
                 policy = (copy.deepcopy(document["workflows"][name]) if name else helper["resolved"](document, repository))
@@ -5298,9 +5356,11 @@ def _workflow_changed_review(helper, document, before, activate=False):
             details.append('Unchecked')
         return title + ' (' + ' · '.join(details) + ')'
 
-    def value_text(path, value, policy):
-        if path[0] == 'stage_backgrounds' and len(path) == 4:
-            return _workflow_color_label(helper['stage_background'](policy, *path[1:]) if value is missing else value)
+    def value_text(path, value, policy, display_name):
+        if path == ('short_name',):
+            return helper['workflow_short_name'](policy, display_name)
+        if path[0] == "stage_backgrounds" and len(path) == 4:
+            return _workflow_color_label(helper["stage_background"](policy, *path[1:]) if value is missing else value)
         if value is missing:
             if path[0] == 'stage_plan' and len(path) == 2 and policy:
                 if policy.get('stage_inherit'):
@@ -5338,12 +5398,15 @@ def _workflow_changed_review(helper, document, before, activate=False):
             return json.dumps(value, ensure_ascii=False, sort_keys=True)
         return str(value)
 
-    def path_label(path):
-        if path[0] == 'stage_backgrounds' and len(path) == 4:
-            _, section, stage, palette = path
-            title = {'planning': 'Plan', 'review': 'Review',
-                     'idle': 'No active stage', 'waiting': 'Waiting on you'}.get(stage, stage)
-            return f'{section.title()} · {title} · {_WORKFLOW_PALETTE_LABELS[palette]} background'
+    def path_label(path, policy):
+        if path[0] == "stage_backgrounds" and len(path) == 4:
+            _, section, identity, palette = path
+            title = {"planning": "Plan", "review": "Review", "idle": "No active stage",
+                     "waiting": "Waiting on you"}.get(identity, identity)
+            if section in helper["STAGE_SECTIONS"] and policy:
+                title = next((_workflow_stage_title_for(stage) for stage in helper["stage_plan"](policy, section)
+                              if _workflow_stage_id(stage) == identity), title)
+            return f"{section.title()} · {title} · {_WORKFLOW_PALETTE_LABELS[palette]} background"
         if path[:2] == ('mcp', 'servers') and len(path) == 3:
             return 'MCP · ' + path[2]
         if path[:2] == ('mcp', 'plugins') and len(path) == 4:
@@ -6064,7 +6127,8 @@ def _config_wizard(cfg, workflows_only=False, workflow_target=None):
                 if next_choice:
                     choice, next_choice = next_choice, None
                 elif workflow_target:
-                    tool, name, entry = workflow_target
+                    tool, name, *route = workflow_target
+                    entry = route[0] if route else ()
                     workflow_target = None
                     def open_workflow(scoped):
                         _workflow_policy_menu(ui, scoped, _workflow_cfg_helper(scoped), name=name, entry=entry)
@@ -7702,9 +7766,9 @@ class _RailUI:
         keys += "".join(f" · {key} {action}" for key, (action, _) in (row_shortcuts or {}).items())
         keys += (f" · q/esc {back_label} · ctrl-c cancel" if back_label else " · q back")
         if getattr(self, "_popup_mouse", False) and not multi and not back_label:
-            keys = "↑↓ move  ↩ select  q back"
+            keys = "↑↓ move  ↩ select  q back" if self.cols() >= 34 else "↑↓  ↩ select  q back"
             if adjustable_rows:
-                keys = "↑↓ move  ←→ change  q back"
+                keys = "↑↓ move  ←→ change  q back" if self.cols() >= 34 else "↑↓  ←→ change  q back"
             if self.cols() < 20:
                 keys = "↑↓  ←→  ↩  q" if adjustable_rows else "↑↓  ↩  q"
         if cycle:
