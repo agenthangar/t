@@ -257,6 +257,9 @@ def header(profile, mask, filters, hidden, columns, width, sort='turn', enabled=
         order = labels[position]
         title = 'Sessions'
         count = f'{hidden} hidden'
+        # fzf 0.44 reserves a trailing cell for its legacy scrollbar.
+        if os.environ.get('T_PICKER_STATIC_VIEWPORT') == '1':
+            width = max(1, width - 1)
         lines = [style(title, 'heading') + ' ' * max(2, width - len(title) - len(count)) + style(count, 'hint')]
         lines.extend(status)
         if editor:
@@ -372,7 +375,8 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
     legend = ([style('LEGEND', 'heading')] + resume_legend(width, short, color,
               attached=attached_results)) if show_legend else []
     actions = resume_action_rows(width, compact, color, attached_results)
-    preview_open = False
+    views = os.environ.get('T_PICKER_VIEWS')
+    preview_open = views and (Path(views) / 'pan-details').exists()
     session_commands = []
     if unified is not None:
         focused, query, direction = unified[:3]
@@ -418,7 +422,7 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
     reserve = 3 if unified is not None else 1 if filters_expanded or (short and critical) else 3
     budget = max(3, height - frame - reserve)
     if preview_open:
-        budget = max(1, height - frame - int(height * .4))
+        budget = max(1, height - frame - int(height * .4) - (unified is None))
     offline = []
     if unified is not None and os.environ.get('T_PICKER_OFFLINE') == '1':
         label = 'OFFLINE' if condensed else 'OFFLINE / This Mac'

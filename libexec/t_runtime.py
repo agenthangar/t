@@ -695,7 +695,8 @@ class Worker:
         path, socket, client = target
         record = read(path)
         aliases = worker_paths(self.name, socket, client['tty'] if client else record.get('tty', ''))
-        held = [candidate for candidate in aliases if lock_held(worker_lock(candidate, self.name))]
+        locks = [worker_lock(candidate, self.name) for candidate in aliases]
+        held = [lock for lock in locks if lock_held(lock)]
         if len(held) > 1:
             return outcome('deferred', 'multiple historical runtime owners are preserved',
                            reason_code='ambiguous-owner', next_action='wait for the original owners to finish, then attach normally')
@@ -733,6 +734,10 @@ class Worker:
             if not client or client.get('detached'):
                 return outcome('deferred', 'original terminal descriptor is unavailable',
                                reason_code='waiting-for-attachment', next_action='attach normally with t session open')
+            if any(lock.exists() and lock.with_suffix('.event').exists() for lock in locks):
+                defer_migration(self.name, socket, client['tty'], 'pending original detach event is preserved')
+                return outcome('deferred', 'a previous detach event is still saved for this terminal',
+                               reason_code='pending-detach', next_action='attach from a new terminal with t session open')
         else:
             legacy = legacy_workers(socket)
             if legacy:
@@ -984,7 +989,7 @@ def reconcile(previous_sources=(), bootstrap_install=False, registered_repos=())
                         status = context['discovery_result']['status']
                         reason = context['discovery_result'].get('reason', '')
                     elif not verified:
-                        status, reason = 'failed', 'runtime adoption was not acknowledged; retry t update'
+                        status, reason = 'failed', 'runtime adoption was not acknowledged'
                 results.append(dict(component=adapter.name, target=key, status=status, reason=reason,
                                     fingerprint=fingerprint(adapter.name), protocol=PROTOCOL, server=server_name, session=session_name,
                                     tty=(target[2] or {}).get('tty', '') if target and adapter.name == 'terminalobserver' else '',

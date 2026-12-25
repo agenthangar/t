@@ -49,9 +49,9 @@ def test_session_columns_and_priority(t_mod, zsh, tmp_path, monkeypatch, width):
     resumed = {row[1]: row[-1] for row in rendered}
     assert resumed['3'].startswith('·★') and resumed['4'].startswith('· ')
 
-    for heading in (listing, opening):
-        assert heading.index('STATUS') < heading.index('SESSION')
-        assert re.search(r'SESSION\s+(?:WORKING ON|TASK)(?:\s|$)', heading)
+    for heading, label in ((listing, 'SESSION'), (opening, 'SLOT' if width < 44 else 'SESSION')):
+        assert heading.index('STATUS') < heading.index(label)
+        assert re.search(label + r'\s+(?:WORKING ON|TASK)(?:\s|$)', heading)
     for first, second in (listed, opened, (resumed['1'], resumed['2'])):
         assert first.lstrip().startswith('●★✓↻')
         assert second.lstrip().startswith('○ ')

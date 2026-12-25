@@ -24,8 +24,25 @@ def navigation(monkeypatch, tmp_path):
 def test_normal_navigation_does_not_reload_or_read_metadata(navigation, key, action):
     module, root = navigation
     requests = []
-    module.dispatch(SimpleNamespace(request=requests.append), root, key)
+    def request(value=None):
+        if value is None:
+            assert key == 'enter'
+            return {'current': {'text': 'local'}, 'selected': []}
+        requests.append(value)
+    module.dispatch(SimpleNamespace(request=request), root, key)
     assert requests == [action]
+
+
+@pytest.mark.parametrize('marks', [[], [{'text': 'local'}]])
+def test_enter_without_focus_only_accepts_an_explicit_mark(navigation, marks):
+    module, root = navigation
+    requests = []
+    def request(value=None):
+        if value is None:
+            return {'current': None, 'selected': marks}
+        requests.append(value)
+    module.dispatch(SimpleNamespace(request=request), root, 'enter')
+    assert requests == (['accept'] if marks else [])
 
 
 @pytest.mark.parametrize('key,action', [('up','previous-value'), ('down','next-value'),

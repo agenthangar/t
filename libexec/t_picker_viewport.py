@@ -577,6 +577,8 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
             return True
         picker = Picker(len((directory / 'all').read_text().splitlines()) + 1)
         while True:
+            if time.monotonic() >= deadline:
+                raise TimeoutError('picker inventory synchronization timed out')
             # Discovery may publish another serialized view while the native
             # input barrier settles. Follow that view, including its new count.
             picker.count = len((directory / 'all').read_text().splitlines()) + 1
@@ -698,7 +700,10 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                 reload = os.environ.get('T_PICKER_RELOAD', 'reload-sync(cat "$T_PICKER_CURRENT")')
                 picker.request(clear + 'transform-header(cat "$T_PICKER_CURRENT_HEADER")'
                                '+' + reload)
+                deadline = time.monotonic() + 10
                 while True:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError('picker reload timed out')
                     picker.count = len((directory / 'all').read_text().splitlines()) + 1
                     expected = [plain(row) for row in (directory / 'current').read_text().splitlines()]
                     state = picker.request()
@@ -714,7 +719,10 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                     actions.append(f'pos({restore})')
                 picker.request('+'.join(actions))
                 surviving = [key for key in marks if key in positions]
+                deadline = time.monotonic() + 10
                 while True:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError('picker focus restoration timed out')
                     restored = picker.request()
                     if ([view_identity(item['text']) for item in restored['selected']] == surviving
                             and (operation in ('expand', 'collapse', 'query-focus') or focus not in positions
@@ -862,6 +870,12 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                             # Settle the new pane geometry before the wheel
                             # or resize that follows the toggle.
                             if not barrier(): break
+                            details = directory / 'pan-details'
+                            if preview_visible:
+                                details.touch()
+                            else:
+                                details.unlink(missing_ok=True)
+                            update()
                             continue
                         if event == b'\x1a' and not pasted:
                             suspend()

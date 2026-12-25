@@ -597,7 +597,8 @@ chatter while streaming required prompts and actionable diagnostics. Quiet local
 Git checks use the shared terminal spinner; redirected output stays static.
 Successful local updates show a green check beside `t is up to date` or `Updated t`
 on an interactive terminal, followed by the installed release version or Git short
-commit when available. The check stays visible with color disabled. Quiet,
+commit when available. Runtime failures show an amber exclamation mark and keep
+the installed revision visible. The status symbol stays visible with color disabled. Quiet,
 redirected and dumb-terminal output use the plain `t: up to date` and `t: updated`
 lines consumed by remote updates.
 Already-current installations skip setup; failed setup is retried. `--relink`
@@ -617,6 +618,7 @@ ownership checks. It leaves refused or vanished socket endpoints alone, tries
 surviving aliases of the same socket, and reports scoped deferrals when other
 endpoints cannot be inspected. The inventory deferral detail uses the shared dim
 style in terminals that support styling and plain text in redirected output.
+Retained detach events also get a dim deferral and stay on disk.
 Receipts retain discovery order. Runtime writes run sequentially with fresh
 ownership checks.
 

@@ -484,6 +484,46 @@ def test_server_inventory_deduplicates_verified_aliases_and_keeps_distinct_socke
         assert inventory[0]['identity'] != inventory[1]['identity']
 
 
+@pytest.mark.parametrize('retained', [True, False])
+def test_reconcile_defers_a_retained_detach_event_without_masking_adoption_failure(runtime, alias_server, monkeypatch, retained):
+    server, alias = alias_server
+    tty = '/dev/pts/1'
+    base = runtime.module('t_terminal_close.py')['event_path'](alias, tty)
+    event = Path(str(base) + '.event')
+    if retained:
+        Path(str(base) + '.lock').touch(mode=0o600)
+        event.write_text('["$2", "%2", "42"]')
+    pane = dict(identity='$1', session='dev-test-1')
+    monkeypatch.setattr(runtime, 'socket_hints', lambda: [server, alias])
+    monkeypatch.setattr(runtime, 'panes', lambda *args: [pane])
+    monkeypatch.setattr(runtime, 'inspect_pane', lambda *args: None)
+    monkeypatch.setattr(runtime, 'native', lambda *args: {})
+    monkeypatch.setattr(runtime, 'legacy_workers', lambda *args: [])
+    monkeypatch.setattr(runtime.Hooks, 'inspect', lambda *args: runtime.outcome('current'))
+    monkeypatch.setattr(runtime.Discovery, 'inspect', lambda *args: runtime.outcome('current'))
+
+    def tmux(path, operation, *args):
+        output = {'display-message': server, 'show-options': '', 'list-clients': f'{tty}|123|$1',
+                  'show-environment': 'T_RECOVERY_DISABLE=1'}
+        return subprocess.CompletedProcess(args, 0, output[operation], '')
+
+    writes = []
+    monkeypatch.setattr(runtime, 'tmux', tmux)
+    monkeypatch.setattr(runtime.Worker, 'apply', lambda *args: writes.append(True))
+    monkeypatch.setattr(runtime.Worker, 'verify', lambda *args: False)
+    report = runtime.reconcile()
+    observer, = (row for row in report['results'] if row['component'] == 'terminalobserver')
+    assert observer['session'] == pane['session']
+    if retained:
+        assert observer['reason_code'] == 'pending-detach' and observer['status'] == 'deferred'
+        assert event.read_text() == '["$2", "%2", "42"]'
+        assert writes == [] and not report['failed']
+    else:
+        assert observer['reason'] == 'runtime adoption was not acknowledged'
+        assert observer['next_action'] == 'retry t update'
+        assert writes == [True] and report['failed']
+
+
 def test_discovery_skips_refused_default_socket_but_reports_failed_live_inventory(runtime, alias_server, monkeypatch):
     live, _ = alias_server
     socket_root = Path(live).parents[2]

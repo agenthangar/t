@@ -1758,7 +1758,7 @@ def _open_session_picker_rows(rows, remote, compact, header):
             metadata.append(''.join(char for char in watch_text if char.isprintable()))
         details.append('  '.join(metadata))
     if width < 44:
-        headings[2], headings[-1] = 'TASK', 'TURN'
+        headings[1], headings[2], headings[-1] = 'SLOT', 'TASK', 'TURN'
     widths = [max(_display_width(label), *(_display_width(row[i]) for row in cells))
               for i, label in enumerate(headings)]
     widths[1] = min(widths[1], 18)
@@ -10847,7 +10847,8 @@ def _t_runtime_report(value):
                 action = item.get('next_action', '')
                 detail = ('  ' + (location + ' ' if location else '') + key[0] + ': ' + key[1]
                           + ('; ' + action if action else ''))
-                if item['component'] == 'inventory' and item['status'] == 'deferred':
+                if item['status'] == 'deferred' and (item['component'] == 'inventory'
+                                                     or item.get('reason_code') == 'pending-detach'):
                     detail = style.y + detail + style.r
                 print(detail, file=sys.stderr)
                 reported.add(key)
@@ -10891,11 +10892,11 @@ def _t_update_result(args, status, source=None, previous_sources=()):
         _t_refs_refresh(_t_source_root())
     if not getattr(args, "_update_batch", False):
         message = f"t: {status}"
-        if (runtime_result == 0 and sys.stdout.isatty() and not os.environ.get("T_UPDATE_QUIET")
-                and os.environ.get("TERM") != "dumb"):
+        if (sys.stdout.isatty() and not os.environ.get("T_UPDATE_QUIET") and os.environ.get("TERM") != "dumb"):
             style = Style(tty=os.environ.get("CLICOLOR") != "0")
             label = "t is up to date" if status == "up to date" else "Updated t"
-            message = f"{style.g}✓{style.r} {label}"
+            marker = f"{style.w}!" if runtime_result else f"{style.g}✓"
+            message = f"{marker}{style.r} {label}"
             if source:
                 revision = _t_release_version(source) or _t_source_git(source, "rev-parse", "--short", "HEAD")
                 if revision:
