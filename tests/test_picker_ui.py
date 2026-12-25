@@ -127,7 +127,7 @@ def picker(t_mod):
                      timestamp=f'2026-11-{number + 10}T10:00:00Z',
                      message=dict(role='user', content=title))) + '\n')
 
-        def start(empty=False, width=90, height=26, mode='open', shell='/bin/sh', *, background='', hostile_opts=False, profile='filtered', monochrome=False, auth_warning=False, close_rc=0, slow_update=False, discovery_notice=False, warm_resume=False, warm_history=False, new_session=False, closed_sid='empty', prefill_terminal=False, separate_window=False):
+        def start(empty=False, width=90, height=26, mode='open', shell='/bin/sh', *, background='', hostile_opts=False, profile='filtered', monochrome=False, auth_warning=False, close_rc=0, slow_update=False, discovery_notice=False, warm_resume=False, warm_history=False, new_session=False, closed_sid='empty', prefill_terminal=False, separate_window=False, stale_columns=None):
             env['T_HOME'] = str(ROOT)
             env.pop('T_PICKER_NEW_SESSION', None)
             env.pop('T_PICKER_UNIFIED', None)
@@ -369,7 +369,7 @@ def picker(t_mod):
                                    '_dev_open_window() { print -r -- "WINDOW $*" >> "$HOME/selected"; }\n')
                     picker_cmd = 't session resume repo --days 1'
             if profile in ('public-unified-open', 'public-unified-resume', 'public-unified-all', 'public-unified-invalidated',
-                           'public-unified-invalidated-resume', 'public-unified-facets', 'public-unified-pr-details'):
+                           'public-unified-invalidated-resume', 'public-unified-facets', 'public-unified-pr-details', 'public-unified-offline'):
                 shell = 'zsh -f'
                 env.update(T_NO_UPDATE_CHECK='1', T_NO_AUTORELOAD='1', T_DISCOVERY_COLLECTOR='1',
                            T_LOCAL_RC=str(root / 'local.zsh'))
@@ -436,7 +436,21 @@ def picker(t_mod):
                     (root / 'invalid-fzf.sh').write_text('\n' * 720 + 'e\n_t_fzf_single|_t_fzf_multi) "$@" ;;\n')
                     prefix += ('source "$HOME/loaded-fzf.sh"\n'
                                'cat "$HOME/invalid-fzf.sh" > "$HOME/loaded-fzf.sh"\n')
-                picker_cmd = {'public-unified-open': 't session open api --local',
+                if profile == 'public-unified-offline':
+                    env['T_DISCOVERY_COLLECTOR'] = '0'
+                    prefix += r'''
+python3() {
+  [[ $2 != __network-blocked ]] || return 0
+  command python3 "$@"
+}
+functions[_fixture_history]=$functions[_t_resume_history_candidates]
+_t_resume_history_candidates() {
+  print -r 'Local history is still loading' > "$T_RESUME_NOTICE_FILE"
+  _fixture_history "$@"
+}
+'''
+                picker_cmd = {'public-unified-offline': 't session open api',
+                              'public-unified-open': 't session open api --local',
                               'public-unified-resume': 't session resume api',
                               'public-unified-all': 't session open api --local --days all',
                               'public-unified-facets': 't session open api --local',
@@ -488,7 +502,7 @@ def picker(t_mod):
                     # discovery worker cannot see the synthetic scanner below.
                     env['T_DISCOVERY_COLLECTOR'] = '1'
                 raw = ROWS.replace(r'\tapp\tnone', r'\tapp\tactive') if empty else ROWS
-                if profile in ('public-open-cli', 'public-open-kill', 'public-open-wait'):
+                if profile in ('public-open-all', 'public-open-cli', 'public-open-kill', 'public-open-wait'):
                     raw = raw.replace(r'\tapp\tnone', r'\tdetached\tnone')
                 prefix = (f'source {shlex.quote(str(ROOT / "t.plugin.zsh"))}\n'
                           'unset TMUX\n'
@@ -548,6 +562,8 @@ def picker(t_mod):
                              'attrs[6] = [value[0] if isinstance(value, bytes) else value '
                              'for value in attrs[6]]; print(json.dumps(attrs))')
             terminal_snapshot = shlex.quote(sys.executable) + ' -c ' + shlex.quote(snapshot_code)
+            if stale_columns is not None:
+                prefix += f'COLUMNS={stale_columns}\n'
             script = (prefix + terminal_snapshot + ' > "$HOME/terminal-before"\n'
                       + picker_cmd + redirect + '\n'
                       'printf "%s" "$?" > "$HOME/status"\n'
@@ -564,12 +580,14 @@ def picker(t_mod):
             else:
                 tmux('-f', '/dev/null', 'new-session', '-d', '-x', str(width), '-y', str(height), command)
 
-        def wait(text, absent=(), ordered=(), focused=None, columns=None, timeout=None, row_pattern=None, absent_rows=()):
+        def wait(text, absent=(), ordered=(), focused=None, columns=None, timeout=None, row_pattern=None, absent_rows=(), raw=False, min_width=0):
             if timeout is None:
                 timeout = 30 if cache_processes else 12
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
                 screen = tmux('capture-pane', '-p', check=False).stdout
+                original = screen
+                wide_enough = max(map(len, screen.splitlines()), default=0) >= min_width
                 fits = columns is None or all(t_mod._display_width(line) <= columns for line in screen.splitlines())
                 # Compare semantic controls across native OS labels. Exact label
                 # spellings and width budgets have separate renderer coverage.
@@ -596,8 +614,8 @@ def picker(t_mod):
                 if (text in screen and (row_pattern is None or re.search(row_pattern, screen, re.MULTILINE))
                         and not any(value in screen for value in absent) and not any(value in results for value in absent_rows)
                         and in_order and has_focus
-                        and fits):
-                    return screen
+                        and fits and wide_enough):
+                    return original if raw else screen
                 if (root / 'done').exists():
                     break
                 time.sleep(.05)
@@ -1078,7 +1096,7 @@ def test_open_search_details_stay_hidden_in_wide_and_resized_terminals(picker, s
     start, wait, keys, finish = picker
     width = 160 if stale_columns is None else 420
     start(profile='public-open', width=width, stale_columns=stale_columns)
-    screen = wait('1/1 (0)', absent=('Last turn:',), width=width - 6)
+    screen = wait('1/1 (0)', absent=('Last turn:',), min_width=width - 6)
     assert screen.count('No conversation recorded') == 1
     keys('C-a')
     wait('2/2 (0)')
@@ -1086,8 +1104,8 @@ def test_open_search_details_stay_hidden_in_wide_and_resized_terminals(picker, s
     wait('1/2 (0)', absent=('Last turn:',))
     # Preserve query and selection while growing and shrinking the viewport.
     for width in (420, 100, 360):
-        start.resize(width)
-        screen = wait('1/2 (0)', absent=('Last turn:',), width=width - 6)
+        keys.resize(width, 26)
+        screen = wait('1/2 (0)', absent=('Last turn:',), min_width=width - 6)
         assert screen.count('First task') == 1
     assert finish() == ['api 2 --local']
 
@@ -1658,10 +1676,10 @@ def test_resume_pan_barrier_accepts_background_snapshot_growth(picker):
 def test_shared_resume_reference_real_picker_spacing_and_marks(picker):
     start, wait, keys, finish = picker
     start(profile='resume-reference', mode='resume', width=120, height=36)
-    frame = wait('Simplify the onboarding view', focused='Simplify the onboarding view')
-    lines = frame.splitlines()
     labels = ('Last refresh 09:20', 'Active filter', 'Active sort', 'LEGEND',
               'Enter resume', 'STATUS', 'Simplify the onboarding view')
+    frame = wait('Simplify the onboarding view', focused='Simplify the onboarding view', ordered=labels)
+    lines = frame.splitlines()
     positions = [next(i for i, line in enumerate(lines) if label in line) for label in labels]
     endings = (positions[0], positions[1] + 1, positions[2] + 1, positions[3] + 3, positions[4])
     assert [positions[i + 1] - end for i, end in enumerate(endings)] == [2] * 5, frame
@@ -2488,7 +2506,7 @@ def test_open_inline_filter_cycles_and_returns_without_accepting(picker, width, 
     keys('C-f')
     wait('‹ Attachment ›')
     keys('Down')
-    screen = wait('[Attached]' if width >= 80 else 'Attached 2/3')
+    screen = wait('[Attached]' if width >= 80 and height > 14 else 'Attached 2/3')
     assert 'Value' in screen and 'Attached' in screen and 'open > api' in screen
     keys('Down')
     wait('2/4 (0)')
@@ -2571,6 +2589,6 @@ def test_open_regions_align_and_actions_follow_results(picker, width, height, ba
     action = next(i for i, line in enumerate(lines) if 'Open' in line)
     assert title < query < result < action
     assert lines[title].index('Sessions') == len(lines[action]) - len(lines[action].lstrip())
-    assert lines[result].index('○' if width >= 40 else 'api-') == lines[title].index('Sessions')
+    assert lines[result].index('○') == lines[title].index('Sessions')
     assert '─' not in screen and '│' not in screen
     assert finish('Escape', status=130) == []

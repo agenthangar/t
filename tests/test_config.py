@@ -428,21 +428,12 @@ def test_config_main_menu_shows_four_groups(t_mod, config_cli, monkeypatch):
     ui = Menu([])
     def pick(label, rows, **kwargs):
         assert label == "Local settings"
-        assert kwargs["values"]["repos"] == "api, t"
-        assert [key for key, _ in rows] == [
-            "tool", "trust", "background", *t_mod.AGENTS, "local", "workflow", "runners",
-            "mcp", "repos", "worktrees", "hosts", "beam", "nosleep", "edit", "cancel",
-        ]
-        assert kwargs["sections"] == {
-            "tool": "Session defaults", t_mod.AGENTS[0]: "Agents", "workflow": "Workflows", "runners": "Runners",
-            "mcp": "MCP servers", "repos": "Repositories & worktrees", "hosts": "Remote hosts", "nosleep": "Sleep & connectivity", "edit": "Finish",
-        }
-        assert dict(rows)["workflow"] == "Workflows ›"
+        assert kwargs["values"]["repos"] == "2 registered"
+        assert rows == [("tools", "Tools & models ›"), ("repos", "Repositories ›"),
+                        ("workflow", "Workflows ›"), ("advanced", "Advanced ›")]
         assert kwargs['primary'][:2] == ('s', 'SAVE CHANGES')
         assert kwargs['shortcuts'] == {'s': 'save'}
-        collections = {"background", *t_mod.AGENTS, "local", "workflow", "runners", "mcp", "repos", "worktrees", "hosts", "nosleep"}
-        assert {key for key, text in rows if text.endswith(" ›")} == collections
-        return "cancel"
+        return None
     ui.pick = pick
     monkeypatch.setattr(t_mod, "_RailUI", lambda: ui)
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == 130
@@ -457,7 +448,7 @@ def test_recovery_toggle_applies_only_after_config_review(t_mod, config_cli, mon
               'menu': lambda ui, value: not value,
               'configure': lambda value, before: calls.append((value, before))}
     monkeypatch.setattr(t_mod, '_automatic_recovery', lambda: helper)
-    ui = Menu(['background', 'recovery', 'back', 'save'] if save else ['background', 'recovery', 'back', 'cancel', 'discard'])
+    ui = Menu(['advanced', 'background', 'recovery', 'back', 'save'] if save else ['advanced', 'background', 'recovery', 'back', 'back', None, 'discard'])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == (0 if save else 130)
     assert calls == ([(True, False)] if save else [])
@@ -487,7 +478,7 @@ def test_recovery_save_rebinds_running_service_to_current_source(t_mod, config_c
               'menu': lambda ui, value: value,
               'configure': lambda value, before: calls.append((value, before))}
     monkeypatch.setattr(t_mod, '_automatic_recovery', lambda: helper)
-    ui = Menu(['background', 'recovery', 'back', 'save'])
+    ui = Menu(['advanced', 'background', 'recovery', 'back', 'save'])
     ui.page = lambda title, lines, *args, **kwargs: reviews.extend(lines) or 'y'
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == 0
@@ -526,7 +517,7 @@ def test_config_group_navigation_retains_focus(t_mod, config_cli, monkeypatch):
 def test_local_worker_entry_keeps_shared_manager(t_mod, config_cli, monkeypatch):
     from test_tui import make_ui
     cfg, local = config_cli
-    ui = make_ui(t_mod, ['j'] * (3 + len(t_mod.AGENTS)) + ['enter', 'q'], 100, 30)
+    ui = make_ui(t_mod, ['enter'] + ['j'] * (2 + len(t_mod.AGENTS)) + ['enter', 'q', 'q'], 100, 30)
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     original = t_mod.runpy.run_path
     visited = []
@@ -543,13 +534,13 @@ def test_local_worker_entry_keeps_shared_manager(t_mod, config_cli, monkeypatch)
 def test_local_worker_handoff_clears_parent_screen(t_mod, config_cli, monkeypatch):
     from test_tui import make_ui
     cfg, local = config_cli
-    ui = make_ui(t_mod, ['j'] * (2 + len(t_mod.AGENTS)) + ['enter', 'q', 'q'], 100, 40)
+    ui = make_ui(t_mod, ['enter'] + ['j'] * (2 + len(t_mod.AGENTS)) + ['enter', 'q', 'q', 'q'], 100, 40)
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     assert t_mod._config_wizard(cfg) is None
-    worker_frames = [frame for frame in ui.frames if frame and t_mod._ANSI_RE.sub('', frame[0]).strip() == 'Local worker & models']
+    worker_frames = [frame for frame in ui.frames if frame and t_mod._ANSI_RE.sub('', frame[0]).strip() == 'Local inference']
     assert len(worker_frames) == 1
     assert not any('SAVE CHANGES' in line for line in worker_frames[0])
-    assert any('Delegation' in line for line in worker_frames[0])
+    assert any('Install / configure worker' in line for line in worker_frames[0])
     assert ui.restored
     assert local.read_text() == '# keep me\n'
 
@@ -567,7 +558,7 @@ def test_config_accepts_released_inference_limits_without_rewriting(t_mod, confi
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(document))
     before = path.read_bytes()
-    ui = Menu(['cancel'])
+    ui = Menu([None])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     assert t_mod._config_wizard(cfg) is None
     loaded, _ = helper['load']()
@@ -1699,7 +1690,7 @@ def test_config_local_conflict_does_not_overwrite_or_open_worker(t_mod, local_co
 def test_config_local_continuation_uses_shared_narrow_viewport(t_mod, local_continuation, monkeypatch, width, height):
     from test_tui import make_ui
     cfg, local, opened, _, _ = local_continuation
-    ui = make_ui(t_mod, ['j', 'enter', 'k', 'enter'] + ['j'] * (2 + len(t_mod.AGENTS)) + ['enter'] * 3 + ['q'], width, height)
+    ui = make_ui(t_mod, ['j', 'j', 'j', 'enter', 'j', 'j', 'j', 'j', 'enter', 'k', 'enter', 'q', 'j', 'enter'] + ['j'] * (2 + len(t_mod.AGENTS)) + ['enter'] * 3 + ['q', 'q'], width, height)
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     assert t_mod._config_wizard(cfg) is None
     assert len(opened) == 1 and 'T_AUTO_TRUST=1' in local.read_text()
@@ -1717,8 +1708,8 @@ def test_cleanup_interval_stages_only_valid_minutes(t_mod, config_cli, monkeypat
     cfg, local = config_cli
     helper = {'enabled': lambda: False}
     monkeypatch.setattr(t_mod, '_automatic_recovery', lambda: helper)
-    actions = ['background', 'cleanup', 'interval', 'interval', 'back', 'back']
-    ui = Menu(actions + (['save'] if save else ['cancel', 'discard']), inputs=['0', '30'])
+    actions = ['advanced', 'background', 'cleanup', 'interval', 'interval', 'back', 'back']
+    ui = Menu(actions + (['save'] if save else ['back', None, 'discard']), inputs=['0', '30'])
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     assert t_mod.cmd_config(cfg, SimpleNamespace(show=False)) == (0 if save else 130)
     assert ('T_TERMINAL_CLOSE_RETRY_MINUTES=30' in local.read_text()) == save

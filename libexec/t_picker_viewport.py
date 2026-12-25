@@ -680,13 +680,18 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
             os.environ['T_PICKER_HEADER_HEIGHT'] = str(height)
             os.environ['T_PICKER_HEADER_WIDTH'] = str(max(3, width - inset))
             (directory / 'pan-size').write_text(f'{height} {max(3, width - inset)}')
-            (directory / 'pan-query').write_text(before['query'])
+            if operation != 'clear-search':
+                (directory / 'pan-query').write_text(before['query'])
             action = 'search' if operation == 'clear-search' else operation if operation in ('expand', 'collapse') else 'current'
             facet = '' if operation == 'clear-search' else focused_row if unified else None
             render(directory, os.environ.get('T_PICKER_SESSION_FILTERS', 'resume'), action,
                    max(3, width - inset), os.environ.get('T_PICKER_COLUMNS', ''), facet)
             projected = (directory / 'current').read_text()
             if projected != previous or operation == 'clear-search':
+                # Focus callbacks from the reloaded first row may rewrite this
+                # position before the picker has finished loading.
+                restore = (int((directory / 'open-position').read_text())
+                           if unified and operation == 'clear-search' else None)
                 # With track-current, fzf can retain the old query in its API
                 # until it completes a reload. Clear the query and reload together.
                 clear = 'clear-query+' if operation == 'clear-search' else ''
@@ -705,8 +710,8 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                 actions = ['deselect-all'] + [f'pos({positions[key]})+select' for key in marks if key in positions]
                 if operation not in ('expand', 'collapse', 'query-focus') and focus in positions:
                     actions.append(f'pos({positions[focus]})')
-                elif unified and operation == 'clear-search':
-                    actions.append(f'pos({int((directory / "open-position").read_text())})')
+                elif restore is not None:
+                    actions.append(f'pos({restore})')
                 picker.request('+'.join(actions))
                 surviving = [key for key in marks if key in positions]
                 while True:

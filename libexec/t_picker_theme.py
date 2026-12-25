@@ -36,11 +36,14 @@ def key_labels(text, platform=None, compact=False):
 
 
 def paint(text, role='hint'):
-    if 'NO_COLOR' in os.environ or os.environ.get('TERM') == 'dumb':
+    if not color_enabled():
         return text
     # Keep supporting text at the same readable intensity. Reserve bold for
     # the top action rail; active filters/sorts use color and underline alone.
-    code = {'heading': '36', 'action': '37', 'key': '1;97', 'hint': '37', 'active': '4;96',
+    if role in ('action', 'heading'):
+        return ansi(role) + text + ansi('reset') if text else ''
+    code = {'body': '39' if light_background() else '37', 'positive': '32' if light_background() else '92',
+            'key': '1;97', 'hint': '37', 'active': '4;96',
             'selected': '1;4;97;48;5;23', 'sort-indicator': '1;97;48;5;23', 'current': '1;36', 'progress': '1;96', 'warning': '33', 'primary-heading': '1;96', 'primary': '1;97',
             'agent-codex': '94', 'agent-claude': '38;5;215'}[role]
     return '\033[' + code + 'm' + text + '\033[0m' if text else ''

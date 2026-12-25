@@ -293,7 +293,8 @@ def owned_socket(path):
         return (path.is_absolute() and stat.S_ISSOCK(info.st_mode) and info.st_uid == os.getuid()
                 and stat.S_ISDIR(parent.st_mode) and parent.st_uid == os.getuid()
                 and not parent.st_mode & 0o022)
-    except OSError:
+    except (OSError, RuntimeError, ValueError):
+        # Path.resolve can raise RuntimeError on symlink loops before Python 3.13.
         return False
 
 

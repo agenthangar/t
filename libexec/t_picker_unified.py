@@ -394,8 +394,9 @@ def session_actions(pack, width, compact, color, live, closed_title):
     """Keep session commands and the exact Ctrl-B target together."""
     short = compact and width < 76
     commands = [('Ctrl-K', 'Close' if short else 'Close session')] if live else []
-    commands += [('Ctrl-N', 'New' if short else 'New session'),
-                 ('Ctrl-B', 'Last closed' if short else 'Resume last closed')]
+    if os.environ.get('T_PICKER_OFFLINE') != '1':
+        commands.append(('Ctrl-N', 'New' if short else 'New session'))
+    commands.append(('Ctrl-B', 'Last closed' if short else 'Resume last closed'))
     labels = [key_labels(key, compact=compact) + ' ' + label for key, label in commands]
     lines = pack(labels, width, '  ')
     if color:

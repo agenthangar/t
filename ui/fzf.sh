@@ -22,7 +22,7 @@ _t_fzf_worker() {
     for _t_fzf_name in COLUMNS LINES TMPDIR NO_COLOR T_HOME PATH \
       T_PICKER_COLUMNS T_PICKER_SOURCE_ROWS T_PICKER_SESSION_FILTERS T_PICKER_KILL_CALLBACK T_PICKER_NOTICE \
       T_OPEN_OBSERVE T_OPEN_REPO T_OPEN_REMOTE T_PICKER_NEW_SESSION T_PICKER_WITH_ATTACHED T_PICKER_WITH_PENDING T_PICKER_ALL_LABEL T_PICKER_AUTH_HOSTS \
-      T_PICKER_DISCOVERY_STATUS T_PICKER_REFRESH_CALLBACK T_PICKER_UNIFIED T_PICKER_RESUME_LAST T_PICKER_PERIOD_DAYS T_PICKER_PERIOD_NOW; do
+      T_PICKER_MODELS_DIR T_PICKER_MODELS_POS T_PICKER_OFFLINE T_PICKER_DISCOVERY_STATUS T_PICKER_REFRESH_CALLBACK T_PICKER_UNIFIED T_PICKER_RESUME_LAST T_PICKER_PERIOD_DAYS T_PICKER_PERIOD_NOW; do
       [[ -v $_t_fzf_name ]] && _t_fzf_inputs+=("$_t_fzf_name")
     done
     # Keep large prefix-assigned inputs out of the environment of exec itself.
@@ -294,6 +294,26 @@ _t_fzf_filtered() (
     _t_fzf_model_library "$@"
     return $?
   fi
+  # Read-only single-model browser: retain shared chrome and owned controls.
+  if [ -n "${T_PICKER_MODELS_DIR:-}" ]; then
+    _t_model_rows=$1
+    shift 6
+    _t_fzf_content_options "$@" || return $?
+    _t_model_pos=${T_PICKER_MODELS_POS:-1}
+    case $_t_model_pos in ''|*[!0-9]*) _t_model_pos=1 ;; esac
+    _t_model_size=$(stty size </dev/tty 2>/dev/null) || _t_model_size='24 80'
+    if [ "${_t_model_size%% *}" -le 14 ]; then
+      set -- "$@" --preview-window=hidden
+    fi
+    # The reload action expands these variables in fzf's shell, not here.
+    # shellcheck disable=SC2016
+    { [ -z "$_t_model_rows" ] || printf '%s\n' "$_t_model_rows"; } | _t_fzf --height=100% --no-multi --disabled --print-query \
+      --expect=ctrl-y,ctrl-f,ctrl-x,ctrl-g,ctrl-b \
+      --bind="enter:accept,esc:abort,ctrl-c:abort,tab:down,shift-tab:up,load:pos($_t_model_pos)" \
+      --bind='change:reload:python3 "$T_HOME/libexec/t_model_picker.py" "$T_PICKER_MODELS_DIR/rows.json" {q}' \
+      --header="$(cat "$T_PICKER_MODELS_DIR/header")" "$@"
+    return $?
+  fi
   _t_picker_default=$1 _t_picker_all=$2 _t_picker_action=$3
   _t_picker_label=$4 _t_picker_legend=$5 _t_picker_show_all=$6
   _t_picker_with_attached=${T_PICKER_WITH_ATTACHED:-}
@@ -429,7 +449,13 @@ Tab mark ✓"
   # shellcheck disable=SC2016
   export T_PICKER_RELOAD='reload-sync(cat "$T_PICKER_CURRENT")'
   _t_picker_fzf_help=$(command fzf --help </dev/null 2>/dev/null)
-  unset T_PICKER_NATIVE_FOOTER T_PICKER_PAN
+  unset T_PICKER_NATIVE_FOOTER T_PICKER_PAN T_PICKER_STATIC_VIEWPORT
+  # Older fzf releases reject the resize event. Keep hidden search text
+  # outside the widest supported frame without replacing rows on resize.
+  case $_t_picker_fzf_help in
+    *--id-nth*) ;;
+    *) export T_PICKER_STATIC_VIEWPORT=1 ;;
+  esac
   if [ "${T_PICKER_SESSION_FILTERS:-}" = open ]; then
     case $_t_picker_fzf_help in *--footer=*) export T_PICKER_NATIVE_FOOTER=1 ;; esac
   fi
@@ -649,6 +675,12 @@ SH
   fi
   if [ -n "${T_PICKER_FILTER_HELPER:-}" ]; then
     set -- --no-sort "$@"
+    # Keep full metadata searchable and outside the display on wide resizes.
+    case $T_PICKER_SESSION_FILTERS in
+      open|list)
+        [ -n "${T_PICKER_STATIC_VIEWPORT:-}" ] || _t_picker_bind="${_t_picker_bind},"'resize:execute-silent(sh "$T_PICKER_TOGGLE" current)+reload-sync(cat "$T_PICKER_CURRENT")'
+        ;;
+    esac
     if [ "$T_PICKER_SESSION_FILTERS" = resume ] || [ "$T_PICKER_SESSION_FILTERS" = recovery ]; then
       if [ "$T_PICKER_SESSION_FILTERS" = resume ]; then
       # Disclosure changes the header while retaining focus and marks.

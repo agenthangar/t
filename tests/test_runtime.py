@@ -695,7 +695,7 @@ def test_reconcile_bounds_parallel_owner_checks_and_keeps_report_order(runtime, 
             entered.wait()
         return False
 
-    monkeypatch.setattr(runtime, 'server_inventory', lambda *a: [dict(socket='/private/server')])
+    monkeypatch.setattr(runtime, 'server_inventory', lambda *a: [dict(socket='/private/server', panes=panes)])
     monkeypatch.setattr(runtime, 'socket_hints', lambda: [])
     monkeypatch.setattr(runtime, 'panes', lambda *a: panes)
     monkeypatch.setattr(runtime, 'hook_source', lambda *a: str(runtime.ROOT))
@@ -899,6 +899,11 @@ def test_beta_does_not_enumerate_or_adopt_a_stable_tmux_socket(runtime, alias_se
         with socket.socket(socket.AF_UNIX) as beta:
             beta.bind(path)
             beta.listen()
+            assert runtime.socket_hints() == [path]
+            loop = sockets / 'loop'
+            loop.symlink_to(loop)
+            assert not runtime.owned_socket(loop)
+            assert not runtime.owned_socket('invalid\0path')
             assert runtime.socket_hints() == [path]
             assert not runtime.owned_socket(stable)
             assert runtime.socket_identity(stable) is None

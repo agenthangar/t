@@ -81,7 +81,7 @@ def test_bare_open_inside_worktree_scopes_repository(zsh, tmp_path):
     display = [row.split('\t')[-1].rstrip() for row in rows]
     assert all('STATUS' not in row for row in display)
     heading = (tmp_path / 'picker.log.header').read_text().splitlines()[-1]
-    assert heading.split() == ['SLOT', 'AGENT', 'HOST', 'UI', 'STATUS', 'MODEL', 'WORKING', 'ON', 'LAST', 'TURN']
+    assert heading.split() == ['STATUS', 'SESSION', 'WORKING', 'ON', 'HOST', 'AGENT', 'UI', 'MODEL', 'LAST', 'TURN']
     assert display[0].startswith('●★✓↻') and '› cli' in display[0]
     assert '⬡' in display[0] and 'gpt-test-astra' in display[0]
     assert 'First task · #12 merged, still in progress' in display[0]
@@ -307,7 +307,7 @@ def test_open_help_describes_simple_picker(t_mod):
     help_text = parser.format_help() + parser.help_details
     assert 'Ctrl-F edits filters inline' in help_text
     assert 'Ctrl-X resets filters' in help_text
-    assert 'Left/Right chooses a filter; Up/Down cycles values' in help_text
+    assert 'Left/Right chooses a filter. Up/Down cycles values' in help_text
     assert 'Ctrl-F clears filters' in help_text
     assert 'snapshot order' in help_text
     assert 'Repeat to clear' in help_text
@@ -468,7 +468,9 @@ def test_last_turn_column_stays_visible_and_searchable(t_mod, monkeypatch, width
     assert output[0].split('\t')[4].rstrip().endswith(shown)
     assert output[1].split('\t')[4].rstrip().endswith('-')
     available = width - (6 if width <= 60 else 12)
-    assert all(t_mod._display_width(line.split('\t')[-1].rstrip()) <= available for line in [heading, *output])
+    for line in [heading, *output]:
+        display = line.split('\t')[-1].rstrip()
+        assert t_mod._display_width(display) <= available, display
 
 
 @pytest.mark.parametrize('args', ['', '--local'])
@@ -489,7 +491,7 @@ def test_open_requests_waited_snapshot_and_keeps_notice_after_toggle(zsh, tmp_pa
     header = (tmp_path / 'picker.log.header').read_text()
     before = (tmp_path / 'picker.log.header-before').read_text()
     assert 'Older results' in before and 'Older results' in header
-    assert ('Filters ON' in before) != ('Filters ON' in header)
+    assert 'Filter  Paused' in before and 'Filter  Unattached' in header
 
 
 @pytest.mark.parametrize('rc', [1, 130])

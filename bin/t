@@ -1781,7 +1781,7 @@ def _open_session_picker_rows(rows, remote, compact, header):
             row.pop(index)
     if required() > available:
         widths[2] = max(4, widths[2] - (required() - available))
-        widths[1] = max(7, widths[1] - max(0, required() - available))
+        widths[1] = max(min(7, widths[1]), widths[1] - max(0, required() - available))
     if width < 100000:
         widths[2] += max(0, available - required())
     if widths[2] < 10:
@@ -6082,10 +6082,11 @@ def _config_hub_rows(cfg, section):
         rows = [("mcp", "MCP servers ›"), ("computer_use", "Computer Use & Chrome"), ("hosts", "Hosts ›"),
                 ("beam", "Default transfer host"), ("trust", "Automatic folder trust"),
                 ("runners", "Test runners ›"), ("nosleep", "Nightr ›"),
-                ("recovery", "Recovery ›"), ("edit", "Open config in editor"), ("back", "Back")]
+                ("background", "Background agents ›"), ("edit", "Open config in editor"), ("back", "Back")]
         values = {"hosts": f"{len(cfg.hosts)} registered", "beam": cfg.beam_host or "None",
                   "trust": "Enabled" if cfg.auto_trust == "1" else "Disabled",
-                  "recovery": "Enabled · this Mac" if cfg._recovery_enabled else "Disabled · this Mac"}
+                  "background": (f"Every {cfg.cleanup_interval} min · recovery " +
+                                 ("enabled" if cfg._recovery_enabled else "disabled"))}
         helper = _workflow()
         policy = helper["scoped"](cfg._workflow_document, name=cfg._workflow_document["default"])
         value = helper["resolved_behaviors"](policy.get("behaviors", {}))["computer_use"]
@@ -6103,7 +6104,6 @@ def _config_hub_rows(cfg, section):
 
 
 def _config_wizard(cfg, workflows_only=False, workflow_target=None):
-    last = 'tool'
     ui = _RailUI()
     ui._config_interrupts = True
     if hasattr(ui, "read_key"):
@@ -6139,26 +6139,7 @@ def _config_wizard(cfg, workflows_only=False, workflow_target=None):
     try:
         while True:
             try:
-                rows = [("tool", "Default tool"), ("trust", "Automatic folder trust"),
-                        ("background", "Background agents ›")]
-                values = {"tool": edited.agent_default}
-                values["trust"] = ("enabled" if edited.auto_trust == "1" else "disabled") + (" (T_NO_TRUST overrides)" if os.environ.get(_TRUST_NO_ENV) else "")
-                for a in AGENTS:
-                    rows.append((a, f"{a.title()} settings ›"))
-                    values[a] = f"{edited.models.get(a) or 'tool default'} · {edited.efforts.get(a) or 'default'} effort"
-                    if edited.fast.get(a) == "1":
-                        values[a] += " · fast"
-                rows += [("local", "Local worker & models ›"), ("workflow", "Workflows ›"), ("runners", "Test runners ›"),
-                         ("mcp", "MCP servers ›"), ("repos", "Repositories ›"), ("worktrees", "Worktrees & branches ›"),
-                         ("hosts", "Hosts ›"), ("beam", "Default beam host"), ("nosleep", "Nightr ›"), ("edit", "Open config in editor"),
-                         ("cancel", "Cancel")]
-                pending = len(_config_diff(initial, _config_state(edited))) + _workflow_pending(edited) + _recovery_pending(edited)
                 edited._workflow_shell_pending = bool(_config_diff(initial, _config_state(edited)))
-                values['background'] = (f'Every {edited.cleanup_interval} min · recovery ' +
-                                        ('enabled' if edited._recovery_enabled else 'disabled'))
-                values.update({"hosts": f"{len(edited.hosts)} registered",
-                               "repos": ", ".join(sorted(edited.repos)) or "none registered",
-                               "beam": edited.beam_host or "none", "save": f"{pending} pending"})
                 if next_choice:
                     choice, next_choice = next_choice, None
                 elif workflow_target:
@@ -6197,9 +6178,17 @@ def _config_wizard(cfg, workflows_only=False, workflow_target=None):
                     if choice != "save":
                         ui.done("cancelled", "earlier saves kept; no pending changes saved" if getattr(cfg, "_config_saved", False) else "nothing written")
                         return None
-                last = choice if choice in dict(rows) else last
                 if choice == 'background':
                     _config_background(ui, edited)
+                    continue
+                if choice == "computer_use":
+                    helper = _workflow()
+                    shared = helper["share_catalogue"](edited._workflow_document)
+                    name = shared["default"]
+                    policy = helper["scoped"](shared, name=name)
+                    changed = _workflow_config_behavior(ui, helper, policy, shared["workflows"][name], "computer_use")
+                    if changed != policy or getattr(changed, "behavior_explicit_keys", set()):
+                        edited._workflow_document = helper["update"](shared, changed, name=name)
                     continue
                 if choice == "mcp":
                     _config_mcp(ui, pending)
@@ -7423,7 +7412,7 @@ class _RailUI:
         mark = "✓" if mark in ("◼", "✓") else " " if mark in ("◻", "☐") else mark
         box = f"{st.g if mark == '✓' else st.c}{mark}{st.r} " if mark else ""
         popup = getattr(self, "_popup_mouse", False)
-        gutter = "" if popup and width < 20 else self.rail + "  "
+        gutter = "" if popup and width < 20 else self.rail + ("" if mark and not popup else "  ")
         avail = max(4, width - len(gutter) - 4 - (2 if mark else 0))
         color = getattr(st, accent, "")
         def styled(text, base):
@@ -7694,8 +7683,15 @@ class _RailUI:
         if ch == "\x1b":
             r, _, _ = select.select([self.fd], [], [], 0.05)
             if r:
-                seq = os.read(self.fd, 2).decode(errors="replace")
-                arrows = {"[A": "up", "OA": "up", "[B": "down", "OB": "down"}
+                seq = os.read(self.fd, 1).decode(errors="replace")
+                if seq in ("[", "O"):
+                    while len(seq) < 32 and select.select([self.fd], [], [], 0.05)[0]:
+                        part = os.read(self.fd, 1).decode(errors="replace")
+                        seq += part
+                        if not part or "@" <= part <= "~":
+                            break
+                arrows = {"[A": "up", "OA": "up", "[B": "down", "OB": "down",
+                          "[5~": "pageup", "[6~": "pagedown"}
                 if horizontal:
                     arrows.update({"[C": "right", "OC": "right", "[D": "left", "OD": "left"})
                 return arrows.get(seq, "esc")
@@ -16200,6 +16196,13 @@ SELECTION
   Use --new to start directly. When several rows are marked, additional sessions
   can open in other terminal tabs. --fg opens one session.
 
+LIVE SESSION FILTERS
+  In the live-only picker, Ctrl-F edits filters inline. Ctrl-X resets filters.
+  Left/Right chooses a filter. Up/Down cycles values. Enter or Esc returns to results.
+  Match the current row with Ctrl-G for agent or Ctrl-R for repository. Repeat to clear.
+  Ctrl-S cycles sorts through snapshot order. Ctrl-/ shows all keys.
+  Esc clears search, then cancels.
+
 OPENING DEFAULTS
   Sessions use an isolated worktree and tmux; --fg runs inline.
   Closing the last terminal keeps sessions with active work, drafts or
@@ -16479,7 +16482,7 @@ REMOTE SESSIONS
     sp.add_argument("-w", "--wait", action="store_true", help="wait for the requested refresh to finish (Ctrl-C cancels)")
 
     sp = sub.add_parser("resume", help="open the session picker or select saved history",
-        description='In a terminal, browse live sessions and recent saved conversations with the session open picker. '
+        description='In a terminal, browse local and remote repositories for live sessions and saved conversations. '
             'A repository narrows the picker. A plain slot target opens its saved history. '
             'Empty pending discovery waits up to 30 seconds; Ctrl-C cancels. '
             'Repositories are cloned only after selection. Ownership is checked live before attaching or resuming.',
@@ -16543,6 +16546,7 @@ PICKER CONTROLS
   Ctrl-D cycles PR states. Ctrl-G/O/R filters by agent, host or repo. Ctrl-P toggles In progress.
   Ctrl-] filters to the last closed conversation, even outside the period.
   Ctrl-E changes History period. Alt-H and F4 also change the period.
+  Ctrl-/ shows details for the focused conversation.
   Ctrl-V shows full PR references and states for the focused multi-PR row.
   Shift-Up and Shift-Down scroll the PR list. Esc closes it.
   Ctrl-S pauses sorting. Ctrl-Y cycles sort choices. Last turn is the default.
@@ -16559,9 +16563,13 @@ REPAIR
   Unresolved native writers get a bounded 30-second metadata-settling wait;
   known conflicts still block and healthy ownership checks do not wait.
 
+LIVE OWNERS
+  Selecting a live session attaches to its existing owner. A conversation
+  running in another slot is never resumed a second time.
+
 REMOTE HISTORY
-  Registered hosts refresh by repository identity on every scan; only a selected
-  remote transcript is downloaded. A missing local repository is cloned and
+  Hosts refresh by repository identity. The picker downloads only a selected
+  remote transcript. A missing local repository is cloned and
   registered only after selection. --host H sends the selected saved history to H.
 
   Live selections on another host are refused before any batch action; use remote

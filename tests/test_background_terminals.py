@@ -213,6 +213,7 @@ def test_background_details_click_and_refresh_use_rendered_popup():
     command = shlex.join([sys.executable, str(REPO_ROOT / 'scripts/preview_session_models.py')])
     try:
         tmux('new-session', '-d', '-x', '100', '-y', '32', '-s', 'view', command).check_returncode()
+        frame('Press Enter here to exit.')
         lines = frame('session workflow', status=True)
         assert 'Design checks' in lines[-2]
         click(lines, 'Design checks')

@@ -1415,3 +1415,21 @@ def test_all_keys_uses_shared_page_and_restores_terminal(filters, monkeypatch, r
         assert theme.show_keys() == (result == 'abort')
     assert events == ['raw', 'restore']
     assert (sys.stdin, sys.stdout) == original
+
+
+def test_empty_unified_search_restores_selection_before_partial_matches(filters, monkeypatch, tmp_path):
+    import t_picker_viewport
+    rows = unified_snapshot(filters, monkeypatch, tmp_path)
+    initial = next(row for row in rows if 'Restore keyboard' in row)
+    temporary = next(row for row in rows if 'Fix token' in row)
+    monkeypatch.setattr(t_picker_viewport, 'search', lambda rows, query: [] if query == 'missing' else rows)
+    def render(action, text):
+        filters.render(tmp_path, 'resume', action, 120, facet=text)
+        return (tmp_path / 'open-position').read_text()
+    assert render('focus', initial) == '2'
+    render('search', 'm')
+    assert render('focus', temporary) == '1'
+    render('search', 'missing')
+    assert (tmp_path / 'current').read_text() == ''
+    assert render('search', '') == '2'
+    assert not (tmp_path / 'open-search-origin').exists()

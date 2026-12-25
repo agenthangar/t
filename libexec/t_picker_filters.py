@@ -62,7 +62,7 @@ UNIFIED_PR_CHIP = r'(?:#\d+…?|#?…) [↴○◌!×?]'
 RESUME_STATUS_WIDTH = 8
 WORK_STATUS = {'unfinished': ('↻', 'Work in progress'), 'complete': ('✓', 'Complete'),
                'unknown': ('?', 'Unknown (no session work report)')}
-RESUME_MARK_ROLES = {'?': 'action', '●': 'primary', '○': 'action', '✓': 'primary', '↶': 'heading', '↻': 'warning', '↗': 'progress'}
+RESUME_MARK_ROLES = {'?': 'body', '●': 'positive', '○': 'body', '✓': 'positive', '↶': 'heading', '↻': 'warning', '↗': 'progress'}
 RESUME_AGENTS = unified_picker.RESUME_AGENTS
 
 
@@ -265,7 +265,7 @@ def header(profile, mask, filters, hidden, columns, width, sort='turn', enabled=
             value = mask if name == 'attachment' else filters[name]
             choices = '  '.join('[' + open_value_label(name, item) + ']' if item == value
                                 else open_value_label(name, item) for item in values)
-            if display_width(choices) > width - 8:
+            if display_width(choices) > width - 8 or (compact and name == "attachment"):
                 suffix = f' {values.index(value) + 1}/{len(values)}'
                 choices = clip_columns(open_value_label(name, value), width - 8 - len(suffix)) + suffix
             lines += [style(clip_columns(f'Filter  ‹ {label} › {index + 1}/10', width), 'heading'),
@@ -419,6 +419,15 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
     budget = max(3, height - frame - reserve)
     if preview_open:
         budget = max(1, height - frame - int(height * .4))
+    offline = []
+    if unified is not None and os.environ.get('T_PICKER_OFFLINE') == '1':
+        label = 'OFFLINE' if condensed else 'OFFLINE / This Mac'
+        shortcut = ''
+        if os.environ.get('T_PICKER_NEW_SESSION') == '1':
+            shortcut = '  ' + key_labels('Ctrl-N', compact=condensed)
+            shortcut += ' New local' if condensed else ' Start new locally'
+        offline = [style(label, 'warning') + style(shortcut, 'key')]
+        budget = max(1, budget - 1)
     sections = {
         'badge': badge, 'status': health[:1], 'alerts': critical, 'status-detail': health[1:],
         **controls, 'legend': [] if short else legend,
@@ -442,6 +451,7 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
             optional += ('session-actions', 'history-period', 'status', 'badge', 'actions')
     rows = picker_section_rows(sections, short=short, budget=budget, breaks=breaks,
                                optional=optional, format_group=format_group)
+    rows = offline + rows
     if empty:
         rows.append(style(clip_columns('No matching conversations', width)))
     return '\n'.join(rows) + '\n'
@@ -620,7 +630,7 @@ def search_viewport(rows, width):
     result = []
     for row in rows:
         fields = row.split('\t')
-        if len(fields) == 5:
+        if len(fields) >= 5:
             display = fields[4].rstrip()
             fields[4] = display + ' ' * max(0, width - display_width(display))
             row = '\t'.join(fields)
@@ -788,8 +798,19 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
             if unified:
                 enabled = True
     elif action == 'search' and (unified or os.environ.get('T_PICKER_PAN') == '1'):
-        if unified and (not query_file.exists() or query_file.read_text() != (facet or '')):
-            (directory / 'open-search-folds').unlink(missing_ok=True)
+        if unified:
+            previous = query_file.read_text() if query_file.exists() else ''
+            if previous != (facet or ''):
+                (directory / 'open-search-folds').unlink(missing_ok=True)
+            # Intermediate keystrokes can focus rows even when the final search
+            # has no results. Return to the original conversation in that case.
+            origin = directory / 'open-search-origin'
+            if facet and not previous:
+                write_changed(origin, focus_file.read_text() if focus_file.exists() else '[]')
+            elif not facet and previous and origin.exists():
+                if not (directory / 'current').read_text().strip():
+                    write_changed(focus_file, origin.read_text())
+                origin.unlink(missing_ok=True)
         write_changed(query_file, facet or '')
     elif unified and action in ('focus', 'expand', 'collapse'):
         if facet:
@@ -875,6 +896,11 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
                                columns=columns).splitlines()
         if unified and os.environ.get('T_PICKER_COLOR') == '1':
             selected = unified_picker.shade_rows(selected, max(width, RESUME_STATUS_WIDTH + title_start + title_width))
+    if profile in ('open', 'list'):
+        viewport = terminal_columns(width + 12)
+        if os.environ.get('T_PICKER_STATIC_VIEWPORT') == '1':
+            viewport = max(viewport, 1024)
+        selected = search_viewport(selected, viewport)
     if os.environ.get('T_PICKER_PAN') != '1':
         write_changed((directory / 'current'), ''.join(row + '\n' for row in selected))
     status = []
@@ -927,7 +953,7 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
     if profile == 'open':
         write_changed(editor_file, '1' if editing else '0')
         write_changed(field_file, str(field))
-        if os.environ.get('T_PICKER_OPEN_NAV') == '1':
+        if editing or os.environ.get('T_PICKER_OPEN_NAV') == '1':
             editor = False
             if editing:
                 name = OPEN_FIELDS[field][0]
@@ -1130,7 +1156,7 @@ def resume_health(health, width, color, refresh=False):
     title = (frame + ' Refreshing ' + (', '.join(pending) or 'sessions')) if active else timing
     if width <= 28 and not active:
         title = title.removeprefix('Last refresh ')
-    title_role = 'progress' if active else 'action'
+    title_role = 'progress' if active else 'body'
     shortcut = ''
     if refresh:
         shortcut = key_labels('Ctrl-U' if width <= 40 else 'Ctrl-U refresh now', compact=width <= 40)
@@ -1138,28 +1164,28 @@ def resume_health(health, width, color, refresh=False):
     title = clip_columns(title, title_width)
     line = style(title, title_role)
     if shortcut:
-        line += '  ' + style(shortcut, 'primary')
+        line += '  ' + style(shortcut, 'positive')
     neutral = []
     if health.get('local_details') == 'loading':
         neutral.append('Loading local session details')
     if active and last:
         neutral.append(timing)
-    status_rows = [style(text, 'action') for text in pack(neutral, width, '  ')]
+    status_rows = [style(text, 'body') for text in pack(neutral, width, '  ')]
     outcomes = []
     failed = []
     for host in hosts:
         name, status = host['host'], host.get('status', 'not checked')
         if status == 'current':
             plain = clip_columns('✓ ' + name, width)
-            rendered = style('✓', 'primary') + style(plain[1:], 'action')
+            rendered = style('✓', 'positive') + style(plain[1:], 'body')
         elif status == 'refreshing':
             plain = clip_columns('↻ ' + name, width)
-            rendered = style('↻', 'progress') + style(plain[1:], 'action')
+            rendered = style('↻', 'progress') + style(plain[1:], 'body')
         else:
             name = clip_columns(name, max(1, width - 4))
             reason = clip_columns(status, width - display_width(name) - 3)
             plain = '× ' + name + (' ' + reason if reason else '')
-            rendered = (pr_color('×', '×') if color else '×') + style(' ' + name, 'action')
+            rendered = (pr_color('×', '×') if color else '×') + style(' ' + name, 'body')
             rendered += style(' ' + reason, 'warning') if reason else ''
             failed.append((plain, rendered))
         outcomes.append((plain, rendered))

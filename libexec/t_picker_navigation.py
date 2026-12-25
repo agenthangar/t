@@ -116,7 +116,13 @@ def dispatch(picker, directory, action):
         return
     if action in ('enter', 'esc'):
         if not active:
-            picker.request('accept' if action == 'enter' else 'abort')
+            if action == 'enter':
+                state = picker.request()
+                if not (state.get('current') or state.get('selected')):
+                    return
+                picker.request('accept')
+            else:
+                picker.request('abort')
             return
         action = 'edit-filters'
     arrows = {'up': ('previous-value', 'up'), 'down': ('next-value', 'down'),

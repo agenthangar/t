@@ -356,7 +356,7 @@ def test_config_behavior_picker_shows_parent_value_when_overridden(workflow, t_m
 
 def test_computer_use_control_is_shared_with_advanced_and_named_inheritance(workflow, t_mod, monkeypatch):
     document = workflow.action(workflow.share_catalogue(workflow.defaults()), 'add', 'fast')
-    cfg = SimpleNamespace(repos={}, hosts={}, beam_host='', auto_trust='0', _recovery_enabled=False,
+    cfg = SimpleNamespace(repos={}, hosts={}, beam_host='', auto_trust='0', _recovery_enabled=False, cleanup_interval='15',
                           _workflow_document=document)
     monkeypatch.setattr(t_mod, '_workflow', lambda: vars(workflow))
     ui = InspectMenu(['computer_use', 'allow', 'back'])
