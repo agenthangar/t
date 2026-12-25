@@ -35,7 +35,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: swift run --package-path apps/rnnr RnnrCoreChecks
@@ -68,7 +68,7 @@ jobs:
         run: |
           keychain="$RUNNER_TEMP/rnnr.keychain-db"
           if test -f "$keychain"; then security delete-keychain "$keychain"; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: signed-rnnr
           path: apps/rnnr/.build/release-*/*
@@ -81,7 +81,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: signed-rnnr
           path: candidate

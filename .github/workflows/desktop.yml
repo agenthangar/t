@@ -37,7 +37,7 @@ jobs:
         run: |
           npx playwright install --with-deps chromium
           npm run test:ui
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: desktop-visual-qa
@@ -52,7 +52,7 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: desktop/package-lock.json
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
       - uses: dtolnay/rust-toolchain@stable
@@ -71,7 +71,7 @@ jobs:
       - name: Archive app preserving permissions and symlinks
         working-directory: desktop
         run: ditto -c -k --sequesterRsrc --keepParent 'src-tauri/target/release/bundle/macos/t Workspace.app' src-tauri/target/release/bundle/macos/t-workspace-macos.zip
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
           name: t-workspace-macos
           path: desktop/src-tauri/target/release/bundle/macos/t-workspace-macos.zip
