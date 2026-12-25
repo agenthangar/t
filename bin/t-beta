@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Launch a pinned t prerelease with separate shell, agent and tmux state."""
+
+import hashlib
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+
+
+def private(path):
+    path.mkdir(mode=0o700, exist_ok=True)
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError(f"Expected a private directory at {path}")
+    return path
+
+
+def main():
+    os.umask(0o077)
+    root = Path(__file__).resolve().parents[1]
+    tag = (root / '.t-release-version').read_text().strip()
+    if not re.fullmatch(r'v\d+\.\d+\.\d+-beta\.[1-9]\d*', tag) or root.name != 'runtime' or root.parent.name != tag:
+        raise ValueError('Install the beta with the matching install-beta.py release asset.')
+    home = private(root.parent / 'home')
+    # Keep sockets short even when the release lives deep in a long home path.
+    suffix = hashlib.sha256(os.fsencode(root)).hexdigest()[:20]
+    sockets = private(Path('/tmp') / f't-beta-{os.getuid()}-{suffix}')
+    env = {key: value for key, value in os.environ.items()
+           if key in ('TERM', 'COLORTERM', 'COLORFGBG', 'NO_COLOR', 'LANG', 'TZ', 'USER',
+                      'LOGNAME', 'SHELL', 'COLUMNS', 'LINES') or key.startswith('LC_')}
+    env.update(HOME=str(home), ZDOTDIR=str(home), TMUX_TMPDIR=str(sockets),
+               TMPDIR=str(private(sockets / 'tmp')), T_BETA_ROOT=str(root),
+               T_NO_AUTORELOAD='1', T_NO_UPDATE_CHECK='1', T_NO_TRUST='1',
+               T_NO_MCP='1', T_NO_CODEX_HOOKS='1', T_NO_PERMISSIONS='1',
+               T_HOME=str(root), PYTHONNOUSERSITE='1', PYTHONDONTWRITEBYTECODE='1',
+               XDG_CONFIG_HOME=str(home / '.config'), XDG_CACHE_HOME=str(home / '.cache'),
+               XDG_RUNTIME_DIR=str(private(sockets / 'run')), XDG_STATE_HOME=str(home / '.local/state'),
+               XDG_DATA_HOME=str(home / '.local/share'), CODEX_HOME=str(home / '.codex'),
+               CLAUDE_CONFIG_DIR=str(home / '.claude'), GH_CONFIG_DIR=str(home / '.config/gh'),
+               PATH=os.pathsep.join([str(root / 'bin'), *[d for d in os.get_exec_path() if os.path.isabs(d)]]))
+    os.execvpe('zsh', ['zsh', '-lic', 't "$@"', 't-beta', *sys.argv[1:]], env)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError) as exc:
+        sys.exit(f't-beta: {exc}')

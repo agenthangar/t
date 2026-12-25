@@ -675,6 +675,11 @@ if __name__ == "__main__":
     # Select before importing any repository helper, preserving one source for
     # this command and its login-shell children. Never change user-wide links.
     _dev_source = Path(__file__).resolve().parent.parent
+    if ((_dev_source / '.t-beta-channel').is_file() and (_dev_source / '.t-release-version').is_file()
+            and (os.environ.get('T_BETA_ROOT') != str(_dev_source)
+                 or Path.home() != _dev_source.parent / 'home')):
+        launcher = _dev_source / 'bin/t-beta'
+        os.execv(sys.executable, [sys.executable, str(launcher), *sys.argv[1:]])
     _dev = runpy.run_path(str(_dev_source / 'libexec/t_dev.py'))
     try:
         _dev_selected = (_dev_source if sys.argv[1:2] in (['__runtime-reconcile'], ['__data-migrate'])
@@ -10239,6 +10244,9 @@ def _t_release_version(source):
             capability = fh.read().strip()
     except (OSError, UnicodeError):
         return None
+    if (os.path.isfile(os.path.join(source, ".t-beta-channel")) and capability == "1"
+            and re.fullmatch(r"v\d+\.\d+\.\d+-beta\.[1-9]\d*", version)):
+        return version
     return version if _T_RELEASE_TAG.fullmatch(version) and capability == "1" else None
 
 
@@ -10868,6 +10876,9 @@ def cmd_apps(cfg, args):
 
 
 def cmd_update(cfg, args):
+    if os.environ.get('T_BETA_ROOT'):
+        print("Use the new beta's install-beta.py asset to update t-beta.", file=sys.stderr)
+        return 1
     if getattr(args, "all", False):
         return _t_update_all(cfg, args)
     result = _cmd_update_t(cfg, args)

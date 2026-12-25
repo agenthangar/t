@@ -21,6 +21,9 @@ from urllib.request import urlopen
 
 RELEASES = "https://github.com/agenthangar/t/releases"
 VERSION = re.compile(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
+# The beta builder pins both values in the standalone prerelease asset.
+BETA_PIN = None
+BETA_VERSION = re.compile(VERSION.pattern[:-2] + r"-beta\.[1-9][0-9]*\Z")
 SHA256 = re.compile(r"([0-9a-fA-F]{64})[ \t]+\*?t\.tar\.gz\Z")
 OWNED_LINKS = (
     ("bin/t", "bin/t"),
@@ -82,7 +85,8 @@ def validate_tree(root, expected_version=None):
     if (root / ".t-install-version").read_text().strip() != "1":
         raise ValueError("unsupported t installer capability")
     version = (root / ".t-release-version").read_text().strip()
-    if not VERSION.fullmatch(version) or (expected_version and version != expected_version):
+    allowed = BETA_VERSION if BETA_PIN else VERSION
+    if not allowed.fullmatch(version) or (expected_version and version != expected_version):
         raise ValueError("invalid or unexpected t release version")
     for name in ("install.sh", "bin/t", "bin/claude-stamp-tmux",
                  "bin/cursor-beam", "scripts/install-release.py"):
@@ -376,7 +380,89 @@ def install_rn(archive, checksums, base, home, requested_version=None):
     return link
 
 
+def beta_directory(path):
+    path.mkdir(mode=0o700, exist_ok=True)
+    if path.is_symlink() or not path.is_dir() or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o077:
+        raise ValueError('expected a private directory at ' + str(path))
+    return path
+
+
+def beta_main(argv=None):
+    tag, digest = BETA_PIN
+    if not BETA_VERSION.fullmatch(tag) or not re.fullmatch('[0-9a-f]{64}', digest):
+        raise ValueError('invalid beta release pin')
+    parser = argparse.ArgumentParser(description='Install or unlink the isolated t beta ' + tag)
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument('--archive', type=Path, help='use an already downloaded t-beta.tar.gz')
+    options.add_argument('--rollback', action='store_true', help='unlink this beta and preserve all sessions and data')
+    args = parser.parse_args(argv)
+    os.umask(0o077)
+    data = Path.home() / '.local/share'
+    data.mkdir(parents=True, exist_ok=True)
+    base = beta_directory(data / 't-beta')
+    link = beta_directory(base / 'bin') / 't-beta'
+    versions = beta_directory(base / 'versions')
+    dest = versions / tag
+    root = dest / 'runtime'
+    target = root / 'bin/t-beta'
+    # Serialize activation and rollback. Neither operation removes a runtime.
+    with os.fdopen(os.open(base / '.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), 'r+b') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if link.is_symlink():
+            old = Path(os.readlink(link))
+            if (old.parent.name != 'bin' or old != versions / old.parents[2].name / 'runtime/bin/t-beta'
+                    or not BETA_VERSION.fullmatch(old.parents[2].name)):
+                raise ValueError('refusing to replace an unrelated command')
+        elif link.exists():
+            raise ValueError('refusing to replace an unrelated command')
+        if args.rollback:
+            if link.is_symlink():
+                if old != target:
+                    raise ValueError('another beta is active, leaving it in place')
+                link.unlink()
+            print('Stable t is unchanged. Beta sessions and data are preserved in ' + str(dest))
+            return 0
+        if args.archive:
+            with args.archive.open('rb') as stream:
+                archive = stream.read(MAX_ARCHIVE + 1)
+        else:
+            archive = download(f'{RELEASES}/download/{tag}/t-beta.tar.gz')
+        if len(archive) > MAX_ARCHIVE or hashlib.sha256(archive).hexdigest() != digest:
+            raise ValueError('beta archive checksum mismatch')
+        beta_directory(dest)
+        home = beta_directory(dest / 'home')
+        with tempfile.TemporaryDirectory(dir=dest) as workspace:
+            stage = Path(workspace) / 'runtime'
+            stage.mkdir(mode=0o700)
+            extract_verified(archive, stage, tag)
+            if not os.access(stage / 'bin/t-beta', os.X_OK) or not (stage / '.t-beta-channel').is_file():
+                raise ValueError('beta launcher missing')
+            if root.is_symlink() or (root.exists() and not trees_match(stage, root)):
+                raise ValueError('installed beta differs, refusing to overwrite it')
+            if not root.exists():
+                stage.rename(root)
+            entry = home / '.zshrc'
+            shell = 'export PATH="$T_BETA_ROOT/bin:$PATH"\nsource "$T_BETA_ROOT/t.plugin.zsh"\n'
+            if entry.is_symlink() or (entry.exists() and entry.read_text() != shell):
+                raise ValueError('unexpected beta shell configuration')
+            if not entry.exists():
+                with entry.open('x') as file:
+                    file.write(shell)
+            temp = Path(workspace) / 'activate'
+            temp.symlink_to(target)
+            temp.replace(link)
+        print('Installed ' + tag + ' at ' + str(link))
+        print('Check it with ' + str(link) + ' --version')
+        return 0
+
+
 def main(argv=None):
+    if BETA_PIN:
+        try:
+            return beta_main(argv)
+        except (OSError, ValueError, tarfile.TarError) as error:
+            print("t beta install: " + str(error), file=sys.stderr)
+            return 1
     parser = argparse.ArgumentParser(description="Install a verified t release without Git checkout")
     parser.add_argument("--version", help="exact release tag, for example v1.2.3")
     parser.add_argument("--install-dir", help="base directory containing releases/")

@@ -98,6 +98,8 @@ def specification(agent):
 
 
 def run(*args):
+    if os.environ.get('T_BETA_ROOT'):
+        raise ValueError('System background services are unavailable in the isolated beta.')
     return subprocess.run(['launchctl', *args], capture_output=True, text=True, timeout=8)
 
 

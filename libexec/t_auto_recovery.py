@@ -620,6 +620,8 @@ def setup_note():
 
 
 def configure(value, expected, *, enroll_live=True, launch=True):
+    if os.environ.get('T_BETA_ROOT'):
+        raise ValueError('System recovery services are unavailable in the isolated beta.')
     if read(settings_path()).get('enabled', False) != expected:
         raise ValueError('recovery configuration changed while editing; reopen t config')
     if value and activation_error():
