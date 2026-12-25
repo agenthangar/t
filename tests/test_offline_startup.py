@@ -332,7 +332,7 @@ def test_saved_pause_policy_supervises_configured_retries(offline, monkeypatch):
     local = load_script(ROOT/'libexec/t_local_inference.py', 'startup_policy_test')
     calls = []
     monkeypatch.setattr(local.subprocess, 'call', lambda argv: calls.append(argv) or 17)
-    monkeypatch.setattr(local, 'helper', lambda name: {'launch_options': lambda *a: None,
+    monkeypatch.setattr(local, 'helper', lambda name: {'enabled': lambda: False, 'launch_options': lambda *a: None,
         'supervise': lambda argv, chosen, cwd: calls.append((argv, chosen['cloud_retry_seconds'])) or 17})
     assert local.lead(['codex'], chosen=dict(policy(), on_cloud_failure='pause')) == 17
     assert calls == [(['codex'], 300)]

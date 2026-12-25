@@ -922,19 +922,22 @@ def recovery_ui(frontend=None, terminal=None):
             frontend.send_signal(signal.SIGWINCH)
 
 
-def choose_local(ui, local, chosen, reason='Cloud connection lost', failed=False, blocked='', startup=False):
+def choose_local(ui, local, chosen, reason='Cloud connection lost', failed=False, blocked='', startup=False, *, screenshots=0):
     """A ready model is the action: no details or confirmation screen in between."""
     values, disabled, notes = {}, {}, {}
     try:
         models = local['catalogue'](context=chosen['context_tokens'])['models']
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         models, reason = [], 'Model catalogue unavailable: '+str(exc)
-    eligible = [row for row in models if row.get('ready') and row.get('fit') is True]
+    eligible = [row for row in models if row.get('ready') and row.get('fit') is True
+                and (not screenshots or 'image' in (row.get('input_modalities') or []))]
     selected = next((i for i, row in enumerate(eligible)
                      if (row['provider'], row['model']) == (chosen['provider'], chosen['model'])), 0)
     action = 'Start locally' if startup else 'Continue locally'
     rows = [('local', action)]
     context = [reason, 'This session only.']
+    if screenshots:
+        context.append(f'Screenshots to transfer: {screenshots}. Requires image support.')
     if blocked:
         context.append(blocked)
     unavailable = [row for row in models if row not in eligible]
@@ -942,7 +945,9 @@ def choose_local(ui, local, chosen, reason='Cloud connection lost', failed=False
         if (row['provider'], row['model']) == (chosen['provider'], chosen['model'])), None)
     if unavailable:
         context.append(f'{len(unavailable)} local model(s) unavailable.')
-    if configured_unavailable is not None:
+    if configured_unavailable is not None and screenshots and 'image' not in (configured_unavailable.get('input_modalities') or []):
+        context.append(configured_unavailable['model'].split('/')[-1] + ' has no verified image support.')
+    elif configured_unavailable is not None:
         row = configured_unavailable
         fit = '✓' if row.get('fit') is True else '✕' if row.get('fit') is False else '?'
         context.append(row['model'].split('/')[-1]+' · '+row['provider']+' · Unavailable · Memory fit '+fit+' · '+
@@ -1137,7 +1142,7 @@ def recover(argv, chosen, cwd, lifecycle_observer=None):
     while True:
         directory = root / str(attempt)
         directory.mkdir(mode=0o700)
-        checkpoint = Checkpoint(directory, cwd, seed=seed, handoff=handoff)
+        checkpoint = Checkpoint(directory, cwd, seed=seed, handoff=handoff, allow_images=True)
         attempt += 1
         def cloud_monitor(cp, frontend, terminal):
             if not cp.due():
@@ -1146,7 +1151,8 @@ def recover(argv, chosen, cwd, lifecycle_observer=None):
             try:
                 cp.prompt()
                 with recovery_ui(frontend, terminal) as ui:
-                    choice = choose_local(ui, local, selected)
+                    choice = (choose_local(ui, local, selected, screenshots=len(cp.attachments))
+                              if cp.attachments else choose_local(ui, local, selected))
                 if choice and cp.due() and cp.outage() == outage:
                     cp.prompt()  # Revalidate after interactive time before stopping the source.
                     return choice
@@ -1179,7 +1185,7 @@ def recover(argv, chosen, cwd, lifecycle_observer=None):
                 private_write(directory/'status.json', {'state': 'startup_failed', 'reason': 'Cloud startup unavailable'})
                 with recovery_ui() as ui, startup_attachment(cwd):
                     choice = choose_local(ui, local, selected, 'Cloud startup unavailable. No conversation was started.',
-                                          startup=True, blocked=blocked)
+                                          startup=True, blocked=blocked, screenshots=len(checkpoint.attachments))
                 if choice == 'retry':
                     continue
                 if choice is None:
@@ -1219,6 +1225,8 @@ def recover(argv, chosen, cwd, lifecycle_observer=None):
                 offered = True
                 try:
                     cp.prompt('cloud')
+                    if cp.attachments:
+                        raise ValueError('Review screenshots before resuming in the cloud. Local session retained.')
                     with recovery_ui(frontend, terminal) as ui:
                         # A queued native turn may have arrived before the frontend stopped.
                         if cp.active:
@@ -1234,14 +1242,16 @@ def recover(argv, chosen, cwd, lifecycle_observer=None):
                 return None
             def runner(local_argv, env):
                 # UI uses the same isolated home and permissions as its local backend.
-                native = continuation + (['--', handoff] if handoff else [])
+                images = [arg for path in checkpoint.attachment_paths() for arg in ('--image', path)]
+                native = continuation + images + (['--', handoff] if handoff else [])
                 options = local_server_options(local_argv)
                 return supervise(native, dict(selected, on_cloud_failure='pause'), cwd, monitor=local_monitor,
                                  checkpoint=checkpoint, env=env, server_options=options)
             status = {'state': 'starting_local', 'provider': selected.get('provider'), 'model': selected['model']}
             private_write(directory/'status.json', status)
             try:
-                outcome = local['lead'](continuation + (['--', handoff] if handoff else []), cwd=cwd,
+                images = [arg for path in checkpoint.attachment_paths() for arg in ('--image', path)]
+                outcome = local['lead'](continuation + images + (['--', handoff] if handoff else []), cwd=cwd,
                                        chosen=dict(selected, mode='local-only', on_cloud_failure='pause'), runner=runner)
                 if not isinstance(outcome, dict):
                     private_write(directory/'status.json', dict(status, state='local_exited', exit_code=outcome))
@@ -1270,7 +1280,7 @@ def recover(argv, chosen, cwd, lifecycle_observer=None):
                 reason += ' '+blocked
         private_write(directory/'status.json', {'state': 'local_stopped', 'reason': reason})
         with recovery_ui() as ui:
-            selection = choose_local(ui, local, selected, 'Local launch failed: '+reason, failed=True, blocked=blocked)
+            selection = choose_local(ui, local, selected, 'Local launch failed: '+reason, failed=True, blocked=blocked, screenshots=len(checkpoint.attachments))
         if selection is None:
             print('Task paused. Checkpoint retained: '+str(root), file=sys.stderr)
             return 1

@@ -60,8 +60,8 @@ def test_start_offline_offers_local_model_before_cloud_bootstrap(tmp_path, monke
         'lead': lambda argv, **kwargs: launches.append((argv, kwargs['chosen'])) or 0,
     })
 
-    def picker(ui, local, selected, reason, *, startup, blocked):
-        assert startup and not blocked
+    def picker(ui, local, selected, reason, *, startup, blocked, screenshots):
+        assert startup and not blocked and screenshots == 0
         return dict(selected, model='selected-model')
 
     monkeypatch.setattr(offline, 'choose_local', picker)

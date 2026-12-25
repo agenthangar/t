@@ -1,6 +1,7 @@
 """Public workflow/save/launch journeys with owned fixture transports and private tmux."""
 import base64
 import json
+import re
 from pathlib import Path
 import shlex
 import shutil
@@ -39,7 +40,8 @@ def _journey(lifecycle, screenshot):
             return None
         # Each state paints a new title. Only inspect output since the preceding key.
         current = output[step_bytes[0]:].decode(errors='replace')
-        if '  ' + menu_titles[step[0]] + '\r\n' in current:
+        current = re.sub(r'\x1b\[[0-9;?]*[a-zA-Z]', '', current)
+        if menu_titles[step[0]] in (line.strip() for line in current.splitlines()):
             step[0] += 1
             step_bytes[0] = len(output)
             return next(menu_steps)

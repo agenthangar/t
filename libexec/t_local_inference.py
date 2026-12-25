@@ -74,14 +74,16 @@ def policy(value=None):
 
 def effective(workspace):
     w = helper('t_workflow')
-    doc, _ = w['load']()
+    doc, saved = w['load']()
+    if not saved:
+        return None  # An unconfigured installation uses the native agent.
     sync = helper('t_workflow_sync')
     scoped = w['tool_document'](doc, 'codex')
     selected = sync['launch_policy'](w, scoped, workspace)
     if selected is None and ('local-only' in json.dumps(scoped)):
         raise ValueError('Cannot resolve local-only workflow scope; refusing cloud fallback')
     if selected and not selected['enabled']:
-        return dict(DEFAULT, mode='disabled')
+        return None
     return policy(selected.get('inference')) if selected else None
 
 

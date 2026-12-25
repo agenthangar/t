@@ -247,6 +247,10 @@ class Activity:
         self.active = 0
         self.failed = False
         self.metadata = {}
+        self.session = None
+        if role and not os.environ.get('T_RECOVERY_DISABLE'):
+            self.session = runpy.run_path(str(Path(__file__).with_name('t_session_inference.py')))['Activity'](
+                model, role, workspace, sid, ident)
 
     def __enter__(self):
         if self.session:
