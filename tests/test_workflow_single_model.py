@@ -792,14 +792,40 @@ def test_implementation_worker_and_main_session_display_separate_efforts(workflo
 def test_stage_checkboxes_select_schedule_without_changing_workers(workflow, t_mod, scope, selected):
     cfg = SimpleNamespace(repos={'api': '/repo'}, _workflow_document=legacy_defaults(workflow))
     original = copy.deepcopy(cfg._workflow_document)
-    ui = InspectMenu(['stages_enabled', selected, ('palette_stage', 'workflow', 'planning'),
-                      ('palette_stage', 'workflow', 'review'), 'back'])
+    ui = InspectMenu(['stage_plan', *[('toggle', ('stage', role)) for role in workflow.SEPARATE_STAGES if role not in selected], 'back', 'back'])
     target = {'name': 'standard'} if scope == 'named' else {'repository': '/repo'}
     t_mod._workflow_policy_menu(ui, cfg, vars(workflow), **target)
     policy = (cfg._workflow_document['workflows']['standard'] if scope == 'named' else
               workflow.effective(cfg._workflow_document, '/repo'))
     assert workflow.stage_plan(policy, 'workflow') == selected
     assert workflow.model_stages(policy) == workflow.model_stages(original['workflows']['standard'])
+    picker = ui.views[1]
+    assert picker[0] == 'Select stages'
+    assert picker[2]['row_marks'] == {('stage', role): '✓' for role in workflow.SEPARATE_STAGES}
+    assert picker[2]['focused_shortcuts']['space'] == 'toggle'
+    assert ui.views[-1][2]['values']['stage_plan'] == (', '.join(('Plan' if stage == 'planning' else stage.title()) for stage in selected) or 'No stages')
+    for stage in ('planning', 'implementation', 'review'):
+        assert policy[stage] == original['workflows']['standard'][stage]
+    if scope == 'repository':
+        assert cfg._workflow_document['workflows'] == original['workflows']
+    assert not workflow.config_path().exists()
+
+
+@pytest.mark.parametrize('scope', ['named', 'repository'])
+@pytest.mark.parametrize('selected', [[], ['planning'], ['implementation'], ['review'],
+    ['planning', 'implementation'], ['planning', 'review'], ['implementation', 'review'],
+    ['planning', 'implementation', 'review']])
+def test_stage_checkboxes_select_independent_helpers(workflow, t_mod, scope, selected):
+    cfg = SimpleNamespace(repos={'api': '/repo'}, _workflow_document=workflow.defaults())
+    original = copy.deepcopy(cfg._workflow_document)
+    plan = ('palette_stage', 'workflow', 'planning')
+    review = ('palette_stage', 'workflow', 'review')
+    ui = InspectMenu(['stages_enabled', selected, plan, review, 'back'])
+    target = {'name': 'standard'} if scope == 'named' else {'repository': '/repo'}
+    t_mod._workflow_policy_menu(ui, cfg, vars(workflow), **target)
+    policy = (cfg._workflow_document['workflows']['standard'] if scope == 'named' else
+              workflow.effective(cfg._workflow_document, '/repo'))
+    assert workflow.model_stages(policy) == selected
     picker = ui.views[1]
     assert picker[0] == 'Use multiple models'
     assert picker[1] == [('', 'Use lead model for all stages'), ('planning', 'Plan'),
@@ -814,14 +840,91 @@ def test_stage_checkboxes_select_schedule_without_changing_workers(workflow, t_m
     assert ('implementation' in rows) is ('implementation' in selected)
     assert ('main_model' in rows) is ('implementation' not in selected)
     assert ('main_effort' in rows) is ('implementation' not in selected)
+    assert plan in rows and review in rows
     assert (('stage_model', 'planning') in dict(ui.views[-2][1])) is ('planning' in selected)
     assert (('stage_model', 'review') in rows) is ('review' in selected)
-    assert values['stages_enabled'] == (', '.join(stage.title() for stage in selected) if selected else 'No · one model')
+    phase_titles = {'planning': 'Plan', 'implementation': 'Build', 'review': 'Review'}
+    assert values['stages_enabled'] == (', '.join(phase_titles[stage] for stage in selected) if selected else 'No · one model')
     for stage in ('planning', 'implementation', 'review'):
         assert policy[stage] == original['workflows']['standard'][stage]
     if scope == 'repository':
         assert cfg._workflow_document['workflows'] == original['workflows']
     assert not workflow.config_path().exists()
+
+
+@pytest.mark.parametrize('selected', [None, ['review']])
+@pytest.mark.parametrize('scope', ['named', 'repository'])
+def test_model_checkboxes_cancel_and_unchanged_do_not_create_overrides(workflow, t_mod, selected, scope):
+    cfg = SimpleNamespace(repos={'api': '/repo'}, _workflow_document=workflow.defaults())
+    initial = copy.deepcopy(cfg._workflow_document)
+    target = {'name': 'standard'} if scope == 'named' else {'repository': '/repo'}
+    t_mod._workflow_policy_menu(Menu(['stages_enabled', selected, 'back']), cfg, vars(workflow), **target)
+    assert cfg._workflow_document == initial
+    assert not workflow.config_path().exists()
+
+
+@pytest.mark.parametrize('scope', ['named', 'repository'])
+@pytest.mark.parametrize('answer', [[''], []])
+def test_one_model_choice_disables_stages_and_retains_workflow_settings(workflow, t_mod, scope, answer):
+    document = workflow.defaults()
+    policy = workflow.select_model_stages(document['workflows']['standard'], ['planning', 'review'])
+    policy.update(session_defaults={'codex': {'model': 'session-model', 'effort': 'high'}},
+                  permissions={'codex': 'auto'}, behaviors={'pr_review': 'skip', 'cli_launch': 'on_request'},
+                  instructions='Retain these workflow instructions.')
+    document = workflow.update(document, policy, name='standard')
+    cfg = SimpleNamespace(repos={'api': '/repo'}, _workflow_document=document)
+    initial = copy.deepcopy(document)
+    target = {'name': 'standard'} if scope == 'named' else {'repository': '/repo'}
+    ui = InspectMenu(['stages_enabled', answer, 'back'])
+    t_mod._workflow_policy_menu(ui, cfg, vars(workflow), **target)
+    actual = cfg._workflow_document['workflows']['standard'] if scope == 'named' else workflow.effective(cfg._workflow_document, '/repo')
+    assert actual == dict(policy, stages_enabled=False)
+    assert workflow.model_stages(actual) == []
+    assert ui.views[-1][2]['values']['stages_enabled'] == 'No · one model'
+    assert 'main_model' in dict(ui.views[-1][1])
+    assert 'planning' not in dict(ui.views[-1][1]) and 'review' not in dict(ui.views[-1][1])
+    before = copy.deepcopy(cfg._workflow_document)
+    reopened = InspectMenu(['stages_enabled', [''], 'back'])
+    t_mod._workflow_policy_menu(reopened, cfg, vars(workflow), **target)
+    assert reopened.views[1][2]['marked'] == {0}
+    assert cfg._workflow_document == before
+    assert document == initial
+    assert not workflow.config_path().exists()
+
+
+def test_one_model_choice_on_inherited_disabled_workflow_is_noop(workflow, t_mod):
+    document = workflow.defaults()
+    document['workflows']['standard']['stages_enabled'] = False
+    cfg = SimpleNamespace(repos={'api': '/repo'}, _workflow_document=document)
+    initial = copy.deepcopy(document)
+    t_mod._workflow_policy_menu(Menu(['stages_enabled', [''], 'back']), cfg, vars(workflow), repository='/repo')
+    assert cfg._workflow_document == initial
+    assert not cfg._workflow_document['repositories']
+    assert not workflow.config_path().exists()
+
+
+def test_stage_checkboxes_retain_choices_and_keep_main_work_editable(workflow, t_mod):
+    document = workflow.defaults()
+    policy = document['workflows']['standard']
+    policy['planning'] = {'model': 'planning-only', 'effort': 'high'}
+    policy['review'] = {'model': 'review-only', 'effort': 'low'}
+    policy = workflow.select_model_stages(policy, ['implementation', 'review'])
+    document = workflow.update(document, policy, name='standard')
+    cfg = SimpleNamespace(repos={}, _workflow_document=document)
+    ui = InspectMenu(['implementation', 'effort', 'high', 'stages_enabled', [],
+                      'stages_enabled', ['planning'], 'back'])
+    t_mod._workflow_policy_menu(ui, cfg, vars(workflow), name='standard')
+    policy = cfg._workflow_document['workflows']['standard']
+    assert policy['implementation']['effort'] == 'high'
+    assert policy['planning'] == {'model': 'planning-only', 'effort': 'high'}
+    assert policy['review'] == {'model': 'review-only', 'effort': 'low'}
+    assert workflow.model_stages(policy) == ['planning']
+    pickers = [view for view in ui.views if view[0] == 'Use multiple models']
+    assert pickers[0][2]['marked'] == {2, 3}
+    assert pickers[1][2]['marked'] == {0}
+    reopened = InspectMenu(['stages_enabled', None, 'back'])
+    t_mod._workflow_policy_menu(reopened, cfg, vars(workflow), name='standard')
+    assert reopened.views[1][2]['marked'] == {1}
 
 
 @pytest.mark.parametrize('selected', [None, ['planning', 'review']])

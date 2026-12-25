@@ -135,13 +135,38 @@ def test_stage_and_runner_resets_are_scoped(workflow, t_mod):
     policy['runners'] = dict(copy.deepcopy(workflow.RUNNER_DEFAULT), timeout_seconds=42)
     policy['model_stages'] = ['planning']
     policy['stages_enabled'] = True
-    menu = ToolMenu([('palette_stage', 'workflow', 'planning'), ('stage_model', 'planning'),
-                     'reset', 'stages_enabled', ['__default__'], 'back'])
-    t_mod._workflow_policy_menu(menu, cfg, vars(workflow), name='standard')
+    policy['stage_plan'] = {'workflow': ['planning']}
+    ui = ToolMenu(['stage_plan', 'reset', 'reset', 'back', 'back'])
+    t_mod._workflow_policy_menu(ui, cfg, vars(workflow), name='standard')
     after = cfg._workflow_document['workflows']['standard']
     assert after['planning'] == policy['planning']
     assert workflow.stage_plan(after, 'workflow') == workflow.stage_plan(workflow.defaults()['workflows']['standard'], 'workflow')
     assert after['model_stages'] == ['planning'] and after['stages_enabled']
+    assert after['behaviors'] == policy['behaviors']
+    t_mod._workflow_runners_menu(ToolMenu(['reset', 'back']), cfg, vars(workflow), name='standard')
+    assert 'runners' not in cfg._workflow_document['workflows']['standard']
+    default = workflow.reset_policy(after, 'inference')
+    assert 'inference' not in default
+    permission = dict(copy.deepcopy(workflow.DEFAULT), permissions={'codex': 'full', 'claude': 'manual'})
+    assert workflow.reset_policy(permission, 'permissions')['permissions'] == {'claude': 'manual'}
+    with pytest.raises(ValueError, match='reset scope'):
+        workflow.reset_policy(after, 'nope')
+
+
+def test_model_defaults_and_runner_resets_are_scoped(workflow, t_mod):
+    cfg = config(workflow)
+    policy = cfg._workflow_document['workflows']['standard']
+    policy['planning']['model'] = 'custom'
+    policy['behaviors'] = {'pr_review': 'skip'}
+    policy['runners'] = dict(copy.deepcopy(workflow.RUNNER_DEFAULT), timeout_seconds=42)
+    policy['model_stages'] = ['planning']
+    policy['stages_enabled'] = True
+    menu = ToolMenu([('palette_stage', 'workflow', 'planning'), ('stage_model', 'planning'),
+                     'reset', 'stages_enabled', ['__default__'], 'back'])
+    t_mod._workflow_policy_menu(menu, cfg, vars(workflow), name='standard')
+    after = cfg._workflow_document['workflows']['standard']
+    assert after['planning'] == workflow.DEFAULT['planning']
+    assert after['model_stages'] == ['review'] and 'stages_enabled' not in after
     assert after['behaviors'] == policy['behaviors']
     t_mod._workflow_runners_menu(ToolMenu(['reset', 'back']), cfg, vars(workflow), name='standard')
     assert 'runners' not in cfg._workflow_document['workflows']['standard']

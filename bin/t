@@ -3811,7 +3811,7 @@ def _workflow_behaviors_menu(ui, helper, policy, runners=None, entry=(), *, stag
                 return changed
             focus = next(i for i, row in enumerate(rows) if row[0] == section)
             changed = reset if section == 'reset' else _workflow_behavior_section(
-                ui, helper, changed, section, runners=runners, entry=child_entry)
+                ui, helper, changed, section, runners=runners, entry=child_entry, stages=stages)
 
     except KeyboardInterrupt as exc:
         if not hasattr(exc, "workflow_policy"):
@@ -3854,7 +3854,10 @@ def _workflow_behavior_section(ui, helper, policy, section, runners=None, entry=
                 changed = reset
                 continue
             if choice in children:
-                changed = _workflow_behavior_section(ui, helper, changed, choice, runners=runners, entry=child_entry)
+                changed = _workflow_behavior_section(ui, helper, changed, choice, runners=runners, entry=child_entry, stages=stages)
+                continue
+            if choice == "stages":
+                changed = stages(changed, section)
                 continue
             if choice == "runners":
                 if runners:
@@ -4193,8 +4196,8 @@ _WORKFLOW_OPEN_SECTIONS = {
     'previews': ('behaviors', 'local_preview'),
     'frontend-preview': ('behaviors', 'local_preview', 'frontend'),
     'cli-preview': ('behaviors', 'local_preview', 'cli'),
-    'tests': ('behaviors', 'tests'),
-    'test-runners': ('behaviors', 'tests', 'runners'),
+    'tests': ('behaviors', 'before_pr'),
+    'test-runners': ('behaviors', 'before_pr', 'runners'),
     'job-watching': ('job_watching',),
     'permissions': ('permissions',),
     'mcp': ('mcp',),
@@ -4209,7 +4212,6 @@ _WORKFLOW_OPEN_SECTIONS = {
 
 
 def _workflow_policy_menu(ui, cfg, helper, repository=None, name=None, entry=(), *, native_only=False, shared=False):
-    config_layout = shared and name is not None
     default = cfg._workflow_document["default"]
     title = (f"Workflow · {'Default' if name == default else name}" if name else
              "Customize only this repository")
@@ -4237,7 +4239,7 @@ def _workflow_policy_menu(ui, cfg, helper, repository=None, name=None, entry=(),
                 rows.append(('stage_plan', 'Select stages ›'))
             palette_stages = _workflow_palette_stages(helper, policy)
             first = entry[0] if entry else None
-            if first in stages and first in dict(palette_stages):
+            if first in stages and first != "implementation" and first in dict(palette_stages):
                 expanded_stage = ('palette_stage', 'workflow', first)
                 first = ('stage_model', first)
             stage_rows, swatches = _workflow_background_rows(helper, policy, palette_stages, 'workflow', expanded_stage)
@@ -4246,6 +4248,8 @@ def _workflow_policy_menu(ui, cfg, helper, repository=None, name=None, entry=(),
                 stage_index = next((index for index, (key, _) in enumerate(rows) if key == expanded_stage), None)
                 if stage_index is not None:
                     rows.insert(stage_index + 3, (('stage_model', expanded_stage[2]), '    Model settings ›'))
+            if name and not native_only:
+                rows.append(('short_name', 'Short name'))
             rows.append(('session_backgrounds', 'Session colors ›'))
             if not local_only:
                 rows.append(("stages_enabled", "Use multiple models"))
@@ -4288,6 +4292,7 @@ def _workflow_policy_menu(ui, cfg, helper, repository=None, name=None, entry=(),
                 values['stage_model', expanded_stage[2]] = values[expanded_stage[2]]
             values["inference"] = policy.get("inference", {}).get("mode", "manual")
             values["enabled"] = "enabled" if policy["enabled"] else "disabled"
+            values["stages_enabled"] = ", ".join(helper['WORKFLOW_PHASES'][stage][0] for stage in stages) if stages else "No · one model"
             if name:
                 using = sum(item['using'] for item in _workflow_assignment_rows(cfg, helper, name))
                 values['repositories'] = f"{using} using this workflow"
@@ -4400,6 +4405,35 @@ def _workflow_policy_menu(ui, cfg, helper, repository=None, name=None, entry=(),
                 changed = reset
                 if config_layout and name == default and cfg._workflow_before is None:
                     cfg._workflow_activate = True
+            elif choice == "stages_enabled":
+                backed = []
+                phases = helper['WORKFLOW_PHASES']
+                default_policy = helper['tool_defaults'](agent)['workflows']['standard']
+                default_models = ', '.join(phases[key][0] for key in helper['model_stages'](default_policy))
+                choices = [('', 'Use lead model for all stages'),
+                           *((key, title) for key, (title, _) in phases.items()),
+                           ('__default__', 'Use default · ' + (default_models or 'One model'))]
+                inherited = 'Uses the lead model'
+                picked = ui.pick("Use multiple models", choices, multi=True,
+                                 values={'delivery': inherited}, disabled={'delivery': inherited},
+                                 marked={i for i, (key, _) in enumerate(choices) if key in stages} or {0},
+                                 empty_choice="", exclusive_choices=('__default__',),
+                                 sections={'__default__': 'Default'}, on_back=backed.extend, back_label="keep & back")
+                if picked is None and backed:
+                    picked = backed
+                if picked is not None:
+                    changed = (helper['reset_policy'](policy, 'model_stages', agent) if '__default__' in picked else
+                               helper["select_model_stages"](policy, [] if "" in picked else picked))
+            elif choice in stages:
+                stage = choice
+                stage_title = _workflow_stage_title(stage) + (" · worker" if stage == "implementation" and helper["implementation_worker"](policy) else "")
+                field = ui.pick(stage_title, [("model", "Model")] + ([] if agent == "cursor" else [("effort", "Reasoning effort")]) + [("speed", "Speed"), ("reset", "Reset to defaults"), ("back", "Back")],
+                                values={"model": policy[stage]["model"], "effort": _workflow_effort(policy[stage]["effort"], stage),
+                                        "speed": policy[stage].get('speed', 'Inherit current parent speed'),
+                                        'reset': _workflow_reset_value(policy[stage], helper['DEFAULT'][stage])}, sections={'reset': 'Manage'})
+                if field in (None, "back"):
+                    continue
+                changed = _workflow_stage_model_field(ui, cfg, helper, policy, agent, stage, field)
             elif choice == "stage_plan":
                 _workflow_stages_menu(ui, cfg, helper, repository, name, shared=shared)
                 continue
@@ -4423,7 +4457,7 @@ def _workflow_policy_menu(ui, cfg, helper, repository=None, name=None, entry=(),
                     else:
                         changed["inference"] = selected
             elif choice == "frontend_design":
-                changed = _workflow_frontend_design_menu(ui, cfg, helper, policy, repository, name, *child_entry)
+                changed = _workflow_frontend_design_menu(ui, cfg, helper, policy, repository, name, *child_entry, shared=shared)
                 document = cfg._workflow_document
             elif choice == "cli_preview":
                 changed = _workflow_behavior_section(ui, helper, policy, "cli",
@@ -4811,7 +4845,8 @@ def _workflow_frontend_design_menu(ui, cfg, helper, policy, repository=None, nam
         while True:
             behaviors = changed.get('behaviors', {})
             choice = _workflow_pick_entry(ui, entry, 'Frontend design', [('approach', 'Design approach ›'),
-                ('systems', 'Design systems ›'), ('reset', 'Reset to defaults'), ('back', 'Back')], values={
+                ('systems', 'Design systems ›'), ('preview', 'Preview settings ›'),
+                ('stages', 'Stages ›'), ('reset', 'Reset to defaults'), ('back', 'Back')], values={
                     'reset': _workflow_reset_value(changed, _workflow_reset_behaviors(helper, changed, 'design')),
                     'approach': _workflow_field_value(helper, behaviors, 'frontend_design'),
                     'systems': 'Auto-detect per repository' if helper['resolved_behaviors'](behaviors)['design_system'] == 'auto' else 'Off'},
@@ -5240,7 +5275,7 @@ def _workflow_tool_hub(ui, cfg, standalone=False, shell_pending=False, shared=Fa
         default = document["default"]
         names = [default, *sorted(name for name in document["workflows"] if name != default)]
         rows = [("customize" if name == default else "name:" + name,
-                 ("Default" if name == default else name) + " ›") for name in names]
+                 ("Default" if shared and name == default else name) + " ›") for name in names]
         workflow_rows = {key: name for (key, _), name in zip(rows, names)}
         values = {}
         for name in names:

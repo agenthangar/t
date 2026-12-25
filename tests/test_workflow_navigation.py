@@ -86,8 +86,8 @@ def test_named_open_nested_section_back_and_unavailable(workflow, t_mod, monkeyp
     args = parser.parse_args(['workflow', 'open', 'standard', 'test-runners', '--tool', 'codex'])
     assert t_mod.cmd_config(cfg, args) == 130
     assert [view[0] for view in ui.views[:4]] == [
-        'Test runners · standard', 'Tests', 'PRs, previews & tests', 'Workflow · standard']
-    assert [rows[kwargs['default']][0] for _, rows, kwargs in ui.views[1:4]] == ['runners', 'tests', 'behaviors']
+        'Test runners · standard', 'Before PR', 'PRs, previews & tests', 'Workflow · Default']
+    assert [rows[kwargs['default']][0] for _, rows, kwargs in ui.views[1:4]] == ['runners', 'before_pr', 'behaviors']
     args = parser.parse_args(['workflow', 'open', 'standard', 'inference', '--tool', 'cursor'])
     assert t_mod.cmd_config(cfg, args) == 1
     assert 'section is unavailable' in capsys.readouterr().err
@@ -333,10 +333,10 @@ def test_catalogue_hotkey_save_discard_tool_isolation(workflow, t_mod, monkeypat
     scoped = workflow.action(workflow.tool_document(full, tool), 'add', 'fast')
     workflow.save(workflow.with_tool_document(full, tool, scoped), None)
     original = workflow.load()[0]
-    keys = ['enter', 'j', 'd', 'j', 'enter'] + (['s', 'enter'] if save else ['q', 'q', 'j', 'j', 'enter'])
+    keys = ['q', 'j', 'd', 'j', 'enter'] + (['s', 'enter'] if save else ['q', 'q', 'j', 'j', 'enter'])
     ui = make_ui(t_mod, keys)
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
-    args = t_mod.build_parser().parse_args(['workflow'])
+    args = t_mod.build_parser().parse_args(['workflow', 'open', 'standard', '--tool', tool])
     assert t_mod.cmd_config(cfg, args) == (0 if save else 130)
     after = workflow.load()[0]
     assert ('fast' not in workflow.tool_document(after, tool)['workflows']) is save
