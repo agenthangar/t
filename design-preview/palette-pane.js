@@ -1,21 +1,80 @@
 'use strict';
 
 const query = new URLSearchParams(location.search);
-const appearance = query.get('appearance') === 'light' ? 'light' : 'dark';
-const usesCurrentSessions = query.get('sessions') === 'current';
+const appearance = query.get('appearance');
+const compareAppearances = appearance === 'both';
+const singleAppearance = appearance === 'light' || appearance === 'dark';
+const usesSnapshot = query.get('sessions') === 'current';
+const showsMarkerExamples = query.get('sessions') === 'markers';
+const choices = [...document.querySelectorAll('.choice')];
 const sourceLink = document.querySelector('.session-source-link');
-const alternate = new URLSearchParams(query);
-alternate.set('sessions', usesCurrentSessions ? 'markers' : 'current');
-sourceLink.href = '?' + alternate;
-sourceLink.textContent = usesCurrentSessions ? 'Marker examples' : 'Sample snapshot';
 
-document.querySelector('.pane').dataset.appearance = appearance;
-const otherAppearance = appearance === 'dark' ? 'light' : 'dark';
-const themeQuery = new URLSearchParams(query);
-themeQuery.set('appearance', otherAppearance);
+function updateSourceLink() {
+  const alternate = new URLSearchParams(query);
+  if (usesSnapshot) alternate.set('sessions', 'markers');
+  else alternate.set('sessions', 'current');
+  sourceLink.href = '?' + alternate;
+}
+
+function selectPalette(palette) {
+  document.documentElement.dataset.palette = palette;
+  for (const choice of choices) {
+    choice.setAttribute('aria-pressed', String(choice.dataset.palette === palette));
+  }
+  query.set('palette', palette);
+  history.replaceState(null, '', '?' + query);
+  updateSourceLink();
+}
+
+const initialPalette = query.get('palette');
 const appearanceLink = document.querySelector('.appearance-link');
-appearanceLink.href = '?' + themeQuery;
-appearanceLink.textContent = otherAppearance === 'light' ? 'Light mode' : 'Dark mode';
+if (singleAppearance) {
+  selectPalette('slate');
+  document.title = 'rnnr running sessions';
+  document.querySelector('h1').textContent = 'rnnr';
+  document.querySelector('main').classList.add('single-review');
+  document.querySelector('.palettes').hidden = true;
+  const [column, referenceColumn] = document.querySelectorAll('.pane-column');
+  referenceColumn.remove();
+  column.querySelector('.pane-label').hidden = true;
+  column.querySelector('.pane').dataset.appearance = appearance;
+  const otherAppearance = appearance === 'dark' ? 'light' : 'dark';
+  const alternate = new URLSearchParams(query);
+  alternate.set('appearance', otherAppearance);
+  appearanceLink.href = '?' + alternate;
+  appearanceLink.textContent = otherAppearance === 'light' ? 'Light mode' : 'Dark mode';
+} else if (compareAppearances) {
+  selectPalette('slate');
+  document.title = 'rnnr Midnight Slate light and dark';
+  document.querySelector('h1').textContent = 'Midnight Slate';
+  document.querySelector('.palettes').hidden = true;
+  const referenceQuery = new URLSearchParams(query);
+  referenceQuery.delete('appearance');
+  appearanceLink.href = '?' + referenceQuery;
+  appearanceLink.textContent = 'Compare with Nightr';
+
+  const [darkColumn, referenceColumn] = document.querySelectorAll('.pane-column');
+  darkColumn.querySelector('.pane-label').textContent = 'Dark';
+  const lightColumn = darkColumn.cloneNode(true);
+  lightColumn.querySelector('.pane-label').textContent = 'Light';
+  const lightPane = lightColumn.querySelector('.pane');
+  lightPane.dataset.appearance = 'light';
+  lightPane.setAttribute('aria-labelledby', 'running-light');
+  lightPane.querySelector('h3').id = 'running-light';
+  referenceColumn.remove();
+  darkColumn.before(lightColumn);
+} else {
+  if (choices.some(choice => choice.dataset.palette === initialPalette)) selectPalette(initialPalette);
+  const appearanceQuery = new URLSearchParams(query);
+  appearanceQuery.set('palette', 'slate');
+  appearanceQuery.set('appearance', 'both');
+  appearanceLink.href = '?' + appearanceQuery;
+}
+for (const choice of choices) {
+  choice.addEventListener('click', () => selectPalette(choice.dataset.palette));
+}
+sourceLink.textContent = usesSnapshot ? 'Marker examples' : 'Sample snapshot';
+updateSourceLink();
 
 // Render above the scrollable list so labels near its edges stay readable.
 const tooltip = document.querySelector('.pane-tooltip');
@@ -149,7 +208,8 @@ function drawFilters(rebuild = false) {
   }
 }
 
-{
+if (singleAppearance || query.get('preview') === 'filters') {
+  document.querySelector('.row-options').hidden = true;
   for (const menu of listMenus) {
     const toggle = menu.closest('.pane-head').querySelector('.session-controls-toggle');
     toggle.classList.add('quiet-filter-toggle');
@@ -196,7 +256,7 @@ function drawFilters(rebuild = false) {
     clear.onclick = () => {
       for (const selection of Object.values(selectedFilters)) selection.clear();
       drawFilters();
-      if (!usesCurrentSessions || snapshotLoaded) renderSessionLists();
+      if (!usesSnapshot || snapshotLoaded) renderSessionLists();
     };
     const actions = document.createElement('div');
     actions.className = 'filter-actions';
@@ -215,7 +275,7 @@ function drawFilters(rebuild = false) {
       const key = box.closest('[data-choices]').dataset.choices;
       selectedFilters[key][box.checked ? 'add' : 'delete'](box.value);
       drawFilters();
-      if (!usesCurrentSessions || snapshotLoaded) renderSessionLists();
+      if (!usesSnapshot || snapshotLoaded) renderSessionLists();
     };
     menu.append(panel);
     selectCategory('Agent');
@@ -243,7 +303,7 @@ for (const [index, menu] of listMenus.entries()) {
       other.querySelector('.session-filter').value = filterText;
       other.querySelector('.session-options .session-sort').value = sessionSort;
     }
-    if (!usesCurrentSessions || snapshotLoaded) renderSessionLists();
+    if (!usesSnapshot || snapshotLoaded) renderSessionLists();
   }
   filter.addEventListener('input', updateOptions);
   sort.addEventListener('change', updateOptions);
@@ -334,7 +394,7 @@ function pullRequestBadge(pr) {
       hideTooltip();
       prDialog.dataset.appearance = badge.closest('.pane').dataset.appearance || 'dark';
       prDialog.querySelector('h2').textContent = label;
-      prDialog.querySelector('p').textContent = usesCurrentSessions
+      prDialog.querySelector('p').textContent = usesSnapshot
         ? 'The GitHub link is unavailable for this pull request.'
         : 'Example pull request.';
       prDialog.showModal();
@@ -520,7 +580,7 @@ function showCacheStatus(label) {
   }
 }
 
-async function loadCurrentSessions(refresh = false) {
+async function loadSnapshot(refresh = false) {
   if (snapshotPending) return;
   snapshotPending = true;
   for (const button of refreshButtons) {
@@ -577,20 +637,25 @@ function markerExamples() {
   }));
 }
 
-if (usesCurrentSessions) {
+if (usesSnapshot) {
   for (const row of document.querySelectorAll('.session-freshness')) row.hidden = false;
-  for (const note of document.querySelectorAll('.session-preview-note')) note.textContent = 'Terminal actions are simulated.';
-  for (const button of refreshButtons) button.addEventListener('click', () => loadCurrentSessions(true));
+  for (const note of document.querySelectorAll('.session-preview-note')) note.textContent = 'Sample sessions. Terminal actions are simulated.';
+  for (const button of refreshButtons) button.addEventListener('click', () => loadSnapshot(true));
   showCacheStatus('Reading cache…');
-  loadCurrentSessions();
-} else {
+  loadSnapshot();
+} else if (showsMarkerExamples) {
   for (const heading of document.querySelectorAll('.pane-heading h3')) heading.textContent = 'Session examples';
   allSessions = markerExamples();
   renderSessions(allSessions);
   for (const note of document.querySelectorAll('.session-preview-note')) {
     note.textContent = 'Example sessions. Terminal actions are simulated.';
   }
-
+} else {
+  allSessions = globalThis.RnnrModel.sessions.filter(session => session.live);
+  renderSessions(allSessions.filter(session => !session.attached).map(session => {
+    const pr = session.pr?.match(/^#(\d+) · (\w+)$/);
+    return { ...session, status: '○', prs: pr ? [{ number: Number(pr[1]), state: pr[2].toLowerCase() }] : [] };
+  }));
 }
 
 for (const button of document.querySelectorAll('[data-command]')) {
@@ -600,7 +665,7 @@ for (const button of document.querySelectorAll('[data-command]')) {
 const screenButtons = [...document.querySelectorAll('.preview-switch button')];
 const installerFrame = document.querySelector('#installer-preview');
 function syncInstallerAppearance() {
-  if (installerFrame.contentDocument?.documentElement) {
+  if (singleAppearance && installerFrame.contentDocument?.documentElement) {
     installerFrame.contentDocument.documentElement.style.colorScheme = appearance;
   }
 }

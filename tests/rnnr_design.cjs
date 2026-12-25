@@ -7,23 +7,63 @@ const root = path.resolve(__dirname, '..');
 const artifacts = path.join(root, 'artifacts/design/rnnr');
 const preview = 'http://rnnr.invalid/design-preview/palettes.html';
 
+async function servePreview(context, failures) {
+  // Serve the checkout in memory. All other destinations require an explicit fixture.
+  await context.route('**/*', async route => {
+    const url = new URL(route.request().url());
+    const file = path.resolve(root, '.' + url.pathname);
+    if (url.origin === 'http://rnnr.invalid' && (file.startsWith(path.join(root, 'design-preview') + path.sep) ||
+        file === path.join(root, 'apps/rnnr/Resources/fox-31.png'))) {
+      try { await route.fulfill({path:file}); return; }
+      catch (error) { failures.push(error.message); }
+    } else { failures.push('Unexpected request: ' + url.pathname); }
+    await route.abort();
+  });
+}
+
+async function comparePalettes(page, width) {
+  await page.goto(preview);
+  await page.locator('.session-entry').first().waitFor({timeout:5000});
+  const fit = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+  assert.equal(await fit(), true, 'palette comparison must fit ' + width);
+  const reference = page.locator('.nightr-reference');
+  assert.ok(await reference.evaluate(image => image.complete && image.naturalWidth > 0));
+  for (const name of ['umber', 'nightr', 'slate']) {
+    const palette = page.locator('.choice[data-palette=' + name + ']');
+    await palette.focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await palette.getAttribute('aria-pressed'), 'true');
+    assert.equal(new URL(page.url()).searchParams.get('palette'), name);
+    assert.equal(await page.locator('html').getAttribute('data-palette'), name);
+  }
+  await page.getByLabel('Side index').check({force:true});
+  assert.equal(await page.getByLabel('Side index').isChecked(), true);
+  await page.getByRole('link', {name:'Sample snapshot'}).click();
+  await page.locator('.session-entry').first().waitFor();
+  await page.getByRole('link', {name:/Midnight Slate/}).click();
+  await page.locator('.session-entry').first().waitFor();
+  assert.deepEqual(await page.locator('.pane-label').allTextContents(), ['Light','Dark']);
+  assert.equal(await page.locator('.pane[data-appearance=light]').count(), 1);
+  assert.equal(await page.locator('.session-entry').count(), 6);
+  assert.equal(await fit(), true, 'light and dark comparison must fit ' + width);
+  await page.setViewportSize({width:1024,height:900});
+  const panes = await page.locator('.pane').evaluateAll(items => items.map(item => item.getBoundingClientRect().x));
+  assert.ok(panes[0] < panes[1]);
+  assert.equal(await fit(),true);
+  await page.locator('main').screenshot({path:path.join(artifacts, 'palette-comparison.png')});
+  await page.getByRole('link', {name:'Compare with Nightr'}).click();
+  await reference.waitFor();
+  await page.setViewportSize({width,height:800});
+}
+
 async function check(browser, appearance, width) {
   const context = await browser.newContext({ viewport: { width, height: 800 }, serviceWorkers: 'block' });
   const page = await context.newPage();
   const failures = [];
   page.on('pageerror', error => failures.push(error.message));
   try {
-    // Serve the checkout in memory. All other destinations require an explicit fixture.
-    await context.route('**/*', async route => {
-      const url = new URL(route.request().url());
-      const file = path.resolve(root, '.' + url.pathname);
-      if (url.origin === 'http://rnnr.invalid' && (file.startsWith(path.join(root, 'design-preview') + path.sep) ||
-          file === path.join(root, 'apps/rnnr/Resources/fox-31.png'))) {
-        try { await route.fulfill({path:file}); return; }
-        catch (error) { failures.push(error.message); }
-      } else { failures.push('Unexpected request: ' + url.pathname); }
-      await route.abort();
-    });
+    await servePreview(context, failures);
+    await comparePalettes(page, width);
     await page.goto(preview + '?appearance=' + appearance + '&sessions=current');
     await page.locator('.session-entry').first().waitFor();
     const update = page.getByRole('button', {name:'Refresh now'});

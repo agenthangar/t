@@ -1,30 +1,54 @@
 <!doctype html>
-<html lang="en" data-palette="slate">
+<html lang="en" data-palette="nightr">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>rnnr design reference</title>
-  <link rel="icon" href="../apps/rnnr/Resources/fox-31.png" type="image/png">
+  <title>rnnr and Nightr menu bar previews</title>
+  <link rel="icon" href="identity/assets/fox-31.png" type="image/png">
   <link rel="stylesheet" href="palettes.css">
+  <script defer src="model.js"></script>
   <link rel="stylesheet" href="pane-terminal.css">
   <script defer src="pane-terminal.js"></script>
   <script defer src="palette-pane.js"></script>
 </head>
 <body><nav class="preview-switch" aria-label="Preview screen"><button type="button" aria-pressed="true">Sessions</button><button type="button" aria-pressed="false">Installer</button></nav>
-  <main class="single-review">
+  <main>
     <header class="review-heading">
-      <h1>rnnr</h1>
+      <h1>rnnr and Nightr</h1>
       <nav class="review-links" aria-label="Preview options">
 
-        <a class="session-source-link" href="?sessions=current">Current sessions</a>
+        <a class="session-source-link" href="?sessions=current">Sample snapshot</a>
         <a class="appearance-link" href="?palette=slate&amp;appearance=both">Midnight Slate light &amp; dark</a>
       </nav>
     </header>
+    <fieldset class="row-options">
+      <legend>Session layout</legend>
+      <label><input type="radio" name="layout" value="stack" checked>Stacked</label>
+      <label><input type="radio" name="layout" value="index">Side index</label>
+      <label><input type="radio" name="layout" value="inbox">Title first</label>
+    </fieldset>
     <div class="review">
+      <div class="palettes" role="group" aria-label="rnnr color palette">
+        <button type="button" class="choice" data-palette="nightr" aria-pressed="true">
+          <strong>Nightr Graphite</strong>
+          <small>Nightr’s web charcoal and amber.</small>
+          <span class="swatches" aria-hidden="true"><i style="--swatch:#141516"></i><i style="--swatch:#1c1d1f"></i><i style="--swatch:#ebe7df"></i><i style="--swatch:#f2a93b"></i></span>
+        </button>
+        <button type="button" class="choice" data-palette="umber" aria-pressed="false">
+          <strong>Smoked Umber</strong>
+          <small>Brown charcoal and honey.</small>
+          <span class="swatches" aria-hidden="true"><i style="--swatch:#1b1713"></i><i style="--swatch:#25201a"></i><i style="--swatch:#f2e9dc"></i><i style="--swatch:#eeb166"></i></span>
+        </button>
+        <button type="button" class="choice" data-palette="slate" aria-pressed="false">
+          <strong>Midnight Slate</strong>
+          <small>Blue charcoal and amber.</small>
+          <span class="swatches" aria-hidden="true"><i style="--swatch:#141a20"></i><i style="--swatch:#1c252e"></i><i style="--swatch:#e7edf1"></i><i style="--swatch:#f2a93b"></i></span>
+        </button>
+      </div>
       <div class="preview">
         <div class="pane-column">
-
+          <h2 class="pane-label">rnnr</h2>
           <section class="pane" aria-labelledby="running">
             <header class="pane-head">
               <div class="pane-brand">
@@ -77,6 +101,12 @@
             </footer>
           </section>
           <p class="preview-note session-preview-note">Sample sessions. Terminal actions are simulated.</p>
+        </div>
+        <div class="pane-column">
+          <h2 class="pane-label">Nightr</h2>
+          <img class="nightr-reference" src="assets/nightr-pane-dark.png?rev=5de487e" width="636" height="1058"
+               alt="Nightr’s dark menu-bar pane showing protection on, local models, connection and agent status, battery, lid, CPU and GPU.">
+          <p class="preview-note">Nightr 30 native pane</p>
         </div>
       </div>
     </div>
