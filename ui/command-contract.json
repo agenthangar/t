@@ -1050,7 +1050,8 @@
             "tests/test_session_inference.py::test_receipt_launch_is_single_use_and_only_in_reserved_pane",
             "tests/test_session_inference.py::test_status_stale_attribution_and_unknown_counts"
           ],
-          "notes": "Attached Codex sessions expose a nonconflicting tmux prefix shortcut for model selection and read-only token details. Ready local models switch directly through guarded restart with a private bounded checkpoint. Cloud return is explicit. The statusline retains session cloud/local input-plus-output totals across handoffs, excludes stale panes and labels caller-reported worker origins with \u21b3?. Missing usage is \u2014. No new public command; lists remain read-only."
+          "notes": "Attached Codex sessions expose a nonconflicting tmux prefix shortcut for model selection and read-only token details. Ready local models switch directly through guarded restart with a private bounded checkpoint. Cloud return is explicit. The statusline retains session cloud/local input-plus-output totals across handoffs, excludes stale panes and labels caller-reported worker origins with ↳?. Missing usage is —. No new public command; lists remain read-only.",
+          "layout": "local-runtime"
         }
       },
       "native_agents": "Terminal session launch/resume uses the native ~/.local/bin fallback, preserving PATH and shell wrappers; no global PATH changes.",
@@ -13761,7 +13762,8 @@
           "terminal": false,
           "tests": [
             "tests/test_models.py::test_commands"
-          ]
+          ],
+          "layout": "plain"
         },
         "json": {
           "argv": [
@@ -13776,7 +13778,8 @@
           "terminal": false,
           "tests": [
             "tests/test_models.py::test_commands"
-          ]
+          ],
+          "layout": "machine"
         },
         "all": {
           "argv": [
@@ -13791,7 +13794,8 @@
           "terminal": false,
           "tests": [
             "tests/test_models.py::test_commands"
-          ]
+          ],
+          "layout": "plain"
         },
         "all_json": {
           "argv": [
@@ -13807,9 +13811,11 @@
           "terminal": false,
           "tests": [
             "tests/test_models.py::test_commands"
-          ]
+          ],
+          "layout": "machine"
         }
-      }
+      },
+      "layout": "mixed"
     },
     "models usage": {
       "patterns": [
@@ -13837,7 +13843,8 @@
           "terminal": true,
           "tests": [
             "tests/test_models.py::test_commands"
-          ]
+          ],
+          "layout": "picker"
         },
         "json": {
           "argv": [
@@ -13852,7 +13859,8 @@
           "terminal": false,
           "tests": [
             "tests/test_models.py::test_commands"
-          ]
+          ],
+          "layout": "machine"
         },
         "redirected": {
           "argv": [
@@ -13866,9 +13874,11 @@
           "terminal": false,
           "tests": [
             "tests/test_models.py::test_commands"
-          ]
+          ],
+          "layout": "plain"
         }
-      }
+      },
+      "layout": "mixed"
     },
     "remote models ls": {
       "patterns": [
@@ -13894,7 +13904,8 @@
           "read_only": true,
           "tests": [
             "tests/test_remote_prefix.py::test_registry_policy_and_parser"
-          ]
+          ],
+          "layout": "plain"
         },
         "all": {
           "argv": [
@@ -13909,9 +13920,11 @@
           "read_only": true,
           "tests": [
             "tests/test_remote_prefix.py::test_registry_policy_and_parser"
-          ]
+          ],
+          "layout": "plain"
         }
-      }
+      },
+      "layout": "mixed"
     },
     "remote models usage": {
       "patterns": [
@@ -13937,9 +13950,11 @@
           "read_only": false,
           "tests": [
             "tests/test_remote_prefix.py::test_registry_policy_and_parser"
-          ]
+          ],
+          "layout": "plain"
         }
-      }
+      },
+      "layout": "mixed"
     }
   },
   "display_schemas": {
