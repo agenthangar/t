@@ -487,6 +487,10 @@ def test_resume_legend_matches_row_colors(filters, monkeypatch):
     plain = lambda text: re.sub(r'\x1b\[[0-9;]*m', '', text)
     assert plain(saved)[:filters.RESUME_STATUS_WIDTH] == '  ↶ ↻ ↗ '
     assert plain(attached)[:filters.RESUME_STATUS_WIDTH] == '●   ?   '
+    for width in (56, 59, 60):
+        legend = [plain(line) for line in filters.resume_legend(width, False, True)]
+        agents = next(line for line in legend if line.startswith('Agent'))
+        assert 'OC OpenCode' in agents and 'AD Aider' in agents and filters.display_width(agents) <= width
 
 
 @pytest.mark.parametrize('platform,enter', [('darwin', 'Return'), ('linux', 'Enter')])

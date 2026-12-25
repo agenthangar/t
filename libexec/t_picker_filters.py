@@ -601,6 +601,12 @@ def resume_legend(width, short, color, *, attached=True):
     lines = []
     for label, entries, style in groups:
         prefix = f'{label:<6}  '
+        # Keep the focused row visible above the details panel when the
+        # agent legend fits on one line with a single space between entries.
+        if (label == 'Agent'
+                and display_width(prefix + ' '.join(entries)) <= width < display_width(prefix + '  '.join(entries))):
+            lines.append(prefix + ' '.join(style(entry) if color else entry for entry in entries))
+            continue
         for i, line in enumerate(pack(entries, width - len(prefix), '  ')):
             formatted = '  '.join(style(part) for part in line.split('  ')) if color else line
             lines.append((prefix if not i else ' ' * len(prefix)) + formatted)
