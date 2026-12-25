@@ -424,7 +424,7 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
         **controls, 'legend': [] if short else legend,
         'actions': actions, 'session-actions': session_commands, 'columns': columns_rows,
     }
-    breaks = PICKER_BREAK_PRIORITY[:-1]
+    breaks = PICKER_BREAK_PRIORITY if unified is None else PICKER_BREAK_PRIORITY[:-1]
     format_group = None
     if unified is not None and color:
         format_group = lambda name, rows: unified_picker.shade_controls(name, rows, width)

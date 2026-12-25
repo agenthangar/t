@@ -491,8 +491,9 @@ Tab mark ✓"
       _t_picker_margin=0
       T_PICKER_HEADER_WIDTH=$(( ${_t_picker_size#* } - 5 ))
     fi
-    if [ "${T_PICKER_SESSION_FILTERS:-}" = open ] && [ "${T_PICKER_HEADER_HEIGHT:-24}" -le 14 ]; then
-      T_PICKER_HEADER_WIDTH=$(( T_PICKER_HEADER_WIDTH - T_PICKER_HEADER_INSET ))
+    if [ "${T_PICKER_SESSION_FILTERS:-}" = open ] && [ "${_t_picker_size#* }" -le 60 ]; then
+      # Match the compact open row width, including its turn column.
+      T_PICKER_HEADER_WIDTH=$(( ${_t_picker_size#* } - 6 ))
     fi
     export T_PICKER_HEADER_WIDTH
     export T_PICKER_FILTER_HELPER="$T_HOME/libexec/t_picker_filters.py"

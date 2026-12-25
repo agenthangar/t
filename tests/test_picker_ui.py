@@ -2180,7 +2180,7 @@ def test_narrow_tall_picker_separates_filters_and_sort(picker, profile):
     lines = frame.splitlines()
     sort_row = next(index for index, line in enumerate(lines) if labels[1] in line)
     assert not lines[sort_row - 1].strip(' │┃'), frame
-    assert 'hidden' in frame and labels[0] in lines[sort_row - 2] and '▸' in frame
+    assert ('hidden' in frame if is_open else 'hidden' in lines[sort_row - 2]) and '▸' in frame
     keys('C-y')
     wait('Sort    Repository' if is_open else 'Sort: repo')
     assert finish('Escape', status=130) == []
