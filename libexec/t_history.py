@@ -2604,9 +2604,15 @@ class HistoryCommand:
                 self.prepared_destination = dict(destination=destination, slot=slot, created=created,
                         generation=generation(destination), revision=revision,
                         branch=run(['git', '-C', destination, 'branch', '--show-current']).strip())
-                if os.environ.get('T_RESUME_BATCH') != '1':
+                batch = os.environ.get('T_RESUME_BATCH') == '1'
+                if not batch:
                     print(f'Preparing {row["agent"]} {row["sid"]} in {destination} at {revision}', file=sys.stderr)
-                with self.launch_claims(destination, row['sid']):
+                terminal = not batch and repair_terminal()
+                # The picker captures stdout for the owner receipt. This phase
+                # runs quietly, so the shared spinner can use the terminal on stderr.
+                with (redirect_stdout(sys.stderr) if terminal else nullcontext(),
+                      _spinner('Restoring saved conversation', machine=not terminal),
+                      self.launch_claims(destination, row['sid'])):
                     fcntl.flock(lock, fcntl.LOCK_UN)
                     final_owners = self.owners(True)
                     if any(owner['sid'] == row['sid'] and owner['agent'] == row['agent'] for owner in final_owners) or self.destination_busy(alias, slot, (destination,), final_owners):

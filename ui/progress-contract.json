@@ -13,6 +13,7 @@
     ["libexec/t_eval_cli.py", "select_run", "m['list_runs']"],
     ["libexec/t_eval_cli.py", "command", "m['list_runs']"],
     ["libexec/t_history.py", "HistoryCommand.execute", "self.records"],
+    ["libexec/t_history.py", "HistoryCommand.resume", "self.launch_claims"],
     ["libexec/t_ideate.py", "list_ideas", "root.glob"],
     ["libexec/t_issue.py", "IssueCommand.list_issues", "self.issues"],
     ["libexec/t_recovery_picker.py", "command", "refresh"],

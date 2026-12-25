@@ -525,6 +525,50 @@ def test_resume_success_records_exact_agent_destination_and_revision(app, histor
     assert any(a['slot'] == '1' and a['commit'] == git_repo for a in store.records()[0]['associations'])
 
 
+@pytest.mark.parametrize('mode', ['terminal', 'failure', 'redirected', 'unmarked', 'batch'])
+def test_saved_resume_startup_progress_keeps_owner_receipt_clean(
+        app, history, git_repo, store, monkeypatch, tmp_path, capsys, mode):
+    destination = Path(app.cfg.worktree_root) / 'repo/repo-1'
+    history.run(['git', '-C', app.cfg.repos['repo'], 'worktree', 'add', '-b', 'dev/repo-1', str(destination), git_repo])
+    source = transcript_file(tmp_path / 'rollout-selected.jsonl', codex_rows(destination, sid='selected'))
+    row = store.merge(saved_row(app, git_repo, destination))
+    row['sources'] = [dict(host='local', path=str(source))]
+    monkeypatch.setattr(app, 'owners', lambda *a: [])
+    monkeypatch.setattr(app, 'codex_released', lambda *a, **kw: None)
+    monkeypatch.setattr(history.sys.stdin, 'isatty', lambda: True)
+    monkeypatch.setattr(history.sys.stdout, 'isatty', lambda: False)
+    monkeypatch.setattr(history.sys.stderr, 'isatty', lambda: mode != 'redirected')
+    monkeypatch.setattr(history.sys, 'argv', ['t', '__resume-saved'])
+    monkeypatch.setenv('TERM', 'xterm-256color')
+    monkeypatch.setenv('T_RESUME_REPAIR', '0' if mode == 'unmarked' else '1')
+    monkeypatch.setenv('T_RESUME_BATCH', '1' if mode == 'batch' else '0')
+    monkeypatch.setenv('T_RESUME_OWNER_RECEIPT', '1')
+    original_run = history.run
+
+    def run(argv, **kwargs):
+        if argv[0] != 'zsh':
+            return original_run(argv, **kwargs)
+        time.sleep(.65)
+        if mode == 'failure':
+            raise history.HistoryError('native launch failed')
+        return '$4:%7\n'
+
+    monkeypatch.setattr(history, 'run', run)
+    if mode == 'failure':
+        with pytest.raises(history.HistoryError, match='native launch failed'):
+            app.resume('repo', row, detached=True)
+    else:
+        print(app.resume('repo', row, detached=True))
+    captured = capsys.readouterr()
+    assert captured.out == ('' if mode == 'failure' else f'dev-repo-1\t{destination}\t$4:%7\n')
+    if mode in ('terminal', 'failure'):
+        assert '⠋ Restoring saved conversation' in captured.err
+        assert '⠙ Restoring saved conversation' in captured.err
+        assert captured.err.endswith('\r\x1b[2K')
+    else:
+        assert '\x1b[2K' not in captured.err
+
+
 def test_history_cli_forms_inference_json_and_readonly(t_mod, app, monkeypatch, capsys):
     parser = t_mod.build_parser()
     for argv in [['history', 'repo', '5'], ['session', 'history', 'repo', '5']]:

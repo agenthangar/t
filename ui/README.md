@@ -1539,6 +1539,8 @@ with terminal-boundary opt-in. Nested scans share one animation. Clear the line
 in a finally/always block on success, failure, and cancellation, before rendering
 results or opening a picker. Never animate over prompts, passthrough output,
 redirected output, JSON, MCP, or remote protocols; dumb terminals remain plain.
+Restoring a single saved conversation after selection uses the same spinner on
+stderr while the terminal caller captures the owner receipt on stdout.
 
 `session goal REPO SLOT GOAL [--json]` is an explicit direct action. It requires
 both targets, never infers or picks, and submits a new objective to a verified
