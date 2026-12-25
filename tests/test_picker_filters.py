@@ -477,6 +477,11 @@ def test_resume_legend_matches_row_colors(filters, monkeypatch):
         assert f'\x1b[{code}m{symbol} {label}\x1b[0m' in legend
         assert re.search(rf'\x1b\[{code}m{re.escape(symbol)}(?: #\d+)?\x1b\[0m', display)
     assert '\x1b[94m>_ Codex\x1b[0m' in legend
+    for agent, label in [('opencode', 'OpenCode'), ('aider', 'Aider')]:
+        glyph, role = filters.RESUME_AGENTS[agent]
+        raw = row(3, '-', '-', '-', f'-  api  3  {glyph}  Title').replace('\tcodex\t', f'\t{agent}\t')
+        assert filters.paint(glyph, role) in filters.mark_resume(raw)
+        assert filters.paint(glyph + ' ' + label, role) in legend
     assert '\x1b[94m>_\x1b[0m' in saved and '\x1b[94m>_\x1b[0m' in attached
     assert attached.endswith('Title ●')
     plain = lambda text: re.sub(r'\x1b\[[0-9;]*m', '', text)

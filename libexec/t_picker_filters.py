@@ -32,7 +32,7 @@ WORK_STATUS = {'unfinished': ('↻', 'Work in progress'), 'complete': ('✓', 'C
                'unknown': ('?', 'Unknown (no session work report)')}
 RESUME_MARK_ROLES = {'?': 'action', '●': 'primary', '✓': 'primary', '↶': 'heading', '↻': 'warning', '↗': 'progress'}
 RESUME_AGENTS = {'codex': ('>_', 'agent-codex'), 'claude': ('*', 'agent-claude'),
-                 'cursor': ('<>', 'key')}
+                 'cursor': ('<>', 'key'), 'opencode': ('OC', 'progress'), 'aider': ('AD', 'primary')}
 
 
 def metadata(source, profile):
@@ -591,7 +591,7 @@ def resume_legend(width, short, color, *, attached=True):
     work = '↻ WIP' if width < 64 or short else '↻ work in progress'
     status = (['● attached'] if attached else []) + [close, work, '✓ complete', '? work unknown', '↗ preview']
     prs = ['↴ merged', '○ open', '◌ draft', '! conflict', '× closed', '? unknown', '- no PR']
-    agents = {glyph: (name.capitalize(), role) for name, (glyph, role) in RESUME_AGENTS.items()}
+    agents = {glyph: ('OpenCode' if name == 'opencode' else name.capitalize(), role) for name, (glyph, role) in RESUME_AGENTS.items()}
     if short:
         return [line for line in pack(status, width, '  ')] if not color else [
             '  '.join(resume_mark(part) for part in line.split('  ')) for line in pack(status, width, '  ')]

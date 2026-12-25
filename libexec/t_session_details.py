@@ -161,6 +161,11 @@ def _turn_timestamp(value):
 
 def transcript_last_turn(path, agent):
     """Actual turn starts, never file mtime, assistant output, or tool replies."""
+    if agent in ('opencode', 'aider') and path:
+        try:
+            return runpy.run_path(str(Path(__file__).with_name('t_managed_agent.py')))['metadata'](Path(path), agent)['last_turn']
+        except (OSError, ValueError):
+            return '-'
     if agent not in ('codex', 'claude'):
         return '-'
     fallback = '-'
@@ -314,7 +319,7 @@ def enrich(lines, home, codex_home, *, lightweight=False):
     helper = runpy.run_path(str(Path(__file__).with_name('t_session_cache.py')))
     rollout_evidence = helper['request']('display-evidence', {'kind': 'rollout', 'sids': identifiers}).get('values', {})
     db = None
-    legacy_paths = None
+    legacy_paths = managed = None
     def legacy_candidates(sid, supplied, indexed):
         nonlocal legacy_paths
         cached = rollout_evidence.get(sid, {}).get('text', '').strip()
@@ -407,7 +412,17 @@ def enrich(lines, home, codex_home, *, lightweight=False):
                 transcript = Path(home) / '.claude/projects' / encoded / (sid + '.jsonl')
                 model = transcript_model(transcript)
                 turn_transcript = display_transcript or transcript
-            if display_transcript:
+            last_turn = None
+            if agent in ('opencode', 'aider') and sid != '-':
+                managed = managed or runpy.run_path(str(Path(__file__).with_name('t_managed_agent.py')))
+                try:
+                    turn_transcript = managed['path_for'](agent, sid)
+                    entry = managed['metadata'](turn_transcript, agent, sid)
+                    model, last_turn = entry['model'], entry['last_turn']
+                    summary = entry['title'] or summary
+                except (ValueError, OSError):
+                    turn_transcript = None
+            elif display_transcript:
                 recorded = transcript_model(display_transcript)
                 if recorded != '-':
                     model = recorded
@@ -415,7 +430,7 @@ def enrich(lines, home, codex_home, *, lightweight=False):
             clean = lambda value: ' '.join(re.sub(r'[\x00-\x1f\x7f-\x9f]', ' ', str(value)).split())
             row[5] = clean(summary)
             usage = {}
-            if turn_transcript and not lightweight:
+            if turn_transcript and agent in ('codex', 'claude') and not lightweight:
                 if usage_module is None:
                     usage_module = runpy.run_path(str(Path(__file__).with_name('t_usage.py')))
                 candidates = usage_module['session_rows']([(turn_transcript, agent)])
@@ -427,7 +442,7 @@ def enrich(lines, home, codex_home, *, lightweight=False):
                     if stages:
                         usage['model_stages'] = stages
             watches = runpy.run_path(str(Path(__file__).with_name('t_watch.py')))['records'](sid)
-            out.append('\t'.join(row[:7] + [clean(model), transcript_last_turn(turn_transcript, agent)] +
+            out.append('\t'.join(row[:7] + [clean(model), last_turn or transcript_last_turn(turn_transcript, agent)] +
                                  ([json.dumps(usage)] if usage else []) +
                                  ([json.dumps(watches, separators=(',', ':'))] if watches else [])))
         return out
@@ -455,7 +470,7 @@ def usage_preview(row, width=100):
     models = list(dict.fromkeys(safe(v['model']) for v in row['models'] if v.get('model')))
     if lead:
         models = ['★ ' + lead] + [v for v in models if v != lead]
-    glyph = {'codex': '⬡', 'claude': '✱', 'cursor': '◆'}.get(row.get('agent'), '·')
+    glyph = {'codex': '⬡', 'claude': '✱', 'cursor': '◆', 'opencode': 'OC', 'aider': 'AD'}.get(row.get('agent'), '·')
     share = row.get('local_cloud_percent')
     percent = '/'.join(map(str, share)) if share is not None else '—'
     last = format_last_turn(meta.get('last_turn_started_at'))

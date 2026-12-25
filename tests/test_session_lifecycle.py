@@ -387,9 +387,11 @@ def test_public_close_timeout_requires_separate_force_choice_on_original_termina
     assert recorded['reason'] == ('Explicit close or transfer' if force else 'Waiting for connection')
 
 
-@pytest.mark.parametrize("agent", ["codex", "claude"])
+@pytest.mark.parametrize("agent", ["codex", "claude", "opencode", "aider"])
 def test_public_remote_open_uses_login_shell_and_reattaches(lifecycle, agent):
     base, env = lifecycle
+    if agent in ("opencode", "aider"):
+        _managed_client(base, agent)
     config = base / "config" / "t" / "local.zsh"
     with config.open("a") as file:
         file.write("REMOTE_HOSTS[mini]=test.invalid\n")
@@ -535,3 +537,126 @@ os.execv(sys.argv[2], [sys.argv[2], '--no-daemon'])
         if helper['process'](pid) is not None:
             os.kill(pid, 9)
         socket_directory.cleanup()
+
+
+def _managed_client(base, agent):
+    """Only the provider is fake. Exercise the real managed supervisor."""
+    exe = base / 'bin' / agent
+    exe.write_text("""#!/usr/bin/env python3
+import json, os, signal, sys, uuid
+from pathlib import Path
+args = sys.argv[1:]
+root = Path(os.environ['HOME'])
+if args == ['debug', 'paths', 'db']:
+    print(root / 'db')
+    sys.exit(0)
+if args[:2] == ['api','session.create']:
+    sid = 'ses_' + uuid.uuid4().hex
+    (root / sid).write_text(json.dumps(dict(
+        info=dict(id=sid, location=dict(directory=os.getcwd()),title='A managed conversation'),
+        messages=[dict(type='user', text='review the sample', time=1770000000000),
+                  dict(type='assistant', model=dict(providerID='openrouter', id='qwen/demo'))])))
+    print(json.dumps(dict(data=dict(id=sid))))
+    sys.exit(0)
+if args[:2] == ['session','export']:
+    if not (root / args[2]).exists():
+        sys.exit('Session not found: ' + args[2])
+    print((root / args[2]).read_text())
+    sys.exit(0)
+if args[:2] == ['session','import']:
+    native = json.loads(Path(args[2]).read_text())
+    dest = root / native['info']['id']
+    assert not dest.exists()
+    native['info']['location']['directory'] = args[args.index('--directory') + 1]
+    dest.write_text(json.dumps(native))
+    sys.exit(0)
+if args[:2] == ['api','session.move']:
+    dest = root / args[args.index('--param') + 1].split('=')[1]
+    native = json.loads(dest.read_text())
+    native['info']['location'] = json.loads(args[args.index('--data') + 1])
+    dest.write_text(json.dumps(native))
+    sys.exit(0)
+if '--chat-history-file' in args:
+    chat = Path(args[args.index('--chat-history-file')+1])
+    if '--restore-chat-history' in args:
+        assert 'review the sample' in chat.read_text()
+    else:
+        with chat.open('a') as stream: stream.write('#### review the sample' + chr(10))
+else:
+    assert (root / args[args.index('--session')+1]).exists()
+with open(os.environ['T_TEST_AGENT_LOG'],'a') as stream:
+    print(json.dumps([os.environ['T_MANAGED_AGENT'],os.environ['T_MANAGED_SID'],args]),file=stream)
+if not os.environ.get('T_TEST_AGENT_SECONDS'):
+    signal.pause()
+""")
+    exe.chmod(0o755)
+
+
+@pytest.mark.parametrize('agent', ('opencode', 'aider'))
+def test_managed_issue_brief_starts_a_turn_once(lifecycle, agent):
+    base, env = lifecycle
+    _managed_client(base, agent)
+    brief = base / 'issue prompt'
+    brief.write_text('t issue association: demo/api#7\nReview $PATH, then run tests.')
+    env.update(T_TEST_AGENT_SECONDS='1', T_TEST_BRIEF=str(brief), T_TEST_TOOL=agent)
+    result = _shell(base, env, 'cmd=$(_dev_agent_new_cmd "$T_TEST_TOOL" "" "$T_TEST_BRIEF") && eval "$cmd"')
+    assert result.returncode == 0, result.stderr
+    launches = [json.loads(line) for line in (base / 'agents.log').read_text().splitlines()]
+    _, sid, args = launches[0]
+    if agent == 'opencode':
+        assert len(launches) == 1 and args[args.index('--prompt') + 1] == brief.read_text()
+    else:
+        assert args[args.index('--message-file') + 1] == str(brief)
+        assert len(launches) == 2 and launches[1][1] == sid
+        followup = launches[1][2]
+        assert '--message-file' not in followup and '--restore-chat-history' in followup
+        for flag in ('--chat-history-file', '--input-history-file'):
+            assert args[args.index(flag) + 1] == followup[followup.index(flag) + 1]
+
+
+@pytest.mark.parametrize('agent', ('opencode', 'aider'))
+def test_public_managed_slot_exact_resume(lifecycle, agent):
+    base, env = lifecycle
+    _managed_client(base, agent)
+    log = base / 'agents.log'
+    def command(script):
+        result = _shell(base, env, script)
+        diagnostics = [f.read_text(errors='replace')[-1500:] for f in (base/'home/.tmux-logs').glob('*.log')]
+        assert result.returncode == 0, (script, result.stdout, result.stderr, diagnostics)
+        return result.stdout
+    command('t session open repo --new --' + agent)
+    _until(lambda: log.exists() and log.stat().st_size)
+    name, sid, args = json.loads(log.read_text().splitlines()[0])
+    assert name == agent and '--model' not in args
+    assert 'repo-1' in command('t session list repo')
+    assert sid in command('_dev_session_rows --ownership')
+    if agent == 'opencode':
+        details = command('_dev_session_rows --details')
+        assert 'A managed conversation' in details and 'openrouter/qwen/demo' in details
+    command('t session open repo 1')
+    assert len(log.read_text().splitlines()) == 1
+    assert sid in command('t session restart repo 1 --dry-run')
+    command('t session close repo 1 -y')
+    archive = base / 'state/t/agents' / agent / (sid + '.json')
+    assert archive.stat().st_mode & 0o777 == 0o600
+    assert not archive.with_suffix('.pending').exists()
+    history = command('t session history repo 1 --json')
+    assert sid in history and agent in history
+    row = json.loads(archive.read_text())
+    if agent == 'opencode':
+        assert row['native']['info']['id'] == args[args.index('--session')+1]
+    else:
+        assert 'review the sample' in row['chat']
+        assert '--no-restore-chat-history' in args and '--no-auto-commits' not in args
+    command('t session open repo 1')
+    _until(lambda: len(log.read_text().splitlines()) == 2)
+    resumed, actual, new_args = json.loads(log.read_text().splitlines()[1])
+    assert (resumed, actual) == (agent, sid)
+    flag = '--session' if agent == 'opencode' else '--chat-history-file'
+    assert args[args.index(flag)+1] == new_args[new_args.index(flag)+1]
+    if agent == 'aider':
+        assert '--restore-chat-history' in new_args
+    command('t session restart repo 1')
+    _until(lambda: len(log.read_text().splitlines()) == 3)
+    assert json.loads(log.read_text().splitlines()[2])[:2] == [agent, sid]
+    command('t session close repo 1 -y')

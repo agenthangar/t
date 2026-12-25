@@ -1566,7 +1566,7 @@ _t_remote() {
       (( $#fields >= 8 )) || continue
       # Unknown local selectors are resolved only on remote source hosts.
       [[ -z $source && -n $repo && -z $scope && $fields[1] == local ]] && continue
-      [[ -n $fields[2] && $fields[2] != - && $fields[5] == (attached|detached) && $fields[8] == (claude|codex) ]] || continue
+      [[ -n $fields[2] && $fields[2] != - && $fields[5] == (attached|detached) && $fields[8] == (claude|codex|opencode|aider) ]] || continue
       [[ -z $sid || $fields[2] == "$sid"* ]] || continue
       [[ -z $slot || $fields[4] == *-$slot ]] || continue
       if [[ -n $scope ]]; then

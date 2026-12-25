@@ -28,6 +28,7 @@
         "tests/test_picker_reference.py::test_resume_reference_native_section_geometry",
         "tests/test_picker_reference.py::test_picker_reference_uses_native_rows_and_marker_vocab",
         "tests/test_picker_ui.py::test_shared_resume_reference_real_picker_spacing_and_marks",
+        "tests/test_picker_ui.py::test_resume_search_managed_agent_then_accept",
         "tests/test_picker_filters.py::test_air_headers_preserve_keys_width_and_state",
         "tests/test_external_codex.py::test_external_picker_renders_and_reveals_hidden_sessions",
         "tests/test_picker_ui.py::test_resume_table_wheel_pans_header_and_rows_preserving_focus_marks",

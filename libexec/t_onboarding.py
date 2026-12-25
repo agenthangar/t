@@ -271,7 +271,7 @@ def _collect(cfg, api, dialog, discovery, state=None, *, back=False):
         shown = False
         try:
             if index == 0:
-                agents = list(api["INSTALL_AGENTS"])
+                agents = [agent for agent in api["INSTALL_AGENTS"] if agent in probed]
                 choose(agents_label, [
                     (agent, f"{agent} · " + ("logged in" if probed[agent].get("logged_in") else
                                             "installed" if probed[agent].get("version") else "install") +
@@ -287,7 +287,7 @@ def _collect(cfg, api, dialog, discovery, state=None, *, back=False):
             elif index == 2:
                 authenticated = [agent for agent in choices[agents_label] if probed[agent].get("logged_in")]
                 choose(login_label, [(agent, agent) for agent in choices[agents_label]
-                                     if not probed[agent].get("logged_in")], multi=True,
+                                     if agent in api.get("LOGIN_AGENTS", probed) and not probed[agent].get("logged_in")], multi=True,
                        context="Already logged in: " + ", ".join(authenticated) if authenticated else "")
             elif index == 3:
                 if "local" not in cache:
@@ -375,7 +375,7 @@ def _collect(cfg, api, dialog, discovery, state=None, *, back=False):
             "authenticated": [agent for agent in selected if probed[agent].get("logged_in")],
             "logins": logins,
             "skipped_logins": [agent for agent in selected
-                               if not probed[agent].get("logged_in") and agent not in logins],
+                               if agent in api.get("LOGIN_AGENTS", probed) and not probed[agent].get("logged_in") and agent not in logins],
             "steps": _agent_plan(api, selected, probed, logins), "repos": repos,
             "clones": clones, "aliases": proposals, "hosts": hosts}
 

@@ -1302,6 +1302,23 @@ def test_resume_pan_barrier_accepts_background_snapshot_growth(picker):
 
 
 @pytest.mark.fzf_compat
+@pytest.mark.parametrize('agent,task,slot', [('opencode', 'Review retry behavior', 'api-7'),
+                                             ('aider', 'Simplify the settings form', 'web-6')])
+def test_resume_search_managed_agent_then_accept(picker, agent, task, slot):
+    start, wait, keys, finish = picker
+    start(profile='resume-reference', mode='resume', width=120, height=36)
+    wait('Simplify the onboarding view')
+    keys('-l', agent)
+    wait(task, focused=task, absent=('Simplify the onboarding view',))
+    keys('C-g')
+    wait('Agent: ' + agent, focused=task)
+    keys('C-u')
+    wait(task, focused=task, absent=('Simplify the onboarding view',))
+    selected = finish()
+    assert [row.split('\t')[2] for row in selected] == [slot]
+
+
+@pytest.mark.fzf_compat
 def test_shared_resume_reference_real_picker_spacing_and_marks(picker):
     start, wait, keys, finish = picker
     start(profile='resume-reference', mode='resume', width=120, height=36)
