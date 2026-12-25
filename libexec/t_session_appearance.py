@@ -34,7 +34,7 @@ SHORTCUT = '@t-appearance-shortcut'
 STYLE = '@t-appearance-style'
 STAGE = '@t-appearance-stage'
 ROW_STATE = '@t-appearance-row-state'
-WORKFLOW_STATUS = '@t-appearance-workflow'
+WORKFLOW_STATUS = '@t-appearance-workflow-v2'
 WORKFLOW_CONFIG = '@t-appearance-config'
 MODEL_COMMAND = '@t-appearance-model-command'
 ACTIVE_LABEL = '@t-appearance-active-label'
@@ -166,17 +166,20 @@ PRIORITY_STYLE = (
 PREVIOUS_ACTION = PRIORITY_STYLE + f'#{{?{COMPACT_STATUS},Priority,#{{?{PRIORITY_ON},Clear priority,Mark priority}}}} #[norange]'
 PREVIOUS_PRIORITY_ACTION = PRIORITY_STYLE + 'priority #[norange]'
 CHIP_STYLE = f'#{{?#{{{STAGE_CHIP}}},#{{{STAGE_CHIP}}},{status_style("ink", "identity", "bold")}}}'
-PRIORITY_ACTION = PRIORITY_RANGE + CHIP_STYLE + f' #{{?{PRIORITY_ON},★,☆}} priority #[norange]'
 PREVIOUS_ACTION_SPACE = f'#{{?{COMPACT_STATUS},15,21}}'
 ACTION_SPACE = f'#{{?{COMPACT_STATUS},17,24}}'
 EXTRA_SPACE = f'#{{e|+:#{{w:{EXTRA_LEFT}}},#{{w:{MANAGED_RIGHT}}}}}'
 OCCUPIED_SPACE = f'#{{e|+:#{{e|+:{ACTION_SPACE},{TAB_SPACE}}},#{{e|+:#{{w:{STATUS_SESSION}}},{EXTRA_SPACE}}}}}'
 MANAGED_TITLE_SPACE = f'#{{e|-:#{{client_width}},{OCCUPIED_SPACE}}}'
-CLOCK_SECONDS = '#{T:#{l:%s}}'
+# Keep strftime tokens out of the nested status format. tmux expands them
+# before it evaluates the conditional branches in the full title row.
+CLOCK_OPTION = '@t-appearance-clock'
+CLOCK_SECONDS = '#{T:' + CLOCK_OPTION + '}'
 PENDING_TIMEOUT = 15
 PENDING_AGE = f'#{{e|-:{CLOCK_SECONDS},#{{{PENDING}}}}}'
 PRIORITY_PENDING = f'#{{&&:#{{{PENDING}}},#{{<:{PENDING_AGE},{PENDING_TIMEOUT}}}}}'
 DISPLAY_ON = f'#{{?{PRIORITY_PENDING},#{{==:#{{{REQUESTED}}},1}},{PRIORITY_ON}}}'
+PRIORITY_ACTION = PRIORITY_RANGE + CHIP_STYLE + f' #{{?{DISPLAY_ON},★,☆}} priority #[norange]'
 LOWER_TITLE = '#{' + ';'.join(f's/{chr(c)}/{chr(c + 32)}/g' for c in range(65, 91)) + ':' + TITLE + '}'
 ACTIVE_TEXT = f'#{{?#{{{ACTIVE_LABEL}}},   active #{{{ACTIVE_LABEL}}},}}'
 ACTIVE_WIDTH = f'#{{w:{ACTIVE_TEXT}}}'
@@ -259,7 +262,7 @@ PREVIOUS_PR_TRAILING = PREVIOUS_STAGE_TRAILING.replace(RIGHT_LIMIT, ROW_RIGHT_LI
 MANAGED_LEADING = PREVIOUS_PR_LEADING.replace(PREVIOUS_STAGE_HINT, STAGE_HINT)
 MANAGED_TRAILING = TRAILING_STYLE.replace(RIGHT_LIMIT, ROW_RIGHT_LIMIT) + PRIORITY_ACTION
 NARROW_STATUS = '#{e|<:#{client_width},48}'
-STATUS_MODELS = '#{?#{@t-appearance-command},#[align=left]#{E:@t-appearance-workflow},}'
+STATUS_MODELS = '#{?#{@t-appearance-command},#[align=left]#{E:' + WORKFLOW_STATUS + '},}'
 STAGE_NAMES = {'planning': 'plan', 'implementation': 'build', 'review': 'review', 'delivery': 'ship'}
 
 
@@ -732,7 +735,7 @@ def write_layout(tmux, pane, state, remember=False):
     active = next((r[1] for r in rows if r[0] == stage and section == 'workflow'), '')
     options[ACTIVE_LABEL] = active
     options[WAITING] = '1' if state.get('waiting') else ''
-    options[STAGE_LABEL] = 'waiting' if state.get('waiting') else ('active ' + active if active else '')
+    options[STAGE_LABEL] = 'waiting' if state.get('waiting') else ''
     if remember:
         options[ROW_STATE] = json.dumps(state)
     # Send a single redraw transaction even when several responsive layouts
@@ -1210,10 +1213,16 @@ def refresh(recovery, socket, pane, sid=None, agent_pid=None):
             return
         if sid is not None and (target['sid'], target['pid']) != (sid, agent_pid):
             return
-        transcript = conversation_transcript(target)
-        model_reader = [sys.executable, str(Path(__file__).resolve()), 'observed-model',
-                        target['agent'], target['sid'], target['pid'], target['start'], str(transcript)]
-        set_option(tmux, pane, MODEL_COMMAND, shlex.join(model_reader))
+        reader = None
+        if target.get('cwd') and target.get('pid'):
+            try:
+                transcript = conversation_transcript(target)
+                reader = shlex.join([sys.executable, str(Path(__file__).resolve()), 'observed-model',
+                                     target['agent'], target['sid'], str(target['pid']), target['start'], str(transcript)])
+            except (OSError, ValueError):
+                # A missing transcript must not retain an old pane's model reader.
+                pass
+        set_option(tmux, pane, MODEL_COMMAND, reader)
         sync_controls(tmux, socket, pane, target)
         refresh_appearance(tmux, pane, target)
     start_background(socket, pane, target)
@@ -1474,7 +1483,7 @@ def install_status_badge(tmux, session, pane):
 
     count, first, second, third = map(current, ('status', top, title, stages))
     managed_rows = (STATUS_MODELS, LEGACY_STATUS_MODELS)
-    if count == '3' and first == STATUS_DIVIDER and third == STATUS_MODELS:
+    if count == '3' and first == STATUS_DIVIDER and third in managed_rows:
         template = second
         was_managed = True
     elif (count == '2' and second in managed_rows) or (count == 'on' and first != STATUS_DIVIDER):
@@ -1507,6 +1516,8 @@ def install_status_badge(tmux, session, pane):
     updated = updated.replace(STATUS_RIGHT, f'#{{?#{{{COMMAND}}},{MANAGED_TRAILING},{STATUS_RIGHT}}}', 1)
     if MANAGED_CURRENT_WINDOW not in updated:
         updated = updated.replace(CURRENT_WINDOW, MANAGED_CURRENT_WINDOW, 1)
+    if current(CLOCK_OPTION) != '%s':
+        tmux('set-option', '-t', target, CLOCK_OPTION, '%s')
     if (first, second, third, count) != (STATUS_DIVIDER, updated, STATUS_MODELS, '3'):
         # A local array shadows the global array. Restore inheritance if a
         # write fails after creating a new local array.
@@ -2126,7 +2137,7 @@ def render_observed_model(agent, sid, pid, start, transcript, layout):
     if model == '-':
         return ''
     compact = layout == 'compact'
-    label = model_name(model) if compact else re.sub(r'[^a-zA-Z0-9._/+-]', '-', model)
+    label = report_model_name(model) if compact else re.sub(r'[^a-zA-Z0-9._/+-]', '-', model)
     limit = 8 if compact else 21
     label = label if len(label) <= limit else label[:limit - 1] + '…'
     return (' Now ' if compact else ' Current ') + label + '  '

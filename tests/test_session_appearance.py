@@ -446,13 +446,13 @@ def test_upgrade_recolors_existing_status_format_without_losing_custom_fields(ap
     _, tmux = server
     appearance.install_status_badge(tmux, 'dev-colors-1', '%0')
     target = 'dev-colors-1:'
-    current = tmux('show-options', '-v', '-t', target, 'status-format[0]').stdout.rstrip()
+    current = tmux('show-options', '-v', '-t', target, 'status-format[1]').stdout.rstrip()
     old = current.replace(appearance.MANAGED_LEADING, appearance.managed_leading(appearance.PREVIOUS_STAGE_HINT))
     old = old.replace(appearance.MANAGED_TRAILING, appearance.TRAILING_STYLE + appearance.PREVIOUS_PRIORITY_ACTION)
     assert old != current
-    tmux('set-option', '-t', target, 'status-format[0]', old + ' custom').check_returncode()
+    tmux('set-option', '-t', target, 'status-format[1]', old + ' custom').check_returncode()
     appearance.install_status_badge(tmux, 'dev-colors-1', '%0')
-    assert tmux('show-options', '-v', '-t', target, 'status-format[0]').stdout.rstrip() == current + ' custom'
+    assert tmux('show-options', '-v', '-t', target, 'status-format[1]').stdout.rstrip() == current + ' custom'
 
 
 def test_rendered_action_and_title_follow_the_active_pane(appearance, server):
@@ -484,9 +484,9 @@ def test_rendered_action_and_title_follow_the_active_pane(appearance, server):
     assert len(compact.replace('<>', '').rstrip('\n')) <= 36
     assert tmux('set-option', '-pF', '-t', '%0', appearance.PENDING, appearance.CLOCK_SECONDS).returncode == 0
     appearance.set_option(tmux, '%0', appearance.REQUESTED, '0')
-    assert 'Mark priority' in render() and '☆ Priority' in re.sub(r'#\[[^\]]*\]', '', render(36))
+    assert '☆ priority' in render() and '☆ priority' in re.sub(r'#\[[^\]]*\]', '', render(36))
     appearance.set_option(tmux, '%0', appearance.PENDING, '1')
-    assert 'Clear priority' in render()
+    assert '★ priority' in render()
     tmux('select-pane', '-t', '%0', '-T', 'Revised | other')
     assert 'revised | other' in render()
     tmux('new-window', '-d', '-n', 'shell', '-t', 'dev-colors-1:', 'sleep 20')
@@ -525,7 +525,7 @@ def test_workflow_line_uses_resolved_models_and_active_palette(appearance, serve
         expression = appearance.STATUS_MODELS.replace('#{theme}', theme)
         # The stored pane format is dynamically evaluated at the client width.
         stage_format = appearance.get(tmux, '%0', appearance.WORKFLOW_STATUS)
-        expression = expression.replace('#{E:@t-appearance-workflow}', stage_format)
+        expression = expression.replace('#{E:' + appearance.WORKFLOW_STATUS + '}', stage_format)
         expression = re.sub(r'#\{E:(@t-appearance-layout-\d+)\}',
                             lambda m: appearance.get(tmux, '%0', m[1]), expression)
         if width < 20:
@@ -691,10 +691,10 @@ def test_stage_wait_complete_and_next_prompt_appearance(appearance, server, atta
             result = tmux('display-message', '-c', attached_client, '-p', '-t', '%0', f'#{{E:status-format[{row}]}}')
             result.check_returncode()
             return result.stdout
-        first = re.sub(r'#\[[^\]]*\]', '', render(0))
+        first = re.sub(r'#\[[^\]]*\]', '', render(1))
         assert ('│ waiting ' in first) == waiting
         assert not re.search(r'│ active (lead|plan|build|review|ship)\b|Action Required', first)
-        second_row = render(1)
+        second_row = render(2)
         assert re.search(r'\]' + role + r' #\[range=user\|t-s-m[0-9a-f]+\]#\[[^\]]*bg=' + background + r' bold nounderscore\]Astra 6\.2 H', second_row)
         for option in appearance.OPTIONS:
             style = tmux('show-options', '-Apqv', '-t', '%0', option).stdout.strip()
@@ -1082,10 +1082,10 @@ def test_reported_handoffs_change_stage_model_and_background(appearance, server,
         'id': 'worker', 'source': {'subagent': {'thread_spawn': {
             'parent_thread_id': 'parent', 'agent_path': '/root/planning'}}}}}) + '\n')
     monkeypatch.setattr(appearance, 'worker_transcript', lambda _: worker)
-    for stage, model, color in [('planning', '6.2-astra', '#112233'),
-                                 ('implementation', '6.2-sol', '#223344'),
+    for stage, model, color in [('planning', 'Astra 6.2 H', '#112233'),
+                                 ('implementation', 'Sol 6.2 H', '#223344'),
                                  ('sign-off', 'manual', '#334455'),
-                                 ('delivery', '6.2-sol', '#445566')]:
+                                 ('delivery', 'Sol 6.2 H', '#445566')]:
         event = dict(sid='parent', owner_start='owner-start', stage=stage, state='enter')
         if stage == 'planning':
             event['worker_sid'] = 'worker'
@@ -1094,10 +1094,9 @@ def test_reported_handoffs_change_stage_model_and_background(appearance, server,
         assert appearance.get(tmux, '%0', 'window-active-style').endswith('bg=' + color)
         row = appearance.get(tmux, '%0', appearance.WORKFLOW_STATUS)
         expanded = tmux('display-message', '-p', '-t', '%0', row.replace('#{client_width}', '180')).stdout
-        active = expanded.split('bg=#57462c bold]', 1)[1].split('bg=#202836', 1)[0]
-        assert model in active
+        assert 'bg=' + color + ' bold nounderscore]' + model in expanded
         assert appearance.get(tmux, '%0', appearance.ACTIVE_LABEL) == {
-            'planning': 'plan', 'implementation': 'build', 'sign-off': 'sign-off', 'delivery': 'deliver'}[stage]
+            'planning': 'plan', 'implementation': 'build', 'sign-off': 'sign-off', 'delivery': 'ship'}[stage]
     appearance.report_event(recovery, socket, '%0', dict(event, state='waiting'))
     assert appearance.stage_for(tmux, '%0', target) == ('session', 'waiting')
     appearance.report_event(recovery, socket, '%0', dict(event, state='resume'))
@@ -1220,7 +1219,11 @@ def test_recovery_repairs_nested_legacy_status_and_keeps_its_own_stage_row(appea
                                (appearance.MANAGED_TRAILING, appearance.STATUS_RIGHT)):
         managed = prefix + fragment + ',' + fallback + '}'
         corrupted = corrupted.replace(managed, prefix + fragment + ',' + managed + '}', 1)
-    assert tmux('set-option', '-t', target, primary, corrupted).returncode == 0
+    # The nested legacy format may be too long for one tmux IPC message.
+    with tempfile.NamedTemporaryFile(mode='w') as config:
+        config.write(shlex.join(['set-option', '-t', target, primary, corrupted]) + '\n')
+        config.flush()
+        tmux('source-file', config.name).check_returncode()
     assert tmux('set-option', '-t', target, secondary, legacy).returncode == 0
     appearance.install(recovery, socket, session)
     assert status(primary) == appearance.STATUS_DIVIDER

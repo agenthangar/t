@@ -101,7 +101,7 @@ def sample(directory, action, token=None):
     appearance['install_status_badge'](tmux, SESSION, pane)
     show = ('tmux -S #{q:socket_path} display-popup -E -B -c #{q:client_name} '
             + appearance['POPUP_SIZE'] + ' #{q:@t-appearance-command}')
-    appearance['bind_prefix'](tmux, 'a', appearance['NOTE'], '#{@t-appearance-command}', show, 'Unavailable')
+    appearance['bind_prefix'](tmux, 'a', appearance['NOTE'], appearance['LEGACY_NOTE'], '#{@t-appearance-command}', show, 'Unavailable')
     sample_prs = [dict(number=42, state='OPEN'), dict(number=37, state='MERGED')]
     pane_pid = tmux('display-message', '-p', '-t', pane, '#{pane_pid}').stdout.strip()
     for option, value in [('@t-pr-pid', pane_pid), ('@t-pr-sid', SID),

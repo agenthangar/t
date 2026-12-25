@@ -49,12 +49,9 @@ def pane_info(socket, pane):
     if not re.fullmatch(r'%\d+', pane):
         return None
     # The managed status already renders the pane identity, with or without the divider.
-    managed = ('#{&&:#{@t-appearance-command},#{||:'
-               '#{&&:#{==:#{status},2},#{m:*@t-appearance-workflow*,#{status-format[1]}}},'
-               '#{&&:#{==:#{status},3},#{m:*@t-appearance-workflow*,#{status-format[2]}}}}}')
     result = tmux(socket, 'display-message', '-p', '-t', pane,
                   '#{pane_id}\t#{pane_pid}\t#{session_id}\t#{pane_title}\t#{pane_current_path}\t'
-                  '#{window_name}\t#{window_width}\t' + managed)
+                  '#{window_name}\t#{window_width}\t' + MANAGED)
     fields = result.stdout.rstrip('\n').split('\t')
     return fields if result.returncode == 0 and len(fields) == 8 and fields[0] == pane and fields[1].isdigit() else None
 
@@ -106,12 +103,25 @@ def render(side, folder, socket, pane):
                 return ''
             title = info[3].rpartition(' | ')[0] or info[5]
             cwd = Path(info[4])
+            try:
+                key = tmux(socket, 'show-options', '-v', '-t', info[2], '@t_inference_key').stdout.strip()
+            except (OSError, subprocess.SubprocessError):
+                key = ''
+            if key in ('M', 'M-m', 'F11') and columns >= 100:
+                return safe(title, 16) + ' ' + safe(cwd.name, 12) + ' [prefix ' + key + '] '
             if columns < 100:
                 return field(title, left_width, 'identity')
             title_width = min(27, left_width // 2)
             return (field(title, title_width, 'identity')
                     + field(cwd.parent.name + '/' + cwd.name, left_width - title_width))
         right_width = min(70, columns - left_width - 4)
+        try:
+            session = runpy.run_path(str(Path(__file__).with_name('t_session_inference.py')))
+            summary = session['render'](session['snapshot'](socket, pane))
+            if summary:
+                return summary
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            pass
         watching = watcher_status(socket, pane, info)
         watch_role = 'warning' if watching.startswith('Stale') else 'context'
         if not record_path(folder, socket, pane).exists():
@@ -162,9 +172,12 @@ def local_field(data, columns, right_width, watching):
 # other process is alive to clear its cache. Pane options disappear with the pane.
 CLOCK = '@t-status-clock'
 NOW = '#{T:' + CLOCK + '}'
-MANAGED = ('#{&&:#{@t-appearance-command},'
+PREVIOUS_MANAGED = ('#{&&:#{@t-appearance-command},'
            '#{&&:#{==:#{status},2},#{m:*@t-appearance-workflow*,#{status-format[1]}}}}')
 TITLE = '#{?#{m:* | *,#{pane_title}},#{s/ [|] .*//:pane_title},#{window_name}}'
+MANAGED = ('#{&&:#{@t-appearance-command},#{||:'
+           '#{&&:#{==:#{status},2},#{m:*@t-appearance-workflow*,#{status-format[1]}}},'
+           '#{&&:#{==:#{status},3},#{m:*@t-appearance-workflow*,#{status-format[2]}}}}}')
 NATIVE_LEFT = ('#{?' + MANAGED + ',,#[push-default]#[fg=#09232c bg=#9de6f5 bold] '
                '#{q/h:#{=24/…:' + TITLE + '}} #[pop-default]'
                '#{?#{e|>=:#{window_width},100}, #{q/h:#{b:#{d:pane_current_path}}}/#{q/h:#{b:pane_current_path}} ,}}')
@@ -230,6 +243,8 @@ def install(socket, session, folder=None, migrate_only=False):
         original = result.stdout.rstrip('\n')
         fragment = NATIVE_LEFT if side == 'left' else NATIVE_RIGHT
         old = legacy_prefix(original, side)
+        if side == 'left' and original.startswith(NATIVE_LEFT.replace(MANAGED, PREVIOUS_MANAGED)):
+            old = NATIVE_LEFT.replace(MANAGED, PREVIOUS_MANAGED)
         if side == 'right' and original.startswith(PREVIOUS_NATIVE_RIGHT):
             old = PREVIOUS_NATIVE_RIGHT
         if original.startswith(fragment) or (migrate_only and not old):
