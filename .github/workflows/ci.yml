@@ -219,7 +219,7 @@ jobs:
         with:
           pattern: shard-*
           path: shards
-      - name: Exact-once outcomes and combined 97 percent coverage
+      - name: Exact-once outcomes and combined 90 percent coverage
         run: python scripts/ci_shards.py combine shards
       - uses: actions/upload-artifact@v7
         if: always()

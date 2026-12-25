@@ -1,5 +1,6 @@
 name: Desktop
 on:
+  workflow_call:
   workflow_dispatch:
     inputs:
       run_macos:

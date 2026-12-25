@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Smoke-test the built or downloaded release in an empty environment.
+set -euo pipefail
+out="$(cd "$1" && pwd -P)"
+tag=v0.6.24-beta.1
+home=$(mktemp -d)
+trap 'rm -rf "$home"' EXIT
+sandbox() {
+    env -i PATH="$PATH" HOME="$home" ZDOTDIR="$home" TERM=dumb SHELL=/bin/zsh \
+        TMUX_TMPDIR="$home/stable" CI=1 "$@"
+}
+(
+    cd "$out"
+    shasum -a 256 --check SHA256SUMS
+)
+mkdir "$home/bin" "$home/stable"
+printf 'stable t\n' > "$home/bin/t"
+printf 'exit 95\n' > "$home/.zshrc"
+installer="$out/install-beta.py"
+beta="$home/.local/share/t-beta/bin/t-beta"
+sandbox python3 "$installer" --archive "$out/t-beta.tar.gz"
+version=$(sandbox "$beta" --version)
+test "${version%%$'\n'*}" = "t $tag"
+test "$(sandbox "$beta" version)" = "$version"
+sandbox "$beta" --help | grep 'USAGE' >/dev/null
+sandbox "$beta" repo list
+sandbox "$beta" workflow list
+sandbox "$beta" models usage --json > "$home/models.json"
+sandbox python3 -c 'import json,sys; assert isinstance(json.load(open(sys.argv[1]))["models"], list)' "$home/models.json"
+sandbox python3 "$installer" --rollback
+test ! -L "$beta"
+test ! -e "$beta"
+test "$(cat "$home/bin/t")" = "stable t"
+test "$(cat "$home/.zshrc")" = "exit 95"
+printf 'Verified isolated install, read-only commands, rollback and stable state for %s\n' "$tag"
