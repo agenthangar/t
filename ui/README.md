@@ -20,13 +20,6 @@ The [picker design rules](../DESIGN.md#picker-design-reference) specify the
 exact section spacing, marker gutters, and model-library variants.
 
 
-The [approved HTML picker reference](previews/picker.html) and running
-`t resume` define the picker structure and keyboard behavior. Generate the
-self-contained reference with `python3 scripts/preview_picker.py --output PATH`.
-The [picker design rules](../DESIGN.md#picker-design-reference) specify the
-exact section spacing, marker gutters, and model-library variants.
-
-
 When a workflow or task calls for a planning preview, use a local interactive HTML
 prototype to demonstrate the proposed command flow before application changes.
 Every session uses the [one-page gallery format](../DESIGN.md#planning-preview-format-for-every-session):
@@ -2893,3 +2886,8 @@ its lock once the destination is reserved, allowing independent startups to
 overlap. Ready sessions open even when another selection fails. One progress row
 tracks the batch, and failures appear together. Cancelling stops preparation
 workers and keeps already started sessions available through their exact receipts.
+
+### Version report
+
+`t version` and `t --version` share one read-only detail report. Show the
+active source and caller's worktree without configuration or update checks.

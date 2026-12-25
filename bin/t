@@ -10487,6 +10487,8 @@ def _command_readonly(argv, *, terminal=None):
             terminal = sys.stdin.isatty() and sys.stdout.isatty()
         return not terminal
     verb, tail = words[0], words[1:]
+    if verb in ("version", "--version"):
+        return True
     if verb == 'agent' and tail[:1] == ['background']:
         return len(tail) == 1 or tail[1] == 'status'
     if verb in ('system', 'session') and tail[:1] == ['recovery']:
@@ -15097,6 +15099,7 @@ TOOLS
 OPTIONS
   -h, --help     Show help
   --version      Show version, active source, and current worktree
+  t version      Same report as --version
 
 EXAMPLES
   t config onboard        Discover agents, repos, and hosts again
@@ -17630,6 +17633,17 @@ def _bare_entry():
 
 
 def _main(argv):
+    # A compatibility spelling of the read-only version entrypoint.
+    if argv[:1] == ['version'] or argv[:2] == ['help', 'version']:
+        if argv == ['version']:
+            print(_t_version_report())
+        elif argv in (['version', '-h'], ['version', '--help'], ['help', 'version'],
+                      ['help', 'version', '-h'], ['help', 'version', '--help']):
+            print("USAGE\n  t version\n  t --version\n\nShow the version, active source and current worktree.")
+        else:
+            print("t version: unrecognized arguments", file=sys.stderr)
+            return 2
+        return 0
     if argv == ['__cache-share-targets']:
         helper = runpy.run_path(os.path.join(_t_source_root(), 'libexec/t_share_sessions.py'))
         print(json.dumps(helper['targets']()))

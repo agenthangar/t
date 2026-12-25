@@ -76,7 +76,7 @@ for dependencies and shell setup details.
 ### Run from a checkout
 
 To install `t` from an existing clone, run `./install.sh` at the repository
-root, then run `t --version` in a new zsh shell to check the active source.
+root, then run `t version` in a new zsh shell to check the active source.
 To switch an existing installation to the clone's `main`, run
 `./bin/t system update --local .` from the repository root.
 

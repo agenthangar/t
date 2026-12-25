@@ -14480,6 +14480,7 @@
   },
   "entrypoints": {
     "version": {
+      "aliases": ["version"],
       "argv": [
         "--version"
       ],
@@ -14489,6 +14490,8 @@
       ],
       "read_only": true,
       "tests": [
+        "tests/test_version.py::test_version_and_help_in_installations",
+        "tests/test_version.py::test_version_does_not_load_config_or_check_updates",
         "tests/test_update.py::test_release_marker_and_version",
         "tests/test_update.py::test_checkout_version_is_short_sha",
         "tests/test_update.py::test_version_distinguishes_source_from_current_worktree",
