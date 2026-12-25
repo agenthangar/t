@@ -80,7 +80,9 @@ def test_seeds_hooks_json_when_codex_home_exists(box):
     data = hooks_of(home)
     assert data == {"hooks": {
         "SessionStart": [{"hooks": [{"type": "command", "command": HOOK_CMD}]}],
-        "UserPromptSubmit": [{"hooks": [{"type": "command", "command": HOOK_CMD + " --status-turn"}]}],
+        "UserPromptSubmit": [{"hooks": [{"type": "command", "command": HOOK_CMD + " --status-turn"}]}]
+                            + workflow_events()["UserPromptSubmit"],
+        "PreToolUse": workflow_events()["PreToolUse"],
         "Stop": [{"hooks": [{"type": "command", "command": HOOK_CMD + " --status-turn"}]}],}}
 
 

@@ -223,8 +223,10 @@ def test_build_archive_is_deterministic_and_runtime_only(tmp_path):
     assert "t/zsh/share.zsh" in names
     assert "t/.t-release-version" in names
     assert "t/private.txt" not in names
-    assert "t/docs/nosleep.md" in names
-    assert not any(name.startswith("t/tests/") or (name.startswith("t/docs/") and name != "t/docs/nosleep.md") for name in names)
+    assert {name for name in names if name.startswith("t/docs/")} == {
+        "t/docs/guide.md", "t/docs/nosleep.md",
+    }
+    assert not any(name.startswith("t/tests/") for name in names)
 
 
 def test_main_downloads_selected_version_and_reports_network_error(sandbox, monkeypatch, capsys):

@@ -409,10 +409,10 @@ def test_agent_parity_table_shape(t_mod):
     assert lines[0].startswith("  surface") and set(lines[1].strip()) == {"-", " "}
 
 
-def test_readme_parity_matrix_matches_bin_t(t_mod):
-    # the README carries the rendered matrix verbatim inside its Agents section: a new
+def test_guide_parity_matrix_matches_bin_t(t_mod):
+    # the guide carries the rendered matrix verbatim inside its Agents section: a new
     # surface (row) cannot ship without the documentation moving with it
-    text = (REPO_ROOT / "README.md").read_text()
+    text = (REPO_ROOT / "docs" / "guide.md").read_text()
     start = text.index("## Agents")
     fence = text.index("```text\n", start) + len("```text\n")
     end = text.index("```", fence)
