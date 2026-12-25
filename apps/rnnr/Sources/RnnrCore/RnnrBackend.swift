@@ -132,7 +132,7 @@ public struct SessionSnapshot: Decodable, Sendable {
         if fresh?.unavailable == true {
             status = "Session cache is unavailable. Open t config > Background agents > Session cache."
         } else if health.contains(where: { !($0.error ?? "").isEmpty || !($0.error_kind ?? "").isEmpty }) {
-            status = "Some hosts are unavailable. Showing cached sessions; actions verify ownership."
+            status = "Hosts unavailable."
         } else if fresh?.loading == true || health.contains(where: { $0.refreshing == true }) {
             status = "Refreshing sessions… Showing available results."
         } else if health.contains(where: { $0.stale == true }) {

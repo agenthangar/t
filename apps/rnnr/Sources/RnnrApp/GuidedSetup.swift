@@ -115,7 +115,7 @@ import SwiftUI
                 let snapshot = try await Task.detached { try RnnrBackend.discover(executable: source.appendingPathComponent("bin/rn")) }.value
                 guard snapshot.discoveryAvailable else { message = "Session discovery is unavailable. Check again."; return }
                 emptySessions = snapshot.detached.isEmpty
-                message = snapshot.status ?? "Ready"
+                message = snapshot.unavailableHosts.isEmpty ? (snapshot.status ?? "") : ""
             case .terminal:
                 let status = await Task.detached {
                     let target = NSAppleEventDescriptor(bundleIdentifier: "com.apple.Terminal")

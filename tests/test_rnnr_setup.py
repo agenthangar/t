@@ -121,3 +121,55 @@ def test_detected_cli_requires_version_login_and_handshake(codex_setup, tmp_path
     monkeypatch.delenv("NO_TOOLS")
     assert state("codex", "connect") == "connected"
     assert not (tmp_path / "installs").exists()
+
+
+def test_setup_migrates_codex_registration_through_helper(tmp_path):
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    helper = tmp_path / "app" / "integration.py"
+    helper.parent.mkdir()
+    shutil.copyfile(ROOT / "apps/rnnr/integration.py", helper)
+    legacy = tmp_path / "bin/t"
+    legacy.parent.mkdir()
+    legacy.touch()
+    (tmp_path / ".t-install-version").touch()
+    (tmp_path / "libexec").mkdir()
+    (tmp_path / "libexec/t_mcp_setup.py").touch()
+    entry = tmp_path / "registration"
+    entry.write_text(str(legacy))
+    client = tmp_path / ".local/bin/codex"
+    client.parent.mkdir(parents=True)
+    client.write_text(f"#!{sys.executable}\n" + """
+import json, sys
+from pathlib import Path
+entry = Path.home() / "registration"
+if sys.argv[1:] == ["--version"]:
+    print("codex-cli 1.2.3")
+    sys.exit(0)
+action = sys.argv[2]
+if action == "list":
+    print(json.dumps([{"name": "sessions", "transport": {
+        "command": entry.read_text(), "args": ["mcp"]}}] if entry.exists() else []))
+elif action == "remove":
+    assert sys.argv[3:] == ["sessions"]
+    entry.unlink()
+elif action == "add":
+    assert sys.argv[3:5] == ["sessions", "--"] and sys.argv[6:] == ["mcp"]
+    entry.write_text(sys.argv[5])
+else:
+    sys.exit(1)
+""")
+    client.chmod(0o755)
+    rn = helper.with_name("rn")
+    rn.write_text("#!/bin/sh\ncat >/dev/null\n"
+                  "echo '{\"id\":1,\"result\":{\"capabilities\":{\"tools\":{}}}}'\n"
+                  "echo '{\"id\":2,\"result\":{\"tools\":[{\"name\":\"list_sessions\"}]}}'\n")
+    rn.chmod(0o755)
+    for action, expected in [("check", "legacy"), ("migrate", "connected"), ("check", "connected")]:
+        result = subprocess.check_output([sys.executable, helper, "codex", action],
+                                         env={**os.environ, "HOME": str(tmp_path)}, text=True)
+        assert json.loads(result) == expected
+    assert entry.read_text() == str(rn)

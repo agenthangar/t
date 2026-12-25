@@ -6,7 +6,7 @@ Claude Code. Right-click the fox and choose **Set Up rnnr…** to run setup agai
 Each row shows the agent and session ID above the conversation title. Hover over
 a marker to see its meaning. Click the title to open the session in Terminal,
 or click a linked PR number to open the pull request. Use **Terminal actions**
-for All sessions, Open, Resume and Move.
+for All sessions, Open and Resume.
 
 ## Contributor build
 
@@ -20,8 +20,9 @@ swift run --package-path apps/rnnr RnnrCoreChecks
 
 The locally signed universal bundle is in `apps/rnnr/.build/rnnr.app`. It
 includes the committed CLI runtime, Python, tmux and fzf for Intel and Apple
-Silicon. Click a session to attach in Terminal. **New**, **All**, **Open**,
-**Resume**, and **Move** use the existing session flows and ownership checks.
+Silicon. Click a session to attach in Terminal. Use **New** to start a session or
+**Terminal actions** to list, open, or resume sessions. At compact heights,
+the actions scroll with the list so cached sessions stay visible.
 
 ## Release
 

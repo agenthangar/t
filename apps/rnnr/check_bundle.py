@@ -29,6 +29,7 @@ def verify(app):
         check(root / "bin/tmux", "-V")
         check(root / "bin/fzf", "--version")
         check(root / "bin/python3", "-I", "-c", "import ssl")
+        assert "list_sessions" in check(root / "bin/python3", root / "bin/t", "mcp", "--list-tools")
         assert "list_sessions" in check(rn, "mcp", "--list-tools")
         result = json.loads(check(rn, "mcp", "--call", "list_sessions", "{}"))
         assert isinstance(result["sessions"], list)

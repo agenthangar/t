@@ -91,8 +91,8 @@ def add_backend(resources, root, version):
     python.write_text('#!/bin/sh\nset -eu\nexport PYTHONDONTWRITEBYTECODE=1\nroot=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)\nexec "$root/$(/usr/bin/uname -m)/bin/python3" -B "$@"\n')
     python.chmod(0o755)
     # An absolute MCP registration can be launched with an empty PATH.
-    entry = binaries / "t"
-    entry.rename(binaries / "t_cli.py")
+    # Shell picker helpers also invoke bin/t as a Python script.
+    entry = binaries / "rn"
     entry.write_text("""#!/bin/sh
 set -eu
 entry=$0
@@ -106,7 +106,6 @@ done
 bin=$(CDPATH="" cd -- "$(dirname -- "$entry")" && pwd)
 export PATH="$bin:${PATH:-/usr/bin:/bin}"
 export PYTHONDONTWRITEBYTECODE=1
-exec "$bin/python3" "$bin/t_cli.py" "$@"
+exec "$bin/python3" "$bin/t" "$@"
 """)
     entry.chmod(0o755)
-    (binaries / "rn").symlink_to("t")
