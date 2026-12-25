@@ -34,6 +34,8 @@ def main():
     # Connection recovery now offers model/readiness navigation too. Keep those
     # paths on the same sample data instead of probing the user's runtime.
     local['workflow_menu'].__globals__['catalogue'] = lambda **kw: {'models': copy.deepcopy(rows)}
+    local['workflow_menu'].__globals__['model_status'] = lambda row: (
+        display['MODEL_STATES'][display['model_state'](row)]['label'])
     local['workflow_menu'].__globals__['model_menu'] = lambda ui, row, context: select_model(
         ui, row['model'], context, row['provider'])
     cfg = SimpleNamespace(models={'codex':'sample-reasoning'}, efforts={}, fast={})

@@ -27,6 +27,7 @@ import uuid
 
 LIB = Path(__file__).resolve().parent
 VERSION = 6
+UPGRADABLE_PROTOCOLS = (1, 2, 3, 4, 5)
 LIMIT = 16 * 1024**2
 TERMINAL = {'completed', 'cancelled', 'failed', 'timed_out', 'busy'}
 DEFAULTS = {'memory_percent': 80, 'idle_seconds': 300,
@@ -254,7 +255,7 @@ def availability(deadline=None, provider=None):
         if view.get('manager') == 'running' and view.get('protocol') == VERSION:
             return rpc('availability')
         state, reason = 'unknown', 'Runtime state is stale or incompatible; refresh the MCP connection after active sessions finish'
-        if (view.get('manager') == 'running' and view.get('protocol') in (1, 2, 3, 4) and
+        if (view.get('manager') == 'running' and view.get('protocol') in UPGRADABLE_PROTOCOLS and
                 view.get('clients') == [] and
                 all(j.get('state') in TERMINAL for j in view.get('requests', []))):
             # ensure() upgrades only after the old manager atomically confirms it
@@ -279,7 +280,8 @@ def ensure(testing=False):
     try:
         view = rpc('status')
         if view.get('protocol') != VERSION or (testing and not view.get('test_preflight')):
-            if view.get('protocol') not in (1, 2, 3, 4, VERSION) or view.get('clients') != []:
+            if (view.get('protocol') not in (*UPGRADABLE_PROTOCOLS, VERSION) or view.get('clients') != []
+                    or any(job.get('state') not in TERMINAL for job in view.get('requests', []))):
                 raise ValueError('Existing local manager uses a different protocol; let its sessions finish before restarting')
             # The old manager rechecks attached clients under its lock. Never
             # replace a runtime serving a live session, even if admission races.

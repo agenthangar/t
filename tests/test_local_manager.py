@@ -1101,3 +1101,13 @@ def test_disable_interrupts_owned_socket_but_drains_borrowed_work(manager):
         engine.finish(job, 'cancelled'); engine.active = None
         manager.set_runtime_enabled('ollama', True)
         client.pop('interrupted')
+
+
+def test_manager_upgrade_refuses_active_generation_with_no_clients(manager, monkeypatch):
+    def rpc(action, **kwargs):
+        assert action == 'status'
+        return {'protocol': 5, 'clients': [], 'requests': [{'state': 'running'}]}
+
+    monkeypatch.setattr(manager, 'rpc', rpc)
+    with pytest.raises(ValueError, match='sessions finish'):
+        manager.ensure()
