@@ -1,10 +1,12 @@
 """Exercise the pinned beta payload without changing the developer's installation."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -121,3 +123,48 @@ def test_beta_preserves_other_commands(package, tmp_path, symlink):
         result = isolated(tmp_path, *installer, *args, success=False)
         assert 'unrelated' in result.stderr
         assert link.read_text() == 'keep'
+
+
+def test_beta_cache_is_private_and_discovers_managed_history(package, tmp_path):
+    home = tmp_path / 'private launch test'
+    home.mkdir()
+    installer = [sys.executable, package.parent / 'install-beta.py']
+    isolated(home, *installer, '--archive', package)
+    base = home / '.local/share/t-beta'
+    launcher = base / 'bin/t-beta'
+    private = base / 'versions' / TAG / 'home'
+    cache = [launcher, 'agent', 'background']
+    assert 'Stopped' in isolated(home, *cache, 'status', 'cache').stdout
+    for action, target in [('install', 'cache'), ('start', 'all'), ('stop', 'cleanup'), ('restart', 'recovery')]:
+        assert 'isolated beta' in isolated(home, *cache, action, target, success=False).stderr
+    sid = 'deadbeef-1111-4222-8333-abcdef123456'
+    for directory, title in ((home, 'Outside fixture'), (private, 'Private fixture')):
+        source = directory / '.local/state/t/agents/aider' / (sid + '.json')
+        source.parent.mkdir(mode=0o700, parents=True)
+        source.write_text(json.dumps(dict(version=1, agent='aider', cwd=str(private), sid=sid,
+                                          chat='#### ' + title + '\n\nReply here.\n')))
+        source.chmod(0o600)
+    try:
+        for action in ('start', 'restart'):
+            isolated(home, *cache, action, 'cache')
+            status = isolated(home, *cache, 'status', 'cache').stdout
+            assert 'Running' in status and 'Disabled' in status and 'PID' in status
+            deadline = time.monotonic() + 25
+            while True:
+                found = json.loads(isolated(home, launcher, 'mcp', '--call', 'find_sessions',
+                                            '{"query":"fixture","days":0}').stdout)
+                if found['results'] or time.monotonic() >= deadline:
+                    break
+                time.sleep(.15)
+            assert [r['sid'] for r in found['results']] == [sid], found
+            detail = json.loads(isolated(home, launcher, 'mcp', '--call', 'session_detail',
+                                         json.dumps({'session': sid})).stdout)
+            assert detail['title'] == 'Private fixture' and detail['agent'] == 'aider'
+            assert 'Outside fixture' not in json.dumps([found, detail])
+    finally:
+        isolated(home, *cache, 'stop', 'cache')
+    assert 'Stopped' in isolated(home, *cache, 'status', 'cache').stdout
+    assert not (private / 'Library/LaunchAgents').exists()
+    isolated(home, *installer, '--rollback')
+    assert not os.path.lexists(launcher)
+    assert (private / '.local/state/t/agents/aider' / (sid + '.json')).is_file()

@@ -1,6 +1,6 @@
 ## Try t v0.6.24-beta.1
 
-This integration prerelease brings together the open work on session discovery, saved conversation recovery, workflow stages, model selection, usage reporting, and terminal controls. The command line package includes the Python CLI and zsh plugin. The desktop workspace is available as source in the tag.
+This integration prerelease brings together the open work on session discovery, saved conversation recovery, workflow stages, model selection, usage reporting, and terminal controls. OpenCode and Aider are opt-in. Only conversations started through t enter their history. Choose providers and models in the native clients. The command line package includes the Python CLI and zsh plugin. The desktop workspace is available as source in the tag.
 
 ### Install alongside stable t
 
@@ -22,9 +22,21 @@ beta="$HOME/.local/share/t-beta/bin/t-beta"
 
 Only the explicit `t-beta` path starts this build. It has its own home, settings, agent data, and tmux socket directory. It does not import stable credentials or modify the stable command, shell startup files, or login services. Expect an empty repository list at first. Use a disposable clone for experiments. Repositories, remote hosts, and external tools you explicitly select can still change real files or services. This separation is not a virtual machine.
 
+### Try session discovery
+
+Start the beta's private cache explicitly before using the session pickers or history search.
+
+```sh
+"$beta" agent background start cache
+"$beta" agent background status cache
+"$beta" session list
+```
+
+The cache runs under the beta home. It never starts at login. To stop just this cache, run `"$beta" agent background stop cache`. Other system services remain unavailable in the beta.
+
 ### Roll back
 
-Return to the original download directory and run
+If you started the cache, stop it first. Return to the original download directory and run
 
 ```sh
 python3 install-beta.py --rollback

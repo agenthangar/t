@@ -4,7 +4,14 @@ set -euo pipefail
 out="$(cd "$1" && pwd -P)"
 tag=v0.6.24-beta.1
 home=$(mktemp -d)
-trap 'rm -rf "$home"' EXIT
+cache_started=0
+cleanup() {
+    if [ "$cache_started" = 1 ]; then
+        sandbox "$beta" agent background stop cache || true
+    fi
+    rm -rf "$home"
+}
+trap cleanup EXIT
 sandbox() {
     env -i PATH="$PATH" HOME="$home" ZDOTDIR="$home" TERM=dumb SHELL=/bin/zsh \
         TMUX_TMPDIR="$home/stable" CI=1 "$@"
@@ -27,6 +34,14 @@ sandbox "$beta" repo list
 sandbox "$beta" workflow list
 sandbox "$beta" models usage --json > "$home/models.json"
 sandbox python3 -c 'import json,sys; assert isinstance(json.load(open(sys.argv[1]))["models"], list)' "$home/models.json"
+cache_started=1
+sandbox "$beta" agent background start cache
+sandbox "$beta" agent background status cache | grep 'Running' >/dev/null
+sandbox "$beta" mcp --call list_sessions '{}' > "$home/list.json"
+sandbox python3 -c 'import json,sys; row=json.load(open(sys.argv[1])); assert not row["freshness"].get("unavailable") and not row["sessions"]' "$home/list.json"
+sandbox "$beta" agent background stop cache
+cache_started=0
+sandbox "$beta" agent background status cache | grep 'Stopped' >/dev/null
 sandbox python3 "$installer" --rollback
 test ! -L "$beta"
 test ! -e "$beta"
