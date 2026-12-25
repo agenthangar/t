@@ -76,6 +76,10 @@ def test_beta_isolation_and_rollback(package, tmp_path):
     assert isolated(home, runtime / 'bin/t', '--version').stdout == first.stdout
     assert 'USAGE' in isolated(home, launcher, '--help').stdout
     assert 'install-beta.py' in isolated(home, runtime / 'install.sh', success=False).stderr
+    assert 'install-beta.py' in isolated(home, sys.executable, runtime / 'scripts/install-release.py', success=False).stderr
+    assert 'install-beta.py' in isolated(home, launcher, 'system', 'update', success=False).stderr
+    assert 'install-beta.py' in isolated(home, launcher, 'system', 'integrate', success=False).stderr
+    assert 'isolated beta' in isolated(home, launcher, 'agent', 'background', 'stop', 'all', success=False).stderr
     result = isolated(home, launcher, 'repo', 'list')
     assert 'real-local.zsh' not in result.stdout
     private = runtime.parent / 'home'

@@ -665,7 +665,7 @@ def configure(value, expected, *, enroll_live=True, launch=True):
 
 def migrate():
     """Repoint an enabled service after installation without resetting its journal."""
-    if sys.platform != 'darwin' or (ROOT/'.git').is_file() or not enabled():
+    if os.environ.get('T_BETA_ROOT') or sys.platform != 'darwin' or (ROOT/'.git').is_file() or not enabled():
         return 0
     current = read(settings_path())
     heartbeat = read(root()/'heartbeat.json')

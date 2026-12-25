@@ -32,7 +32,7 @@ def main():
                       'LOGNAME', 'SHELL', 'COLUMNS', 'LINES') or key.startswith('LC_')}
     env.update(HOME=str(home), ZDOTDIR=str(home), TMUX_TMPDIR=str(sockets),
                TMPDIR=str(private(sockets / 'tmp')), T_BETA_ROOT=str(root),
-               T_NO_AUTORELOAD='1', T_NO_UPDATE_CHECK='1', T_NO_TRUST='1',
+               SHELL_SESSIONS_DISABLE='1', T_NO_AUTORELOAD='1', T_NO_UPDATE_CHECK='1', T_NO_TRUST='1',
                T_NO_MCP='1', T_NO_CODEX_HOOKS='1', T_NO_PERMISSIONS='1',
                T_HOME=str(root), PYTHONNOUSERSITE='1', PYTHONDONTWRITEBYTECODE='1',
                XDG_CONFIG_HOME=str(home / '.config'), XDG_CACHE_HOME=str(home / '.cache'),

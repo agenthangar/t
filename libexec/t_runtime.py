@@ -285,6 +285,10 @@ def replacement(path, record, component):
 def owned_socket(path):
     try:
         path = Path(path)
+        if os.environ.get('T_BETA_ROOT'):
+            root = os.environ.get('TMUX_TMPDIR')
+            if not root or path.resolve().parent != Path(root).resolve() / ('tmux-' + str(os.getuid())):
+                return False
         info, parent = path.lstat(), path.parent.lstat()
         return (path.is_absolute() and stat.S_ISSOCK(info.st_mode) and info.st_uid == os.getuid()
                 and stat.S_ISDIR(parent.st_mode) and parent.st_uid == os.getuid()
@@ -299,7 +303,12 @@ def socket_hints():
         hints.add(os.environ['TMUX'].split(',')[0])
     # tmux's default socket is in this same namespace. Discover it with the
     # other endpoints so it also gets the listener check before calling tmux.
-    for parent in {Path('/tmp'), Path(os.environ.get('TMUX_TMPDIR') or '/tmp')}:
+    parents = {Path(os.environ.get('TMUX_TMPDIR') or '/tmp')}
+    if not os.environ.get('T_BETA_ROOT'):
+        parents.add(Path('/tmp'))
+    elif not os.environ.get('TMUX_TMPDIR'):
+        return []
+    for parent in parents:
         directory = parent / ('tmux-' + str(os.getuid()))
         if directory.is_dir() and not directory.is_symlink():
             hints.update(map(str, directory.iterdir()))

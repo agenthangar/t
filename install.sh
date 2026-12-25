@@ -10,7 +10,7 @@ for required in git python3; do
 done
 
 T_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-if [[ -f "$T_SCRIPT_DIR/.t-beta-channel" && -f "$T_SCRIPT_DIR/.t-release-version" ]]; then
+if [[ -f "$T_SCRIPT_DIR/.t-beta-channel" ]]; then
     echo "Use install-beta.py from the beta release to install t-beta separately." >&2
     exit 1
 fi

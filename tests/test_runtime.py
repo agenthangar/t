@@ -8,10 +8,9 @@ from pathlib import Path
 import pty
 import shutil
 import socket
-import socket
+import tempfile
 import subprocess
 import sys
-import threading
 import threading
 import time
 
@@ -886,3 +885,23 @@ def test_legacy_alias_scan_deduplicates_native_darwin_and_linux_births(runtime, 
     assert found[0]['pid'] == 123
     monkeypatch.setattr(runtime, 'socket_aliases', lambda *a: [socket, alias, socket])
     assert runtime.legacy_workers(socket, 'terminalobserver') == found
+
+
+def test_beta_does_not_enumerate_or_adopt_a_stable_tmux_socket(runtime, alias_server, monkeypatch, tmp_path):
+    stable, _ = alias_server
+    monkeypatch.setenv('TMUX', stable + ',1,0')
+    monkeypatch.setenv('T_BETA_ROOT', str(tmp_path / 'runtime'))
+    with tempfile.TemporaryDirectory(dir='/tmp') as folder:
+        monkeypatch.setenv('TMUX_TMPDIR', folder)
+        sockets = Path(folder) / ('tmux-' + str(os.getuid()))
+        sockets.mkdir(mode=0o700)
+        path = str(sockets / 'default')
+        with socket.socket(socket.AF_UNIX) as beta:
+            beta.bind(path)
+            beta.listen()
+            assert runtime.socket_hints() == [path]
+            assert not runtime.owned_socket(stable)
+            assert runtime.socket_identity(stable) is None
+            monkeypatch.delenv('TMUX_TMPDIR')
+            assert runtime.socket_hints() == []
+            assert not runtime.owned_socket(path)

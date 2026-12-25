@@ -329,6 +329,8 @@ def claim():
 
 
 def command(action, target, reinstall, interval):
+    if os.environ.get('T_BETA_ROOT') and action != 'status':
+        raise ValueError('System background services are unavailable in the isolated beta.')
     agents = NAMES if target in (None, 'all') else (target,)
     if action == 'status':
         with _spinner('Checking background agents'):

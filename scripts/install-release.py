@@ -463,6 +463,10 @@ def main(argv=None):
         except (OSError, ValueError, tarfile.TarError) as error:
             print("t beta install: " + str(error), file=sys.stderr)
             return 1
+    if (__name__ == '__main__' and Path(__file__).is_file()
+            and (Path(__file__).resolve().parent.parent / '.t-beta-channel').is_file()):
+        print("Use install-beta.py from the beta release to install t-beta separately.", file=sys.stderr)
+        return 1
     parser = argparse.ArgumentParser(description="Install a verified t release without Git checkout")
     parser.add_argument("--version", help="exact release tag, for example v1.2.3")
     parser.add_argument("--install-dir", help="base directory containing releases/")
