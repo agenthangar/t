@@ -552,7 +552,10 @@ def bounded_snapshot(cfg, *, initial=None, explicit=True, usable=None, wait_if_e
                      read_local_details=True, roots=None, slot=None, prefer_cached_local=False, **options):
     """Read verified local details and observe the requested remote or history work."""
     options.setdefault('fields', ['rows', 'resume'])
-    live = 'rows' in options['fields'] and 'resume' not in options['fields'] and 'mcp' not in options['fields']
+    # A combined picker can render the verified live rows while saved
+    # history is still collecting. A last-closed lookup must wait for history.
+    live = ('rows' in options['fields'] and 'mcp' not in options['fields']
+            and ('resume' not in options['fields'] or _unified_browse()))
     prefer_cached = prefer_cached_local and not explicit
     with _spinner('Reading session details'):
         demand = dict(refresh=True) if explicit else {}
@@ -564,16 +567,19 @@ def bounded_snapshot(cfg, *, initial=None, explicit=True, usable=None, wait_if_e
             complete = requested_refresh(view, live=live)
             if not complete(view):
                 view = wait_for_refresh(cfg, view, timeout=None, usable=complete, **options)
-        if view.get('_list_direct_specs') and not view.get('unavailable'):
-            view = hydrate_local(cfg, view, roots, slot, prefer_cached=prefer_cached)
-        elif read_local_details and not _unified_browse() and 'rows' in options['fields'] and any(
-                'live_revision' in h for h in view.get('hosts', [])):
-            view = hydrate_local(cfg, view, roots, slot, options.get('row_projection'), prefer_cached=prefer_cached)
+        def hydrate(snapshot):
+            if snapshot.get('_list_direct_specs') and not snapshot.get('unavailable'):
+                _legacy_list_details(snapshot)
+            elif read_local_details and not _unified_browse() and 'rows' in options['fields'] and any(
+                    'live_revision' in h for h in snapshot.get('hosts', [])):
+                return hydrate_local(cfg, snapshot, roots, slot, options.get('row_projection'), prefer_cached=prefer_cached)
+            return snapshot
+        view = hydrate(view)
         pending = view.get('loading') or any(host.get('refreshing') for host in view.get('hosts', []))
         if wait_if_empty and not explicit and pending and not view.get('unavailable') and not is_usable(view):
             latest = wait_for_refresh(cfg, view, usable=is_usable, **options)
             if latest is not view and live:
-                latest = hydrate_local(cfg, latest, roots, slot, prefer_cached=prefer_cached)
+                latest = hydrate(latest)
             view = latest
     return view, 'Older or incomplete results, new sessions may be missing' if _partial(view) else ''
 

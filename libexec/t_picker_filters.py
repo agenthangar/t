@@ -934,7 +934,7 @@ def resume_action_rows(width, compact, color, attached=False, platform=None):
 
 
 def resume_mark(text):
-    return paint_status(text, True)
+    return paint(text, RESUME_MARK_ROLES[text[0]])
 
 
 def open_legend_line(line, color):
