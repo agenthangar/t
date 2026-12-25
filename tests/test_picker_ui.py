@@ -1784,9 +1784,9 @@ def test_unified_picker_matches_approved_mockup(picker):
     child = next(line for line in frame.splitlines() if 'Trace slow requests' in line)
     assert child.index('Resume') == parent.index('▾ 1 more') + 2
     keys('Escape')
-    wait('2 more', absent_rows=('Trace slow requests',))
+    wait('2 more', focused='Fix token refresh', absent_rows=('Trace slow requests',))
     keys.resize(95, 30)
-    frame = wait('▸ 2 more', columns=95)
+    frame = wait('▸ 2 more', focused='Fix token refresh', columns=95)
     assert any('Restore key' in line and 'Resume' in line for line in frame.splitlines()), frame
     keys.resize(44, 20)
     frame = wait('STATUS', focused='Fix toke', columns=44)

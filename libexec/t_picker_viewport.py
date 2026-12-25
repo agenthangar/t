@@ -713,10 +713,13 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                     time.sleep(.005)
                 positions = {view_identity(item['text']): n for n, item in enumerate(state['matches'], 1)}
                 actions = ['deselect-all'] + [f'pos({positions[key]})+select' for key in marks if key in positions]
-                if operation not in ('expand', 'collapse', 'query-focus') and focus in positions:
-                    actions.append(f'pos({positions[focus]})')
-                elif restore is not None:
-                    actions.append(f'pos({restore})')
+                # After Escape, a search-only child can disappear. Wait for
+                # its projected parent before letting the next resize observe
+                # fzf's transient post-reload position.
+                destination = (positions.get(focus, restore)
+                               if operation not in ('expand', 'collapse', 'query-focus') else None)
+                if destination is not None:
+                    actions.append(f'pos({destination})')
                 picker.request('+'.join(actions))
                 surviving = [key for key in marks if key in positions]
                 deadline = time.monotonic() + 10
@@ -725,9 +728,14 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                         raise TimeoutError('picker focus restoration timed out')
                     restored = picker.request()
                     if ([view_identity(item['text']) for item in restored['selected']] == surviving
-                            and (operation in ('expand', 'collapse', 'query-focus') or focus not in positions
-                                 or restored['position'] == positions[focus] - 1)):
+                            and (destination is None or restored['position'] == destination - 1)):
                         break
+                    # A delayed change event in legacy fzf can discard the
+                    # first position action even after the row count settles.
+                    if (destination is not None and not restored['reading']
+                            and restored['position'] != destination - 1
+                            and restored['totalCount'] == len(positions)):
+                        picker.request(f'pos({destination})')
                     time.sleep(.005)
             if unified and operation in ('expand', 'collapse', 'query-focus') and projected:
                 position_path = directory / 'open-position'

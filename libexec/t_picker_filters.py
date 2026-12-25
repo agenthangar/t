@@ -60,6 +60,7 @@ PR_COLORS = {'↴': '92', '○': '33', '◌': '37', '!': '91', '×': '91', '↗'
 PR_CHIP = r'[↴○◌!×?] #\d+'
 UNIFIED_PR_CHIP = r'(?:#\d+…?|#?…) [↴○◌!×?]'
 RESUME_STATUS_WIDTH = 8
+SESSION_PREFIX_WIDTH = SESSION_STATUS_WIDTH + 2
 WORK_STATUS = {'unfinished': ('↻', 'Work in progress'), 'complete': ('✓', 'Complete'),
                'unknown': ('?', 'Unknown (no session work report)')}
 RESUME_MARK_ROLES = {'?': 'body', '●': 'positive', '○': 'body', '✓': 'positive', '↶': 'heading', '↻': 'warning', '↗': 'progress'}
@@ -897,6 +898,12 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
             (directory / 'open-position').write_text(str(position))
         else:
             selected = matches
+    # Session columns share the list renderer's two-cell gap. Unified history
+    # has four spaced status markers and reserves its final cell for panning.
+    if profile == 'resume' and not unified and (directory / 'columns').exists():
+        columns = (directory / 'columns').read_text().rstrip('\n')
+    fixed_width = (SESSION_PREFIX_WIDTH if profile == 'resume' and not unified and 'SESSION' in columns
+                   else RESUME_STATUS_WIDTH)
     if profile == 'resume':
         selected = mark_resume('\n'.join(selected), records, unified=unified, latest=last_closed,
                                columns=columns).splitlines()
@@ -934,14 +941,12 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
                 status.insert(0, line)
             else:
                 status.append(line)
-        if not unified and (directory / 'columns').exists():
-            columns = (directory / 'columns').read_text().rstrip('\n')
         if not selected:
             if not unified and int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24') <= 14:
                 status = status[:1]
             status.append('No matching conversations')
         if columns:
-            columns = f'{"STATUS":<{RESUME_STATUS_WIDTH}}' + columns
+            columns = f'{"STATUS":<{fixed_width}}' + columns
             if os.environ.get('T_PICKER_LEGACY_COLUMNS') == '1':
                 columns = '  ' + columns
     if os.environ.get('T_PICKER_PAN') == '1':
@@ -950,7 +955,7 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
         # Legacy fzf's fixed two-cell header indent stays outside logical STATUS.
         table_columns = columns[pad:] if pad else columns
         selected, columns = project(directory, selected, table_columns, width - pad,
-                                    fixed=RESUME_STATUS_WIDTH,
+                                    fixed=fixed_width,
                                     title=(title_start, title_width) if unified else None)
         columns = ' ' * pad + columns
         write_changed((directory / 'current'), ''.join(row + '\n' for row in selected))
@@ -1247,7 +1252,7 @@ def mark_session_columns(source, records=None, columns=''):
                 left, rest = fixed_prefix(display, columns.index('AGENT'))
                 if rest.startswith(glyph):
                     display = left + paint(glyph, role) + rest[len(glyph):]
-        fields[-1] = prefix + ' ' * (RESUME_STATUS_WIDTH - SESSION_STATUS_WIDTH) + display
+        fields[-1] = prefix + ' ' * (SESSION_PREFIX_WIDTH - SESSION_STATUS_WIDTH) + display
         result.append('\t'.join(fields))
     return '\n'.join(result)
 
