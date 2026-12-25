@@ -32,6 +32,26 @@ describe("actual shared-core protocol goldens", () => {
       coreParams("sessions.open", { repo: "fixture", new: "true", agent: "" }),
     ).not.toHaveProperty("agent");
   });
+  it("leaves model settings to the selected client, including per-repo defaults", () => {
+    const fields = { repo: "fixture", model: "other", effort: "high" };
+    for (const agent of ["opencode", "aider"]) {
+      expect(coreParams("sessions.open", { ...fields, agent })).toEqual({
+        repo: "fixture",
+        agent,
+        new: true,
+      });
+      for (const key of ["DEV_AGENT_DEFAULT", "DEV_AGENT[fixture]"]) {
+        const config = { [key]: agent };
+        expect(coreParams("sessions.open", fields, config)).toEqual({
+          repo: "fixture",
+          new: true,
+        });
+        expect(
+          coreParams("sessions.open", { ...fields, agent: "codex" }, config),
+        ).toMatchObject(fields);
+      }
+    }
+  });
   it("supports typed lifecycle and multiple independently attached issues", () => {
     for (const method of [
       "sessions.resume",

@@ -209,6 +209,33 @@ test("typed new session review and apply use the real nullable-command protocol"
   });
   expect(calls.some((c: any) => c.method === "operations.prepare")).toBe(false);
 });
+test("switching to a managed client keeps stale model overrides out of the request", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.getByRole("button", { name: "New session", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  const model = dialog.getByLabel("Model (optional override)");
+  await model.fill("previous");
+  await dialog.getByLabel("Reasoning effort (optional override)").fill("high");
+  const agent = dialog.getByRole("combobox", { name: "Agent" });
+  await agent.selectOption("opencode");
+  await expect(model).toHaveCount(0);
+  await expect(dialog.getByText("Choose the model in OpenCode.")).toBeVisible();
+  await agent.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(agent).toHaveValue("aider");
+  await expect(dialog.getByText("Choose the model in Aider.")).toBeVisible();
+  await dialog.getByRole("button", { name: "Review command" }).click();
+  await expect(page.getByText("Review before running")).toBeVisible();
+  const calls = await page.evaluate(() => (window as any).fixtureCalls);
+  expect(calls.find((c: any) => c.method === "sessions.open").params).toEqual({
+    repo: "fixture",
+    slot: "",
+    new: true,
+    agent: "aider",
+  });
+});
 test("attach and detach preserve session visibility; keyboard command palette works", async ({
   page,
 }) => {

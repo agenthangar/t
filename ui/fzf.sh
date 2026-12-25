@@ -678,6 +678,8 @@ SH
     # Keep full metadata searchable and outside the display on wide resizes.
     case $T_PICKER_SESSION_FILTERS in
       open|list)
+        # fzf resolves the environment when the viewport changes.
+        # shellcheck disable=SC2016
         [ -n "${T_PICKER_STATIC_VIEWPORT:-}" ] || _t_picker_bind="${_t_picker_bind},"'resize:execute-silent(sh "$T_PICKER_TOGGLE" current)+reload-sync(cat "$T_PICKER_CURRENT")'
         ;;
     esac

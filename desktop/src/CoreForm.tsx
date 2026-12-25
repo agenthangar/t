@@ -6,6 +6,14 @@ export function target(s?: Session) {
     slot: combined.match(/(\d+)$/)?.[1] || combined,
   };
 }
+function configuredAgent(config: Snapshot["config"], repo: string) {
+  return String(config[`DEV_AGENT[${repo}]`] || config.DEV_AGENT_DEFAULT || "claude");
+}
+
+function nativeModels(agent: string) {
+  return agent === "opencode" || agent === "aider";
+}
+
 export function CoreForm({
   method,
   snapshot,
@@ -17,6 +25,8 @@ export function CoreForm({
   values: Record<string, string>;
   setValues: (v: Record<string, string>) => void;
 }) {
+  const defaultAgent = configuredAgent(snapshot.config, values.repo);
+  const agent = values.agent || defaultAgent;
   const field = (name: string, label: string, placeholder = "") => (
     <label key={name}>
       {label}
@@ -116,28 +126,30 @@ export function CoreForm({
                   setValues({ ...values, agent: e.target.value })
                 }
               >
-                <option value="">
-                  Configured default (
-                  {String(
-                    snapshot.config[`DEV_AGENT[${values.repo}]`] ||
-                      snapshot.config.DEV_AGENT_DEFAULT ||
-                      "claude",
-                  )}
-                  )
-                </option>
+                <option value="">Configured default ({defaultAgent})</option>
                 <option value="codex">Codex</option>
                 <option value="claude">Claude</option>
+                <option value="opencode">OpenCode</option>
+                <option value="aider">Aider</option>
               </select>
             </label>
-            {field(
-              "model",
-              "Model (optional override)",
-              "Use configured default",
-            )}
-            {field(
-              "effort",
-              "Reasoning effort (optional override)",
-              "Use configured default",
+            {nativeModels(agent) ? (
+              <p className="form-note">
+                Choose the model in {agent === "opencode" ? "OpenCode" : "Aider"}.
+              </p>
+            ) : (
+              <>
+                {field(
+                  "model",
+                  "Model (optional override)",
+                  "Use configured default",
+                )}
+                {field(
+                  "effort",
+                  "Reasoning effort (optional override)",
+                  "Use configured default",
+                )}
+              </>
             )}
           </>
         )}
@@ -236,6 +248,8 @@ export function CoreForm({
           >
             <option value="claude">Claude</option>
             <option value="codex">Codex</option>
+            <option value="opencode">OpenCode</option>
+            <option value="aider">Aider</option>
           </select>
         </label>
         <label>
@@ -275,7 +289,12 @@ export function CoreForm({
     </p>
   );
 }
-export function coreParams(method: string, v: Record<string, string>) {
+export function coreParams(
+  method: string,
+  v: Record<string, string>,
+  config: Snapshot["config"] = {},
+) {
+  const managed = nativeModels(v.agent || configuredAgent(config, v.repo));
   if (method === "mcp.call")
     return {
       name: v.tool || "find_sessions",
@@ -294,8 +313,8 @@ export function coreParams(method: string, v: Record<string, string>) {
         ? {
             new: v.new !== "false",
             ...(v.agent ? { agent: v.agent } : {}),
-            ...(v.model ? { model: v.model } : {}),
-            ...(v.effort ? { effort: v.effort } : {}),
+            ...(!managed && v.model ? { model: v.model } : {}),
+            ...(!managed && v.effort ? { effort: v.effort } : {}),
           }
         : {}),
     };

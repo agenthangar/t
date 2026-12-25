@@ -549,6 +549,10 @@ class IssueCommand:
         rows = self.api['_parse_rows'](command(self.shell('_dev_session_rows --details')))
         result = []
         trees = worktrees(command(['git', '-C', directory, 'worktree', 'list', '--porcelain', '-z']))
+        managed = runpy.run_path(str(Path(__file__).with_name('t_managed_agent.py')))
+        prompts = {}
+        for row in managed['records']():
+            prompts.setdefault(row['cwd'], []).extend((row['sid'], item['text']) for item in row['prompts'])
         for tree in trees:
             cwd = tree.get('worktree')
             if not cwd or 'bare' in tree or 'prunable' in tree:
@@ -561,12 +565,12 @@ class IssueCommand:
             changes = command(['git', '-C', cwd, 'log', '-20', '--format=%s', 'origin/main..HEAD'])
             workspace_reason = evidence(branch + '\n' + changes, issue, scoped=True)
             context = '\n'.join(r.get('summary', '') for r in live)
-            # User prompts from both supported agents, including unmanaged worktrees.
+            # Existing native Claude/Codex transcripts, plus t-managed prompts only.
             paths = command(self.shell('for a in claude codex; do '
                 '_dev_agent_transcripts_for_cwd "$a" ' + shlex.quote(cwd) + '; done; true'))
             associated = set()
             assigned = set()
-            has_transcripts = False
+            user_prompts = list(prompts.get(cwd, ()))
             for path in paths.splitlines():
                 if not Path(path).is_file():
                     continue
@@ -584,14 +588,15 @@ class IssueCommand:
                             sid = payload.get('id')
                         sid = record.get('sessionId') or sid
                         if isinstance(payload, dict) and (payload.get('role') == 'user' or record.get('type') == 'user'):
-                            text = user_text(payload)
-                            has_transcripts = True
-                            context += '\n' + text
-                            prefix = f't issue association: {issue["repo"]}#{issue["number"]}; token='
-                            if sid and text.startswith(prefix):
-                                associated.add(sid)
-                            elif sid and task_reference(text, issue):
-                                assigned.add(sid)
+                            user_prompts.append((sid, user_text(payload)))
+            has_transcripts = bool(user_prompts)
+            prefix = f't issue association: {issue["repo"]}#{issue["number"]}; token='
+            for sid, text in user_prompts:
+                context += '\n' + text
+                if sid and text.startswith(prefix):
+                    associated.add(sid)
+                elif sid and task_reference(text, issue):
+                    assigned.add(sid)
             linked = marker.get('repo') == issue['repo'] and marker.get('number') == issue['number'] and marker.get('branch') == branch
             current_ids = {r['sid'] for r in live}
             task_ids = associated | assigned
@@ -1008,7 +1013,7 @@ class IssueCommand:
                     raise IssueError('published work changed during recovery; rerun to review it')
                 print('Continuing published work from ' + clean_text(selected.get('pr') or selected['url']))
                 print('Only pushed commits are available; unpushed changes and remote conversations are not recovered.')
-            override = 'codex' if args.codex else 'claude' if args.claude else None
+            override = next((a for a in ('codex', 'claude', 'opencode', 'aider') if getattr(args, a, False)), None)
             row = self.retry(selected) if retry else self.launch(
                 issue, fresh, self.cfg.agent_for(issue['alias'], override), handoff)
         return self.attach(row) if attach else row

@@ -47,6 +47,9 @@ def test_session_columns_and_priority(t_mod, zsh, tmp_path, monkeypatch, width):
     rendered = [line.split('\t') for line in filters.mark_resume((snapshot / 'source').read_text(),
                                                                  columns=resume_columns).splitlines()]
     resumed = {row[1]: row[-1] for row in rendered}
+    # Match the fixed heading used by the resume header and the panned viewport.
+    resume_heading = 'STATUS'.ljust(filters.RESUME_STATUS_WIDTH) + resume_columns
+    assert resume_heading.index('SESSION') == resumed['1'].index('api-1') == 8
     assert resumed['3'].startswith('·★') and resumed['4'].startswith('· ')
 
     for heading, label in ((listing, 'SESSION'), (opening, 'SLOT' if width < 44 else 'SESSION')):
@@ -59,7 +62,7 @@ def test_session_columns_and_priority(t_mod, zsh, tmp_path, monkeypatch, width):
         assert first.index('★') == first.index('●') + 1
     if width == 140:
         for head, lines in ((listing, listed), (opening, opened),
-                            ('STATUS   ' + resume_columns, (resumed['1'], resumed['2']))):
+                            (resume_heading, (resumed['1'], resumed['2']))):
             agent = head.index('AGENT')
             assert [t_mod._display_width(line[:line.index(glyph)])
                     for line, glyph in zip(lines, '⬡✱')] == [agent, agent], (head, lines)
@@ -68,5 +71,5 @@ def test_session_columns_and_priority(t_mod, zsh, tmp_path, monkeypatch, width):
     viewport = load_script(REPO_ROOT / 'libexec/t_picker_viewport.py', 'session_column_viewport')
     (snapshot / 'pan-offset').write_text('12')
     panned, _ = viewport.project(snapshot, ['\t'.join(row) for row in rendered],
-                                 'STATUS   ' + resume_columns, width, fixed=filters.RESUME_STATUS_WIDTH)
+                                 resume_heading, width, fixed=filters.RESUME_STATUS_WIDTH)
     assert next(line.rsplit('\t', 1)[-1] for line in panned if line.startswith('api\t1\t')).startswith('●★✓↻')

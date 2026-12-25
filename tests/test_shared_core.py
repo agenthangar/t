@@ -678,3 +678,16 @@ def test_issue_scope_matches_upstream_and_preserves_partial_reads(core, monkeypa
     assert calls[-1] == ('explicit', False)
     with pytest.raises(t_core.CoreError):
         core.call('issues.list', {'state': 'invented'})
+
+
+@pytest.mark.parametrize('agent', ['opencode', 'aider'])
+def test_managed_agent_bridge_only_passes_the_requested_client(core, monkeypatch, agent):
+    calls = []
+    monkeypatch.setattr(core, '_run_shell', lambda snippet: calls.append(snippet) or {'session': 'dev-demo-4'})
+    target = {'repo': 'demo', 'new': True, 'agent': agent}
+    assert core._mutate('sessions.open', target)['session'] == 'dev-demo-4'
+    assert len(calls) == 1 and '--' + agent in calls[0] and 'DEV_MODEL' not in calls[0]
+    for setting in ('model', 'effort', 'fast'):
+        with pytest.raises(t_core.CoreError, match='inside OpenCode or Aider'):
+            core._mutate('sessions.open', {**target, setting: 'override'})
+    assert len(calls) == 1

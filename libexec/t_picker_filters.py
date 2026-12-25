@@ -1045,7 +1045,7 @@ def resume_legend(width, short, color, *, attached=True, unified=False):
         prs += ['? unknown', '- no PR']
     else:
         status[-1] = '↻ in progress'
-    agents = {glyph: (name.capitalize(), role) for name, (glyph, role) in RESUME_AGENTS.items()}
+    agents = {glyph: ('OpenCode' if name == 'opencode' else name.capitalize(), role) for name, (glyph, role) in RESUME_AGENTS.items()}
     if short:
         return [line for line in pack(status, width, '  ')] if not color else [
             '  '.join(resume_mark(part) for part in line.split('  ')) for line in pack(status, width, '  ')]
@@ -1056,6 +1056,12 @@ def resume_legend(width, short, color, *, attached=True, unified=False):
     lines = []
     for label, entries, style in groups:
         prefix = f'{label:<6}  '
+        # Keep the focused row visible above the details panel when the
+        # agent legend fits on one line with a single space between entries.
+        if (label == 'Agent'
+                and display_width(prefix + ' '.join(entries)) <= width < display_width(prefix + '  '.join(entries))):
+            lines.append(prefix + ' '.join(style(entry) if color else entry for entry in entries))
+            continue
         for i, line in enumerate(pack(entries, width - len(prefix), '  ')):
             formatted = '  '.join(style(part) for part in line.split('  ')) if color else line
             lines.append((prefix if not i else ' ' * len(prefix)) + formatted)

@@ -55,7 +55,7 @@ def test_config_rejects_non_model_input(t_mod, model):
 
 
 def test_config_refuses_unknown_tool(t_mod):
-    with pytest.raises(ValueError, match="choose claude or codex"):
+    with pytest.raises(ValueError, match="choose claude, codex, opencode or aider"):
         t_mod._config_text("", defaults("cursor", {}))
 
 
@@ -517,7 +517,7 @@ def test_config_group_navigation_retains_focus(t_mod, config_cli, monkeypatch):
 def test_local_worker_entry_keeps_shared_manager(t_mod, config_cli, monkeypatch):
     from test_tui import make_ui
     cfg, local = config_cli
-    ui = make_ui(t_mod, ['enter'] + ['j'] * (2 + len(t_mod.AGENTS)) + ['enter', 'q', 'q'], 100, 30)
+    ui = make_ui(t_mod, ['enter'] + ['j'] * (2 + len(t_mod.CONFIGURABLE_AGENTS)) + ['enter', 'q', 'q'], 100, 30)
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     original = t_mod.runpy.run_path
     visited = []
@@ -534,7 +534,7 @@ def test_local_worker_entry_keeps_shared_manager(t_mod, config_cli, monkeypatch)
 def test_local_worker_handoff_clears_parent_screen(t_mod, config_cli, monkeypatch):
     from test_tui import make_ui
     cfg, local = config_cli
-    ui = make_ui(t_mod, ['enter'] + ['j'] * (2 + len(t_mod.AGENTS)) + ['enter', 'q', 'q', 'q'], 100, 40)
+    ui = make_ui(t_mod, ['enter'] + ['j'] * (2 + len(t_mod.CONFIGURABLE_AGENTS)) + ['enter', 'q', 'q', 'q'], 100, 40)
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     assert t_mod._config_wizard(cfg) is None
     worker_frames = [frame for frame in ui.frames if frame and t_mod._ANSI_RE.sub('', frame[0]).strip() == 'Local inference']
@@ -1690,7 +1690,7 @@ def test_config_local_conflict_does_not_overwrite_or_open_worker(t_mod, local_co
 def test_config_local_continuation_uses_shared_narrow_viewport(t_mod, local_continuation, monkeypatch, width, height):
     from test_tui import make_ui
     cfg, local, opened, _, _ = local_continuation
-    ui = make_ui(t_mod, ['j', 'j', 'j', 'enter', 'j', 'j', 'j', 'j', 'enter', 'k', 'enter', 'q', 'j', 'enter'] + ['j'] * (2 + len(t_mod.AGENTS)) + ['enter'] * 3 + ['q', 'q'], width, height)
+    ui = make_ui(t_mod, ['j', 'j', 'j', 'enter', 'j', 'j', 'j', 'j', 'enter', 'k', 'enter', 'q', 'j', 'enter'] + ['j'] * (2 + len(t_mod.CONFIGURABLE_AGENTS)) + ['enter'] * 3 + ['q', 'q'], width, height)
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     assert t_mod._config_wizard(cfg) is None
     assert len(opened) == 1 and 'T_AUTO_TRUST=1' in local.read_text()

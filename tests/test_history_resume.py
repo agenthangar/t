@@ -415,6 +415,16 @@ def test_remote_transcript_filename_or_identity_change_fails(app, history, tmp_p
         app.source(row)
 
 
+@pytest.mark.parametrize('agent', ['opencode', 'aider'])
+def test_managed_remote_source_checks_filename_before_transfer(app, history, monkeypatch, agent):
+    app.cfg.hosts = {'remote': 'remote.example'}
+    row = dict(agent=agent, sid='aaaaaaaa-1111-4222-8333-abcdef123456',
+               sources=[dict(host='remote', path='/remote/unrelated.json')])
+    monkeypatch.setattr(history, 'run', lambda *a, **kw: pytest.fail('unrelated file transfer'))
+    with pytest.raises(history.HistoryError, match='filename'):
+        app.source(row)
+
+
 @pytest.mark.parametrize('agent', ['codex', 'claude'])
 def test_transcript_install_preserves_source_and_rejects_overwrite(app, history, tmp_path, agent):
     if agent == 'codex':

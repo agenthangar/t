@@ -1,6 +1,6 @@
 # t
 
-Manage Claude Code and Codex sessions in Git worktrees. Give each task its own
+Manage Claude Code, Codex, OpenCode, and Aider sessions in Git worktrees. Give each task its own
 checkout and tmux session, then resume it from another terminal or move it to
 another machine over SSH.
 

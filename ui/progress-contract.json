@@ -400,6 +400,10 @@
       "kind": "passthrough",
       "reason": "The configured terminal editor owns input and rendering until it exits."
     },
+    "libexec/t_managed_agent.py:launch:subprocess.Popen": {
+      "kind": "passthrough",
+      "reason": "The native OpenCode or Aider client owns the foreground terminal, including Aider's interactive continuation."
+    },
     "libexec/t_local_setup.py:setup:subprocess.run": {
       "kind": "passthrough",
       "reason": "Reviewed installers, model downloads, and MCP registration stream their own progress to the restored terminal."

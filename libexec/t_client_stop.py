@@ -92,6 +92,9 @@ def cwd(pid):
 
 
 def client(value):
+    if len(value['argv']) > 1 and Path(value['argv'][1]).name == 't_managed_agent.py':
+        managed = runpy.run_path(str(ROOT / 'libexec/t_managed_agent.py'))['identified'](value)
+        return managed['agent'] if managed else None
     name = os.path.basename(value['comm'])
     if sys.platform == 'linux':
         name = name.removesuffix(' (deleted)')
@@ -155,7 +158,7 @@ def pane_client(owner):
 
 
 def capture(session, workspace, immutable, pid, agent, socket=None, generation="", proof=""):
-    if not re.fullmatch(r'\$[0-9]+', immutable) or agent not in ('codex', 'claude'):
+    if not re.fullmatch(r'\$[0-9]+', immutable) or agent not in ('codex', 'claude', 'opencode', 'aider'):
         raise ValueError('invalid selected owner')
     owner = pane(session, immutable, socket)
     if not owner or owner['workspace'] != os.path.realpath(workspace):
@@ -223,7 +226,8 @@ def stop(token, *, force=False, timeout=3):
     if not verify(token):
         return
     verify_automatic(token)
-    os.kill(token['process']['pid'], signal.SIGKILL if force else signal.SIGTERM)
+    kill_signal = signal.SIGUSR1 if token.get('agent') in ('opencode', 'aider') else signal.SIGKILL
+    os.kill(token['process']['pid'], kill_signal if force else signal.SIGTERM)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if process(token['process']['pid']) is None:

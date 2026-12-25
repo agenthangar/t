@@ -62,6 +62,14 @@ async function resumeReference(page, compact) {
   assert.match(await page.locator('#sort').innerText(), /Sort paused/);
   await page.keyboard.press('Alt+f');
   assert.equal(await page.locator('#filter-options').isVisible(), false);
+  for (const [agent, id, glyph] of [['opencode', 'api-7', 'OC'], ['aider', 'web-6', 'AD']]) {
+    await page.locator('#query').fill(agent);
+    assert.equal(await focused.getAttribute('data-session'), id);
+    assert.ok((await focused.textContent()).includes(glyph));
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Escape');
+    assert.equal(await focused.getAttribute('data-session'), id);
+  }
   await page.locator('#query').fill('responsive navigation');
   assert.equal(await focused.getAttribute('data-session'), 'web-1');
   await page.keyboard.press('Control+x');

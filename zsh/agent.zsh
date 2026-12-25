@@ -10,15 +10,15 @@
 # and only then off the DEV_AGENT tmux stamp _dev_new_session/_dev_resume_session and
 # the hook set.
 # _dev_agent_valid <name> — the closed set (a typo in DEV_AGENT must not launch `$a`).
-_dev_agent_valid() { case "$1" in claude|codex) return 0 ;; *) return 1 ;; esac }
+_dev_agent_valid() { case "$1" in claude|codex|opencode|aider) return 0 ;; *) return 1 ;; esac }
 # _DEV_AGENTS / _DEV_AGENT_GLYPH — every agent the tooling supports, in legend order,
 # and each one's ICON: the twin of bin/t's _INSTALL_AGENTS glyphs, pinned equal by
 # test_zsh_agent_glyphs_match_bin_t — a new agent lands in BOTH tables with an icon,
 # or the suite refuses it. Wider than _dev_agent_valid on purpose: cursor never
 # occupies a slot, but every legend lists every supported tool. `t resume` rows show
 # `<icon> <name>`; `t ls` rows the icon alone under a header that spells the legend.
-typeset -ga _DEV_AGENTS=(claude codex cursor)
-typeset -gA _DEV_AGENT_GLYPH=( claude '✱' codex '⬡' cursor '◆' )
+typeset -ga _DEV_AGENTS=(claude codex cursor opencode aider)
+typeset -gA _DEV_AGENT_GLYPH=( claude '✱' codex '⬡' cursor '◆' opencode 'OC' aider 'AD' )
 # _dev_agent_glyph <agent> — its icon (`?` for anything outside the table).
 _dev_agent_glyph() { print -r -- "${_DEV_AGENT_GLYPH[$1]:-?}" }
 # _dev_agent_legend — `✱ claude · ⬡ codex · ◆ cursor`, the one legend every view prints.
@@ -34,7 +34,7 @@ _dev_agent_for() {
   local repo="$1" a="${2:-}"
   [[ -n $a ]] || a=${DEV_AGENT[$repo]:-${DEV_AGENT_DEFAULT:-claude}}
   _dev_agent_valid "$a" || {
-    print -u2 -r -- "t: unknown agent '$a' (claude or codex) — check DEV_AGENT[$repo] / DEV_AGENT_DEFAULT in ${T_LOCAL_RC}"
+    print -u2 -r -- "t: unknown agent '$a' (claude, codex, opencode or aider). Check DEV_AGENT[$repo] / DEV_AGENT_DEFAULT in ${T_LOCAL_RC}"
     return 1
   }
   print -r -- "$a"
@@ -46,7 +46,7 @@ _dev_agent_for() {
 # wildcard counted each as an agent — every codex slot grew a phantom `(foreground
 # codex)` row in `t ls` (2026-09-21). Linux truncates comm to 15 chars, which still
 # keeps the `codex-aarch64-`/`codex-x86_64-` prefix.
-_dev_agent_is_proc() { case "${1:t}" in claude|codex|codex-aarch64-*|codex-x86_64-*) return 0 ;; *) return 1 ;; esac }
+_dev_agent_is_proc() { case "${1:t}" in t-opencode|t-aider|claude|codex|codex-aarch64-*|codex-x86_64-*) return 0 ;; *) return 1 ;; esac }
 # A detached Codex app-server (including its pid-update-loop) is shared machinery,
 # never a foreground conversation, even after its launching CLI has exited.
 _dev_agent_is_service() {
@@ -67,12 +67,13 @@ _dev_agent_is_client() {
   return 0
 }
 # _dev_agent_of_comm <comm> — the agent name for a process name (empty if none).
-_dev_agent_of_comm() { case "${1:t}" in claude) print -r -- claude ;; codex|codex-aarch64-*|codex-x86_64-*) print -r -- codex ;; esac }
+_dev_agent_of_comm() { case "${1:t}" in t-opencode) print -r -- opencode ;; t-aider) print -r -- aider ;; claude) print -r -- claude ;; codex|codex-aarch64-*|codex-x86_64-*) print -r -- codex ;; esac }
 # _dev_agent_of_session <tmux-session> — which agent a slot runs: the comm of its live
 # agent process (zero extra forks under _dev_ps_snapshot), else the DEV_AGENT stamp,
 # else claude (every pre-seam slot).
 _dev_agent_of_session() {
   local s="$1" pid a
+  _dev_ps_snapshot
   if pid=$(_dev_session_claude_pid "$s") && [[ -n $pid ]]; then
     a=${_DEV_PS_COMM[$pid]:-}
     [[ -n $a ]] || a=$(ps -o comm= -p "$pid" 2>/dev/null)
@@ -155,6 +156,13 @@ _dev_agent_default_args() {
 # cache. A cache failure cannot silently omit permissions or change providers.
 _dev_agent_new_cmd() {
   local agent="$1" target="${4:-$PWD}" encoded count defaults_text
+  if [[ $agent == (opencode|aider) ]]; then
+    local managed_sid=${2:-$(uuidgen | tr 'A-Z' 'a-z')}
+    local -a managed_args=(python3 "$T_HOME/libexec/t_managed_agent.py" launch "$agent" "$managed_sid" new)
+    [[ -z $3 ]] || managed_args+=("$3")
+    print -r -- "${(j: :)${(@q)managed_args}}"
+    return
+  fi
   local helper="${T_HOME:-${${(%):-%x}:A:h:h}}/libexec/t_launch_policy.py"
   local executable; executable=$(_dev_agent_executable "$agent") || executable=$agent
   encoded=$(T_WORKFLOW_DEFAULT_MODEL="${DEV_MODEL[$agent]:-}" \
@@ -207,7 +215,12 @@ _dev_workflow_attach() {
 # _dev_agent_resume_cmd <agent> <sid> — the pane command that resumes conversation <sid>.
 _dev_agent_resume_cmd() {
   local agent=$1 sid=$2; shift 2
-  [[ $agent == codex ]] || agent=claude
+  _dev_agent_valid "$agent" || { print -u2 't: invalid resume agent'; return 1; }
+  if [[ $agent == (opencode|aider) ]]; then
+    local -a managed_args=(python3 "$T_HOME/libexec/t_managed_agent.py" launch "$agent" "$sid" resume)
+    print -r -- "${(j: :)${(@q)managed_args}}"
+    return
+  fi
   local executable; executable=$(_dev_agent_executable "$agent") || executable=$agent
   local helper="${T_HOME:-${${(%):-%x}:A:h:h}}/libexec/t_workflow_sync.py"
   local target=${T_WORKFLOW_CWD:-$PWD} index config_key separator=0 explicit_model=0 explicit_model_value='' explicit_effort=0 explicit_permissions=0 explicit_speed=0
@@ -299,6 +312,7 @@ _dev_agent_resume_cmd() {
 _dev_agent_at_welcome() {
   local dir sid
   case "$1" in
+    opencode|aider) return 1 ;;
     codex)
       dir=${3:-$(tmux display-message -p -t "=$2:" '#{session_path}' 2>/dev/null)}
       sid=$(_dev_session_sid "$2" "$dir")
@@ -427,12 +441,18 @@ _codex_pane_sid() {
 }
 
 # _dev_transcript_agent <path> — which agent wrote this transcript, from its name
-# (a codex rollout is `rollout-…`; everything else is a claude <sid>.jsonl).
-_dev_transcript_agent() { [[ ${1:t} == rollout-* ]] && print -r -- codex || print -r -- claude }
+# Managed archives have a separate directory for each agent.
+_dev_transcript_agent() {
+  case "$1" in
+    */t/agents/(opencode|aider)/*.json) print -r -- "${1:h:t}" ;;
+    */rollout-*|rollout-*) print -r -- codex ;;
+    *) print -r -- claude ;;
+  esac
+}
 # _dev_transcript_sid <path> — the session id a transcript belongs to: the filename
 # for claude, the trailing uuid of `rollout-<ts>-<uuid>.jsonl` for codex.
 _dev_transcript_sid() {
-  local b=${1:t}; b=${b%.jsonl}
+  local b=${1:t}; b=${b%.jsonl}; b=${b%.json}
   if [[ $b == rollout-* ]]; then print -r -- "${b: -36}"; else print -r -- "$b"; fi
 }
 # _dev_agent_transcript <agent> <sid> [cwd] — the transcript path for a session id, or
@@ -443,6 +463,10 @@ _dev_agent_transcript() {
   setopt local_options null_glob
   local agent="$1" sid="$2" cwd="${3:-}" p
   [[ -n $sid && $sid != - ]] || return 1
+  if [[ $agent == (opencode|aider) ]]; then
+    python3 "$T_HOME/libexec/t_managed_agent.py" path "$agent" "$sid" "$cwd"
+    return
+  fi
   if [[ $agent == codex ]]; then
     p="${XDG_CACHE_HOME:-$HOME/.cache}/claude-sessions/rollouts/$sid"
     [[ -r $p ]] && { p=$(<"$p"); [[ -f $p ]] && { print -r -- "$p"; return 0; }; }
@@ -514,6 +538,10 @@ _codex_candidate_snapshot() {
 _dev_agent_transcripts_for_cwd() {
   setopt local_options null_glob bare_glob_qual
   local agent="$1" cwd="$2" row p
+  if [[ $agent == (opencode|aider) ]]; then
+    python3 "$T_HOME/libexec/t_managed_agent.py" paths "$agent" "$cwd"
+    return
+  fi
   if [[ $agent == codex ]]; then
     if [[ ${_T_CODEX_CANDIDATES_READY:-} == 1 ]]; then
       for p in "${(@f)_T_CODEX_CANDIDATES[$cwd]}"; do
@@ -540,11 +568,13 @@ _dev_agent_newest_sid() {
 # codex process above this shell (_dev_agent_pid_above). Both print nothing when
 # this is a plain terminal.
 _dev_self_agent() {
+  if [[ $T_MANAGED_AGENT == (opencode|aider) && -n $T_MANAGED_SID ]]; then print -r -- "$T_MANAGED_AGENT"; return; fi
   [[ -n $CLAUDE_CODE_SESSION_ID ]] && { print -r -- claude; return 0; }
   local pid; pid=$(_dev_agent_pid_above) || return 1
   _dev_agent_of_comm "$(ps -o comm= -p "$pid" 2>/dev/null)"
 }
 _dev_self_sid() {
+  if [[ $T_MANAGED_AGENT == (opencode|aider) && -n $T_MANAGED_SID ]]; then print -r -- "$T_MANAGED_SID"; return; fi
   [[ -n $CLAUDE_CODE_SESSION_ID ]] && { print -r -- "$CLAUDE_CODE_SESSION_ID"; return 0; }
   local pid reg; pid=$(_dev_agent_pid_above) || return 1
   reg="${XDG_CACHE_HOME:-$HOME/.cache}/claude-sessions/$pid"
@@ -560,6 +590,7 @@ _dev_self_sid() {
 # Repair missing decisions only; do not rewrite native config on every launch.
 # Keep stdout free for callers that return a worktree path or other protocol data.
 _dev_auto_trust() {
+  [[ $2 != (opencode|aider) ]] || return 0
   [[ ${T_AUTO_TRUST:-} == 1 && -z ${T_NO_TRUST:-} && -d $1 ]] || return 0
   if [[ -n $2 && -f $T_HOME/libexec/t_trust_state.py ]] &&
      python3 "$T_HOME/libexec/t_trust_state.py" "$2" "$1"; then

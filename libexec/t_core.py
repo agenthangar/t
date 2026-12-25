@@ -64,7 +64,7 @@ def persist_config(api, cfg, before, initial):
 def restart_target(api, cfg, repo, slot, cwd):
     row = api['_slot_select'](cfg, api['_parse_rows'](api['zsh_capture']('_dev_session_rows')),
                               repo, slot, cwd, 'restart')
-    if row['agent'] not in ('codex', 'claude') or not re.fullmatch(
+    if row['agent'] not in api.get('AGENTS', ('codex', 'claude')) or not re.fullmatch(
             r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}', row['sid']):
         raise ValueError('the slot has no verified conversation; check t doctor')
     if not os.path.isdir(row['cwd']):
@@ -327,7 +327,7 @@ class Core:
             action = method.split('.')[1]
             if action in ('open', 'resume'):
                 suffix = ['--cli', '--local'] if action == 'open' else []
-                if args.get('agent') in ('codex', 'claude'):
+                if args.get('agent') in getattr(self.cli, 'AGENTS', ('codex', 'claude')):
                     suffix.append('--' + args['agent'])
                 snippet = shlex.join(['_t_' + action, repo, slot, *suffix])
                 if action == 'resume' and args.get('sid'):
@@ -336,6 +336,9 @@ class Core:
                     snippet = 'T_CORE_RESUME_SID=' + shlex.quote(args['sid']) + ' ' + snippet
                 if action == 'open':
                     agent = cfg.agent_for(repo, args.get('agent'))
+                    if (agent in getattr(self.cli, 'MANAGED_AGENTS', ('opencode', 'aider'))
+                            and {'model', 'effort', 'fast'}.intersection(args)):
+                        raise CoreError('invalid_params', 'Select models and reasoning inside OpenCode or Aider')
                     for name, array in (('model', 'DEV_MODEL'), ('effort', 'DEV_EFFORT'), ('fast', 'DEV_FAST')):
                         if name in args:
                             value = args[name]
@@ -392,7 +395,8 @@ class Core:
                             or not isinstance(value, str) or '\n' in value or '\x00' in value):
                         raise CoreError('invalid_params', 'unsupported configuration setting')
                     setting = array[1] if array else key
-                    choices = {'DEV_AGENT_DEFAULT': ('claude', 'codex'), 'DEV_AGENT': ('claude', 'codex'),
+                    agents = getattr(self.cli, 'AGENTS', ('codex', 'claude'))
+                    choices = {'DEV_AGENT_DEFAULT': agents, 'DEV_AGENT': agents,
                                'DEV_OPEN_MODE_DEFAULT': ('cli', 'app'), 'DEV_OPEN_MODE': ('cli', 'app'),
                                'T_AUTO_TRUST': ('0', '1'), 'DEV_WORKTREE_DEFAULT': ('0', '1'),
                                'DEV_WORKTREE': ('0', '1')}
@@ -582,7 +586,7 @@ class Core:
             return {'agents': self.cli._install_probe()}
         if method == 'system.diagnostics':
             return {'dependencies': [{'name': name, 'available': bool(shutil.which(name))}
-                                     for name in ('git', 'tmux', 'zsh', 'ssh', 'gh', 'codex', 'claude')],
+                                     for name in ('git', 'tmux', 'zsh', 'ssh', 'gh', *getattr(self.cli, 'AGENTS', ('codex', 'claude')))],
                     'runtime': str(self.root), 'protocolVersion': PROTOCOL_VERSION}
         if method in ('issues.list', 'issues.status'):
             helper = runpy.run_path(str(self.root / 'libexec' / 't_issue.py'))

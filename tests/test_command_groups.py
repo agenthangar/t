@@ -173,7 +173,7 @@ def test_open_help_is_concise_with_discoverable_details(t_mod, monkeypatch, caps
     assert "--codex --new" in concise and "t help " + " ".join(words) in concise
     normalized = " ".join(concise.split())
     assert "--app" not in normalized
-    for flag in ("--new", "--fg", "--cli", "--codex", "--claude",
+    for flag in ("--new", "--fg", "--cli", "--codex", "--claude", "--opencode", "--aider",
                  "--local", "--here", "--remote", "--host", "--help"):
         assert flag in concise
     assert t_mod.main(["help", *words]) == 0

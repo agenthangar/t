@@ -374,7 +374,7 @@ function App() {
       const op = action.coreMethod
         ? await request<Operation>(
             action.coreMethod,
-            coreParams(action.coreMethod, coreValues),
+            coreParams(action.coreMethod, coreValues, snapshot.config),
           )
         : await request<Operation>("operations.prepare", {
             command: [...action.command, ...parseArgs(args)],

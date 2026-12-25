@@ -16,7 +16,7 @@ import uuid
 
 import pytest
 
-from test_session_lifecycle import lifecycle, _shell, _shell_tty, _run, _until, ROOT, SID
+from test_session_lifecycle import lifecycle, _shell, _shell_tty, _run, _until, _managed_client, ROOT, SID
 
 
 @pytest.fixture
@@ -113,6 +113,17 @@ def saved_source(base, env, agent):
             db.execute('create table threads (id text, rollout_path text, cwd text, name text, title text, updated_at integer, archived integer, source text, first_user_message text, history_mode text)')
             db.execute('insert into threads values (?,?,?,?,?,?,?,?,?,?)',
                        (SID, str(path), str(workspace), 'Saved work', 'Saved work', 1, 0, 'cli', 'Saved work', 'legacy'))
+    elif agent in ('opencode', 'aider'):
+        _managed_client(base, agent)
+        row = dict(version=1, sid=SID, agent=agent, cwd=str(workspace))
+        if agent == 'opencode':
+            row['native'] = dict(info=dict(id='ses_contract', location=dict(directory=str(workspace))),
+                                 messages=[dict(type='user', text='review the sample')])
+        else:
+            row['chat'] = '#### review the sample\n'
+        path = Path(env['XDG_STATE_HOME']) / 't/agents' / agent / (SID + '.json')
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(row))
     else:
         encoded = ''.join(c if c.isalnum() else '-' for c in str(workspace))
         path = Path(env['HOME']) / '.claude/projects' / encoded / (SID + '.jsonl')
@@ -127,7 +138,7 @@ def saved_source(base, env, agent):
     return workspace
 
 
-@pytest.mark.parametrize('agent', ['codex', 'claude'])
+@pytest.mark.parametrize('agent', ['codex', 'claude', 'opencode', 'aider'])
 @pytest.mark.parametrize('direction', ['send', 'receive'])
 def test_public_move_keeps_one_owner_and_transfers_saved_work(two_hosts, agent, direction):
     base, first, second = two_hosts
@@ -155,6 +166,9 @@ def test_public_move_keeps_one_owner_and_transfers_saved_work(two_hosts, agent, 
     tx = _shell(base, second, f'_dev_agent_transcript {agent} {SID} {shlex.quote(path)}')
     assert tx.returncode == 0, tx.stderr
     assert SID in Path(tx.stdout.strip()).read_text()
+    if agent in ('opencode', 'aider'):
+        assert 'review the sample' in Path(tx.stdout.strip()).read_text()
+        assert not Path(tx.stdout.strip()).with_suffix('.instructions.md').is_file()
 
 
 @pytest.mark.parametrize('stage,lost_reply,source_running', [
@@ -202,7 +216,7 @@ def test_public_restart_preserves_exact_pane_conversation_and_work(two_hosts, ag
     assert not (base / 'second/agents.log').exists()
 
 
-@pytest.mark.parametrize('agent', ['codex', 'claude'])
+@pytest.mark.parametrize('agent', ['codex', 'claude', 'opencode', 'aider'])
 def test_public_pop_releases_tmux_owner_before_foreground_resume(two_hosts, agent):
     base, first, second = two_hosts
     workspace = saved_source(base, first, agent)
@@ -216,11 +230,14 @@ def test_public_pop_releases_tmux_owner_before_foreground_resume(two_hosts, agen
     assert _run(['ps', '-p', old_pid, '-o', 'pid='], env=first, cwd=base).returncode != 0
     launches = (base / 'agents.log').read_text().splitlines()
     assert len(launches) == 2 and all(SID in row for row in launches)
-    assert str(workspace) in launches[-1]
+    if agent in ('opencode', 'aider'):
+        assert json.loads(launches[-1])[:2] == [agent, SID]
+    else:
+        assert str(workspace) in launches[-1]
     assert not (base / 'second/agents.log').exists()
 
 
-@pytest.mark.parametrize('agent', ['codex', 'claude'])
+@pytest.mark.parametrize('agent', ['codex', 'claude', 'opencode', 'aider'])
 def test_public_saved_resume_accepts_equivalent_repository_records(two_hosts, agent):
     base, first, second = two_hosts
     workspace = saved_source(base, first, agent)

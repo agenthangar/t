@@ -54,7 +54,7 @@ STAGE_SECTION_LABELS = {
     'workflow': 'Workflow', 'frontend': 'Frontend', 'cli': 'CLI', 'before_pr': 'Before PR',
     'pull_requests': 'Pull requests', 'during_pr': 'During PR', 'after_pr': 'After PR',
 }
-TOOLS = ('codex', 'claude', 'cursor')
+TOOLS = ('codex', 'claude', 'cursor', 'opencode', 'aider')
 MODEL_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/@+\[\](),=-]*')
 PERMISSIONS = {
     'codex': {
@@ -705,7 +705,7 @@ def defaults():
 
 def tool_defaults(tool):
     if tool not in TOOLS:
-        raise ValueError('workflow tool must be codex, claude or cursor')
+        raise ValueError('workflow tool must be codex, claude, cursor, opencode or aider')
     document = defaults()
     if tool != 'codex':
         policy = document['workflows']['standard']
@@ -737,6 +737,8 @@ def _shared_policy(policy, tool):
     result = copy.deepcopy(policy)
     result.pop('inference', None)
     result.pop('mcp', None)
+    if tool in ('opencode', 'aider'):
+        result['stages_enabled'] = False
     for stage in MODEL_STAGES:
         result[stage] = {'model': '', 'effort': 'auto'}
     for field in ('session_defaults', 'permissions'):
@@ -822,7 +824,7 @@ def share_catalogue(document):
 def tool_document(document, tool='codex'):
     """Return one complete tool catalogue without materializing absent scopes."""
     if tool not in TOOLS:
-        raise ValueError('workflow tool must be codex, claude or cursor')
+        raise ValueError('workflow tool must be codex, claude, cursor, opencode or aider')
     validated = validate(document)
     if getattr(document, 'tool', None) == tool or tool == 'codex':
         result = {key: copy.deepcopy(validated[key]) for key in ('version', 'default', 'workflows', 'repositories')}
@@ -958,7 +960,7 @@ def validate_policy(value):
             raise ValueError('workflow model_stages must be nonempty; use stages_enabled false for none')
     session_defaults = value.get('session_defaults', {})
     if not isinstance(session_defaults, dict) or set(session_defaults) - set(TOOLS):
-        raise ValueError('session_defaults supports codex, claude and cursor only')
+        raise ValueError('unknown tool in session_defaults')
     for tool, settings in session_defaults.items():
         if not isinstance(settings, dict) or set(settings) - {'model', 'effort', 'speed'}:
             raise ValueError('session_defaults requires model and/or effort')
@@ -969,6 +971,8 @@ def validate_policy(value):
             raise ValueError('session default model must be a model ID without spaces')
         if not isinstance(effort, str) or (effort and effort not in EFFORTS):
             raise ValueError('session default effort must be an explicit reasoning level')
+        if tool in ('opencode', 'aider') and settings:
+            raise ValueError('Choose the model and reasoning settings inside OpenCode or Aider')
         if tool == 'cursor' and effort:
             raise ValueError('Cursor reasoning belongs in the model ID, not a separate effort setting')
     behaviors = value.get('behaviors', {})
@@ -1012,8 +1016,8 @@ def validate(value, *, migrate=True):
     if 'shared_catalogue' in value and value['shared_catalogue'] is not True:
         raise ValueError('shared_catalogue must be true when present')
     if 'tools' in value:
-        if not isinstance(value['tools'], dict) or set(value['tools']) - {'claude', 'cursor'}:
-            raise ValueError('workflow tools supports complete claude and cursor catalogues only; Codex uses the root catalogue')
+        if not isinstance(value['tools'], dict) or set(value['tools']) - set(TOOLS[1:]):
+            raise ValueError('workflow tools must contain supported non-Codex catalogues')
         for tool, catalogue in value['tools'].items():
             shared = value.get('shared_catalogue')
             if (not isinstance(catalogue, dict) or
@@ -1030,6 +1034,8 @@ def validate(value, *, migrate=True):
             policies = [*(policy for policy in checked['workflows'].values() if policy is not None),
                         *(entry['inline'] for entry in checked['repositories'].values()
                           if entry is not None and 'inline' in entry)]
+            if tool in ('opencode', 'aider') and any(policy.get('stages_enabled') for policy in policies):
+                raise ValueError('Use native model selection for OpenCode and Aider workflows')
             if any('inference' in policy for policy in policies):
                 raise ValueError('local inference workflows currently support Codex only')
             if any(policy.get('mcp') for policy in policies):
@@ -1203,7 +1209,7 @@ def effective(document, repository=None):
 
 def main_session_settings(policy, agent='codex'):
     """Launch values for a policy already resolved within the selected tool."""
-    if agent not in TOOLS or not policy or not policy['enabled']:
+    if agent not in TOOLS or agent in ('opencode', 'aider') or not policy or not policy['enabled']:
         return {}
     if agent == 'codex' and policy.get('inference', {}).get('mode') == 'local-only':
         return {}  # The dedicated local launcher owns provider and model; never hot-switch cloud sessions.
@@ -1644,7 +1650,7 @@ def stage_settings(policy, stage, tool='codex'):
     if stage not in MODEL_STAGES:
         raise ValueError('unknown workflow stage')
     if tool not in TOOLS:
-        raise ValueError('workflow tool must be codex, claude or cursor')
+        raise ValueError('workflow tool must be codex, claude, cursor, opencode or aider')
     if stage in model_stages(policy):
         settings = copy.deepcopy(policy[stage])
         settings['effort'] = effective_effort(settings['effort'])

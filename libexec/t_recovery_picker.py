@@ -13,6 +13,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from t_auto_recovery import AGENTS as RECOVERY_AGENTS
 from t_picker_filters import RESUME_AGENTS, pr_color, resume_action_rows
 from t_picker_theme import control_rows, paint, picker_section_rows, picker_summary
 from t_picker_viewport import project, search
@@ -96,9 +97,11 @@ def legend(width, color):
     style = lambda text, role: paint(text, role) if color else text
     groups = [('Status', [style(marker+' '+label, role) for label, (marker, role) in MARKERS.items()]),
               ('PRs', [pr_color('↴ merged', '↴') if color else '↴ merged', '○ open', '◌ draft', '- no PR']),
-              ('Agent', [style(mark+' '+agent.title(), role) for agent, (mark, role) in RESUME_AGENTS.items()])]
+              ('Agent', [style(mark+' '+agent.title(), role) for agent, (mark, role) in RESUME_AGENTS.items()
+                         if agent in RECOVERY_AGENTS])]
     cells = lambda s: display_width(re.sub(r'\x1b\[[0-9;]*m', '', s))
-    widths = [max(cells(values[i]) for _, values in groups if i < len(values)) for i in range(4)]
+    widths = [max(cells(values[i]) for _, values in groups if i < len(values))
+              for i in range(max(len(values) for _, values in groups))]
     result = [style('LEGEND', 'heading')]
     for label, values in groups:
         line = label.ljust(8)
