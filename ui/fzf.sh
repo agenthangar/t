@@ -318,7 +318,7 @@ _t_fzf_filtered() (
   _t_picker_dir=$(mktemp -d "${TMPDIR:-/tmp}/t-picker.XXXXXX") || return 1
   # shellcheck disable=SC2329
   _t_picker_cleanup() {
-    for _t_picker_pid_file in "$_t_picker_dir/update.pid" "$_t_picker_dir/observe.pid"; do
+    for _t_picker_pid_file in "$_t_picker_dir/update.pid" "$_t_picker_dir/observe.pid" "$_t_picker_dir/navigation.pid"; do
       _t_picker_pid=$(cat "$_t_picker_pid_file" 2>/dev/null) || continue
       kill "$_t_picker_pid" 2>/dev/null
     done
@@ -445,6 +445,11 @@ Tab mark ✓"
   _t_picker_viewport=
   case $_t_picker_fzf_help in *--listen*) _t_picker_viewport=$_t_picker_terminal ;; esac
   _t_picker_start=
+  unset T_PICKER_OPEN_NAV
+  export T_PICKER_HEADER_INSET=2
+  if [ "${T_PICKER_SESSION_FILTERS:-}" = open ] && [ -z "${T_PICKER_DISCOVERY_STATUS:-}" ]; then
+    export T_PICKER_OPEN_NAV=1
+  fi
   case $_t_picker_fzf_help in
     *--id-nth*)
       if [ "${T_PICKER_UNIFIED:-}" = 1 ]; then
@@ -454,7 +459,7 @@ Tab mark ✓"
       else
         set -- --id-nth=1,2,3 "$@"
       fi
-      T_PICKER_CLEAR_MARKS= ;;
+      T_PICKER_CLEAR_MARKS=; T_PICKER_HEADER_INSET=0 ;;
   esac
   if [ -n "$_t_picker_source${T_PICKER_REFRESH_CALLBACK:-}${T_OPEN_OBSERVE:-}" ] || [ "${T_PICKER_NEW_SESSION:-}" = 1 ]; then
     : > "$_t_picker_dir/source"
@@ -615,7 +620,7 @@ SH
     else
       _t_picker_specs="$_t_picker_specs ctrl-d:match-interface"
     fi
-    if [ "$T_PICKER_SESSION_FILTERS" = open ]; then
+    if [ "${T_PICKER_OPEN_NAV:-}" = 1 ]; then
       _t_picker_specs="$_t_picker_specs ctrl-f:edit-filters ctrl-s:next-sort ctrl-t:first ctrl-u:unattached ctrl-p:match-progress ctrl-b:match-model ctrl-v:match-session ctrl-e:match-context ctrl-w:match-task enter:enter esc:esc up:up down:down left:left right:right tab:tab shift-tab:shift-tab ctrl-n:ctrl-n"
     fi
     if [ "$T_PICKER_SESSION_FILTERS" = list ]; then
@@ -626,7 +631,7 @@ SH
     fi
     for _t_picker_spec in $_t_picker_specs; do
       _t_picker_key=${_t_picker_spec%:*} _t_picker_action=${_t_picker_spec#*:}
-      if [ "$T_PICKER_SESSION_FILTERS" = open ]; then
+      if [ "${T_PICKER_OPEN_NAV:-}" = 1 ]; then
         _t_picker_bind="${_t_picker_bind}${_t_picker_bind:+,}${_t_picker_key}:execute-silent(printf '%s\\n' '$_t_picker_action' >> \"\$T_PICKER_VIEWS/navigation-events\")"
         continue
       fi
@@ -761,6 +766,23 @@ SH
   fi
   if [ "${T_PICKER_HEADER_HEIGHT:-24}" -le 14 ]; then
     case ${T_PICKER_SESSION_FILTERS:-} in open|resume|recovery|kill|list) set -- --info=inline "$@" ;; esac
+  fi
+  if [ "${T_PICKER_OPEN_NAV:-}" = 1 ] && [ -n "${T_PICKER_FILTER_HELPER:-}" ]; then
+    # A fixed bottom preview works on fzf 0.44 and current releases alike.
+    # It contains only controls, never selected-row metadata. The modal uses
+    # execute's terminal handoff, so query, focus and marks remain in fzf.
+    _t_picker_footer_lines=$(wc -l < "$_t_picker_dir/current-footer" | tr -d ' ')
+    [ -n "${FZF_API_KEY:-}" ] || FZF_API_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+    export FZF_API_KEY
+    : > "$_t_picker_dir/navigation-events"
+    : > "$_t_picker_dir/action-query-locked"
+    # shellcheck disable=SC2016
+    _t_picker_start="${_t_picker_start:-unbind(change)}"'+execute-silent(python3 "$T_HOME/libexec/t_picker_navigation.py" start "$PPID")'
+    set -- "$@" --border=none --header-first --info=inline --margin=0,2 \
+      --separator= --scrollbar= --ellipsis= \
+      --listen=127.0.0.1:0 --preview='sed "s/^/    /" "$T_PICKER_VIEWS/current-footer"' \
+      --preview-window="down,$_t_picker_footer_lines,border-none,nowrap,nohidden" \
+      --bind='change:transform-query(cat "$T_PICKER_VIEWS/action-query-locked"),ctrl-/:execute-silent(touch "$T_PICKER_VIEWS/handoff-busy")+execute(python3 "$T_HOME/libexec/t_picker_close.py" keys)+execute-silent(rm -f "$T_PICKER_VIEWS/handoff-busy"),load:refresh-preview+execute-silent(printf ready > "$T_PICKER_VIEWS/reload-ready")'
   fi
   [ -z "$_t_picker_start" ] || set -- --bind="start:$_t_picker_start" "$@"
   if [ "${T_PICKER_NATIVE_FOOTER:-}" = 1 ] && [ -f "$_t_picker_dir/footer" ]; then

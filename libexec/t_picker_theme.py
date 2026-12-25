@@ -41,7 +41,7 @@ def paint(text, role='hint'):
     # Keep supporting text at the same readable intensity. Reserve bold for
     # the top action rail; active filters/sorts use color and underline alone.
     code = {'heading': '36', 'action': '37', 'key': '1;97', 'hint': '37', 'active': '4;96',
-            'selected': '1;4;97;48;5;23', 'sort-indicator': '1;97;48;5;23', 'current': '1;36', 'progress': '1;96', 'warning': '33', 'primary': '92',
+            'selected': '1;4;97;48;5;23', 'sort-indicator': '1;97;48;5;23', 'current': '1;36', 'progress': '1;96', 'warning': '33', 'primary-heading': '1;96', 'primary': '1;97',
             'agent-codex': '94', 'agent-claude': '38;5;215'}[role]
     return '\033[' + code + 'm' + text + '\033[0m' if text else ''
 

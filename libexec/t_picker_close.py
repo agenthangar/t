@@ -401,7 +401,9 @@ def abort(directory):
 
 if __name__ == '__main__':
     root = Path(os.environ['T_PICKER_VIEWS'])
-    if sys.argv[1] == 'close':
+    if sys.argv[1] == 'keys':
+        keys(root)
+    elif sys.argv[1] == 'close':
         close(root, sys.argv[2], sys.argv[3])
     elif sys.argv[1] == 'append':
         append(root, sys.argv[2])

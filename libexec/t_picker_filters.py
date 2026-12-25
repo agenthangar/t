@@ -245,7 +245,43 @@ def state_label(profile, mask):
 
 def header(profile, mask, filters, hidden, columns, width, sort='turn', enabled=True, color=False,
            hide_merged=False, sort_enabled=True, show_legend=False, status=(),
-           filters_expanded=False, hidden_info=False, attached_results=False, legend='', unified=None):
+           filters_expanded=False, hidden_info=False, attached_results=False, legend='', unified=None, editor=None):
+    if profile == 'open' and editor is not None:
+        style = lambda text, role: paint(text, role) if color else text
+        compact = width <= 40 or int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24') <= 14
+        state = open_value_label('attachment', mask) if enabled else 'Paused'
+        active = ', '.join(f'{name}={value}' for name, value in filters.items() if value is not None)
+        modes = list(RESUME_SORTS)
+        labels = ['Last turn', 'Repository', 'Agent', 'Host', 'Session', 'Snapshot']
+        position = modes.index(sort) if sort_enabled else 5
+        order = labels[position]
+        title = 'Sessions'
+        count = f'{hidden} hidden'
+        lines = [style(title, 'heading') + ' ' * max(2, width - len(title) - len(count)) + style(count, 'hint')]
+        lines.extend(status)
+        if editor:
+            index, values = editor
+            name, label = OPEN_FIELDS[index]
+            value = mask if name == 'attachment' else filters[name]
+            choices = '  '.join('[' + open_value_label(name, item) + ']' if item == value
+                                else open_value_label(name, item) for item in values)
+            if display_width(choices) > width - 8:
+                suffix = f' {values.index(value) + 1}/{len(values)}'
+                choices = clip_columns(open_value_label(name, value), width - 8 - len(suffix)) + suffix
+            lines += [style(clip_columns(f'Filter  ‹ {label} › {index + 1}/10', width), 'heading'),
+                      style('Value   ' + choices, 'action')]
+        else:
+            extra = f' + {sum(value is not None for value in filters.values())}' if active else ''
+            lines.append(style(clip_columns('Filter  ' + state + extra, width), 'heading'))
+        next_hint = key_labels('  Ctrl-S → ' + labels[(position + 1) % 6], compact=True) if width >= 60 else ''
+        lines.append(style(clip_columns(f'Sort    {order}  {position + 1}/6' + next_hint, width), 'hint'))
+        if active and not compact and not editor:
+            lines.append(style(clip_columns(active, width), 'active' if enabled else 'hint'))
+        if int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24') > 14:
+            lines.append('')
+        if columns:
+            lines.append(style(clip_columns(columns, width), 'hint'))
+        return '\n'.join(lines) + '\n'
     if profile == 'list':
         return list_header(filters, hidden, columns, width, sort, color)
     height = int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24')
@@ -263,7 +299,10 @@ def header(profile, mask, filters, hidden, columns, width, sort='turn', enabled=
                'Ctrl-K kill' if profile == 'open' else 'Ctrl-/']
     if profile == 'open' and os.environ.get('T_PICKER_NEW_SESSION') == '1':
         actions.append('Ctrl-N new')
-    hotkeys = keys(actions)
+    if compact:
+        actions[1] = 'Tab✓'
+    hotkeys = [] if compact else [style('HOTKEYS', 'primary-heading')]
+    hotkeys += [style(line, 'primary') for line in pack([key(action) for action in actions], width)]
     filter_rows = keys(['Filters ' + ('ON' if enabled else 'OFF'), 'Ctrl-F' if compact else 'Ctrl-F toggle',
                    'Ctrl-X reset'], ['Filters ON'] if enabled else [])
     controls = ([] if compact else ['Ctrl-T state']) + [f'{shortcut} {label}' for shortcut, label in FACETS.values()]
@@ -289,13 +328,13 @@ def header(profile, mask, filters, hidden, columns, width, sort='turn', enabled=
     if profile == 'open' and short:
         status_rows, status_detail = status_rows[:1], status_rows[1:]
     sections = {
-        'status': status_rows, 'status-detail': status_detail, 'filter': filter_rows,
+        'actions': hotkeys, 'status': status_rows, 'status-detail': status_detail, 'filter': filter_rows,
         'sort': sort_rows(sort, width, sort_enabled, compact, color, profile == 'open',
                           selected_role='selected' if profile == 'open' else 'active'),
         'legend': [style(clip_columns(legend, width))] if legend else [],
-        'actions': hotkeys, 'columns': [style(clip_columns(columns, column_width))] if columns else [],
+        'columns': [style(clip_columns(columns, column_width))] if columns else [],
     }
-    breaks = PICKER_BREAK_PRIORITY if status else PICKER_BREAK_PRIORITY[1:]
+    breaks = PICKER_BREAK_PRIORITY[:-1]
     # Reserve space for the query, counter and results before adding group breaks.
     rows = picker_section_rows(sections, short=short, breaks=breaks, budget=height - 5,
                               optional=('status-detail',))
@@ -383,7 +422,7 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
         **controls, 'legend': [] if short else legend,
         'actions': actions, 'session-actions': session_commands, 'columns': columns_rows,
     }
-    breaks = PICKER_BREAK_PRIORITY if status else PICKER_BREAK_PRIORITY[1:]
+    breaks = PICKER_BREAK_PRIORITY[:-1]
     format_group = None
     if unified is not None and color:
         format_group = lambda name, rows: unified_picker.shade_controls(name, rows, width)
@@ -676,8 +715,11 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
     elif action == 'next-sort':
         choices = SAVED_SORTS if profile == 'resume' and not unified else RESUME_SORTS
         modes = [name for name in choices if profile in ('resume', 'list', 'open', 'move') or name != 'turn']
-        sort = modes[(modes.index(sort) + 1) % len(modes)]
-        sort_enabled = True
+        if profile == 'open' and sort_enabled and sort == modes[-1]:
+            sort_enabled = False
+        else:
+            sort = modes[0] if profile == 'open' and not sort_enabled else modes[(modes.index(sort) + 1) % len(modes)]
+            sort_enabled = True
     elif action == 'state':
         mask = (mask + 1) % (len(unified_picker.ACTION_FILTERS) if unified else 3 if profile == 'open' else maximum + 1)
         enabled = True
@@ -879,11 +921,25 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
         columns = ' ' * pad + columns
         write_changed((directory / 'current'), ''.join(row + '\n' for row in selected))
     legend = ''
+    editor = None
     if profile == 'open':
+        write_changed(editor_file, '1' if editing else '0')
+        write_changed(field_file, str(field))
+        if os.environ.get('T_PICKER_OPEN_NAV') == '1':
+            editor = False
+            if editing:
+                name = OPEN_FIELDS[field][0]
+                values = open_values(name, records)
+                current = mask if name == 'attachment' else filters[name]
+                if current not in values:
+                    values.append(current)
+                editor = field, values
+            write_changed(directory / 'current-footer', open_footer(width, enabled, editing))
+            write_changed(directory / 'all-keys', open_keys(width))
         legend = ' · '.join(status_legend('●○★✓↻▣', False))
         if not selected:
             status.append('No matching sessions' + (' · Ctrl-N new' if os.environ.get('T_PICKER_NEW_SESSION') == '1' else ''))
-        if os.environ.get('T_PICKER_NATIVE_FOOTER') == '1' and int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24') > 14:
+        if editor is None and os.environ.get('T_PICKER_NATIVE_FOOTER') == '1' and int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24') > 14:
             write_changed((directory / 'footer'), '\n'.join(pack(legend.split(' · '), width)) + '\n')
             legend = ''
         elif int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24') <= 14:
@@ -893,7 +949,10 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
                       status, filters_expanded,
                       (directory / 'info-command').exists() and (directory / 'info-command').read_text() == '1',
                       attached_results, legend, unified_context]
-    controls = header(*header_args)
+    controls = header(*header_args, editor=editor)
+    if editor is not None:
+        inset = ' ' * int(os.environ.get('T_PICKER_HEADER_INSET', '0'))
+        controls = ''.join(inset + line + '\n' for line in controls.splitlines())
     prefix = '\n'.join(status) + '\n' if status and profile == 'list' else ''
     write_changed((directory / 'current-header'), prefix + controls)
     write_changed(enabled_file, '1' if enabled else '0')

@@ -4225,6 +4225,8 @@ def _workflow_policy_menu(ui, cfg, helper, repository=None, name=None, entry=(),
             rows = [("enabled", "Use this workflow")]
             if name:
                 rows.append(('repositories', 'Repositories ›'))
+            if not native_only:
+                rows.append(('stage_plan', 'Select stages ›'))
             palette_stages = _workflow_palette_stages(helper, policy)
             first = entry[0] if entry else None
             if first in stages and first in dict(palette_stages):

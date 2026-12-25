@@ -211,7 +211,7 @@ def waiting_menu(ui, status, submit=None):
                 return True
             context[:] = summary(new)
             return False
-        action = ui.pick('Session controls · Prefix F6', rows, context=context, disabled=disabled, refresh=refresh, back_label='back')
+        action = ui.pick('Session controls · Prefix F6' if ui.cols() >= 38 else 'Controls  Prefix F6', rows, context=context, disabled=disabled, refresh=refresh, back_label='back')
         if action in (None, 'back'):
             return
         if action == 'memory':
