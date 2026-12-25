@@ -406,3 +406,39 @@ def test_producer_cache_expires_and_rejects_reused_panes(status, tmp_path):
             assert render() == ''
         finally:
             tmux('kill-server')
+
+
+def test_old_cached_generic_watch_is_hidden_and_owned_prefix_upgrades(status):
+    import shutil
+    import tempfile
+    if not shutil.which('tmux'):
+        pytest.skip('tmux unavailable')
+    with tempfile.TemporaryDirectory(dir='/tmp', prefix='t-watch-style-') as folder:
+        socket = folder + '/socket'
+        tmux = lambda *args: status.tmux(socket, *args).stdout.strip()
+        try:
+            tmux('-f', '/dev/null', 'new-session', '-d', '-s', 'test', 'sleep 20')
+            pid = tmux('display-message', '-p', '-t', '%0', '#{pane_pid}')
+            tmux('set-environment', '-t', 'test', 'CLAUDE_RESUME_ID', 'thread')
+            tmux('set-option', '-t', 'test', 'status-right', status.PREVIOUS_NATIVE_RIGHT + ' custom clock')
+            status.install(socket, 'test', migrate_only=True)
+            installed = tmux('show-options', '-v', '-t', 'test', 'status-right')
+            assert installed == status.NATIVE_RIGHT + ' custom clock'
+            status.install(socket, 'test', migrate_only=True)
+            assert tmux('show-options', '-v', '-t', 'test', 'status-right') == installed
+            status.publish(socket, '%0', {'@t-watch-pid': pid, '@t-watch-sid': 'thread',
+                                         '@t-watch-until': int(time.time()) + 20})
+            def render():
+                return tmux('display-message', '-p', '-t', '%0', status.NATIVE_RIGHT)
+            for label in (' Checking job ', ' Checking job +3 ', ' Watching job +1 '):
+                status.publish(socket, '%0', {'@t-watch-label': label})
+                assert render() == ''
+            status.publish(socket, '%0', {'@t-watch-label': ' Checking PR #659 '})
+            assert render() == 'Checking PR #659'
+            status.publish(socket, '%0', {'@t-watch-until': int(time.time()) - 1,
+                                         '@t-watch-expired': ' Stale checks +3 '})
+            assert render() == ''
+            status.publish(socket, '%0', {'@t-watch-expired': ' Stale PR #659 '})
+            assert render() == 'Stale PR #659'
+        finally:
+            tmux('kill-server')

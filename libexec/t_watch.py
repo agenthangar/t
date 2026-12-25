@@ -105,8 +105,17 @@ def label(items):
     return ('active ' if first.get('active') else 'stale ') + first['id'] + (f' +{len(visible)-1}' if len(visible) > 1 else '')
 
 
+def pane_items(items):
+    """Keep named tasks in the bar while retaining every watcher in details."""
+    return [item for item in items if PR_RUN.fullmatch(str(item.get('run_id', ''))) or
+            item.get('kind') in ('local tests', 'local worker')]
+
+
 def pane_label(visible, *, expired=False):
     """Name the observed task in the status bar. Records put live watchers first."""
+    visible = pane_items(visible)
+    if not visible:
+        return ''
     first = visible[0]
     pr = PR_RUN.fullmatch(str(first.get('run_id', '')))
     if pr:
@@ -115,9 +124,8 @@ def pane_label(visible, *, expired=False):
     else:
         subject, text = {
             'local tests': ('tests', 'Running tests'),
-            'remote checks': ('checks', 'Checking job'),
             'local worker': ('worker', 'Watching worker'),
-        }.get(str(first.get('kind')), ('job', 'Watching job'))
+        }[first['kind']]
     if expired or first.get('state') == 'stale':
         text = 'Stale ' + subject
     return text + (f' +{len(visible)-1}' if len(visible) > 1 else '')
@@ -165,8 +173,9 @@ class Activity:
     def publish_status(self):
         items = [item for item in records(self.data['session_id'])
                  if all(item.get(key) == self.data.get(key) for key in ('socket', 'pane', 'pane_pid'))]
-        visible = [item for item in items if item.get('active') or item.get('state') == 'stale']
-        ready = [item for item in items if item.get('state') == 'result ready']
+        shown = pane_items(items)
+        visible = [item for item in shown if item.get('active') or item.get('state') == 'stale']
+        ready = [item for item in shown if item.get('state') == 'result ready']
         first = visible[0] if visible else max(ready, key=lambda item: item['updated'], default=None)
         if first:
             self.local['publish'](self.data['socket'], self.data['pane'], {
@@ -176,7 +185,8 @@ class Activity:
                 '@t-watch-expired': (' ' + pane_label(visible, expired=True) + ' ') if visible else '',
             })
         else:
-            self.local['publish'](self.data['socket'], self.data['pane'], {'@t-watch-sid': ''})
+            self.local['publish'](self.data['socket'], self.data['pane'], {
+                '@t-watch-sid': '', '@t-watch-label': '', '@t-watch-expired': ''})
 
     def finish(self, result=None):
         self.stop.set()

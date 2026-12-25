@@ -280,20 +280,55 @@ changes persist, and failures restore the saved state. Omit the stock clock.
 
 The first managed tmux row pairs the cyan session name with the conversation
 title. Click `☆ priority` or `★ priority` on the right to switch palettes.
+The button uses the current stage color. The filled star shows Priority is on.
 The second row aligns the lead model with the title and shows versioned models
-beside lowercase stage names. A vertical divider separates the title from the
-active stage on wide terminals. Dividers also separate stage/model pairs on
-the quieter second row. A warm background marks the entire active pair.
+beside lowercase stage names. Dividers separate stage/model pairs. The active
+pair uses the pane’s stage color and priority palette. In lead-only mode the
+active stage name appears alongside the lead model. Compact rows keep the stage
+name visible when space permits.
 Each model shows one effort letter when configured.
 L, M, H and X mean low, medium, high and extra high. I means minimal,
 P means maximum, U means ultra and A means automatic.
-Click a stage to toggle it. Click `+N` to open the full stage list.
-Underlined `use one model` shows the lead alone and assigns enabled stages its
-model. Choose `use stage models` to restore individual model choices.
+Click a stage name to toggle it. Click a model to open its settings pane.
+The pane opens the model shown in the row. Use Up and Down to focus Speed or
+Thinking. Press Left or Right, or click the arrows around the value, to change
+it. Return or a click on the value opens the full list. Save changes applies both
+fields and keeps the pane open with confirmation.
+Preferences belong to that model and role in this conversation.
+Click a row or use the arrow keys and Return. Choose **Disable plan** or
+**Enable plan** in the plan model pane. Build, ship and other stages have the
+same control. The lead pane also switches between one model and separate models.
+Back discards edits. Choices come from the agent's model catalog. The row and
+model list use thinking/speed, such as `H/Fast` and `U/UF`. Speeds are `Std`
+(Standard), `Fast`, and `UF` (Ultrafast). A `?` marks an unreported value.
+Active models show recorded turn settings. Inactive stages show saved settings.
+`Def` means the agent chooses the speed. `Inh` means the stage inherits its
+parent's speed, shown as `~UF` when the parent has reported Ultrafast.
+Build and ship use lead settings when the lead owns the work.
+Click `session workflow` at the bottom right for the full stage list.
+From the keyboard, press the tmux prefix and `a`, then choose **Session workflow**.
+Back returns to the same entry in **Session appearance**.
+`+N` counts stages hidden at the current width. The Model settings menu
+provides keyboard access. `Models`
+switches between `Lead only` and `Per stage`.
+Select **Workflow** under **Global settings** in a model pane or the
+**Session workflow** pane. **Disable workflow** and **Enable workflow** apply
+across repositories and agents on this installation. The **Session workflow**
+pane stays available while the workflow is off. Enabling the workflow restores
+the saved stage and model choices.
 The tmux prefix followed by Shift-P toggles priority. Prefix followed by
-lowercase a opens Session appearance. Its Workflow stages menu also provides
-all stage switches, model mode and pause. Stage settings belong to the
-conversation and take effect in agent guidance on resume.
+lowercase a opens Session appearance. Its Session workflow menu also provides
+stage switches and model assignment. Stage settings belong to the
+conversation and take effect in agent guidance on resume. Verified Codex lead
+changes can also apply on the next turn when the owning runtime accepts them.
+Try the model row with sample data in a private tmux server using
+`python3 scripts/preview_session_models.py`.
+While a managed Codex conversation has background terminals, its title row shows
+the observed command or task and the count of any others. Click the label or
+choose Background terminals in Session appearance to see task names, terminal
+IDs and elapsed time when available. Refresh reads the current state. When
+command details are unavailable, the pane shows the running count. Waiting uses the configured pane color and keeps the conversation
+title readable.
 Clearing the stage returns to the palette's idle background. Preserve existing
 user bindings, other status content, and pane style attributes.
 
@@ -2378,6 +2413,12 @@ No prompts or credentials are stored. Outside tmux inference is unchanged.
 
 The session name and worktree sit at the left. The watcher shows a short task
 label such as `Checking PR #123`. Concurrent watchers add a count such as `+1`.
+The managed title row uses the resume picker’s PR markers, such as `○ #123`.
+The markers are ○ open, ◌ draft, ! conflict, ↴ merged, × closed, and ? unknown.
+Narrow terminals show fewer PRs or just the count.
+Only the current conversation's verified associations appear. A background
+worker refreshes mutable states while the conversation is idle or working.
+Redraws read pane options.
 Session inventory and watcher details include the watcher IDs. The bar retains
 existing custom tmux content. Codex's native model, effort and context footer remains unchanged.
 Use the Field blocks presentation: a bold cyan name and active local activity,

@@ -498,6 +498,9 @@ def changed(previous, document, *, settings=None, context=None):
 
 class Proxy:
     """Connect only to an owning control socket, never start a new backend."""
+    def __init__(self, experimental=False):
+        self.experimental = experimental
+
     @_spinner("Connecting to the conversation service")
     def __enter__(self):
         self.process = subprocess.Popen(['codex', 'app-server', 'proxy'], stdin=subprocess.PIPE,
@@ -509,7 +512,10 @@ class Proxy:
             transport = runpy.run_path(str(Path(__file__).with_name("t_codex_socket.py")))["WebSocket"]
             self.socket = transport(self.process.stdout, self.process.stdin, self.deadline)
             self.socket.handshake()
-            self.call('initialize', {'clientInfo': {'name': 't-workflow-sync', 'version': '1'}})
+            params = {'clientInfo': {'name': 't-workflow-sync', 'version': '1'}}
+            if self.experimental:
+                params['capabilities'] = {'experimentalApi': True}
+            self.call('initialize', params)
             self.send({'method': 'initialized', 'params': {}})
         except BaseException:
             self.__exit__(None, None, None)
@@ -546,6 +552,8 @@ class Proxy:
 def current(state):
     w = workflow()
     document, stored = w['load']()
+    if not w['global_enabled'](document):
+        return False
     if digest(document) != state['workflow_hash']:
         # Loading a legacy document adds tool catalogues in memory. An intent
         # recorded before that migration still owns these exact stored bytes;
@@ -685,12 +693,57 @@ def resume_settings(sid, cwd=None, agent='codex'):
     if scoped.get('model'):
         values.pop('effort', None)  # A global effort may not suit the selected model.
     values.update(scoped)
+    explicit_model = os.environ.get('T_RESUME_EXPLICIT_MODEL', '').strip('"\'')
+    resume_model = explicit_model or values.get('model')
+    if cwd and resume_model and policy.get('inference', {}).get('mode') != 'local-only':
+        appearance = runpy.run_path(str(Path(__file__).with_name('t_session_appearance.py')))
+        target = dict(sid=sid, agent=agent, cwd=cwd)
+        try:
+            prefs = appearance['conversation_settings'](target)
+            overrides = appearance['model_override'](prefs, 'lead', resume_model)
+            if explicit_model:
+                # The shell keeps the native speed for an explicit model selection.
+                overrides.pop('speed', None)
+            values.update(overrides)
+        except (OSError, ValueError, RuntimeError):
+            pass  # Missing conversation assets retain the scoped launch settings.
     return (setting_args(values, agent) +
             (w['permission_args'](policy, agent) if before is not None else []) +
             (w.get('inference_args', lambda *a: [])(policy, agent) if before is not None else []))
 
 
+def apply_thread_settings(target, model, changes, current_owner):
+    """Apply to subsequent turns only when the owning runtime confirms this root."""
+    if not model or ('effort' in changes and changes['effort'] not in workflow()['EFFORTS']):
+        return False
+    if changes.get('speed') == 'standard':
+        return False  # Clearing a thread tier can inherit a nonstandard launch default.
+    params = {'threadId': target['sid']}
+    if 'effort' in changes:
+        params['effort'] = changes['effort']
+    if 'speed' in changes:
+        params['serviceTier'] = {'fast': 'priority', 'ultrafast': 'ultrafast'}.get(changes['speed'])
+    try:
+        with Proxy(experimental=True) as proxy:
+            result = proxy.call('thread/read', {'threadId': target['sid'], 'includeTurns': False})
+            thread = result.get('thread', {})
+            if (thread.get('id') != target['sid'] or thread.get('parentThreadId') or
+                    thread.get('source') not in ('cli', 'vscode', 'exec', 'appServer') or
+                    not isinstance(thread.get('cwd'), str) or Path(thread['cwd']).resolve() != Path(target['cwd']).resolve() or
+                    thread.get('model') != model or
+                    not current_owner(target)):
+                return False
+            proxy.call('thread/settings/update', params)
+        return True
+    except (OSError, ValueError, RuntimeError, EOFError, subprocess.SubprocessError):
+        return False
+
+
 def local(state):
+    w = workflow()
+    if not w['global_enabled'](w['load']()[0]):
+        state['runtime'] = 'workflow disabled globally'
+        return
     if not state['settings']:
         state['runtime'] = 'instructions refresh unverified; no main model/effort changes requested'
         return

@@ -110,13 +110,59 @@ def session_cells(row, glyph, remote=False):
     return [*cells, row['slot'], row.get('summary') or '']
 
 
+CODEX_SPEEDS = {'default': 'standard', 'standard': 'standard', 'priority': 'fast',
+                'fast': 'fast', 'ultrafast': 'ultrafast'}
+
+
+def codex_turn_model(lines, sid):
+    settings = {}
+    at_start = False
+    for line in lines:
+        if not any(marker in line for marker in (b'"turn_context"', b'"task_started"', b'"thread_settings_applied"')):
+            continue
+        try:
+            row = json.loads(line)
+        except (ValueError, UnicodeError):
+            continue
+        payload = row.get('payload') if isinstance(row, dict) else None
+        if not isinstance(payload, dict):
+            continue
+        if row.get('type') == 'turn_context':
+            if at_start or (settings and settings.get('turn_id') != payload.get('turn_id')):
+                break
+            if not settings:
+                settings = {key: payload[key] for key in ('model', 'effort', 'turn_id', 'root_turn_id')
+                            if isinstance(payload.get(key), str) and payload[key]}
+                if 'service_tier' in payload:
+                    tier = payload['service_tier']
+                    speed = CODEX_SPEEDS.get(tier) if isinstance(tier, str) else None
+                    if speed:
+                        settings['speed'] = speed
+                    break
+        elif row.get('type') == 'event_msg':
+            if payload.get('type') == 'task_started':
+                if at_start or not settings.get('turn_id') or payload.get('turn_id') != settings['turn_id']:
+                    break
+                at_start = True
+            elif at_start and payload.get('type') == 'thread_settings_applied':
+                applied = payload.get('thread_settings')
+                if (payload.get('thread_id') == sid and settings.get('model') and isinstance(applied, dict)
+                        and applied.get('model') == settings.get('model')):
+                    tier = applied.get('service_tier')
+                    if isinstance(tier, str) and tier in CODEX_SPEEDS:
+                        settings['speed'] = CODEX_SPEEDS[tier]
+                break
+    return settings
+
+
 def turn_model(path, agent, sid):
     """Read model evidence for this conversation's newest recorded turn."""
     try:
         with open(path, 'rb') as stream:
-            for line in _reverse_lines(stream, limit=8 * 1024 * 1024):
-                if agent == 'codex' and b'"turn_context"' not in line and b'"task_started"' not in line:
-                    continue
+            lines = _reverse_lines(stream, limit=8 * 1024 * 1024)
+            if agent == 'codex':
+                return codex_turn_model(lines, sid)
+            for line in lines:
                 try:
                     row = json.loads(line)
                 except (ValueError, UnicodeError):
@@ -124,16 +170,7 @@ def turn_model(path, agent, sid):
                 if not isinstance(row, dict):
                     continue
                 kind = row.get('type')
-                if agent == 'codex':
-                    payload = row.get('payload')
-                    if not isinstance(payload, dict):
-                        continue
-                    if kind == 'event_msg' and payload.get('type') == 'task_started':
-                        break  # The new turn hasn't published its model yet.
-                    if kind == 'turn_context':
-                        return {key: payload[key] for key in ('model', 'effort', 'turn_id', 'root_turn_id')
-                                if isinstance(payload.get(key), str) and payload[key]}
-                elif row.get('sessionId') == sid and not row.get('isSidechain'):
+                if row.get('sessionId') == sid and not row.get('isSidechain'):
                     model = recorded_model(row)
                     if model:
                         return {'model': model}

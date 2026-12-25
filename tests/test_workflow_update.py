@@ -171,16 +171,68 @@ def test_watcher_terminal_pending_stale_and_identity(modules, monkeypatch):
 
 @pytest.mark.parametrize('kind,run_id,expected', [
     ('remote checks', 'owner/repo#659@' + 'a' * 40, 'Checking PR #659'),
-    ('remote checks', 'runner-id', 'Checking job'),
+    ('remote checks', 'runner-id', ''),
     ('local tests', 'runner-id', 'Running tests'),
     ('local worker', 'worker-id', 'Watching worker'),
-    (None, 'old record', 'Watching job'),
+    (None, 'old record', ''),
 ])
 def test_tmux_watcher_names_the_job_and_counts_other_watches(modules, kind, run_id, expected):
     watch = modules[2]
     items = [dict(kind=kind, run_id=run_id, active=True), dict(state='stale')]
-    assert watch.pane_label(items) == expected + ' +1'
-    assert watch.pane_label(items, expired=True).startswith('Stale ')
+    assert watch.pane_label(items) == expected
+    expired = watch.pane_label(items, expired=True)
+    if expected:
+        assert expired.startswith('Stale ')
+    else:
+        assert expired == ''
+
+
+
+def test_hidden_generic_watch_does_not_obscure_or_count_against_pr(modules):
+    watch = modules[2]
+    generic = dict(kind='remote checks', run_id='runner-id', active=True)
+    pr = dict(kind='remote checks', run_id='owner/repo#659@' + 'a' * 40, active=True)
+    assert watch.pane_label([generic, pr]) == 'Checking PR #659'
+    assert watch.pane_label([generic, pr, dict(pr, run_id='owner/repo#660@' + 'a' * 40)]) == 'Checking PR #659 +1'
+    assert watch.pane_label([generic], expired=True) == ''
+
+
+def test_hidden_watch_clears_cached_bar_but_retains_record_and_details(modules):
+    watch = modules[2]
+    published = []
+    identity = dict(session_id='test-session', host=socket.gethostname(),
+                    socket='/tmp/isolated-watch', pane='%0', pane_pid=42)
+    activity = watch.Activity('runner-id', 'remote checks', identity=identity)
+    activity.local = {'publish': lambda *args: published.append(args[-1])}
+    activity.update('watching remote checks')
+    assert published[-1] == {'@t-watch-sid': '', '@t-watch-label': '', '@t-watch-expired': ''}
+    records = watch.records('test-session')
+    assert len(records) == 1 and records[0]['run_id'] == 'runner-id'
+    assert watch.label(records).startswith('active watch-')
+    activity.finish({'status': 'succeeded'})
+    assert published[-1]['@t-watch-label'] == ''
+    assert watch.records('test-session')[0]['state'] == 'result ready'
+    pr = watch.Activity('owner/repo#659@' + 'a' * 40, 'remote checks', identity=identity)
+    pr.local = activity.local
+    pr.update('watching remote checks')
+    assert published[-1]['@t-watch-label'] == ' Checking PR #659 '
+
+
+def test_legacy_status_omits_generic_watch_and_preserves_named_pr(modules, monkeypatch):
+    watch = modules[2]
+    status = load_script(ROOT / 'libexec/t_local_status.py', 'filtered_watch_status')
+    monkeypatch.setattr(status, 'tmux', lambda *args: SimpleNamespace(stdout='CLAUDE_RESUME_ID=test-session'))
+    identity = dict(session_id='test-session', host=socket.gethostname(),
+                    socket='/tmp/isolated-watch', pane='%0', pane_pid=42)
+    activity = watch.Activity('runner-id', 'remote checks', identity=identity)
+    activity.local = None
+    activity.update('watching remote checks')
+    info = ['%0', '42', '$1']
+    assert status.watcher_status(identity['socket'], '%0', info) == ''
+    pr = watch.Activity('owner/repo#659@' + 'a' * 40, 'remote checks', identity=identity)
+    pr.local = None
+    pr.update('watching remote checks')
+    assert status.watcher_status(identity['socket'], '%0', info) == 'Checking PR #659'
 
 
 def test_speed_storage_and_fallback(modules, monkeypatch, capsys):

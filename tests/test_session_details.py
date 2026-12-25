@@ -305,3 +305,13 @@ def test_lightweight_details_read_older_thread_schema(tmp_path):
     raw = 'active\t/workspace\trepo-2\tattached\tactive\t-\tcodex'
     row, = helper['enrich']([raw], tmp_path, tmp_path, lightweight=True)
     assert row.split('\t')[5:8] == ['Retained conversation', 'codex', 'recorded model']
+
+
+@pytest.mark.parametrize(('tier', 'expected'), [('priority', 'fast'), ('ultrafast', 'ultrafast'),
+                                               ('default', 'standard'), (None, None), ({}, None)])
+def test_turn_model_only_shows_reported_speeds(details, tmp_path, tier, expected):
+    path = tmp_path / 'turn.jsonl'
+    path.write_text(json.dumps({'type': 'turn_context', 'payload': {
+        'model': 'gpt-6.2-sol', 'effort': 'high', 'service_tier': tier}}) + '\n')
+    module, _, _ = details
+    assert module['turn_model'](path, 'codex', 'thread').get('speed') == expected

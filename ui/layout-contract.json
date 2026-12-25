@@ -192,8 +192,15 @@
     "statusline": {
       "renderers": [],
       "tests": [
+        "tests/test_background_terminals.py::test_background_details_click_and_refresh_use_rendered_popup",
+        "tests/test_session_appearance.py::test_click_model_opens_settings_popup",
         "tests/test_session_appearance.py::test_workflow_line_uses_resolved_models_and_active_palette",
-        "tests/test_session_appearance.py::test_status_badge_is_idempotent_and_preserves_status_controls"
+        "tests/test_session_appearance.py::test_status_badge_is_idempotent_and_preserves_status_controls",
+        "tests/test_session_rendered_colors.py::test_fullscreen_pane_and_status_edges_render_stage_colors",
+        "tests/test_status_popup_geometry.py::test_arrow_cells_stay_clickable_at_fourteen_columns",
+        "tests/test_status_popup_geometry.py::test_model_and_background_popup_geometry",
+        "tests/test_status_popup_geometry.py::test_status_click_preserves_model_panel_input_across_login_owner_lookups",
+        "tests/test_status_popup_geometry.py::test_workflow_keyboard_back_returns_to_its_opener"
       ]
     },
     "nightr": {
@@ -222,6 +229,8 @@
     "waiting_memory_controls": "memory_recovery",
     "eval.runs.picker": "picker",
     "managed.statusline": "statusline",
+    "managed.model-settings": "statusline",
+    "managed.background-terminals": "statusline",
     "nightr.review": "nightr",
     "nightr.config-handoff": "nightr"
   }

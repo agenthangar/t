@@ -885,6 +885,65 @@ def test_branch_pr_attribution_requires_matching_commit_on_reused_branch(app, hi
     assert row['prs'][0]['state'] == 'MERGED'
 
 
+def test_conversation_prs_require_exact_history_or_transcript(app, history, store, git_repo, tmp_path):
+    workspace = app.cfg.repos['repo']
+    store.merge(conversation(sid='current', prs=[dict(repo='org/repo', number=12, state='MERGED')],
+                             mentions=[dict(repo='org/repo', number=99)]))
+    store.merge(conversation(sid='replacement', prs=[dict(repo='org/repo', number=13)]))
+    store.merge(conversation(sid='current', repo='other/repo', prs=[dict(repo='other/repo', number=14)]))
+    rows = codex_rows(workspace, sid='current') + [
+        tool_event('merge', 'text(await tools.exec_command({cmd:"gh pr merge 21 --squash"}));'),
+        structured_tool_output('merge', dict(exit_code=0, output='')),
+    ]
+    path = transcript_file(tmp_path / 'rollout.jsonl', rows)
+    repo = history.conversation_repository(workspace)
+    scan = store.scan(path, 'codex', metadata_only=True)
+    prs = store.conversation_prs(repo, 'codex', 'current', scan)
+    assert [(pr['repo'], pr['number']) for pr in prs] == [('org/repo', 12), ('org/repo', 21)]
+    assert store.conversation_prs(repo, 'codex', 'replacement', scan) == []
+
+
+def test_pr_state_refresh_uses_shared_cache_and_clears_old_draft(history, store, monkeypatch):
+    row = dict(prs=[dict(repo='org/repo', number=21, state='OPEN', draft=True),
+                    dict(repo='org/repo', number=22, state='MERGED')])
+    calls = []
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        assert 'p21:pullRequest' in argv[-1] and 'p22:pullRequest' not in argv[-1]
+        assert 'mergeable' in argv[-1]
+        return json.dumps(dict(data=dict(repository={'p21': dict(state='OPEN', isDraft=False, mergeable='CONFLICTING')})))
+    monkeypatch.setattr(history, 'run', run)
+    history.pr_states(store, [row], budget=.25)
+    assert not calls and row['prs'][0]['draft']
+    history.pr_states(store, [row], refresh=True, max_age=45, budget=3)
+    assert row['prs'][0]['conflict'] is True
+    assert len(calls) == 1 and 0 < calls[0][1]['timeout'] <= 3
+    assert row['prs'][0]['state'] == 'OPEN' and not row['prs'][0]['draft']
+    history.pr_states(store, [row], refresh=True, max_age=45, budget=3)
+    assert len(calls) == 1
+    uncached = dict(prs=[dict(repo='org/repo', number=21)])
+    history.pr_states(store, [uncached], budget=.25)
+    assert uncached['prs'] == [row['prs'][0]]
+
+
+def test_legacy_open_keeps_known_draft_and_leaves_unknown_eligible_for_refresh(history, store, monkeypatch):
+    now = time.time()
+    store.db.execute('insert into prs values (?,?,?)', ('org/repo#20', now, '{"state":"OPEN","draft":true}'))
+    legacy = dict(text='OPEN', checked=now+1)
+    monkeypatch.setattr(history, '_CACHE_REQUEST', lambda *args, **kwargs: {'value': legacy})
+    row = dict(prs=[dict(repo='org/repo', number=20), dict(repo='org/repo', number=21)])
+    history.pr_states(store, [row], budget=.25)
+    assert [pr['draft'] for pr in row['prs']] == [True, None]
+
+    def run(argv, **kwargs):
+        assert 'p21:pullRequest' in argv[-1] and 'p20:pullRequest' not in argv[-1]
+        return json.dumps(dict(data=dict(repository={'p21': dict(state='OPEN', isDraft=False)})))
+
+    monkeypatch.setattr(history, 'run', run)
+    history.pr_states(store, [row], refresh=True, max_age=45, budget=3)
+    assert [pr['draft'] for pr in row['prs']] == [True, False]
+
+
 def test_index_merge_retains_source_freshness(app, history, store):
     first = conversation(sources=[dict(host='local', path='/rollout.jsonl', updated=20, size=100)])
     store.merge(first)
@@ -1166,6 +1225,31 @@ def test_sequential_poll_uses_first_structured_result(history, tmp_path):
     ]
     value = history.transcript(transcript_file(tmp_path / 'rollout-selected.jsonl', rows), 'codex')
     assert [pr['number'] for pr in value['prs']] == [432]
+
+
+@pytest.mark.parametrize('mode', ['url', 'json', 'other-target', 'altered-url', 'mismatch', 'failed'])
+def test_created_pr_from_temporary_body_and_same_target_report(history, tmp_path, mode):
+    url = 'https://github.com/org/repo/pull/27'
+    command = "body=$(mktemp)\ncat > \"$body\" <<'EOF'\nReview \\`the change\\`\nEOF\n"
+    create = 'gh pr create --repo org/repo --body-file "$body"'
+    output = url
+    if mode == 'url':
+        command += create
+    else:
+        target = '$other' if mode == 'other-target' else '$pr'
+        projection = 'number,url,url:.title' if mode == 'altered-url' else 'number,url,auto:.autoMergeRequest.mergeMethod'
+        command = ('set -e\n' + command + 'pr=$(' + create + ')\n'
+                   + 'gh pr merge "$pr" --auto --squash\n'
+                   + f'gh pr view "{target}" --json number,url,autoMergeRequest --jq \'{{{projection}}}\'')
+        output = json.dumps(dict(number=29 if mode == 'mismatch' else 27, url=url))
+    rows = codex_rows(tmp_path) + [
+        tool_event('create', 'text(await tools.exec_command({cmd:`' + command + '`}));'),
+        structured_tool_output('create', dict(session_id=55, output='')),
+        tool_event('poll', 'text(await tools.write_stdin({session_id:55,chars:""}));'),
+        structured_tool_output('poll', dict(exit_code=int(mode == 'failed'), output=output)),
+    ]
+    value = history.transcript(transcript_file(tmp_path / 'rollout-selected.jsonl', rows), 'codex')
+    assert [pr['number'] for pr in value['prs']] == ([27] if mode in ('url', 'json') else [])
 
 
 def test_resume_uses_durable_work_report_for_exact_conversation(history, store, tmp_path):

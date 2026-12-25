@@ -210,14 +210,16 @@ _dev_agent_resume_cmd() {
   [[ $agent == codex ]] || agent=claude
   local executable; executable=$(_dev_agent_executable "$agent") || executable=$agent
   local helper="${T_HOME:-${${(%):-%x}:A:h:h}}/libexec/t_workflow_sync.py"
-  local target=${T_WORKFLOW_CWD:-$PWD} index config_key separator=0 explicit_model=0 explicit_effort=0 explicit_permissions=0 explicit_speed=0
+  local target=${T_WORKFLOW_CWD:-$PWD} index config_key separator=0 explicit_model=0 explicit_model_value='' explicit_effort=0 explicit_permissions=0 explicit_speed=0
   local -a args overrides filtered
   for (( index=1; index<=$#; index++ )); do
     if [[ ${argv[index]} == -- ]]; then separator=1; break; fi
     case ${argv[index]} in
       --cd) target=${argv[index+1]:-$PWD} ;;
       --cd=*) target=${argv[index]#--cd=} ;;
-      --model|-m|-m?*|--model=*) explicit_model=1 ;;
+      --model|-m) explicit_model=1; explicit_model_value=${argv[index+1]} ;;
+      --model=*) explicit_model=1; explicit_model_value=${argv[index]#--model=} ;;
+      -m?*) explicit_model=1; explicit_model_value=${argv[index]#-m} ;;
       --effort|--effort=*) explicit_effort=1 ;;
       --enable|--disable) [[ ${argv[index+1]} == (fast_mode|ultrafast_mode) ]] && explicit_speed=1 ;;
       --sandbox|--sandbox=*|-s|-s?*|--ask-for-approval|--ask-for-approval=*|-a|-a?*|\
@@ -228,13 +230,15 @@ _dev_agent_resume_cmd() {
       --profile|--profile=*|-p|-p?*) [[ $agent == codex ]] && explicit_permissions=1 ;;
       -c|--config)
         [[ ${argv[index+1]} == (service_tier|features.fast_mode|features.ultrafast_mode)=* ]] && explicit_speed=1
-        [[ ${argv[index+1]} == model=* ]] && explicit_model=1
+        if [[ ${argv[index+1]} == model=* ]]; then
+          explicit_model=1; explicit_model_value=${argv[index+1]#model=}
+        fi
         [[ ${argv[index+1]} == model_reasoning_effort=* ]] && explicit_effort=1
         config_key=${argv[index+1]%%=*}; config_key=${config_key//[[:space:]]/}
         [[ $config_key == (approval_policy|sandbox_mode|default_permissions|approvals_reviewer|permissions.*|sandbox_workspace_write.*|network*) ]] && explicit_permissions=1
         (( index++ )) ;;
       --config=service_tier=*|-cservice_tier=*|--config=features.fast_mode=*|-cfeatures.fast_mode=*|--config=features.ultrafast_mode=*|-cfeatures.ultrafast_mode=*) explicit_speed=1 ;;
-      --config=model=*|-cmodel=*) explicit_model=1 ;;
+      --config=model=*|-cmodel=*) explicit_model=1; explicit_model_value=${argv[index]#*model=} ;;
       --config=model_reasoning_effort=*|-cmodel_reasoning_effort=*) explicit_effort=1 ;;
       --config=*|-c?*)
         config_key=${argv[index]#--config=}; [[ $config_key == ${argv[index]} ]] && config_key=${argv[index]#-c}
@@ -243,7 +247,7 @@ _dev_agent_resume_cmd() {
     esac
   done
   if [[ -f $helper ]]; then
-    overrides=("${(@f)$(python3 "$helper" --resume-settings "$sid" "$target" "$agent")}")
+    overrides=("${(@f)$(T_RESUME_EXPLICIT_MODEL="$explicit_model_value" python3 "$helper" --resume-settings "$sid" "$target" "$agent")}")
     overrides=("${(@)overrides:#}")
     if (( explicit_model && ! explicit_speed )) && [[ " ${overrides[*]} " == *service_tier=* || " ${overrides[*]} " == *fastMode* ]]; then
       print -u2 -- 't workflow: explicit model override; retaining native speed until its support is verified.'

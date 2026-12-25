@@ -82,15 +82,19 @@ def test_mcp_resume_window_uses_resolved_history_slot(zsh, new_window, window_co
 def test_local_transcripts_use_history_allocation_once_per_conversation(zsh, agent, batch, aliases):
     """Original cwd/index copies must not turn a conversation into two launches."""
     sids = [f'00000000-0000-0000-0000-{n:012d}' for n in range(1, 3 if batch else 2)]
-    paths, rows = [], []
+    paths, rows, originals = [], [], {}
     for slot in (21, 57):
         wt = zsh.home / f'code/.worktrees/api/{slot}'
         wt.mkdir(parents=True)
+        note = wt / 'unfinished.txt'
+        note.write_text(f'Local edits in slot {slot}\n')
+        originals[note] = note.read_bytes()
         project = zsh.home / '.claude/projects' / re.sub(r'[^A-Za-z0-9]', '-', str(wt))
         project.mkdir(parents=True)
         for sid in sids:
             path = project / (f'rollout-{sid}.jsonl' if agent == 'codex' else f'{sid}.jsonl')
-            path.write_text(json.dumps({'type': 'user', 'message': {'content': 'Saved work'}}) + '\n')
+            path.write_text(json.dumps({'type': 'user', 'message': {'content': f'Saved work {sid} in {slot}'}}) + '\n')
+            originals[path] = path.read_bytes()
             os.utime(path, (1, 1))
             paths.append(str(path))
     for sid in sids:
@@ -124,6 +128,7 @@ def test_local_transcripts_use_history_allocation_once_per_conversation(zsh, age
     assert 'attach-session -t %98' in zsh.log.read_text()
     if batch:
         assert '_t_history_attach api-99' in result.stdout
+    assert all(path.read_bytes() == before for path, before in originals.items())
 
 
 def test_resume_history_selects_inactive_conversation_from_busy_slot(zsh):

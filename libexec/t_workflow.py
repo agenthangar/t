@@ -32,9 +32,9 @@ WORKFLOW_PHASES = {
 BACKGROUND_PALETTES = ('standard', 'priority')
 BACKGROUND_DEFAULTS = {
     'idle': ('default', '#452563'),
-    'waiting': ('#3b2d18', '#72532a'),
+    'waiting': ('#60441f', '#72532a'),
     'planning': ('#17283b', '#344d6a'),
-    'implementation': ('#263146', '#464260'),
+    'implementation': ('#344969', '#464260'),
     'review': ('#163233', '#2a5558'),
     'custom': ('#3b2733', '#613c53'),
 }
@@ -642,6 +642,40 @@ def config_path():
     return Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config').expanduser() / 't/workflow.json'
 
 
+def global_state_path():
+    return config_path().with_name('workflow-state.json')
+
+
+def global_enabled(document):
+    """Read the installation-wide gate carried by a loaded workflow snapshot."""
+    return getattr(document, 'global_enabled', True)
+
+
+def read_global_enabled(state):
+    value = decode(state[0]) if state else {'enabled': True}
+    if not isinstance(value, dict) or set(value) != {'enabled'} or type(value['enabled']) is not bool:
+        raise ValueError('global workflow state requires enabled: true or false')
+    return value['enabled']
+
+
+def save_global_enabled(enabled):
+    """Save one global gate while retaining every policy and scoped exclusion."""
+    if type(enabled) is not bool:
+        raise ValueError('global workflow enabled must be true or false')
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path.with_suffix('.lock'), os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    with os.fdopen(fd, 'r+') as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        state = global_state_path()
+        before = snapshot(state)
+        if read_global_enabled(before) == enabled:
+            return enabled
+        publish([(state, before, encode({'enabled': enabled}))])
+    refresh_sessions()
+    return enabled
+
+
 def issue_policy():
     return Path(__file__).with_name('t_issue_policy.txt').read_text(encoding='utf-8').strip()
 
@@ -686,12 +720,14 @@ def tool_defaults(tool):
 
 
 def _preserve_document_attributes(original, result):
-    if hasattr(original, 'legacy_snapshots') or hasattr(original, 'tool'):
+    if any(hasattr(original, key) for key in ('legacy_snapshots', 'tool', 'global_enabled')):
         result = WorkflowDocument(result)
     if hasattr(original, 'legacy_snapshots'):
         result.legacy_snapshots = copy.deepcopy(original.legacy_snapshots)
     if hasattr(original, 'tool'):
         result.tool = original.tool
+    if hasattr(original, 'global_enabled'):
+        result.global_enabled = original.global_enabled
     return result
 
 
@@ -796,7 +832,9 @@ def tool_document(document, tool='codex'):
         result = {'version': 3, **copy.deepcopy(validated['tools'][tool])}
     else:
         result = tool_defaults(tool)
-    result = WorkflowDocument(_preserve_document_attributes(document, result))
+    result = _preserve_document_attributes(document, result)
+    if not isinstance(result, WorkflowDocument):
+        result = WorkflowDocument(result)
     if hasattr(document, 'legacy_snapshots'):
         result.legacy_snapshots = copy.deepcopy(document.legacy_snapshots)
     result.tool = tool
@@ -1079,6 +1117,7 @@ class WorkflowDocument(dict):
 def load():
     before = snapshot(config_path())
     document = WorkflowDocument(validate(decode(before[0])) if before else defaults())
+    document.global_enabled = read_global_enabled(snapshot(global_state_path()))
     if before:
         document = _ensure_claude_catalogue(document, document)
     document.legacy_snapshots = {}
@@ -1157,7 +1196,7 @@ def resolved(document, repository=None):
 
 def effective(document, repository=None):
     policy = resolved(document, repository)
-    if document['repositories'].get(repository, {}).get('excluded'):
+    if not global_enabled(document) or document['repositories'].get(repository, {}).get('excluded'):
         policy['enabled'] = False
     return policy
 
@@ -2430,6 +2469,16 @@ def propagation():
     return __import__('runpy').run_path(str(Path(__file__).with_name('t_workflow_sync.py')))
 
 
+def refresh_sessions():
+    socket = os.environ.get('TMUX', '').rsplit(',', 2)[0]
+    try:
+        subprocess.Popen([sys.executable, str(Path(__file__).with_name('t_session_appearance.py')),
+                          'refresh-registered', socket or 'default'], start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
 def save(document, before, extra=(), preserve_storage=False, propagation_context=None, propagate=True, main_settings=None, refresh_source=False):
     """Publish explicit preferences and native instruction updates under one lock."""
     document = validate(document)
@@ -2457,14 +2506,8 @@ def save(document, before, extra=(), preserve_storage=False, propagation_context
                 publish([*publication, (journal, snapshot(journal), encode(state))])
         else:
             publish(publication)
-    socket = os.environ.get('TMUX', '').rsplit(',', 2)[0]
     if not preserve_storage and previous != document:
-        try:
-            subprocess.Popen([sys.executable, str(Path(__file__).with_name('t_session_appearance.py')),
-                              'refresh-registered', socket or 'default'], start_new_session=True,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError:
-            pass
+        refresh_sessions()
     if helper:
         try:
             helper['retry']()

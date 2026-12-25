@@ -84,8 +84,8 @@ def watcher_status(socket, pane, info):
     watches = runpy.run_path(str(Path(__file__).with_name('t_watch.py')))
     value = tmux(socket, 'show-environment', '-t', info[2], 'CLAUDE_RESUME_ID').stdout.strip()
     sid = value.removeprefix('CLAUDE_RESUME_ID=')
-    items = [item for item in watches['records'](sid) if item.get('socket') == socket and
-             item.get('pane') == pane and item.get('pane_pid') == int(info[1])]
+    items = watches['pane_items']([item for item in watches['records'](sid) if item.get('socket') == socket and
+                                  item.get('pane') == pane and item.get('pane_pid') == int(info[1])])
     visible = [item for item in items if item.get('active') or item.get('state') == 'stale']
     if visible:
 
@@ -170,8 +170,20 @@ NATIVE_LEFT = ('#{?' + MANAGED + ',,#[push-default]#[fg=#09232c bg=#9de6f5 bold]
                '#{?#{e|>=:#{window_width},100}, #{q/h:#{b:#{d:pane_current_path}}}/#{q/h:#{b:pane_current_path}} ,}}')
 LOCAL = ('#{?#{&&:#{==:#{pane_pid},#{@t-local-pid}},#{e|<=:' + NOW + ',#{@t-local-until}}},'
          '#{?#{e|>=:#{window_width},100},#{E:@t-local-wide},#{E:@t-local-short}},}')
-WATCH = ('#{?#{&&:#{==:#{pane_pid},#{@t-watch-pid}},#{==:#{CLAUDE_RESUME_ID},#{@t-watch-sid}}},'
-         '#{?#{e|<=:' + NOW + ',#{@t-watch-until}},#{@t-watch-label},#{@t-watch-expired}},}')
+PREVIOUS_WATCH = ('#{?#{&&:#{==:#{pane_pid},#{@t-watch-pid}},#{==:#{CLAUDE_RESUME_ID},#{@t-watch-sid}}},'
+                  '#{?#{e|<=:' + NOW + ',#{@t-watch-until}},#{@t-watch-label},#{@t-watch-expired}},}')
+# Older producers can continue writing their cached labels after this renderer
+# upgrades. Suppress generic jobs in both live and expired values at display time.
+GENERIC_WATCH = r'^[ ]*(Checking job|Stale checks|Watching job|Stale job)( [+][0-9]+)?[ ]*$'
+
+
+def watch_value(option):
+    return '#{?#{m/r:' + GENERIC_WATCH + ',#{' + option + '}},,#{' + option + '}}'
+
+
+WATCH = PREVIOUS_WATCH.replace('#{@t-watch-label}', watch_value('@t-watch-label')).replace(
+    '#{@t-watch-expired}', watch_value('@t-watch-expired'))
+PREVIOUS_NATIVE_RIGHT = PREVIOUS_WATCH + LOCAL
 NATIVE_RIGHT = WATCH + LOCAL
 PAUSE_GUARD = '#{?0,t_local_status.py,}'
 
@@ -218,6 +230,8 @@ def install(socket, session, folder=None, migrate_only=False):
         original = result.stdout.rstrip('\n')
         fragment = NATIVE_LEFT if side == 'left' else NATIVE_RIGHT
         old = legacy_prefix(original, side)
+        if side == 'right' and original.startswith(PREVIOUS_NATIVE_RIGHT):
+            old = PREVIOUS_NATIVE_RIGHT
         if original.startswith(fragment) or (migrate_only and not old):
             continue
         original = original[len(old):]

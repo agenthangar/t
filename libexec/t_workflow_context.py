@@ -35,9 +35,6 @@ def stage_guidance(appearance, tool, sid, cwd):
     stages = appearance['stage_rows'](workflow, policy, tool)
     if len(stages) < 2:
         return ''
-    if prefs.get('paused'):
-        return ('The user paused workflow stages for this conversation. Skip all workflow stages '
-                'and their delegation until resumed. Continue to follow repository and delivery requirements.')
     enabled = [key for key, _, _ in stages[1:] if key not in prefs.get('off', [])]
     parts = ['Conversation-specific stage settings override the scoped stage guidance.']
     parts.append('When staged work applies, run only these stages in order: ' + ', '.join(enabled) + '.' if enabled
@@ -45,6 +42,14 @@ def stage_guidance(appearance, tool, sid, cwd):
     if prefs.get('single'):
         model = workflow['main_session_settings'](policy, tool).get('model') or 'the current lead model'
         parts.append('Use ' + model + ' for every enabled model stage.')
+    for stage in enabled:
+        if stage not in workflow['MODEL_STAGES']:
+            continue
+        role, settings = appearance['role_model'](workflow, policy, tool, stage)
+        overrides = appearance['model_override'](prefs, role, settings.get('model'))
+        if overrides:
+            selection = ', '.join(key + ' ' + value for key, value in overrides.items())
+            parts.append(f'For {stage}, use {settings["model"]} with {selection} when supported.')
     parts.append('Keep repository and delivery requirements in force.')
     return ' '.join(parts)
 

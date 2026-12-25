@@ -70,6 +70,28 @@ def until(check, timeout=5, detail=lambda: ""):
     pytest.fail("timed out waiting for isolated tmux state: " + detail())
 
 
+def test_login_owner_probe_preserves_menu_input(terminal):
+    _, tmux, _, _, home = terminal
+    probe = home / 'probe.py'
+    result = home / 'result'
+    probe.write_text("""
+import os, runpy, sys
+from pathlib import Path
+run = runpy.run_path(sys.argv[1])['run']
+result = Path(sys.argv[2])
+probe = run(['zsh', '-lic', 'if { : </dev/tty } 2>/dev/null; then print attached; else print isolated; fi'])
+probe.check_returncode()
+result.write_text(probe.stdout.strip() + ' ' + str(os.tcgetpgrp(0) == os.getpgrp()))
+answer = input()
+result.write_text(answer)
+""")
+    tmux('new-session', '-d', '-s', 'probe', sys.executable, str(probe),
+         str(REPO_ROOT / 'libexec/t_recovery.py'), str(result)).check_returncode()
+    assert until(lambda: result.exists() and result.read_text()) == 'isolated True'
+    tmux('send-keys', '-t', 'probe', 'confirmed', 'Enter').check_returncode()
+    until(lambda: result.read_text() == 'confirmed')
+
+
 def test_automatic_restore_uses_real_tmux_and_refuses_duplicate_owner(terminal):
     _, tmux, _, env, home = terminal
     auto = load_script(REPO_ROOT/'libexec/t_auto_recovery.py', 'auto_real')

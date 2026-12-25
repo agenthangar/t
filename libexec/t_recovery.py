@@ -39,8 +39,10 @@ FAILURES = {
 def run(argv):
     try:
         # The agent's original worktree may disappear while this monitor runs.
+        # An interactive login shell can claim /dev/tty even with redirected
+        # standard streams. Keep owner discovery off the caller's popup PTY.
         return subprocess.run(argv, text=True, capture_output=True, stdin=subprocess.DEVNULL,
-                              timeout=15, cwd="/")
+                              start_new_session=argv[:2] == ["zsh", "-lic"], timeout=15, cwd="/")
     except (OSError, subprocess.TimeoutExpired) as error:
         return subprocess.CompletedProcess(argv, 1, "", str(error))
 

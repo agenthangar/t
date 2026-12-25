@@ -347,12 +347,38 @@ states, runtime choices, and both outcomes.
 Use the two-row managed tmux layout. The first row carries session identity,
 conversation title, and the lowercase priority control. When a PR check is active,
 reserve space for its short label and number before truncating the conversation
-title. Verify the label in the rendered terminal cells across resize. Align the
+title. On the title row, prefix each associated PR number with its resume picker
+marker, such as `↴ #123` for merged. Show fewer complete labels as space narrows, then a count if it
+fits. Leave room for the watcher and priority control. Verify the labels in the
+rendered terminal cells across resize. Align the
 quieter second row with the title. Show the lead and versioned stage models, separate stage/model pairs with thin vertical
-dividers, highlight the active pair, and expose overflow through a clickable count.
+dividers, highlight the active pair with the current pane color, and expose
+overflow through a clickable count. Show the active stage name even when all
+stages use the lead model.
+Color Priority and the waiting hint with the pane's effective stage palette.
+Keep the star readable in both Standard and Priority.
 Show the recorded lead model and effort. The active stage shows the lead for work
-in the main conversation or the verified worker for delegated work. Use
+in the main conversation or the verified worker for delegated work. Summarize
+thinking and speed as a pair such as `H/Fast`. Show full values in the clicked
+pane. Place clickable left and right arrows around editable Speed and Thinking
+values. The keyboard arrows step through the same choices. Return opens the
+choice list, and Save applies the changes. Keep the model and its stage name independently clickable.
+Keep a clickable `session workflow` link at the bottom right. Use `workflow`
+when the full label cannot fit. Add the hidden stage count when space permits.
+Each stage has its own on/off control for the conversation.
+Group installation-wide controls under `Global settings` in the pane. Put
+`Disable workflow` and `Enable workflow` there and keep the section reachable
+when the workflow is off. In the conversation menu, `Models` switches between
+`Lead only` and `Per stage`. Support mouse and keyboard. Show
 `unconfirmed` until the worker reports a model. Inactive stages show their settings.
+Back returns to the control that opened a nested pane. Opening the pane directly
+from the bar returns to the session.
+Background terminal work has its own clickable label on the title row. Show
+a verified task name when available and a count for additional terminals.
+Show named PR checks and omit generic job labels. Keep the title row free of
+stage labels while work is active.
+The waiting palette provides the attention cue. Strip the native Action Required
+prefix from the displayed title and preserve the underlying conversation title.
 While waiting for input, highlight the lead model and use the waiting pane color.
 A follow-up resumes an unfinished stage or starts with the lead after completion.
 

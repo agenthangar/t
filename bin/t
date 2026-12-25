@@ -7242,7 +7242,8 @@ class _RailUI:
 
     def cols(self):
         # re-read per paint: a phone rotates, a window resizes, mid-wizard
-        return max(20, shutil.get_terminal_size((100, 24)).columns)
+        minimum = 8 if getattr(self, "_popup_mouse", False) else 20
+        return max(minimum, shutil.get_terminal_size((100, 24)).columns)
 
     def lines(self):
         return max(8, shutil.get_terminal_size((100, 24)).lines)
@@ -7279,8 +7280,8 @@ class _RailUI:
         footer = [self.rail] + [f"  {st.y}{hint}{st.r}" for hint in hints]
         if self.lines() <= 14:
             head = head[:1]
-            footer = [f"      {st.y}{hint}{st.r}" for hint in hints]
-        if self.lines() <= 10:
+            footer = [f"  {st.y}{hint}{st.r}" for hint in hints]
+        if self.lines() <= 10 and not getattr(self, "_popup_mouse", False):
             brief = self.labels("↑↓/jk · space ✓ · enter · q/esc · Ctrl-C").replace(" · ", separator)
             footer = [f"  {st.y}{line}{st.r}" for line in _wrap_columns(brief, width - 4)]
         if primary:
@@ -7315,8 +7316,10 @@ class _RailUI:
         st, width = self.st, self.cols()
         pre = f"{st.c}▸{st.r}" if selected else " "
         mark = "✓" if mark in ("◼", "✓") else " " if mark in ("◻", "☐") else mark
-        box = f"{st.g if mark == '✓' else st.c}{mark}{st.r} " if mark else "  "
-        avail = max(4, width - 8)
+        box = f"{st.g if mark == '✓' else st.c}{mark}{st.r} " if mark else ""
+        popup = getattr(self, "_popup_mouse", False)
+        gutter = "" if popup and width < 20 else self.rail + "  "
+        avail = max(4, width - len(gutter) - 4 - (2 if mark else 0))
         color = getattr(st, accent, "")
         def styled(text, base):
             inherited = re.search(r"\bInherit (?:global|default) · ", text)
@@ -7325,10 +7328,17 @@ class _RailUI:
                 return f"{base}{text[:end]}{st.r}{st.focus if selected else ''}{st.y}{text[end:]}{st.r}"
             return f"{base}{text}{st.r}"
         value = str(value) if value is not None else None
+        left_width = label_width or _display_width(label)
         stacked = value is not None and width < 60
+        if popup and value is not None:
+            # Fit a short label/value pair on one row even when a longer
+            # label elsewhere needs a stacked value.
+            left_width = max(_display_width(label), min(left_width, avail - 3 - _display_width(value)))
+            stacked = left_width + 3 + _display_width(value) > avail
         if value is not None and not stacked:
             gap = " " * value_gap
-            left_width = min(label_width or _display_width(label), max(1, avail - value_gap - max(12, avail // 3)))
+            if not popup:
+                left_width = min(left_width, max(1, avail - value_gap - max(12, avail // 3)))
             left = self.clip(label, left_width)
             left += " " * max(0, left_width - _display_width(left))
             right = self.clip(value, max(1, avail - left_width - value_gap))
@@ -7339,13 +7349,14 @@ class _RailUI:
             body = styled(plain if styled_label is None else styled_label, color)
         if selected:
             padded = (plain if styled_label is None else styled_label) + ' ' * max(0, avail - _display_width(plain))
-            body = styled(padded, st.focus)
-        lines = [f"{self.rail}  {pre} {box}{body}"]
+            body = styled(padded, st.focus + (color if accent == "reset" else ""))
+        lines = [f"{gutter}{pre} {box}{body}"]
         if stacked:
-            detail = self.clip(value, width - 10)
+            inset = "  " if not gutter else self.rail + "      "
+            detail = self.clip(value, width - (10 if gutter else 2))
             style = ((st.focus if selected else "") + st.y if muted_value else
                      st.focus if selected else st.c)
-            lines.append(f"{self.rail}      " + styled(detail, style))
+            lines.append(inset + styled(detail, style))
         return lines
 
     def swatch_row(self, label, color, *, selected=False):
@@ -7371,7 +7382,7 @@ class _RailUI:
         foreground = 30 if luminance > .179 else 97
         return f"[\033[48;2;{red};{green};{blue}m\033[{foreground}m{text}{self.st.r}]"
 
-    def frame(self, label, display, current, keys, primary=None, flash="", notice=""):
+    def frame(self, label, display, current, keys, primary=None, flash="", notice="", adjustable_rows=()):
         """Window a [(styled line, item key)] body; headings have no item key.
         Used by simple pickers and editable setup/install lists alike."""
         st = self.st
@@ -7381,6 +7392,8 @@ class _RailUI:
             parts = [part for line in textwrap.wrap(notice, width) for part in _wrap_columns(line, width)]
             # Reserve rows for the focused action, scroll markers and key hints.
             room = max(1, self.lines() - len(head) - len(footer) - 4)
+            if getattr(self, "_popup_mouse", False) and self.lines() <= 12:
+                room = min(room, 2)
             if len(parts) > room:
                 parts = parts[:room]
                 parts[-1] = self.clip(parts[-1] + '…', width)
@@ -7410,9 +7423,39 @@ class _RailUI:
         lines += [line for line, _ in display[lo:hi]]
         if hi < len(display):
             lines.append(f"{self.rail}   {st.y}↓ more below{st.r}")
-        self.repaint(lines + footer)
+        if getattr(self, "_popup_mouse", False):
+            # Popups have their own screen. Map terminal rows after clipping and
+            # wrapping, including a second line when a value stacks on resize.
+            y = 1 + sum(_term_rows(line, self.cols()) for line in head)
+            self._popup_hits = {}
+            if lo:
+                item = next((key for _, key in reversed(display[:lo]) if key is not None and key != current), None)
+                if item is not None:
+                    self._popup_hits[y] = ("focus", item)
+                y += 1
+            for i in range(lo, hi):
+                item = display[i][1]
+                if item is not None:
+                    self._popup_hits.update(dict.fromkeys(range(y, y + heights[i]), ("click", item)))
+                    if item in adjustable_rows:
+                        plain = _ANSI_RE.sub("", display[i][0])
+                        for glyph, direction in (("←", "left"), ("→", "right")):
+                            offset = plain.rfind(glyph)
+                            if offset >= 0:
+                                column = _display_width(plain[:offset]) + 1
+                                self._popup_hits[column, y] = (direction, item)
+                y += heights[i]
+            if hi < len(display):
+                item = next((key for _, key in display[hi:] if key is not None and key != current), None)
+                if item is not None:
+                    self._popup_hits[y] = ("focus", item)
+            self._popup_size = (self.cols(), self.lines())
+            self.out.write("\x1b[H\x1b[2J" + "\n".join(lines + footer))
+            self.out.flush()
+        else:
+            self.repaint(lines + footer)
 
-    def raw(self, *, signals=True):
+    def raw(self, *, signals=True, popup_mouse=False):
         import tty
         tty.setcbreak(self.fd)
         if not signals:
@@ -7422,19 +7465,125 @@ class _RailUI:
             attrs = termios.tcgetattr(self.fd)
             attrs[3] &= ~termios.ISIG
             termios.tcsetattr(self.fd, termios.TCSADRAIN, attrs)
+        self._popup_restored = False
+        if popup_mouse:
+            self._popup_mouse = True
+            self._popup_hits = {}
+            self._legacy_left_press = False
+            self._popup_size = (self.cols(), self.lines())
+            self.out.write("\x1b[?1049h\x1b[?1000h\x1b[?1006h")
         self.out.write("\x1b[?25l")
         self.out.flush()
 
     def restore(self):
+        import errno
         import termios
+        if getattr(self, "_popup_restored", False):
+            return
+        if getattr(self, "_popup_mouse", False):
+            # Stop reports before re-enabling echo on the popup's private PTY.
+            try:
+                try:
+                    self.out.write("\x1b[?1006l\x1b[?1000l\x1b[?1049l\x1b[?25h")
+                    self.out.flush()
+                finally:
+                    termios.tcsetattr(self.fd, termios.TCSAFLUSH, self.old_attrs)
+            except (OSError, termios.error) as exc:
+                if not exc.args or exc.args[0] not in (errno.EIO, errno.ENXIO, errno.ENOTTY, errno.EPIPE):
+                    raise
+            self._popup_restored, self._popup_mouse = True, False
+            return
         termios.tcsetattr(self.fd, termios.TCSADRAIN, self.old_attrs)
         self.out.write("\x1b[?25h")
         self.out.flush()
 
+    def _popup_escape(self, horizontal):
+        """Consume one terminal input packet. Only a bare Escape goes back."""
+        import select
+
+        def byte(timeout=1.0):
+            if select.select([self.fd], [], [], timeout)[0]:
+                return os.read(self.fd, 1)
+            return b""
+
+        def discard_until(ends):
+            tail = b""
+            limit = max(map(len, ends))
+            while part := byte():
+                tail = (tail + part)[-limit:]
+                if tail.endswith(ends):
+                    break
+
+        prefix = byte(.15)
+        if not prefix:
+            return "esc"
+        if prefix in (b"]", b"P", b"_", b"^", b"X"):
+            ends = (b"\x07", b"\x1b\\") if prefix == b"]" else (b"\x1b\\",)
+            discard_until(ends)
+            return "mouse"
+        if prefix not in (b"[", b"O"):
+            return "mouse"
+
+        # CSI parameters and intermediates precede one final ASCII byte.
+        # Consume the whole packet even when its meaning is unknown. Never
+        # interpret the remaining bytes of a terminal reply as menu keys.
+        params = bytearray()
+        while final := byte():
+            if b"@" <= final <= b"~":
+                break
+            if len(params) < 64:
+                params.extend(final)
+        if not final:
+            return "mouse"
+        if not params and final in (b"A", b"B", b"C", b"D"):
+            arrows = {b"A": "up", b"B": "down"}
+            if horizontal:
+                arrows.update({b"C": "right", b"D": "left"})
+            return arrows.get(final, "mouse")
+        if prefix != b"[":
+            return "mouse"
+        if params == b"200" and final == b"~":
+            discard_until((b"\x1b[201~",))
+            return "mouse"
+
+        if not params and final == b"M":
+            # X10 reports mouse coordinates as bytes offset by 32; its
+            # undifferentiated release follows the pressed button.
+            coords = bytearray()
+            for _ in range(3):
+                part = byte()
+                if not part:
+                    return "mouse"
+                coords.extend(part)
+            button, x, y = (value - 32 for value in coords)
+            if button != 3:
+                self._legacy_left_press = button == 0
+            release = button == 3 and getattr(self, "_legacy_left_press", False)
+            if button == 3:
+                self._legacy_left_press = False
+        else:
+            report = re.fullmatch(rb"<(\d+);(\d+);(\d+)", params)
+            if not report or final not in (b"M", b"m"):
+                return "mouse"
+            button, x, y = map(int, report.groups())
+            release = button == 0 and final == b"m"
+        width, height = self.cols(), self.lines()
+        if self._popup_size != (width, height) or not (1 <= x <= width and 1 <= y <= height):
+            return "mouse"
+        if button in (64, 65) and final == b"M":
+            return "up" if button == 64 else "down"
+        return self._popup_hits.get((x, y), self._popup_hits.get(y, "mouse")) if release else "mouse"
+
     def read_key(self, horizontal=False):
         import select
         try:
+            if getattr(self, "_popup_mouse", False):
+                while not select.select([self.fd], [], [], 0.2)[0]:
+                    if self._popup_size != (self.cols(), self.lines()):
+                        return "resize"
             ch = os.read(self.fd, 1).decode(errors="replace")
+            if ch == "\x1b" and getattr(self, "_popup_mouse", False):
+                return self._popup_escape(horizontal)
         except KeyboardInterrupt:
             return "abort"
         if ch == "\x1b":
@@ -7511,7 +7660,12 @@ class _RailUI:
         color = st.w if label in ("invalid", "unavailable", "pending") else st.g
         self.commit([f"  {color}◇  {label}{st.r}", f"      {value}", ""])
 
-    def pick(self, label, rows, multi=False, default=0, marked=None, values=None, sections=None, accents=None, primary=None, shortcuts=None, on_back=None, back_label=None, empty_choice=None, disabled=None, exclusive_choices=(), context=(), columns=(), cells=None, notes=None, details=None, focused_shortcuts=None, model_table=None, benchmark_suite='', refresh=None, refresh_interval=0.5, cycle=None, swatches=None, notice='', *, adjacent_values=(), focused_help='', focused_items=(), gap_before=(), keys_hint='', muted_values=(), row_marks=None, row_shortcuts=None):
+    def pick(self, label, rows, multi=False, default=0, marked=None,
+             values=None, sections=None, accents=None, primary=None, shortcuts=None,
+             on_back=None, back_label=None, empty_choice=None, disabled=None, exclusive_choices=(), context=(),
+             columns=(), cells=None, notes=None, details=None, focused_shortcuts=None, model_table=None, benchmark_suite="",
+             refresh=None, refresh_interval=.5, cycle=None, swatches=None, notice="", *, adjustable=(), adjacent_values=(), focused_help="", focused_items=(), gap_before=(),
+             keys_hint="", muted_values=(), row_marks=None, row_shortcuts=None):
         """Single/multiple selection on the shared row/frame template.
         Sections and unset-choice spacing are not selectable. An optional
         empty_choice makes that checklist row an exclusive reset selection.
@@ -7520,9 +7674,12 @@ class _RailUI:
         selection and marks and uses the same viewport as ordinary pickers.
         keys_hint can be a string or a function of the focused row key.
         Optional cycle maps row keys to direction callbacks; only these pickers
-        decode horizontal arrows, leaving every existing keyboard profile intact."""
+        decode horizontal arrows. Adjustable value rows return ("adjust", key,
+        direction) so the caller can rebuild the draft and its Save action."""
         values, sections, accents = values or {}, sections or {}, accents or {}
         disabled = disabled or {}
+        adjustable_rows = {i for i, (key, _) in enumerate(rows) if key in adjustable and key not in disabled}
+        horizontal = cycle is not None or bool(adjustable_rows)
         cells, notes = cells or {}, notes or {}
         row_marks = row_marks or {}
         swatches = swatches or {}
@@ -7538,6 +7695,12 @@ class _RailUI:
         keys = "↑↓/jk move" + (" · space mark" if multi else "") + " · enter select"
         keys += "".join(f" · {key} {action}" for key, (action, _) in (row_shortcuts or {}).items())
         keys += (f" · q/esc {back_label} · ctrl-c cancel" if back_label else " · q back")
+        if getattr(self, "_popup_mouse", False) and not multi and not back_label:
+            keys = "↑↓ move  ↩ select  q back"
+            if adjustable_rows:
+                keys = "↑↓ move  ←→ change  q back"
+            if self.cols() < 20:
+                keys = "↑↓  ←→  ↩  q" if adjustable_rows else "↑↓  ↩  q"
         if cycle:
             keys += " · ←→ model"
         if focused_shortcuts:
@@ -7614,13 +7777,26 @@ class _RailUI:
                     lines = self.swatch_row(text, swatches[key], selected=n == cur)
                     display.extend((line, n if i == 0 else None) for i, line in enumerate(lines))
                 else:
-                    display += [(line, n) for line in self.row(text, values.get(key), selected=n == cur,
+                    value = values.get(key)
+                    if n in adjustable_rows:
+                        width = self.cols()
+                        inset = 2 if width < 20 else 10
+                        value = f"← {self.clip(value, width - inset - 4)} →"
+                    display += [(line, n) for line in self.row(text, value, selected=n == cur,
                                 mark=mark, label_width=0 if key in adjacent_values else label_width,
                                 accent="y" if key in disabled else "reset" if is_reset else accents.get(key, ""),
                                 muted_value=key in muted_values, value_gap=2 if key in adjacent_values else 3)]
                 if key not in cells and key not in table_rows and notes.get(key):
+                    width = max(1, self.cols() - 7)
+                    note = notes[key]
+                    if getattr(self, "_popup_mouse", False):
+                        paragraphs = [note] if isinstance(note, str) else note
+                        parts = [part for paragraph in paragraphs for line in textwrap.wrap(paragraph, width)
+                                 for part in _wrap_columns(line, width)]
+                    else:
+                        parts = _wrap_columns(note, width)
                     display.extend((f'{self.rail}    {self.st.y}{part}{self.st.r}', n if i < 2 else None)
-                                   for i, part in enumerate(_wrap_columns(notes[key], max(1, self.cols() - 7))))
+                                   for i, part in enumerate(parts))
                 if key in table_rows and n == cur and details:
                     display.append((self.rail, None))
                     for detail in details(key):
@@ -7633,17 +7809,28 @@ class _RailUI:
                         parts = [line] if '\033[' in line else _wrap_columns(line, legend_width)
                         display.extend((f"{self.rail}    {self.st.y}{part}{self.st.r}", None) for part in parts)
                     display.append((self.rail, None))
-            self.frame(label, display, cur, keys, primary, flash, notice)
+            self.frame(label, display, cur, keys, primary, flash, notice, adjustable_rows)
             flash = ""
             if refresh is not None:
                 import select
                 if not select.select([sys.stdin], [], [], max(.05, refresh_interval))[0]:
                     continue
-            k = self.read_key(horizontal=True) if cycle is not None else self.read_key()
-            if k in ("left", "right") and cycle is not None:
-                action = cycle.get(rows[cur][0])
+            k = self.read_key(horizontal=True) if horizontal else self.read_key()
+            # A mouse press precedes its release. Keep the displayed rows and
+            # their hit targets stable until we receive the actual selection.
+            while k == "mouse":
+                k = self.read_key(horizontal=True) if horizontal else self.read_key()
+            if k == "resize":
+                continue
+            if isinstance(k, tuple) and k[0] in ("left", "right"):
+                k, cur = k
+            if k in ("left", "right") and horizontal:
+                direction = -1 if k == "left" else 1
+                if cur in adjustable_rows:
+                    return "adjust", rows[cur][0], direction
+                action = cycle.get(rows[cur][0]) if cycle is not None else None
                 if action is not None:
-                    action(-1 if k == "left" else 1)
+                    action(direction)
                 continue
             if k in (focused_shortcuts or {}) and (rows[cur][0] in focused_items or rows[cur][0] in cells or rows[cur][0] in table_rows):
                 return focused_shortcuts[k], rows[cur][0]
@@ -7654,6 +7841,11 @@ class _RailUI:
                 if rows[cur][0] in eligible and rows[cur][0] not in disabled:
                     return action, rows[cur][0]
                 continue
+            if isinstance(k, tuple) and k[0] == "focus":
+                cur = k[1]
+                continue
+            if isinstance(k, tuple) and k[0] == "click":
+                cur, k = k[1], "enter"
             if k in ("up", "k"):
                 cur = (cur - 1) % len(rows)
             elif k in ("down", "j"):

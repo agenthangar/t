@@ -1157,3 +1157,37 @@ def test_source_rebind_rolls_back_with_failed_config_publication(sync,t_mod,monk
     assert t_mod.cmd_config(cfg,t_mod.build_parser().parse_args(['config']))==1
     assert source.read_text()==before and sync.status()['context']['settings_source']==guard
     assert sync.resume_settings('66666666-6666-6666-6666-666666666666')[:2]==['--model','preferred']
+
+
+def test_thread_model_settings_only_update_the_verified_root(sync, monkeypatch):
+    target = {'sid': 'selected', 'cwd': '/workspace'}
+    calls = []
+    thread = {'id': 'selected', 'source': 'cli', 'model': 'sol', 'cwd': '/workspace'}
+    class Owner:
+        def __init__(self, experimental):
+            assert experimental
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def call(self, method, params):
+            calls.append((method, params))
+            return {'thread': thread} if method == 'thread/read' else {}
+    monkeypatch.setattr(sync, 'Proxy', Owner)
+    changes = {'effort': 'high', 'speed': 'ultrafast'}
+    assert sync.apply_thread_settings(target, 'sol', changes, lambda _: True)
+    assert calls[-1] == ('thread/settings/update', {'threadId': 'selected', 'effort': 'high', 'serviceTier': 'ultrafast'})
+    assert sync.apply_thread_settings(target, 'sol', {'speed': 'fast'}, lambda _: True)
+    assert calls[-1][1] == {'threadId': 'selected', 'serviceTier': 'priority'}
+    for field, value in [('id', 'other'), ('model', 'other'), ('parentThreadId', 'parent'), ('cwd', '/other')]:
+        before = dict(thread)
+        thread[field] = value
+        assert not sync.apply_thread_settings(target, 'sol', changes, lambda _: True)
+        assert calls[-1][0] == 'thread/read'
+        thread.clear()
+        thread.update(before)
+    assert not sync.apply_thread_settings(target, 'sol', changes, lambda _: False)
+    assert calls[-1][0] == 'thread/read'

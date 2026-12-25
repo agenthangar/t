@@ -32,7 +32,7 @@ _CLIENT_STOP = runpy.run_path(str(Path(__file__).with_name('t_client_stop.py')))
 _TRANSCRIPT_IO = runpy.run_path(str(Path(__file__).with_name('t_transcript_io.py')))
 
 VERSION = 1
-PARSER_VERSION = 9
+PARSER_VERSION = 10
 _DISPLAY = runpy.run_path(str(Path(__file__).with_name('t_session_details.py')))
 _TRANSCRIPT_PRIORITY = runpy.run_path(str(Path(__file__).with_name('t_session_appearance.py')))['transcript_priority']
 _CACHE_REQUEST = runpy.run_path(str(Path(__file__).with_name('t_session_cache.py')))['request']
@@ -134,6 +134,16 @@ def run(argv, *, cwd=None, timeout=30, optional=False, launch_diagnostics=False)
 def slug(remote):
     match = re.fullmatch(r'(?:https://github.com/|git@github.com:|ssh://git@github.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?', remote)
     return match[1].lower() if match else None
+
+
+def conversation_repository(workspace):
+    remote = run(['git', '-C', workspace, 'remote', 'get-url', 'origin'], timeout=2, optional=True).strip()
+    repo = slug(remote)
+    if repo:
+        return repo
+    common = run(['git', '-C', workspace, 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+                 timeout=2, optional=True).strip()
+    return 'local:' + str(Path(common).parent.resolve()) if common else None
 
 
 def private_write(path, data):
@@ -251,6 +261,25 @@ class Store:
 
     def close(self):
         self.db.close()
+
+    def conversation_prs(self, repo, agent, sid, scan):
+        """Combine the exact native transcript with its durable PR associations."""
+        if scan['sid'] != sid:
+            return []
+        if scan.get('recorded_repo') and REPO_IDENTITY.fullmatch(repo or '') and scan['recorded_repo'] != repo:
+            return []
+        found = self.db.execute('select record from conversations where key=?',
+                                (json.dumps([repo, agent, sid]),)).fetchone()
+        stored = json.loads(found[0]).get('prs', []) if found else []
+        numbered = [{**p, 'repo': p.get('repo') or repo} for p in scan.get('pr_numbers', [])]
+        refs = {}
+        for pr in [*stored, *scan['prs'], *numbered]:
+            reference = pr.get('repo') or ''
+            number = pr.get('number')
+            if REPO_IDENTITY.fullmatch(reference) and type(number) is int and 0 < number < 2**31:
+                key = (reference.lower(), number)
+                refs[key] = {**refs.get(key, {}), **pr, 'repo': key[0]}
+        return list(refs.values())
 
     def records(self, *, local_reports_only=False):
         rows = [json.loads(row[0]) for row in self.db.execute('select record from conversations')]
@@ -378,6 +407,74 @@ class Store:
         return value
 
 
+PR_STATES = ('OPEN', 'CLOSED', 'MERGED')
+
+
+def pr_states(store, rows, refresh=False, *, max_age=None, budget=None):
+    """Overlay known states and optionally refresh them, with a background budget."""
+    refs = {(p['repo'], p['number']): p for row in rows for p in row['prs']}
+    if not refs:
+        return
+    deadline = time.monotonic() + budget if budget is not None else None
+    pending, cached = {}, {}
+    pr_directory = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'claude-sessions/pr'
+    legacy = None if deadline is not None else _CACHE_REQUEST(
+        'artifacts', {'prefix': 'display-file:' + str(pr_directory) + os.sep}).get('values', {})
+    for repo, number in sorted(refs):
+        key = f'{repo}#{number}'
+        found = store.db.execute('select checked,record from prs where key=?', (key,)).fetchone()
+        checked, status = (found[0], json.loads(found[1])) if found else (0, {})
+        legacy_key = 'display-file:' + str(pr_directory / (repo.replace('/', '#') + '#' + str(number)))
+        evidence = (legacy.get(legacy_key, {}) if legacy is not None else
+                    _CACHE_REQUEST('artifact', {'key': legacy_key}, deadline=deadline).get('value') or {})
+        state = evidence.get('text', '').strip()
+        if evidence.get('checked', 0) > checked and state in PR_STATES:
+            if state == 'OPEN':
+                # The legacy cache only knows lifecycle state. A recent OPEN
+                # tells us nothing about draft or when it was last checked.
+                if status.get('state') != 'OPEN':
+                    checked, status = 0, dict(state=state, draft=None)
+            else:
+                checked, status = evidence['checked'], dict(state=state, draft=False)
+        cached[(repo, number)] = status
+        known_state = status.get('state', refs[(repo, number)].get('state'))
+        if known_state == 'OPEN' and type(status.get('draft')) is not bool:
+            checked = 0
+        if refresh and (max_age is None or (known_state != 'MERGED' and time.time() - checked >= max_age)):
+            pending.setdefault(repo, []).append(number)
+    for repo, numbers in pending.items():
+        # One GraphQL request per repository, bounded batches, all selected PRs.
+        owner, name = repo.split('/', 1)
+        for start in range(0, len(numbers), 50):
+            remaining = 8 if deadline is None else min(8, deadline - time.monotonic())
+            if remaining <= 0:
+                break
+            batch = numbers[start:start + 50]
+            fields = ' '.join(f'p{n}:pullRequest(number:{n}){{state mergedAt isDraft mergeable}}' for n in batch)
+            query = 'query{repository(owner:' + json.dumps(owner) + ',name:' + json.dumps(name) + '){' + fields + '}}'
+            try:
+                data = json.loads(run(['gh', 'api', 'graphql', '--hostname', 'github.com',
+                                       '-f', 'query=' + query], timeout=remaining))['data']['repository']
+                results = []
+                for number in batch:
+                    value = data.get(f'p{number}') if isinstance(data, dict) else None
+                    if not value:
+                        continue
+                    state = 'MERGED' if value.get('mergedAt') else value['state']
+                    if state not in PR_STATES:
+                        continue
+                    status = dict(state=state, draft=value.get('isDraft') if state == 'OPEN' else False)
+                    status['conflict'] = state == 'OPEN' and value.get('mergeable') == 'CONFLICTING'
+                    cached[(repo, number)] = status
+                    results.append((f'{repo}#{number}', time.time(), json.dumps(status)))
+                with store.db:
+                    store.db.executemany('insert or replace into prs values (?,?,?)', results)
+            except (HistoryError, ValueError, TypeError, KeyError):
+                pass
+    for row in rows:
+        row['prs'] = [{**p, **cached.get((p['repo'], p['number']), {})} for p in row['prs']]
+
+
 def timestamp(value):
     if isinstance(value, (int, float)):
         return value / 1000 if value > 10**11 else value
@@ -457,8 +554,10 @@ def literal_commands(source):
     if not value or not re.match(r'\s*(?:,|$)', masked[value_start + value.end():end]):
         return []
     if value[1].startswith('`'):
-        template = value[1][1:-1]
-        return [template] if '${' not in template and '\\' not in template else []
+        template = value[1][1:-1].replace('\\`', '`')
+        if '${' in template or '\\' in template or ('`' in template and '`' in shell_source(template)):
+            return []
+        return [template]
     try:
         return [ast.literal_eval(value[1])]
     except (ValueError, SyntaxError):
@@ -476,6 +575,25 @@ def shell_source(command):
         lines.append(line)
         delimiters.extend(left or right for left, right in re.findall(r"(?<!<)<<-?\s*(?:['\"]([^'\"]+)['\"]|([A-Za-z0-9_]+))", line))
     return '\n'.join(lines)
+
+
+def uses_session_workspace(args, cwd):
+    if isinstance(args, dict):
+        return args.get('workdir', cwd) == cwd
+    # Numeric targets require a known repository. Skip opaque JS overrides.
+    for match in re.finditer(JS_STRING + r'|\bworkdir\b|\.\.\.|\[', args, re.S):
+        token = match[0]
+        if token in ('...', '['):
+            return False
+        if token.strip('\'"') != 'workdir':
+            continue
+        suffix = args[match.end():]
+        path = re.match(r'\s*:\s*(' + JS_STRING + r')\s*[,}]', suffix)
+        if not path:
+            return False
+        if path[1][1:-1] != cwd:
+            return False
+    return True
 
 
 def poll_key(call, args):
@@ -562,6 +680,25 @@ def pr_setup(words):
             or words[0] == 'git' and words[1:2] in (['fetch'], ['merge-base'], ['push'], ['rev-parse'], ['diff']))
 
 
+def created_pr_report(source):
+    """Recognize create followed by a successful report on the same returned URL."""
+    if not source.startswith('set -e\n'):
+        return None
+    match = re.search(
+        r'(?m)^([A-Za-z_][A-Za-z_0-9]*)=\$\((gh pr create [^()`\n]+)\)\n'
+        r'(?:gh pr merge "\$\1"(?: --[a-z-]+| [0-9a-f]{40,64})*\n)?'
+        r'gh pr view "\$\1" --json ([A-Za-z,]+)(?: --jq \'\{([^{}\']+)\}\')?\s*\Z', source)
+    if not match or not {'number', 'url'} <= set(match[3].split(',')):
+        return None
+    if match[4]:
+        fields = match[4].split(',')
+        if not {'number', 'url'} <= set(fields) or any(
+                not re.fullmatch(r'[A-Za-z]+(?::\.[A-Za-z]+(?:\.[A-Za-z]+)*)?', field)
+                or field.startswith(('url:', 'number:')) for field in fields):
+            return None
+    return source[:match.start()] + match[2]
+
+
 def tool_pr_command(command):
     """Extract actual gh invocations, excluding quoted prose/printf and PR bodies."""
     if not isinstance(command, str):
@@ -578,6 +715,11 @@ def tool_pr_command(command):
             return []
     else:
         source = shell_source(command)
+    # A temporary body file is setup. Its contents cannot establish PR ownership.
+    source = re.sub(r'(?m)^([A-Za-z_][A-Za-z_0-9]*)=\$\(mktemp\)\n(?=cat > "\$\1" <<)', '', source)
+    report = created_pr_report(source)
+    if report is not None:
+        source = report
     try:
         lexer = shlex.shlex(source, posix=True, punctuation_chars=';&|()<>\n')
         lexer.whitespace = ' \t\r'
@@ -608,7 +750,12 @@ def tool_pr_command(command):
         statements = statements[-1:]
     out = []
     for words in statements:
+        repo = None
         while words and (re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*=.*', words[0]) or words[0] in ('command', 'env')):
+            if words[0].startswith('GH_REPO='):
+                repo = words[0].partition('=')[2].lower()
+                if not REPO_IDENTITY.fullmatch(repo):
+                    return []
             words = words[1:]
         if len(words) < 3 or Path(words[0]).name != 'gh' or words[1] != 'pr' or words[2] not in ('create', 'checkout', 'edit', 'merge'):
             continue
@@ -618,7 +765,6 @@ def tool_pr_command(command):
                 re.fullmatch(r'[<>]+', word) or word in ('--dry-run', '--web', '-w')
                 or word.startswith(('--dry-run=', '--web=')) for word in words[3:]):
             continue
-        repo = None
         for index, word in enumerate(words):
             if word in ('--repo', '-R') and index + 1 < len(words):
                 repo = words[index + 1].lower()
@@ -630,7 +776,8 @@ def tool_pr_command(command):
             refs = pr_refs(target) if PR_URL.fullmatch(target) else []
             if re.fullmatch(r'[1-9][0-9]*', target):
                 numbers = [dict(number=int(target), repo=repo)]
-        out.append(dict(refs=refs, numbers=numbers, action=words[2], repo=repo, explicit_exit=bool(preparation)))
+        out.append(dict(refs=refs, numbers=numbers, action=words[2], repo=repo,
+                        explicit_exit=bool(preparation), json_report=report is not None))
     return out
 
 
@@ -642,6 +789,22 @@ def pr_output_line(output):
             lines = lines[:index]
             break
     return lines[-1].strip() if lines else ''
+
+
+def created_pr_refs(line, item):
+    if item.get('json_report'):
+        try:
+            report = json.loads(line)
+        except ValueError:
+            return []
+        if not isinstance(report, dict) or not isinstance(report.get('url'), str):
+            return []
+        line = report['url']
+        if type(report.get('number')) is not int or not line.endswith('/' + str(report['number'])):
+            return []
+    if not PR_URL.fullmatch(line):
+        return []
+    return [ref for ref in pr_refs(line) if not item['repo'] or item['repo'] == ref['repo']]
 
 
 def transcript(path, agent, previous=None, *, metadata_only=False):
@@ -760,6 +923,10 @@ def transcript(path, agent, previous=None, *, metadata_only=False):
                             executions[call_id] = name in ('', 'exec_command', 'shell_command', 'Bash')
                             commands = [args.get('command') or args.get('cmd') or ''] if executions[call_id] and isinstance(args, dict) else []
                         evidence = [item for command in commands for item in tool_pr_command(command)]
+                        if any(item['numbers'] and not item['repo'] for item in evidence) and not uses_session_workspace(args, cwd):
+                            for item in evidence:
+                                if not item['repo']:
+                                    item['numbers'] = []
                         if evidence:
                             tools[call_id] = evidence
                     elif call.get('type') in ('function_call_output', 'custom_tool_call_output', 'tool_result'):
@@ -786,9 +953,7 @@ def transcript(path, agent, previous=None, *, metadata_only=False):
                                 record.setdefault('pr_numbers', []).extend(item['numbers'])
                                 if item['action'] == 'create':
                                     last_line = pr_output_line(output) if output else inherited.get('last_line', '').strip()
-                                    if PR_URL.fullmatch(last_line):
-                                        refs = pr_refs(last_line)
-                                        record['prs'].extend(ref for ref in refs if not item['repo'] or item['repo'] == ref['repo'])
+                                    record['prs'].extend(created_pr_refs(last_line, item))
     except OSError:
         return record
     if not record['sid'] and agent == 'claude':
@@ -1882,47 +2047,7 @@ class HistoryCommand:
                     row.update(self.store.merge({**row, 'prs': row['prs'] + updated}))
 
     def pr_states(self, rows, refresh=False):
-        refs = {(p['repo'], p['number']) for row in rows for p in row['prs']}
-        pending, cached = {}, {}
-        helper = runpy.run_path(str(Path(__file__).with_name('t_cache_file.py')))
-        pr_directory = Path(os.environ.get('XDG_CACHE_HOME', str(Path.home() / '.cache'))) / 'claude-sessions/pr'
-        pr_files = helper['files'](str(pr_directory) + os.sep)
-        for repo, number in refs:
-            key = f'{repo}#{number}'
-            found = self.store.db.execute('select checked,record from prs where key=?', (key,)).fetchone()
-            if found:
-                cached[(repo, number)] = json.loads(found[1])
-            # Resume's ordinary transcript rows use this shared legacy cache.
-            # Reuse newer cached evidence for swept/remote history as well.
-            legacy = Path(os.environ.get('XDG_CACHE_HOME', str(Path.home() / '.cache'))) / 'claude-sessions/pr' / (repo.replace('/', '#') + '#' + str(number))
-            evidence = pr_files.get(str(legacy), {})
-            if not found or evidence.get('checked', 0) > found[0]:
-                state = evidence.get('text', '').strip()
-                if state in ('MERGED', 'OPEN', 'CLOSED'):
-                    cached[(repo, number)] = dict(state=state)
-            if refresh:
-                pending.setdefault(repo, []).append(number)
-        for repo, numbers in pending.items():
-            # One GraphQL request per repository, bounded batches, all selected PRs.
-            owner, name = repo.split('/', 1)
-            for start in range(0, len(numbers), 50):
-                batch = numbers[start:start + 50]
-                fields = ' '.join(f'p{n}:pullRequest(number:{n}){{state mergedAt}}' for n in batch)
-                query = 'query{repository(owner:' + json.dumps(owner) + ',name:' + json.dumps(name) + '){' + fields + '}}'
-                try:
-                    data = json.loads(run(['gh', 'api', 'graphql', '-f', 'query=' + query], timeout=8))['data']['repository']
-                    for number in batch:
-                        value = data.get(f'p{number}')
-                        if not value:
-                            continue
-                        status = dict(state='MERGED' if value.get('mergedAt') else value['state'])
-                        cached[(repo, number)] = status
-                        self.store.db.execute('insert or replace into prs values (?,?,?)', (f'{repo}#{number}', time.time(), json.dumps(status)))
-                    self.store.db.commit()
-                except (HistoryError, ValueError, TypeError, KeyError):
-                    pass
-        for row in rows:
-            row['prs'] = [{**p, **cached.get((p['repo'], p['number']), {})} for p in row['prs']]
+        pr_states(self.store, rows, refresh=refresh)
 
     def pick(self, rows, alias, limit=50, page=1, query='', multi=False):
         with tempfile.TemporaryDirectory(prefix='t-history-') as directory:
