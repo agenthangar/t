@@ -81,7 +81,7 @@ def test_effective_and_catalogue(local,monkeypatch):
     m=local
     monkeypatch.setattr(m,'helper',lambda name: {'load':lambda: ({},True),'tool_document':lambda d,t:d} if name=='t_workflow' else {'launch_policy':lambda *a: {'enabled':True,'inference':{'mode':'automatic'}}})
     assert m.effective('/repo')['mode']=='automatic'
-    for chosen,expect in ((None,None),({'enabled':True},'manual'),({'enabled':False},'disabled')):
+    for chosen,expect in ((None,None),({'enabled':True},'manual'),({'enabled':False},None),({'enabled':True,'inference':{'mode':'disabled'}},'disabled')):
         monkeypatch.setattr(m,'helper',lambda name: {'load':lambda: ({},True),'tool_document':lambda d,t:d} if name=='t_workflow' else {'launch_policy':lambda *a:chosen})
         result=m.effective('/repo');assert (result['mode'] if result else None)==expect
         if result: assert result['cloud_retry_seconds'] == 300
@@ -522,7 +522,7 @@ def test_linked_workspace_trust_follows_canonical_and_preserves_denial(local, tm
 @pytest.mark.parametrize('width,height',[(80,24),(44,20),(32,12)])
 def test_outage_picker_narrow(local,t_mod,width,height):
     from test_tui import make_ui
-    ui=make_ui(t_mod,['j','j','enter','j','enter','j','j','enter','q','q'],width,height)
+    ui=make_ui(t_mod,['j','j','enter','j','enter','j','j','j','enter','q','q'],width,height)
     assert local.workflow_menu(ui)['on_cloud_failure']=='local'
     assert any('Pause' in ''.join(frame) for frame in ui.frames)
 
@@ -880,7 +880,7 @@ def test_default_ask_launch_prefix_and_disabled_workflow(local, tmp_path):
     env = {k:v for k,v in local.os.environ.items() if not k.startswith('COV_CORE_')}
     result = local.subprocess.run([local.sys.executable, str(local.ROOT/'libexec/t_local_inference.py'),
                                    '--launch-prefix', str(tmp_path)], env=env, text=True, capture_output=True, check=True)
-    assert '--lead' in result.stdout
+    assert '--lead' not in result.stdout  # No saved workflow yet.
     for enabled in (True, False):
         doc['workflows'][doc['default']]['enabled'] = enabled
         path.write_text(w['encode'](doc))

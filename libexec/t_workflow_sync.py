@@ -650,7 +650,9 @@ def launch_bundle(agent, cwd=None, common_dir=None):
                  (w.get('inference_args', lambda *a: [])(policy, agent) if before is not None else []) +
                  mcp_api['launch_args'](policy, agent, cwd))
     prefix, routing = [], None
-    if agent == 'codex' and policy['enabled']:
+    # Recommendations alone must not introduce a managed app-server. An
+    # explicit inference policy can still request recovery with workers off.
+    if agent == 'codex' and before is not None and policy['enabled'] and 'inference' in policy:
         routing = w['inference']()['policy'](policy.get('inference'))
         prefix = ['python3', str(Path(__file__).with_name('t_local_inference.py')), '--lead-policy',
                   json.dumps(routing, sort_keys=True, separators=(',', ':'))]
