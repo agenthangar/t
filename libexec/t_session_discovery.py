@@ -16,6 +16,35 @@ import threading
 import time
 import traceback
 
+
+def network_blocked():
+    """Detect a known OS network failure without DNS or packets.
+
+    UDP connect only checks local routing/policy. Success is not evidence of
+    internet access: unknown failures and either usable IP family leave normal
+    discovery in charge. Never persist this caller's sandbox state in the cache.
+    """
+    unavailable = {errno.EPERM, errno.EACCES, errno.ENETDOWN, errno.ENETUNREACH,
+                   errno.EHOSTUNREACH, errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT,
+                   errno.EPROTONOSUPPORT}
+    for family, address in ((socket.AF_INET, '192.0.2.1'), (socket.AF_INET6, '2001:db8::1')):
+        try:
+            with socket.socket(family, socket.SOCK_DGRAM) as connection:
+                connection.setblocking(False)
+                connection.connect((address, 9))
+            return False
+        except OSError as error:
+            if error.errno not in unavailable:
+                return False
+    return True
+
+
+# An interactive open checks local routing before deciding whether it can
+# check for updates. It needs neither the CLI parser nor any discovery workers.
+if __name__ == '__main__' and sys.argv[1:] == ['__network-blocked']:
+    raise SystemExit(0 if network_blocked() else 1)
+
+
 ROOT = Path(__file__).resolve().parents[1]
 _CACHE = runpy.run_path(str(ROOT / 'libexec/t_session_cache.py'))
 _verified_title = runpy.run_path(str(ROOT / 'libexec/t_resume_source.py'))['verified_title']
@@ -614,28 +643,6 @@ def _usable(view, fields=None):
         if value.get('rows') or value.get('resume') or (value.get('catalog') or {}).get('conversations'):
             return True
     return False
-
-
-def network_blocked():
-    """Detect a known OS network failure without DNS or packets.
-
-    UDP connect only checks local routing/policy. Success is not evidence of
-    internet access: unknown failures and either usable IP family leave normal
-    discovery in charge. Never persist this caller's sandbox state in the cache.
-    """
-    unavailable = {errno.EPERM, errno.EACCES, errno.ENETDOWN, errno.ENETUNREACH,
-                   errno.EHOSTUNREACH, errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT,
-                   errno.EPROTONOSUPPORT}
-    for family, address in ((socket.AF_INET, '192.0.2.1'), (socket.AF_INET6, '2001:db8::1')):
-        try:
-            with socket.socket(family, socket.SOCK_DGRAM) as connection:
-                connection.setblocking(False)
-                connection.connect((address, 9))
-            return False
-        except OSError as error:
-            if error.errno not in unavailable:
-                return False
-    return True
 
 
 def require_open_network(cfg, *, local=False, host=None):

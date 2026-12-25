@@ -2300,7 +2300,9 @@ _dev_kill() {
 # The supervisor is independent of the agent, so a disconnected client cannot
 # disable its recovery menu. It exits when no managed sessions remain.
 _dev_recovery_watch() {
-  _t_terminal_close_install "$1"
+  # A direct reattach installs the hook against the current pane immediately
+  # before attaching. Detached launches still need it here.
+  [[ ${2:-} == attaching && ${T_CORE_DETACH:-} != 1 ]] || _t_terminal_close_install "$1"
   local appearance_helper="$T_HOME/libexec/t_session_appearance.py" socket
   if [[ -f $appearance_helper ]] && socket=$(tmux display-message -p -t "=$1:" "#{socket_path}"); then
     python3 "$appearance_helper" install "$socket" "$1" </dev/null >/dev/null 2>&1 || true
@@ -3267,7 +3269,7 @@ _t_dev() {
     fi
     # resume logging if it stopped (e.g. after server restart)
     tmux pipe-pane -t "=$session:" -o "cat >> $logfile"
-    _dev_recovery_watch "$session"
+    _dev_recovery_watch "$session" attaching
     if [[ ${T_CORE_DETACH:-} == 1 ]]; then
       [[ -n ${T_CORE_RESULT:-} ]] && print -r -- "$session" > "$T_CORE_RESULT"
       return 0

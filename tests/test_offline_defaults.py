@@ -89,3 +89,23 @@ def test_sandboxed_manager_can_verify_client_birth_identity():
     env = {key: val for key, val in os.environ.items() if not key.startswith('COV_CORE_')}
     subprocess.run(['/usr/bin/sandbox-exec', '-p', profile, sys.executable, '-c', code,
                     str(ROOT / 'libexec/t_local_manager.py')], env=env, check=True, timeout=10)
+
+
+def test_open_checks_both_network_families_before_loading_the_cli_or_cache(tmp_path):
+    import os
+    import subprocess
+    import sys
+    probe = tmp_path / "t_session_discovery.py"
+    probe.write_text((ROOT / "libexec/t_session_discovery.py").read_text())
+    # No cache modules, CLI or configuration exist next to the isolated probe.
+    (tmp_path / "sitecustomize.py").write_text(
+        "import errno, socket\n"
+        "def denied(family, *args):\n"
+        "    print(family.name)\n"
+        "    raise PermissionError(errno.EPERM, 'denied')\n"
+        "socket.socket = denied\n")
+    result = subprocess.run([sys.executable, str(probe), '__network-blocked'], capture_output=True,
+                            text=True, cwd=tmp_path, timeout=5,
+                            env=dict(PATH=os.environ['PATH'], HOME=str(tmp_path), PYTHONPATH=str(tmp_path)))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ['AF_INET', 'AF_INET6']

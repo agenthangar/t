@@ -307,3 +307,21 @@ def test_legacy_reservation_protects_worktree_from_freshen_and_sweep(tmp_path):
     assert "create=0" in result.stdout
     assert "kept=0" in result.stdout
     assert 'UNEXPECTED_FRESHEN' not in result.stderr
+
+
+def test_live_attach_installs_one_close_hook_without_skipping_detached_launch(tmp_path):
+    result = shell(tmp_path, r"""
+    T_RECOVERY_DISABLE=1
+    _t_terminal_close_install() { print "guard $1"; }
+    _t_discovery_event() { :; }
+    _dev_workflow_attach() { :; }
+    _t_attach_tmux() { print "attach $1"; }
+    tmux() { return 1; }
+    _dev_recovery_watch dev-api-1 attaching
+    _t_session_attach dev-api-1 codex
+    T_CORE_DETACH=1 _dev_recovery_watch dev-api-2 attaching
+    _dev_recovery_watch dev-api-3
+    """)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "guard dev-api-1", "attach dev-api-1", "guard dev-api-2", "guard dev-api-3"]

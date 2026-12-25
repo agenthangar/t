@@ -209,7 +209,7 @@ _t_dispatch() {
   fi
   local _T_OPEN_OFFLINE=0
   if [[ $shell_verb == open && -z $machine_output && -t 0 && -t 1 ]] &&
-      python3 "$T_HOME/bin/t" __network-blocked; then
+      python3 "$T_HOME/libexec/t_session_discovery.py" __network-blocked; then
     _T_OPEN_OFFLINE=1
     check_update=
   fi
