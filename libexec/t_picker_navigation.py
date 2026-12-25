@@ -131,7 +131,7 @@ def dispatch(picker, directory, action):
     current = before.get('current')
     render(directory, 'open', action, int(os.environ['T_PICKER_HEADER_WIDTH']),
            os.environ.get('T_PICKER_COLUMNS', ''),
-           identity=identity(current['text']) if current else ())
+           identity=tuple(current['text'].split('\t')[:3]) if current else ())
     if editing(directory) and not active:
         # Capture the current query at the transition into editing.
         lock_query(directory, picker.request()['query'])

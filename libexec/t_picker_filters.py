@@ -273,6 +273,8 @@ def header(profile, mask, filters, hidden, columns, width, sort='turn', enabled=
         else:
             extra = f' + {sum(value is not None for value in filters.values())}' if active else ''
             lines.append(style(clip_columns('Filter  ' + state + extra, width), 'heading'))
+        if int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24') >= 24:
+            lines.append('')
         next_hint = key_labels('  Ctrl-S → ' + labels[(position + 1) % 6], compact=True) if width >= 60 else ''
         lines.append(style(clip_columns(f'Sort    {order}  {position + 1}/6' + next_hint, width), 'hint'))
         if active and not compact and not editor:

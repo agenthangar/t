@@ -103,7 +103,7 @@ def test_workflow_stage_picker_uses_real_checkboxes(workflow, t_mod, selected, k
     policy = workflow.select_stage_plan(document['workflows']['standard'], 'workflow', selected)
     document = workflow.update(document, policy, name='standard')
     cfg = SimpleNamespace(repos={}, _workflow_document=document)
-    ui = make_ui(t_mod, ['j'] * 2 + ['enter', *keys, 'q'], width, height)
+    ui = make_ui(t_mod, ['j'] * 2 + ['enter', *keys, 'q', 'q'], width, height)
     t_mod._workflow_policy_menu(ui, cfg, vars(workflow), name='standard')
     actual = cfg._workflow_document['workflows']['standard']
     assert workflow.stage_plan(actual, 'workflow') == expected

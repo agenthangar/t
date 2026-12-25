@@ -1422,9 +1422,9 @@ def test_open_discovery_notice_keeps_focused_row_visible(picker, width, height):
     start, wait, keys, finish = picker
     start(profile='public-open-all', width=width, height=height, discovery_notice=True)
     wait('Older results', focused='4', timeout=15)
-    keys('C-f')
-    screen = wait('4/4 (0)')
-    assert 'Older results' in screen and 'Filters OFF' in screen and '▸' in screen
+    keys('C-a')
+    screen = wait('4/4 (0)', ordered=('Older results', 'Paused'))
+    assert '▸' in screen
     assert finish('Escape', status=130) == []
 
 
@@ -2174,13 +2174,15 @@ def test_public_session_picker_defaults_and_actions(picker, profile):
 def test_narrow_tall_picker_separates_filters_and_sort(picker, profile):
     start, wait, keys, finish = picker
     start(profile=profile, width=38, height=36)
-    frame = wait('2/2 (0)', ordered=('Filters ON', 'Sort:'))
+    is_open = profile == 'public-open-all'
+    labels = ('Filter  Unattached', 'Sort    Last turn') if is_open else ('Filters ON', 'Sort:')
+    frame = wait('2/2 (0)', ordered=labels)
     lines = frame.splitlines()
-    sort_row = next(index for index, line in enumerate(lines) if 'Sort:' in line)
+    sort_row = next(index for index, line in enumerate(lines) if labels[1] in line)
     assert not lines[sort_row - 1].strip(' │┃'), frame
-    assert 'hidden' in lines[sort_row - 2] and '▸' in frame
+    assert 'hidden' in frame and labels[0] in lines[sort_row - 2] and '▸' in frame
     keys('C-y')
-    wait('Sort: repo')
+    wait('Sort    Repository' if is_open else 'Sort: repo')
     assert finish('Escape', status=130) == []
 
 

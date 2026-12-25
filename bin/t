@@ -7815,7 +7815,8 @@ class _RailUI:
                         parts = [line] if '\033[' in line else _wrap_columns(line, legend_width)
                         display.extend((f"{self.rail}    {self.st.y}{part}{self.st.r}", None) for part in parts)
                     display.append((self.rail, None))
-            self.frame(label, display, cur, keys, primary, flash, notice, adjustable_rows)
+            hint = keys_hint(rows[cur][0]) if callable(keys_hint) else keys_hint
+            self.frame(label, display, cur, hint or keys, primary, flash, notice, adjustable_rows)
             flash = ""
             if refresh is not None:
                 import select
@@ -10513,7 +10514,9 @@ def _command_readonly(argv, *, terminal=None):
     if words[:2] == ["system", "usage"]:
         return True
     if verb == "models":
-        return True
+        if tail:
+            return True
+        return not (terminal if terminal is not None else sys.stdin.isatty() and sys.stdout.isatty())
     if verb == "eval":
         if not tail or tail == ["config"]:
             return not (terminal if terminal is not None else sys.stdin.isatty() and sys.stdout.isatty())

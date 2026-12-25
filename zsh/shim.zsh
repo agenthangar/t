@@ -1071,6 +1071,7 @@ _t() {
     return
   fi
   case $group in
+    models) actions=(ls usage) ;;
     mcp) actions=(list ls status install uninstall) ;;
     remote) actions=(open move resume kill) ;;
     session) actions=(open list ls close restart push pop resume cd move read view-plan search goal recovery) ;;

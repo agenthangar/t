@@ -447,7 +447,7 @@ Tab mark ✓"
   _t_picker_start=
   unset T_PICKER_OPEN_NAV
   export T_PICKER_HEADER_INSET=2
-  if [ "${T_PICKER_SESSION_FILTERS:-}" = open ] && [ -z "${T_PICKER_DISCOVERY_STATUS:-}" ]; then
+  if [ "${T_PICKER_SESSION_FILTERS:-}" = open ]; then
     export T_PICKER_OPEN_NAV=1
   fi
   case $_t_picker_fzf_help in
@@ -778,6 +778,8 @@ SH
     : > "$_t_picker_dir/action-query-locked"
     # shellcheck disable=SC2016
     _t_picker_start="${_t_picker_start:-unbind(change)}"'+execute-silent(python3 "$T_HOME/libexec/t_picker_navigation.py" start "$PPID")'
+    # fzf evaluates preview and key bindings in its child shell.
+    # shellcheck disable=SC2016
     set -- "$@" --border=none --header-first --info=inline --margin=0,2 \
       --separator= --scrollbar= --ellipsis= \
       --listen=127.0.0.1:0 --preview='sed "s/^/    /" "$T_PICKER_VIEWS/current-footer"' \
