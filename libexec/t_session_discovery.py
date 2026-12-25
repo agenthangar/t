@@ -169,7 +169,36 @@ def _legacy_list_details(view):
         _legacy_row_catalogs(view, specs, {})
 
 
-def discover(cfg, *, local=False, host=None, fields=('rows', 'resume'), deadline=None, refresh=False, observe=False, live_wait=False, row_projection=None, recheck=False):
+def _mcp_snapshot(payload, options):
+    """Assemble one local generation. Older servers return a single complete page."""
+    def unpack(view):
+        host = next(iter(view.get('hosts') or []), {})
+        ctx = (host.get('value') or {}).get('mcp') or {}
+        stamp = (view.get('instance'), host.get('refresh_revision'), host.get('work_revision'),
+                 host.get('checked'), ctx.get('now'))
+        return stamp, ctx
+
+    for _ in range(2):
+        view = _picker_cache_request('discover', dict(payload, mcp_offset=0), **options)
+        generation, context = unpack(view)
+        page = context
+        while (offset := page.pop('_next_offset', None)) is not None:
+            if offset != len(context['recs']) or not page.get('recs'):
+                break
+            more = _picker_cache_request('discover', dict(payload, mcp_offset=offset, observe=True), **options)
+            if more.get('unavailable'):
+                return more
+            stamp, page = unpack(more)
+            if stamp != generation or not page.get('recs'):
+                break
+            context['recs'].extend(page['recs'])
+        else:
+            return view
+    return dict(hosts=[], loading=False, unavailable=True,
+                message='Session history changed during the search. Try again.')
+
+
+def discover(cfg, *, local=False, host=None, fields=('rows', 'resume'), deadline=None, refresh=False, observe=False, live_wait=False, row_projection=None, recheck=False, mcp_live=False):
     context = {key: getattr(cfg, key, None) for key in ('repos', 'worktree', 'worktree_root', 'worktree_default')}
     targets = {'local': 'local', **({} if local else cfg.hosts)}
     if os.environ.get('T_SESSION_SOURCE') and os.environ.get('T_DISCOVERY_COLLECTOR') != '1':
@@ -207,6 +236,8 @@ def discover(cfg, *, local=False, host=None, fields=('rows', 'resume'), deadline
     if row_projection == 'list-health':
         payload.pop('row_projection', None)
         payload['fields'] = [field for field in fields if field != 'rows']
+    if local and list(fields) == ['mcp'] and list(targets) == ['local']:
+        return _mcp_snapshot(dict(payload, mcp_live=mcp_live), options)
     view = _picker_cache_request('discover', payload, **options)
     if (row_projection == 'list' and view.get('unavailable') and
             view.get('message') == _TOO_LARGE):

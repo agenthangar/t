@@ -830,6 +830,33 @@ def compact_list_rows(hosts):
             value['rows'] = ''.join(row + '\n' for row in rows)
 
 
+def mcp_page(context, payload):
+    """Copy one bounded page under the same lock as the host generation."""
+    if 'mcp_offset' not in payload or not isinstance(context, dict):
+        return copy.deepcopy(context)
+    offset = payload['mcp_offset']
+    if type(offset) is not int or offset < 0:
+        raise ValueError('invalid session cache offset')
+    records = context.get('recs') or []
+    if payload.get('mcp_live'):
+        live = context.get('live') or {}
+        records = [dict(sid=r['sid'], _cached_row=r['_cached_row']) if r.get('_cached_row') else r
+                   for r in records if r.get('sid') in live]
+    page = {k: copy.deepcopy(v) for k, v in context.items()
+            if k not in ('recs', 'live_rows', '_next_offset')}
+    rows = page['recs'] = []
+    # Leave headroom for host metadata, live identities and the protocol envelope.
+    remaining = min(4 * 1024 * 1024, LIMIT // 2)
+    for i in range(offset, len(records)):
+        row = records[i]
+        remaining -= len(json.dumps(row)) + 2
+        if rows and remaining < 0:
+            page['_next_offset'] = i
+            break
+        rows.append(copy.deepcopy(row))
+    return page
+
+
 def row_catalog(source, host):
     """Project registry identity and legacy membership for the returned live rows."""
     catalog = source.get('catalog') or {}
@@ -1187,7 +1214,8 @@ class _Memory:
                                           bool(entry['refreshing'] or entry.get('pending') or
                                                entry.get('requested') and (force_request or now >= retry))),
                                       **({'enriched': entry.get('terminals')} if payload.get('live') else {}),
-                                      value={k: _row_scope_catalog(v) if row_scope and k == 'catalog' else copy.deepcopy(v)
+                                      value={k: (_row_scope_catalog(v) if row_scope and k == 'catalog' else
+                                                 mcp_page(v, payload) if k == 'mcp' else copy.deepcopy(v))
                                              for k, v in entry['value'].items()
                                              if k in payload.get('fields', entry['value'])} if 'value' in entry else None))
                     if 'row_catalog' in payload.get('fields', []) and 'catalog' not in payload['fields'] and 'value' in entry:

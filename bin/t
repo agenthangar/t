@@ -14429,13 +14429,13 @@ _MCP_TOOLS = [
 ]
 
 
-def _mcp_context(cfg, state):
+def _mcp_context(cfg, state, tool=None):
     """Everything a tool call reads, gathered once per call (glue): the index (re-stat
     at most every _INDEX_REFRESH_S — a back-to-back pair of calls must not walk 600
     files twice) and liveness."""
     if os.environ.get('T_DISCOVERY_COLLECTOR') != '1':
         cache = _session_discovery()
-        view = cache['discover'](cfg, local=True, fields=['mcp'])
+        view = cache['discover'](cfg, local=True, fields=['mcp'], mcp_live=tool == 'list_sessions')
         ctx = next(((h.get('value') or {}).get('mcp') for h in view.get('hosts', [])
                     if (h.get('value') or {}).get('mcp')), None)
         ctx = ctx or dict(recs=[], live={}, idle=[], live_rows=[], cache_root=None)
@@ -14514,7 +14514,7 @@ def _tool_list(cfg, ctx, args):
             remote_text = zsh_capture("_dev_rows_all", stdin=subprocess.DEVNULL)
         else:
             cache = _session_discovery()
-            view = cache['discover'](cfg)
+            view = cache['discover'](cfg, fields=['rows'], row_projection='list')
             remote_text = cache['rows'](view)
             out['freshness'] = cache['freshness'](view)
         display_rows = _parse_rows(remote_text, host_prefixed=True)
@@ -14585,7 +14585,7 @@ def _mcp_tools():
 def _mcp_call(cfg, state, name, args):
     if name not in _MCP_HANDLERS:
         return _mcp_controls()["call"](cfg, name, args, globals())
-    ctx = _mcp_context(cfg, state)
+    ctx = _mcp_context(cfg, state, name)
     result = _MCP_HANDLERS[name](cfg, ctx, args or {})
     if isinstance(result, dict) and 'freshness' in ctx:
         result.setdefault('freshness', ctx['freshness'])

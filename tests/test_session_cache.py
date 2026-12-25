@@ -184,6 +184,42 @@ def test_resume_projection_drops_large_display_payload_before_transport(engine):
     assert memory.handle('discover', payload)['hosts'][0]['value']['rows'] == full
 
 
+def test_mcp_cache_pages_large_history_and_limits_live_discovery(cache, engine, monkeypatch, t_mod):
+    memory, now, jobs, _ = engine
+    records = [dict(sid=str(i), prompts=[dict(text='fixture' * 170)], n_prompts=1,
+                    _cached_row=dict(sid=str(i), activity_epoch=10000, title='Example')) for i in range(12)]
+    context = dict(recs=records, now=10000, live={'11': dict(slot='api-1')}, idle=[], cache_root=None)
+    memory.collect = lambda _spec: dict(mcp=context, rows='', catalog={}, resume=[])
+    adapter = load_script(REPO_ROOT / 'libexec/t_session_discovery.py', 'mcp_cache_pages')
+    cfg = SimpleNamespace(hosts={}, repos={})
+    monkeypatch.setattr(adapter, 'request', cache.request)
+    monkeypatch.setattr(t_mod, '_session_discovery', lambda: vars(adapter))
+    monkeypatch.delenv('T_DISCOVERY_COLLECTOR', raising=False)
+    cache._private(cache._runtime())
+    monkeypatch.setattr(cache, 'LIMIT', 4096)
+    with cache._Server(str(cache._runtime() / 'service.sock'), cache._Handler) as server:
+        server.configure()
+        server.memories[tuple(cache._client_context())] = memory
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            t_mod._mcp_context(cfg, {})
+            drain(jobs)
+            assert len(json.dumps(records)) > cache.LIMIT
+            ctx = t_mod._mcp_context(cfg, {})
+            assert not ctx['freshness'].get('unavailable'), ctx['freshness']
+            assert ctx['recs'] == records
+            listed = t_mod._mcp_call(cfg, {}, 'list_sessions', {})
+            assert [row['sid'] for row in listed['sessions']] == ['11']
+            small = t_mod._mcp_context(cfg, {}, 'list_sessions')
+            assert list(rec['sid'] for rec in small['recs']) == ['11']
+            assert 'prompts' not in small['recs'][0]
+            assert t_mod._mcp_context(cfg, {})['recs'] == records
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 @pytest.mark.parametrize('operation', ['discover', 'hydrate'])
 @pytest.mark.parametrize('projection', ['list', 'resume'])
 def test_live_projection_bounds_service_responses_and_keeps_list_display(cache, engine, monkeypatch,

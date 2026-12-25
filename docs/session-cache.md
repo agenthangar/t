@@ -6,6 +6,11 @@ RAM snapshots, refresh scheduling, incremental indexes and SQLite persistence.
 Command reads never scan transcripts, contact peers, or open the cache database.
 Live ownership checks before session actions remain uncached.
 
+MCP lists request only active records and use cached display fields when available.
+Search and detail read saved records in pages from the same cache generation.
+If the index changes between pages, the reader retries once. A second change
+reports the search as unavailable so callers never get mixed results.
+
 ## Saved-resume ownership checks
 
 After selection, saved resume uses a private ownership-only scan at each existing

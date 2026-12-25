@@ -453,3 +453,25 @@ def test_missing_live_details_respects_scope_and_partial_rows(adapter):
                                '-\t/work/api/6\tapi-6\tapp\tunknown\t-\tcodex\n')
     assert adapter.missing_live_details(current, ('/work/api',)) == ['api-1', 'api-2', 'api-4']
     assert adapter.missing_live_details(current, ('/work/api',), '2') == ['api-2']
+
+
+def test_mcp_pages_never_mix_generations_or_return_a_partial_search(adapter, monkeypatch):
+    snapshots = []
+    def request(operation, payload, **opts):
+        snapshots.append(payload)
+        offset = payload['mcp_offset']
+        generation = min(len(snapshots), 4)
+        ctx = dict(recs=[dict(sid=f'{generation}-{offset}')], now=generation)
+        if not offset:
+            ctx['_next_offset'] = 1
+        return dict(instance='one', hosts=[dict(host='local', checked=1, refresh_revision=generation,
+                                                value=dict(mcp=ctx))])
+    monkeypatch.setattr(adapter, 'request', request)
+    cfg = SimpleNamespace(hosts={})
+    data = adapter.discover(cfg, local=True, fields=['mcp'])
+    assert data.get('unavailable') and not data['hosts']
+    assert len(snapshots) == 4
+    assert [p.get('observe') for p in snapshots] == [None, True, None, True]
+    data = adapter.discover(cfg, local=True, fields=['mcp'])
+    assert [r['sid'] for r in data['hosts'][0]['value']['mcp']['recs']] == ['4-0', '4-1']
+    assert '_next_offset' not in data['hosts'][0]['value']['mcp']
