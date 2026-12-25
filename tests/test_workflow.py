@@ -821,6 +821,35 @@ def test_workflow_stage_controls_preserve_launch_settings(workflow, t_mod, monke
             raise OSError('offline')
         return [{'model': 'catalog-model', 'supportedReasoningEfforts': []}]
     monkeypatch.setattr(t_mod, '_config_live_models', discover)
+    ui = Menu(['customize', 'stage_plan', ('stage', 'planning'), ('field', 'planning', 'run_with'), 'worker', ('field', 'planning', 'model'), '__custom__', ('field', 'planning', 'effort'), 'ultra',
+               ('stage', 'review'), ('field', 'review', 'run_with'), 'worker', ('field', 'review', 'model'), '__refresh__', 'catalog-model',
+               ('field', 'review', 'effort'), 'low', 'back', 'enabled', '0', 'back', 'back'], inputs=['custom-model'])
+    t_mod._config_workflow_tool(ui, cfg)
+    policy = cfg._workflow_document['workflows']['standard']
+    assert policy['planning'] == {'model': 'custom-model', 'effort': 'ultra'}
+    assert policy['implementation'] == w.DEFAULT['implementation']
+    assert policy['review'] == {'model': 'catalog-model', 'effort': 'low'}
+    assert not policy['enabled']
+    assert cfg.models == {'codex': 'launch'} and cfg.efforts == {'codex': 'high'}
+    assert discoveries == ['codex', 'codex']
+    assert t_mod._workflow_pending(cfg) and not w.config_path().exists()
+    ui = Menu(['workflow', 'name:standard', 'back'])
+    t_mod._config_workflow_tool(ui, cfg, 'api')
+    # Explicit assignment is an override; unchanged stage choices do not turn it into an inline copy.
+    assert cfg._workflow_document['repositories'][cfg.repos['api']] == {'workflow': 'standard'}
+
+
+def test_workflow_stage_controls_preserve_launch_settings_via_model_menu(workflow, t_mod, monkeypatch, tmp_path):
+    w = workflow
+    monkeypatch.setattr(t_mod, '_workflow', lambda: vars(w))
+    cfg = SimpleNamespace(repos={'api': str(tmp_path / 'api')}, models={'codex': 'launch'}, efforts={'codex': 'high'})
+    discoveries = []
+    def discover(agent):
+        discoveries.append(agent)
+        if len(discoveries) == 1:
+            raise OSError('offline')
+        return [{'model': 'catalog-model', 'supportedReasoningEfforts': []}]
+    monkeypatch.setattr(t_mod, '_config_live_models', discover)
     ui = Menu(['customize', 'stages_enabled', ['planning', 'implementation', 'review'],
                ('palette_stage', 'workflow', 'planning'), ('stage_model', 'planning'), 'model', '__custom__',
                ('stage_model', 'planning'), 'effort', 'ultra',
@@ -830,9 +859,8 @@ def test_workflow_stage_controls_preserve_launch_settings(workflow, t_mod, monke
     t_mod._config_workflow_tool(ui, cfg)
     policy = cfg._workflow_document['workflows']['standard']
     assert policy['planning'] == {'model': 'custom-model', 'effort': 'ultra'}
-    assert policy['implementation'] == w.DEFAULT['implementation']
-    assert policy['review'] == {'model': 'catalog-model', 'effort': 'low'}
-    assert not policy['enabled']
+    assert policy['implementation'] == {'model': 'catalog-model', 'effort': 'medium'}
+    assert policy['review']['effort'] == 'low' and not policy['enabled']
     assert cfg.models == {'codex': 'launch'} and cfg.efforts == {'codex': 'high'}
     assert discoveries == ['codex', 'codex']
     assert t_mod._workflow_pending(cfg) and not w.config_path().exists()
@@ -1160,8 +1188,9 @@ def test_behavior_menu_narrow_screens(workflow, t_mod, monkeypatch, width, heigh
     cfg = SimpleNamespace(repos={})
     t_mod._workflow_session(cfg)
     # Deselect execution stages, then choose automatic PR creation.
-    keys = ['j'] * 7 + ['enter', 'space', 'enter', 'j', 'j', 'j', 'j', 'j', 'j', 'enter',
-            'enter', 'j', 'enter', 'j', 'enter', 'q', 'q', 'q']
+    # The independent Review model remains editable after hiding the stage.
+    keys = ['j', 'j', 'enter', 'space', '\t', 'space', 'q'] + ['j'] * 13 + [
+        'enter', 'j', 'enter', 'enter', 'j', 'enter', 'q', 'q', 'q']
     ui = make_ui(t_mod, keys, width, height)
     t_mod._workflow_policy_menu(ui, cfg, vars(workflow), name='standard')
     policy = cfg._workflow_document['workflows']['standard']
