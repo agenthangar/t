@@ -41,7 +41,7 @@ def paint(text, role='hint'):
     # Keep supporting text at the same readable intensity. Reserve bold for
     # the top action rail; active filters/sorts use color and underline alone.
     code = {'heading': '36', 'action': '37', 'key': '1;97', 'hint': '37', 'active': '4;96',
-            'selected': '1;4;97;48;5;23', 'current': '1;36', 'progress': '1;96', 'warning': '33', 'primary': '92',
+            'selected': '1;4;97;48;5;23', 'sort-indicator': '1;97;48;5;23', 'current': '1;36', 'progress': '1;96', 'warning': '33', 'primary': '92',
             'agent-codex': '94', 'agent-claude': '38;5;215'}[role]
     return '\033[' + code + 'm' + text + '\033[0m' if text else ''
 
@@ -68,7 +68,7 @@ def control_rows(parts, width, selected=(), compact=False, color=False, selected
 
 
 
-def picker_summary(label, values, active, width, compact=False, color=False, platform=None):
+def picker_summary(label, values, active, width, compact=False, color=False, platform=None, *, active_role='selected'):
     """Align the active label and wrap values using terminal cells."""
     label_width = max(16, display_width(label) + 2) if width >= 60 else 0
     prefix = label.ljust(label_width) if label_width else label + ' '
@@ -91,7 +91,7 @@ def picker_summary(label, values, active, width, compact=False, color=False, pla
     result = []
     for index, row in enumerate(rows):
         if index == 0 and row.startswith(label):
-            row = paint(label, 'selected' if active else 'hint') + row[len(label):]
+            row = paint(label, active_role if active else 'hint') + row[len(label):]
         row = re.sub(r'(?:Ctrl-[A-Z/]|Alt-[A-Z]|[⌃⌥^][A-Z/]|M-[A-Z])',
                      lambda match: paint(match[0], 'heading'), row)
         result.append(row)

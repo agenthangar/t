@@ -73,6 +73,16 @@ curl -fsSL https://raw.githubusercontent.com/agenthangar/t/main/scripts/install-
 Run `t` in a terminal to start guided setup. See [prerequisites and setup](#setup)
 for dependencies and shell setup details.
 
+### Run from a checkout
+
+To install `t` from an existing clone, run `./install.sh` at the repository
+root, then run `t --version` in a new zsh shell to check the active source.
+To switch an existing installation to the clone's `main`, run
+`./bin/t system update --local .` from the repository root.
+
+From a development worktree, run `./bin/t models` to try that checkout's
+model library. The installed `t` also selects the worktree automatically.
+
 ## Work from anywhere
 
 - **Start with your agent.** `t session open my-project` gives Claude Code an isolated
@@ -689,7 +699,7 @@ for the full inventory. Run `t config models refresh` to look up published score
 from SWE-bench Pro, SWE-bench Verified, Terminal-Bench 2, GPQA and LiveBench Coding.
 Press **Ctrl-U** in an open library to reread the refreshed catalog.
 
-Shared local inference: `t config` → **Tools & models** → **Local worker & models** shows model usage,
+In `t config`, open **Tools & models** and then **Local worker & models** to see model usage,
 requests, provider setup, CLI help and desktop-app launch actions. Use
 `t config models runtime monitor --view cli` or `--view gui` to monitor the same
 runtime. Disable all local inference with `t config models inference disable` and enable
@@ -699,6 +709,19 @@ install one with `t config models runtime install RUNTIME`. Each runtime has its
 own `enable RUNTIME` and `disable RUNTIME` actions. Both switches must be enabled;
 model files and routing are preserved.
 Flash-Next can use the managed `mlx-vlm` provider on a 128 GiB Apple Silicon Mac.
+From the repository root, install the runtime and verify the model at the default
+32K context:
+
+```sh
+./bin/t config models runtime install mlx-vlm
+./bin/t config models install nace-ai/Qwen3.8-Flash-Next-MLX-4bit --provider mlx-vlm --yes
+./bin/t config models show nace-ai/Qwen3.8-Flash-Next-MLX-4bit --provider mlx-vlm --json
+```
+
+The model install reuses complete files and verifies a local response.
+The final command reports the saved readiness status as `ready: true` when
+verification succeeds.
+
 See [shared model usage](docs/local-workers.md#shared-model-usage) for
 queueing, memory caching, cancellation and read-only status commands.
 

@@ -43,6 +43,8 @@ def test_picker_reference_uses_native_rows_and_marker_vocab(monkeypatch):
     assert controls['filter']['0|0|||']['0'][-1][1] == resume.resume_controls(
         False, {}, 160, 'closed', True, True, False, True, False, platform='darwin')['filter']
     assert controls['order']['closed'][0] == 'web-3'
+    assert controls['keys']['Alt+F'] == 'expand-filters'
+    assert controls['keys']['Control+F'] == 'toggle-filters'
     assert resume.resume_mark('↶') in controls['rows']['web-3']['status']
     assert '↶' in PLAIN.sub('', controls['rows']['web-3']['status'])
     assert '●' in PLAIN.sub('', controls['rows']['api-9']['status'])
@@ -50,11 +52,25 @@ def test_picker_reference_uses_native_rows_and_marker_vocab(monkeypatch):
     assert '?' in PLAIN.sub('', controls['rows']['web-1']['status'])
     assert controls['rows']['web-1']['workLabel'] == 'Unknown (no session work report)'
     models = preview.model_controls(preview.sample_catalog())
+    assert models['filter'][1]['0'][-1][1] == ['\x1b[36mFILTER\x1b[0m']
+    filter_rows = models['filterOptions']['all|all|fits|swe-bench-pro']['0'][-1][1]
+    assert '\x1b[1;36m⌃G Memory: ✓\x1b[0m' in filter_rows[0]
+    assert '\x1b[1;36m⌃B Benchmark: SWE-bench Pro\x1b[0m' in filter_rows[0]
     assert models['gapPriority'] == ['refresh-gap', 'filter-gap', 'sort-gap', 'results-gap', 'legend-gap']
     assert models['memoryStates']['false'] == {'icon': '✕', 'label': 'Blocked', 'color': 'red'}
-    assert 'Sort paused' in PLAIN.sub('', models['sort']['paused']['0'][0][1][0])
-    assert 'Snapshot' not in repr(models['sort']['paused'])
+    assert PLAIN.sub('', models['sort'][0]['0'][0][1][0]).split() == ['SORT', 'Paused']
+    assert '\x1b[1;97m⌃Y Next sort\x1b[0m' in models['sortOptions'][1]['0'][-1][1][0]
+    assert '\x1b[1;97m⌃X Reset filters\x1b[0m' in models['filterActions']['0'][-1][1][0]
+    assert 'Snapshot' not in repr(models['sort'][0])
+    choices = models['sortChoices']['swe-bench-pro']['0'][-1][1]
+    assert '\x1b[1;36mSWE-bench Pro ↓\x1b[0m' in choices[0]
+    assert all(title in ' '.join(choices) for title in ('Name ↑', 'Size ↑', 'Readiness ↓', 'LiveBench Coding ↓'))
     assert set(models['modelStates']) == {'available', 'downloaded', 'verified', 'ready'}
+    assert (models['defaultSort'], models['defaultFit']) == ('swe-bench-pro', 'fits')
+    assert models['defaultBenchmark'] == 'swe-bench-pro'
+    assert models['keys']['Control+B'] == 'benchmark'
+    assert models['keys']['Control+F'] == 'clear-filters'
+    assert 'Alt+F' not in models['keys']
 
 
 def test_model_sort_matches_column_and_keeps_geometry(monkeypatch, tmp_path):

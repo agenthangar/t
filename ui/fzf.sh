@@ -274,7 +274,7 @@ _t_fzf_model_library() (
       _t_model_bind="$_t_model_bind,${_t_model_spec%:*}:transform($_t_model_call)"
     fi
   done
-  _t_fzf --bind="$_t_model_bind" "$@" < "$T_PICKER_CURRENT"
+  T_PICKER_KEEP_EMPTY=1 _t_fzf --bind="$_t_model_bind" "$@" < "$T_PICKER_CURRENT"
 )
 
 # Resume-style session picker with a reversible default filter. Keep both views
@@ -288,6 +288,11 @@ _t_fzf_filtered() (
   [ -z "${ZSH_VERSION:-}" ] || _t_fzf_worker _t_fzf_filtered "$@"
   if [ "${T_DISCOVERY_COLLECTOR:-}" = 1 ]; then
     unset T_OPEN_OBSERVE
+  fi
+  if [ -n "${T_MODEL_LIBRARY:-}" ]; then
+    shift 6
+    _t_fzf_model_library "$@"
+    return $?
   fi
   _t_picker_default=$1 _t_picker_all=$2 _t_picker_action=$3
   _t_picker_label=$4 _t_picker_legend=$5 _t_picker_show_all=$6

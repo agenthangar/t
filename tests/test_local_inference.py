@@ -253,9 +253,9 @@ def test_disabled_picker_and_model_details(local,t_mod,monkeypatch,width,height)
         def page(self,*a,**kw):return 'enter'
     assert m.select_model(UI()) is None
     assert 'Publisher benchmarks' in '\n'.join(m.detail_lines(row))
-    assert 'Readiness: Verified' in m.detail_lines(dict(row, installed=True, verified=True, ready=False))
+    assert 'State: Verified' in m.detail_lines(dict(row, installed=True, verified=True, ready=False))
     row.update(ready=True,revision='a'*40,measurement={'median':2,'min':1,'max':3,'metric':'fixture','context_tokens':32768,'stale':True})
-    assert 'Readiness: Ready' in m.detail_lines(row)
+    assert 'State: Ready' in m.detail_lines(row)
     assert 'Stale measurement' in '\n'.join(m.detail_lines(row))
     class Menu:
         def __init__(self,choices):self.choices=iter(choices)

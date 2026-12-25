@@ -41,7 +41,7 @@ t() {
         case ${2:-} in
           open|move|resume|list|ls|status|start|close|restart|push|pop|history|cd|read|view-plan|search|goal|locate|create|clone|add|show|edit|remove|delete|rm|default|run|invoke|stop|setup|onboard|local|workflow|init|apply|check|login|install|trust|integrate|update|diagnose|advisories) label+=" $2" ;;
         esac ;;
-      open|ls|list|kill|restart|push|pop|resume|history|cd|beam|move|read|plan|find|app|on|setup|install|login|trust|update|doctor|help|share|ideate|checkout|new|instructions|permissions|config) label+=" $1" ;;
+      open|ls|list|kill|restart|push|pop|resume|history|cd|beam|move|read|plan|find|app|on|setup|install|login|trust|update|doctor|help|share|ideate|checkout|new|instructions|permissions|config|models) label+=" $1" ;;
     esac
     if [[ $1 == runners && $2 == runs ]]; then
       label+=" runs"

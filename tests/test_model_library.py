@@ -253,7 +253,7 @@ def test_library_management_examples(tmp_path):
                     wait(query, '▸ Install', 'Technical details')
                 if model == 'ready':
                     tmux('send-keys', 'Up', 'Enter')
-                    wait('Technical details', 'Publisher benchmarks', 'Readiness: Ready')
+                    wait('Technical details', 'Publisher benchmarks', 'State: Ready')
                     tmux('send-keys', 'Escape')
                     wait(query, '▸ Technical details', 'Verify again')
                 tmux('send-keys', 'Escape')

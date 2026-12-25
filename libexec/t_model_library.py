@@ -163,7 +163,13 @@ def action_rows(variants, width, compact, platform):
     return rows
 
 
-def filter_action_rows(width, compact, platform=None):
+def filter_action_rows(width, compact, platform=None, *, short=False):
+    if short:
+        labels = ['Ctrl-F Clear', 'Ctrl-X Reset', 'Ctrl-B Benchmark']
+        rows = theme.control_rows(labels, width, selected=labels, compact=compact, color=True,
+                                  selected_role='key', separator='  ', platform=platform)
+        if len(rows) == 1:
+            return rows
     return action_rows((['Ctrl-F Clear filters', 'Ctrl-X Reset filters'],
                         ['Ctrl-F Clear', 'Ctrl-X Reset filters'],
                         ['Ctrl-F Clear', 'Ctrl-X Reset']), width, compact, platform)
@@ -223,7 +229,7 @@ def header_lines(state, sorts, notice, count, total, width, height, columns, mat
         'status': status,
         'filter': control_summary('FILTER', [] if any_filters else ['None'], width, compact),
         'filter-options': filter_choice_rows(state, width, compact),
-        'filter-actions': filter_action_rows(width, compact),
+        'filter-actions': filter_action_rows(width, compact, short=short),
         'sort': control_summary('SORT', [] if state['sorting'] else ['Paused'], width, compact),
         'sort-choices': choice_rows(sorts, (state['sort'],) if state['sorting'] else (), width, compact),
         'sort-options': sort_action_rows(state['sorting'], width, compact),

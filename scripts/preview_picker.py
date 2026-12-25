@@ -14,21 +14,14 @@ sys.path.insert(0, str(ROOT / 'libexec'))
 
 import t_local_models
 from t_model_display import MEMORY_STATES, MODEL_STATES
+from t_model_library import (BENCHMARKS, DEFAULT, FACETS, choice_rows, control_summary, filter_action_rows,
+                             filter_choice_rows, sort_action_rows, sort_arrow, sort_labels)
 import t_picker_filters as resume
 import t_picker_theme as theme
 from t_session_sort import SAVED_SORTS
 
-STATES = {'all': '', 'ready': 'Ready', 'verified': 'Verified', 'downloaded': 'Downloaded',
-          'available': 'Available', 'not ready': 'Not ready'}
-RUNTIMES = {'all': '', 'lmstudio': 'LM Studio', 'mlx-vlm': 'mlx-vlm', 'ollama': 'Ollama'}
-MEMORY = {'all': '', 'not blocked': '✓ ?', 'fits': '✓', 'blocked': '✕', 'unknown': '?'}
-BENCHMARKS = {
-    'swe-bench-pro': 'SWE-bench Pro', 'deepswe': 'DeepSWE', 'terminal-bench': 'Terminal-Bench',
-    'livebench-coding': 'LiveBench Coding', 'gpqa': 'GPQA', 'swe-bench-verified-bash-only': 'SWE-bench Verified',
-}
-KEYS = {
-    'Alt+F': 'expand-filters', 'Control+F': 'toggle-filters', 'Control+T': 'state',
-    'Control+R': 'runtime', 'Control+G': 'fit', 'Control+X': 'reset-filters',
+COMMON_KEYS = {
+    'Control+T': 'state', 'Control+X': 'reset-filters',
     'Control+Y': 'next-sort', 'Control+S': 'toggle-sort',
 }
 
@@ -40,21 +33,20 @@ def read_catalog(name):
 def sample_catalog():
     """Read bundled public metadata. Fit, files and readiness are examples."""
     ollama = read_catalog('local')
-    benchmark = max(ollama['benchmarks'], key=lambda row: row['release'])
+    releases = sorted(ollama['benchmarks'], key=lambda row: row['release'], reverse=True)
     rows = []
     for item in ollama['models']:
         name, size = item['model'], item['bytes']
-        score, _ = t_local_models.score_for(name, benchmark['scores'])
-        benchmarks = {} if score is None else {'livebench-coding': {
-            'score': score, 'version': benchmark['release'], 'kind': 'Base-model benchmark',
-        }}
-        rows.append(dict(model=name, provider='ollama', bytes=size, fit=size <= 85 * 10**9,
+        evidence = t_local_models.latest_coding_evidence(name, releases)
+        benchmarks = {'livebench-coding': evidence} if evidence else {}
+        rows.append(dict(model=name, provider='ollama', source=item.get('source'), bytes=size, fit=size <= 85 * 10**9,
                          installed=False, ready=False, benchmarks=benchmarks))
     for item in read_catalog('mlx')['models']:
         name = item['model']
         for provider in ('lmstudio', 'mlx-vlm'):
             flash = 'Flash-Next' in name
-            rows.append(dict(model=name, provider=provider, bytes=item['bytes'],
+            rows.append(dict(model=name, provider=provider, bytes=item['bytes'], source=item.get('source'),
+                             precision=item.get('precision'), base_model=item.get('base_model'),
                              fit=None if flash and provider == 'lmstudio' else True,
                              ready=(provider == 'mlx-vlm' if flash else provider == 'lmstudio'),
                              installed=True, benchmarks=item.get('benchmarks', {})))
@@ -88,30 +80,35 @@ def common_controls():
 
 def model_controls(catalog):
     filters = {}
-    for state, runtime, fit in product(STATES, RUNTIMES, MEMORY):
-        values = [f'{key} {value}' for key, value in (
-            ('Ctrl-T State:', STATES[state]), ('Ctrl-R Runtime:', RUNTIMES[runtime]),
-            ('Ctrl-G Memory:', MEMORY[fit])) if value]
-        filters['|'.join((state, runtime, fit))] = breakpoints(
-            lambda w, c: theme.picker_filter_summary(values, True, w, c, True, 'darwin'))
-    filters['paused'] = breakpoints(lambda w, c: theme.picker_filter_summary([], False, w, c, True, 'darwin'))
+    for choices in product(*(labels for _, labels, _ in FACETS.values())):
+        state = dict(zip(FACETS, choices))
+        filters['|'.join(choices)] = breakpoints(
+            lambda w, c: filter_choice_rows(state, w, c, 'darwin'))
     benchmark_keys = {suite for row in catalog for suite in row['benchmarks']}
     benchmarks = {key: name for key, name in BENCHMARKS.items() if key in benchmark_keys}
-    sorts = {'name': '', 'size': 'Size ↑', 'readiness': 'Readiness ↓',
-             **{key: name + ' ↓' for key, name in benchmarks.items()}}
-    facets = ['Ctrl-T state', 'Ctrl-R runtime', 'Ctrl-G memory']
+    sorts = sort_labels(catalog)
+    layout = common_controls()
     return {
-        **common_controls(), 'keys': KEYS, 'filter': filters, 'benchmarks': list(benchmarks.items()),
+        **layout, 'contentPriority': [*layout['contentPriority'], 'sort-choices'],
+        'filter': [breakpoints(lambda w, c: control_summary('FILTER', values, w, c, 'darwin'))
+                   for values in (['None'], [])],
+        'benchmarks': list(benchmarks.items()),
+        'keys': {**COMMON_KEYS, 'Control+F': 'clear-filters', 'Control+R': 'runtime',
+                 'Control+G': 'fit', 'Control+B': 'benchmark'},
+        'defaultFit': DEFAULT['fit'], 'defaultSort': DEFAULT['sort'] if DEFAULT['sort'] in sorts else 'name',
+        'defaultBenchmark': DEFAULT['benchmark'],
+        'sortOrder': list(sorts), 'sortArrows': {key: sort_arrow(key) for key in sorts},
+        'fitOrder': [DEFAULT['fit'], *(key for key in FACETS['fit'][1] if key != DEFAULT['fit'])],
         'modelStates': MODEL_STATES,
         'memoryStates': {key: MEMORY_STATES[value] for key, value in zip(('true', 'false', 'null'), (True, False, None))},
-        'disclosure': [breakpoints(lambda w, c: theme.picker_filter_disclosure(state, w, c, True, 'darwin'))
-                       for state in (False, True)],
-        'filterOptions': [breakpoints(lambda w, c: theme.picker_filter_keys(facets, state, w, c, True, 'darwin'))
-                          for state in (False, True)],
-        'sort': {**{key: breakpoints(lambda w, c: theme.picker_sort_summary(value, True, w, c, True, 'darwin'))
-                    for key, value in sorts.items()},
-                 'paused': breakpoints(lambda w, c: theme.picker_sort_summary('', False, w, c, True, 'darwin'))},
-        'sortOptions': [breakpoints(lambda w, c: theme.picker_sort_keys(state, w, c, True, 'darwin'))
+        'filterOptions': filters,
+        'filterActions': breakpoints(lambda w, c: filter_action_rows(w, c, 'darwin')),
+        'shortFilterActions': breakpoints(lambda w, c: filter_action_rows(w, c, 'darwin', short=True)),
+        'sort': [breakpoints(lambda w, c: control_summary('SORT', values, w, c, 'darwin'))
+                 for values in (['Paused'], [])],
+        'sortChoices': {key or 'paused': breakpoints(lambda w, c: choice_rows(sorts, (key,), w, c, 'darwin'))
+                        for key in [*sorts, None]},
+        'sortOptions': [breakpoints(lambda w, c: sort_action_rows(state, w, c, 'darwin'))
                         for state in (False, True)],
     }
 
@@ -170,8 +167,9 @@ def resume_controls():
         'statusWidth': resume.RESUME_STATUS_WIDTH, 'rows': rows,
         'order': {sort: [row.split('\t')[2] for row in resume.sort_resume(source.splitlines(), records, sort)]
                   for sort in SAVED_SORTS},
-        'filter': filters, 'keys': {**KEYS, 'Control+G': 'agent', 'Control+R': 'repo',
-                                    'Control+O': 'host', 'Control+D': 'merged'},
+        'filter': filters, 'keys': {**COMMON_KEYS, 'Alt+F': 'expand-filters', 'Control+F': 'toggle-filters',
+                                    'Control+G': 'agent', 'Control+R': 'repo', 'Control+O': 'host',
+                                    'Control+D': 'merged'},
         'disclosure': [breakpoints(lambda w, c: theme.picker_filter_disclosure(state, w, c, True, 'darwin'))
                        for state in (False, True)],
         'filterOptions': [[breakpoints(lambda w, c: resume.resume_controls(
