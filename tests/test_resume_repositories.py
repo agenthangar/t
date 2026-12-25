@@ -290,7 +290,7 @@ def test_private_repository_bridge_closes_store(app, history, t_mod, monkeypatch
     calls = []
     monkeypatch.setattr(t_mod, 'Config', lambda: app.cfg)
     monkeypatch.setattr(t_mod.runpy, 'run_path', lambda path: {
-        'HistoryCommand': lambda cfg, api: app, 'HistoryError': history.HistoryError,
+        'HistoryCommand': lambda cfg, api: app, 'HistoryError': history.HistoryError, 'HistoryReviewRequired': history.HistoryReviewRequired,
         'REPO_IDENTITY': history.REPO_IDENTITY})
     monkeypatch.setattr(app.store, 'close', lambda: calls.append('closed'))
     monkeypatch.setattr(app, 'local_catalog', lambda: catalog())
@@ -311,7 +311,7 @@ def test_private_repository_bridge_closes_store(app, history, t_mod, monkeypatch
 def test_exact_remoteonly_selection_bridge_uses_identity_not_label(app, history, t_mod, monkeypatch, capsys):
     monkeypatch.setattr(t_mod, 'Config', lambda: app.cfg)
     monkeypatch.setattr(t_mod.runpy, 'run_path', lambda path: {
-        'HistoryCommand': lambda cfg, api: app, 'HistoryError': history.HistoryError,
+        'HistoryCommand': lambda cfg, api: app, 'HistoryError': history.HistoryError, 'HistoryReviewRequired': history.HistoryReviewRequired,
         'HistoryCancelled': history.HistoryCancelled, 'ChooseLocalConversation': history.ChooseLocalConversation,
         'REPO_IDENTITY': history.REPO_IDENTITY})
     monkeypatch.setattr(app.store, 'close', lambda: None)

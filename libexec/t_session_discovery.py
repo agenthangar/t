@@ -185,7 +185,7 @@ def discover(cfg, *, local=False, host=None, fields=('rows', 'resume'), deadline
     if ('rows' in fields and 'mcp' not in fields and ('resume' not in fields or _unified_browse())
             or observe and not fields and _unified_browse()):
         payload['live'] = 'wait' if live_wait else 'browse'
-        if 'scopes' in fields and 'catalog' in fields:
+        if 'scopes' in fields and ('catalog' in fields or 'row_catalog' in fields):
             payload['row_scope'] = True
     if row_projection:
         payload['row_projection'] = row_projection
@@ -418,77 +418,8 @@ class PickerLiveDetails:
 
 
 def _hydrate_local(cfg, view, roots=None, slot=None):
-    """Read current local display details without waiting for the history worker.
-
-    Call once on the final foreground snapshot. The private scanner validates
-    current pane identity before reading its transcript. It never starts agents.
-    """
-    local = next((host for host in view.get('hosts', []) if host.get('target') == 'local'
-                  or host.get('host') == 'local'), None)
-    if local is None:
-        return view
-    environment = {key: value for key, value in os.environ.items()
-                   if not key.startswith('COV_CORE_')}
-    environment.update(T_HOME=str(ROOT), T_NO_AUTORELOAD='1', T_NO_UPDATE_CHECK='1',
-                       T_DISCOVERY_COLLECTOR='1', T_REMOTE_QUERY_LOCAL='1',
-                       T_DISCOVERY_SCOPE_ROOTS='\n'.join(str(root) for root in roots or () if root),
-                       T_DISCOVERY_SCOPE_SLOT=str(slot or ''))
-    command = 'setopt pipefail; source ' + shlex.quote(str(ROOT / 't.plugin.zsh'))
-    command += '; _dev_session_rows --lightweight'
     inventory = runpy.run_path(str(ROOT / 'libexec/t_live_inventory.py'))
-    try:
-        _, before = inventory['scan']()
-        after, output = before, ''
-        if any(_in_local_scope(label, owner['cwd'], roots, slot) for label, owner in before.items()):
-            with _spinner('Reading session details'):
-                result = subprocess.run(['zsh', '-lic', command], capture_output=True,
-                                        text=True, stdin=subprocess.DEVNULL, env=environment,
-                                        timeout=90)
-            if result.returncode:
-                raise ValueError(result.stderr.strip().splitlines()[-1] if result.stderr.strip()
-                                 else 'local session details failed')
-            _, after = inventory['scan']()
-            output = result.stdout
-    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
-        local['details_error'] = str(error)
-        return view
-    previous = (local.get('value') or {}).get('rows', '').splitlines()
-    old = {}
-    rows = []
-    for line in previous:
-        fields = line.split('\t')
-        if (len(fields) >= 7 and fields[3] in ('attached', 'detached')
-                and re.fullmatch(r'.+-[0-9]+', fields[2]) and _in_local_scope(fields[2], fields[1], roots, slot)):
-            old[fields[2]] = fields
-        else:
-            rows.append(line)
-    details = {fields[2]: fields for line in output.splitlines() if len(fields := line.split('\t')) >= 9}
-    for label, current in after.items():
-        if not _in_local_scope(label, current['cwd'], roots, slot):
-            continue
-        fields = details.get(label)
-        prior = before.get(label)
-        if (not fields or not prior or prior['terminal'] != current['terminal']
-                or prior['cwd'] != current['cwd'] or current['cwd'] != fields[1]
-                or prior.get('stamp') != current.get('stamp')):
-            fields = ['-', current['cwd'], label, current['state'], 'unknown', '-', current['agent']]
-        else:
-            fields[3] = current['state']
-            cached = old.get(label)
-            if cached and fields[0] != '-' and (fields[0], fields[1], fields[6]) == (
-                    cached[0], cached[1], cached[6]):
-                for index in (5, 7, 8):  # summary, model, last turn
-                    if fields[index] in ('', '-') and len(cached) > index:
-                        fields[index] = cached[index]
-                # Watchers come from the foreground read. Only usage statistics
-                # are exclusive to the background collector.
-                fields.extend(extra for extra in cached[9:] if extra.startswith('{'))
-        rows.append('\t'.join(fields))
-    local['value'] = {**(local.get('value') or {}), 'rows': ''.join(line + '\n' for line in rows)}
-    local['terminals'] = {label: item['terminal'] for label, item in after.items()}
-    local['details_checked'] = time.time()
-    local.pop('details_error', None)
-    return view
+    return inventory['hydrate_local'](view, roots, slot)
 
 
 def wait_for_refresh(cfg, view, *, local=False, timeout=30, host=None, fields=None, usable=None, row_projection=None):
@@ -558,15 +489,23 @@ def bounded_snapshot(cfg, *, initial=None, explicit=True, usable=None, wait_if_e
             and ('resume' not in options['fields'] or _unified_browse()))
     prefer_cached = prefer_cached_local and not explicit
     with _spinner('Reading session details'):
-        demand = dict(refresh=True) if explicit else {}
-        if explicit and live:
-            demand['live_wait'] = True
+        # Recheck observes one bounded pass and respects the broker's offline
+        # cooldown. Never send recheck on subsequent observation requests.
+        recheck = options.pop('recheck', False)
+        deadline = time.monotonic() + 30 if recheck else None
+        if recheck:
+            demand = dict(recheck=True, deadline=deadline)
+        else:
+            demand = dict(refresh=True) if explicit else {}
+            if explicit and live:
+                demand['live_wait'] = True
         view = initial if initial is not None else discover(cfg, **options, **demand)
         is_usable = usable or (lambda value: _usable(value, options['fields']))
         if explicit:
             complete = requested_refresh(view, live=live)
             if not complete(view):
-                view = wait_for_refresh(cfg, view, timeout=None, usable=complete, **options)
+                remaining = max(0, deadline - time.monotonic()) if deadline is not None else None
+                view = wait_for_refresh(cfg, view, timeout=remaining, usable=complete, **options)
         def hydrate(snapshot):
             if snapshot.get('_list_direct_specs') and not snapshot.get('unavailable'):
                 _legacy_list_details(snapshot)
@@ -576,7 +515,15 @@ def bounded_snapshot(cfg, *, initial=None, explicit=True, usable=None, wait_if_e
             return snapshot
         view = hydrate(view)
         pending = view.get('loading') or any(host.get('refreshing') for host in view.get('hosts', []))
-        if wait_if_empty and not explicit and pending and not view.get('unavailable') and not is_usable(view):
+        # A completed tmux scan does not rule out a standalone foreground
+        # owner. If an explicit list is still empty, let that same in-flight
+        # discovery finish. Never wait on history for a usable live list.
+        foreground_pending = options.get('row_projection') == 'list' and any(
+            h.get('host') == 'local' and h.get('refreshing') and not h.get('live_error')
+            and 'live_revision' in h for h in view.get('hosts', []))
+        if (wait_if_empty and (not explicit or foreground_pending) and pending
+                and not view.get('unavailable') and not view.get('wait_timed_out')
+                and not view.get('wait_unavailable') and not is_usable(view)):
             latest = wait_for_refresh(cfg, view, usable=is_usable, **options)
             if latest is not view and live:
                 latest = hydrate(latest)

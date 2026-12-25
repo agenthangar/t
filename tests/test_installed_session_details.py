@@ -25,6 +25,8 @@ def installed(lifecycle, tmp_path):
         pytest.skip('fzf required')
     source, home, binary = (tmp_path / name for name in ('installed-source', 'installed-home', 'installed-bin'))
     shutil.copytree(ROOT, source, ignore=shutil.ignore_patterns('.git', '__pycache__', '.pytest_cache', 'artifacts', '.coverage'))
+    # Exercise the stable installer in this synthetic release copy only.
+    (source / '.t-beta-channel').unlink(missing_ok=True)
     (source / '.t-release-version').write_text('v0.6.1\n')
     home.mkdir()
     # Ubuntu's global zshrc runs compinit before the installed user startup.
@@ -61,6 +63,7 @@ def installed(lifecycle, tmp_path):
             f'  touch {shlex.quote(str(tmp_path / "collecting"))}\n'
             f'  while [ ! -f {shlex.quote(str(release))} ]; do sleep 0.05; done;;\n'
             '*"_dev_session_rows --lightweight"*)\n'
+            f'  touch {shlex.quote(str(tmp_path / "reading-details"))}\n'
             f'  while [ -f {shlex.quote(str(hold))} ]; do sleep 0.05; done\n'
             f'  if [ -f {details_fixture} ]; then exec cat {details_fixture}; fi;;\n'
             f'esac\nexec {shlex.quote(real_zsh)} "$@"\n'
@@ -200,10 +203,12 @@ def test_installed_open_draws_before_local_detail_scan_finishes(installed):
         frame = ''
         while time.monotonic() < deadline:
             frame = run('tmux', 'capture-pane', '-p', '-t', 'picker:').stdout
-            if all(text in frame for text in ('open api >', 'Refreshing', '1/1')):
+            if (installed['root'] / 'reading-details').exists() and all(
+                    text in frame for text in ('open api>', '1/1', 'STATUS', 'TITLE')):
                 break
             time.sleep(.1)
-        assert all(text in frame for text in ('open api >', 'Refreshing', '1/1')), frame
+        assert (installed['root'] / 'reading-details').exists(), frame
+        assert all(text in frame for text in ('open api>', '1/1', 'STATUS', 'TITLE')), frame
         assert title not in frame and not installed['release'].exists(), frame
     finally:
         hold.unlink(missing_ok=True)
@@ -213,7 +218,7 @@ def test_installed_open_draws_before_local_detail_scan_finishes(installed):
         if title in frame:
             break
         time.sleep(.1)
-    assert 'open api >' in frame and title in frame, frame
+    assert 'open api>' in frame and title in frame, frame
     run('tmux', 'send-keys', '-t', 'picker:', 'Escape')
 
 

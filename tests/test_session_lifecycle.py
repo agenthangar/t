@@ -338,7 +338,7 @@ def discovery_servers(lifecycle):
                 process.terminate()
                 process.wait(timeout=5)
             if runtime not in helpers:
-                helpers[runtime] = subprocess.Popen([sys.executable, str(module), "serve"],
+                helpers[runtime] = subprocess.Popen([sys.executable, str(module), "serve-managed"],
                                                     env=shell_env, cwd=base)
                 _until(lambda: (runtime / "service.sock").is_socket())
 

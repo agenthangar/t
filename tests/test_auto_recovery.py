@@ -667,7 +667,14 @@ _dev_fg_rows() {{ :; }}
     peer.unlink()
     auto.update(lambda data: data['sessions'][auto.key('claude', SID)].update(next_retry=0))
     auto.Engine().tick()
-    until(lambda: (home/'resumed').exists(), detail=lambda: auto.detail('claude', SID))
+    assert auto.detail('claude', SID)['reason'] == 'Waiting for ownership checks'
+    assert not (home/'resumed').exists()
+    # Once this peer reports a successful empty scan, restore exactly the
+    # original conversation and preserve its native launch flags.
+    peer.write_text('')
+    auto.update(lambda data: data['sessions'][auto.key('claude', SID)].update(next_retry=0))
+    auto.Engine().tick()
+    until(lambda: (home/'resumed').exists(), detail=lambda: str(auto.detail('claude', SID)))
     pane = tmux('display-message', '-p', '-t', '='+row['session']+':', '#{pane_id}').stdout.strip()
     auto.Engine().tick()
     assert (home/'resumed').read_text().splitlines() == [pane, '--resume', SID]
@@ -925,6 +932,7 @@ def test_runtime_restore_uses_strict_locked_launcher_and_preserves_flags(auto, t
     args, kw = calls[0]
     assert args[:2] == ['zsh', '-lic']
     assert '_T_RESUME_ALLOW_UNAVAILABLE=1' in args[2]
+    assert args[2].count('; source ') == 1 and 't.plugin.zsh' in args[2]
     assert '_dev_with_launch_locks' in args[2] and '_t_auto_restore_claimed' in args[2]
     assert SID in args[2] and '--resume' in args[2]
     monkeypatch.setattr(auto, 'find_holding', lambda row: None)
@@ -1174,3 +1182,33 @@ def test_native_claude_cancellation_never_receives_continuation(auto, tmp_path, 
     runtime = FakeRuntime()
     auto.Engine(runtime).tick()
     assert runtime.started[0][1] == ''
+
+
+@pytest.mark.parametrize('result', [
+    {'unavailable': True},
+    {'hosts': []},
+    {'hosts': [{'host': 'mini', 'value': None}]},
+    {'hosts': [{'host': 'other', 'value': {'rows': ''}}]},
+    {'hosts': [{'host': 'mini', 'value': {'catalog': {}}}]},
+])
+def test_auto_recovery_requires_recorded_peer_ownership(auto, monkeypatch, result):
+    monkeypatch.setattr(auto, 'helper', lambda _: {'discover': lambda *a, **kw: result})
+    monkeypatch.setattr(auto.runpy, 'run_path', lambda _: {'Config': object})
+    with pytest.raises(ValueError, match='recorded remote ownership'):
+        auto.cached_remote_rows('mini')
+
+
+def test_auto_recovery_keeps_known_unreachable_owner_as_a_veto(auto, monkeypatch, capsys):
+    discovery = auto.helper('t_session_discovery')
+    row = f'{SID}\t/work/api\tapi-3\tdetached\tactive\tTask\tclaude\n'
+    def discover(config, *, host, fields):
+        assert host == 'mini' and fields == ['rows']
+        return {'hosts': [
+            {'host': host, 'error': 'timeout', 'value': {'rows': row}},
+            {'host': 'other', 'value': {'rows': row.replace(SID, 'unrelated')}},
+        ]}
+
+    monkeypatch.setattr(auto, 'helper', lambda _: dict(discovery, discover=discover))
+    monkeypatch.setattr(auto.runpy, 'run_path', lambda _: {'Config': object})
+    auto.cached_remote_rows('mini')
+    assert capsys.readouterr().out == row

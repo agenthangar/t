@@ -385,7 +385,9 @@ def test_legacy_picker_restores_mark_and_focus_after_metadata_reorder(t_mod, tmp
     monkeypatch.setenv('T_PICKER_CLEAR_MARKS', 'clear-selection+')
     monkeypatch.syspath_prepend(str(REPO_ROOT / 'libexec'))
     t_mod._resume_picker_update(tmp_path, SimpleNamespace(request=request), {'hosts': []}, rebuild)
-    assert 'reload-sync' in actions[1]
+    # Adoption and reload share one fzf action so a filter change cannot
+    # interleave with a partially published set of rows.
+    assert 'reload-sync' in actions[0] and 'T_PICKER_ADOPT=1' in actions[0]
     assert actions[-1] == 'pos(2)+select+pos(1)'
     assert source.read_text() == second + '\n' + updated + '\n'
     assert not (tmp_path / 'observed').exists()
@@ -420,7 +422,8 @@ def test_picker_stage_requires_a_complete_rebuilt_snapshot(t_mod, tmp_path, monk
             t_mod._resume_picker_stage(*args)
         assert not (tmp_path / 'all').exists()
     assert (tmp_path / 'history').read_text() == 'saved row\n'
-    assert (tmp_path / 'live').read_text() == raw.removesuffix('\textra') + '\n'
+    # Keep the extra model and last-turn fields available to the formatter.
+    assert (tmp_path / 'live').read_text() == raw + '\n'
 
 
 @pytest.mark.parametrize('choice', ['skip', None])

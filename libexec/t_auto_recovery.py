@@ -363,9 +363,11 @@ def cached_remote_rows(host):
     discovery = helper('t_session_discovery')
     cfg = runpy.run_path(str(ROOT/'bin/t'))['Config']()
     view = discovery['discover'](cfg, host=host, fields=['rows'])
-    if view.get('unavailable'):
+    recorded = next((item for item in view.get('hosts', []) if item.get('host') == host), None)
+    if (view.get('unavailable') or not recorded
+            or not isinstance((recorded.get('value') or {}).get('rows'), str)):
         raise ValueError('recorded remote ownership is unavailable')
-    print(discovery['rows'](view, remote_only=True, prefixed=False), end='')
+    print(discovery['rows'](dict(hosts=[recorded]), remote_only=True, prefixed=False), end='')
 
 
 def begin(agent, argv, cwd):
@@ -1053,7 +1055,6 @@ class Runtime:
         # the shell helpers used by this worker.
         snippet = ('export T_DEV_CONTEXT=' + shlex.quote(str(ROOT)) + ' T_DEV_CONTEXT_OWNER=$$; '
                    'export PATH=' + shlex.quote(str(ROOT/'bin')) + ':"$PATH"; rehash; '
-                   'source ' + shlex.quote(str(ROOT)) + ' T_DEV_CONTEXT_OWNER=$$; '
                    'source ' + shlex.quote(str(ROOT/'t.plugin.zsh')) + ' || exit $?; '
                    '[[ "$T_HOME" == ' + shlex.quote(str(ROOT)) + ' ]] || { '
                    'print -u2 "Recovery source changed while loading shell helpers"; exit 1; }; '

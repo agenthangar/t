@@ -26,16 +26,18 @@ _t_with_progress() {
     unfunction zshexit 2>/dev/null || :
     unfunction TRAPEXIT 2>/dev/null || :
     trap - EXIT
-    local painted=0
+    local painted=0 timed_select=0
     trap '(( painted )) && printf "\r\033[2K" >&2; exit 0' TERM INT HUP
-    command sleep 0.25
+    # A shell blocked on an external sleep can defer the cleanup signal.
+    zmodload -F zsh/zselect b:zselect 2>/dev/null && timed_select=1
+    if (( timed_select )); then zselect -t 25 || :; else command sleep 0.25; fi
     local frame=1 width=$(( ${COLUMNS:-80} - 7 ))
     local -a frames=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
     while true; do
       painted=1
       printf '\r\033[2K  %s %.*s' "$frames[$frame]" "$width" "$label" >&2
       (( frame = frame % 10 + 1 ))
-      command sleep 0.12
+      if (( timed_select )); then zselect -t 12 || :; else command sleep 0.12; fi
     done
   ) &
   spin_pid=$!
@@ -607,6 +609,10 @@ _dev_fg_rows() {
   for pid in ${(@)claudes}; do
     live[$pid]=1
     [[ -n ${inslot[$pid]} || $pid == $me ]] && continue
+    # The host process table is shared across installs. Only foreground
+    # owners registered in this beta belong in its interactive session list.
+    # Keep all live processes in the read-only launch ownership check.
+    [[ -z ${T_BETA_ROOT:-} || $1 == --ownership* || -f $reg/$pid ]] || continue
     _dev_agent_nested "$pid" && continue          # part of another agent's session
     local process_comm="${_DEV_PS_COMM[$pid]:-}"
     [[ -n $process_comm && -z ${_DEV_PS_APP[$pid]:-} ]] || process_comm=$(ps -o comm= -p "$pid" 2>/dev/null)
@@ -1193,8 +1199,11 @@ _dev_ownership_rows_impl() {
   local s state dir pid agent sid batch_output db key
   local -a slots frames fields
   local -A pane_sids
-  # A fresh observation at EACH safety checkpoint; no discovery TTL authorizes launch.
-  _DEV_PS_AT=0; _DEV_PS_COMM=()
+  # Ownership checkpoints always sample again. The display scanner can share
+  # the process table it just read with its own detail pass.
+  if [[ ${1:-} != --display-snapshot ]]; then
+    _DEV_PS_AT=0; _DEV_PS_COMM=()
+  fi
   _dev_ps_snapshot
   while IFS='|' read -r s state dir; do
     [[ $s == dev-* && $state == (attached|detached) && $dir == /* ]] || continue
@@ -1278,16 +1287,19 @@ _dev_session_rows_cli() {
   local s short sid psid dir state context summary agent i mr mrest REPLY
   local -A lightweight_sids lightweight_agents
   if [[ ${T_DISCOVERY_LIGHTWEIGHT:-0} == 1 ]]; then
+    _DEV_PS_AT=0; _DEV_PS_COMM=()
+  fi
+  _dev_ps_snapshot
+  if [[ ${T_DISCOVERY_LIGHTWEIGHT:-0} == 1 ]]; then
     local owner
     local -a identity
-    for owner in "${(@f)$(_dev_ownership_rows_impl)}"; do
+    for owner in "${(@f)$(_dev_ownership_rows_impl --display-snapshot)}"; do
       identity=("${(@ps:\t:)owner}")
       (( $#identity >= 7 )) || continue
       lightweight_sids[dev-$identity[3]]=$identity[1]
       lightweight_agents[dev-$identity[3]]=$identity[7]
     done
   fi
-  _dev_ps_snapshot
   local tmux_format='#{session_name}|#{?session_attached,attached,detached}|#{session_path}'
   if [[ -n ${T_DISCOVERY_CUSTOM_TMUX:-} ]]; then
     if ! tmux_rows=$(LC_ALL=C tmux list-sessions -F "$tmux_format" 2>&1); then
@@ -1559,7 +1571,13 @@ print("".join(c if c.isprintable() else " " for c in text), end="")
         if [[ $'\n'${_T_RESUME_REQUIRED_HOSTS:-}$'\n' == *$'\n'"$host"$'\n'* ]]; then
           required_failed=1
         fi
-        continue
+        # A failed scan must not hide a known writer from automatic recovery.
+        # Cached rows only add vetoes. Required hosts and fresh launches stay strict.
+        if [[ ${_T_RECOVERY_SCAN:-} == 1 && ${1:-} == --ownership && -n $best_effort ]]; then
+          python3 "$T_HOME/libexec/t_auto_recovery.py" cached-remote-rows "$host" > "$file" || return 75
+        else
+          continue
+        fi
       fi
     fi
     [[ -s $file ]] || continue
@@ -1756,6 +1774,8 @@ _dev_fg_pids() {
   local pid cwd repo sid label agent
   for pid in ${(f)"$(ps -Axo pid,comm 2>/dev/null | awk '{n=$0; sub(/^[[:space:]]*[0-9]+[[:space:]]+/,"",n); sub(/.*\//,"",n)} n=="claude"||n=="codex"||n~/^codex-(aarch64|x86_64)-/{print $1}')"}; do
     [[ -n ${inslot[$pid]} || $pid == $me ]] && continue
+    # Never accept a foreground handle from another installation.
+    [[ -z ${T_BETA_ROOT:-} || -f $reg/$pid ]] || continue
     _dev_agent_nested "$pid" && continue          # part of another agent's session
     _dev_agent_is_client "$pid" "$(ps -o comm= -p "$pid" 2>/dev/null)" || continue
     sid= cwd=

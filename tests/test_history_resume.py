@@ -1485,7 +1485,7 @@ def test_private_resume_bridge_dispatches_exact_identity_and_closes_store(
     monkeypatch.setattr(t_mod, 'Config', lambda: app.cfg)
     monkeypatch.setattr(t_mod.runpy, 'run_path', lambda path: {
         'HistoryCommand': lambda cfg, api: app,
-        'HistoryError': history.HistoryError, 'HistoryCancelled': history.HistoryCancelled,
+        'HistoryError': history.HistoryError, 'HistoryReviewRequired': history.HistoryReviewRequired, 'HistoryCancelled': history.HistoryCancelled,
         'ChooseLocalConversation': history.ChooseLocalConversation})
     monkeypatch.setattr(app.store, 'close', lambda: calls.append('closed'))
     monkeypatch.setattr(app, 'records', lambda alias: [] if mode == 'missing' else
@@ -1531,7 +1531,7 @@ def test_saved_resume_accepts_only_registered_local_repository_identity(
     monkeypatch.setattr(t_mod, 'Config', lambda: app.cfg)
     monkeypatch.setattr(t_mod.runpy, 'run_path', lambda path: {
         'HistoryCommand': lambda cfg, api: app, 'REPO_IDENTITY': history.REPO_IDENTITY,
-        'HistoryError': history.HistoryError, 'HistoryCancelled': history.HistoryCancelled,
+        'HistoryError': history.HistoryError, 'HistoryReviewRequired': history.HistoryReviewRequired, 'HistoryCancelled': history.HistoryCancelled,
         'ChooseLocalConversation': history.ChooseLocalConversation})
     calls = []
     monkeypatch.setattr(app, 'records', lambda alias: calls.append(alias) or [dict(sid='selected', agent='claude')])
@@ -1571,7 +1571,7 @@ def test_private_saved_resume_reports_ownership_refusal_and_cleans_up(
         if str(path).endswith('t_codex_ownership.py'):
             return {'assert_released': refuse}
         return {'HistoryCommand': lambda cfg, api: app,
-                'HistoryError': history.HistoryError, 'HistoryCancelled': history.HistoryCancelled,
+                'HistoryError': history.HistoryError, 'HistoryReviewRequired': history.HistoryReviewRequired, 'HistoryCancelled': history.HistoryCancelled,
         'ChooseLocalConversation': history.ChooseLocalConversation}
     monkeypatch.setattr(history.runpy, 'run_path', helpers)
     monkeypatch.setattr(t_mod, 'Config', lambda: app.cfg)
@@ -1730,7 +1730,7 @@ def test_saved_resume_offers_repair_for_exact_selection(
         if str(path).endswith('t_open_recovery.py'):
             return {'ask': ask}
         if str(path).endswith('t_history.py'):
-            return {'HistoryCommand': lambda *a: app, 'HistoryError': history.HistoryError,
+            return {'HistoryCommand': lambda *a: app, 'HistoryError': history.HistoryError, 'HistoryReviewRequired': history.HistoryReviewRequired,
                     'HistoryCancelled': history.HistoryCancelled,
         'ChooseLocalConversation': history.ChooseLocalConversation}
         return real_helpers(path, *args, **kwargs)

@@ -60,9 +60,9 @@ def test_resume_multi_opens_selected_live_slot_and_revives_dead_slot(zsh, tmp_pa
     assert "claude -r c1" in zsh.log.read_text()
     assert "codex resume" not in zsh.log.read_text()  # the live row keeps its owner
     rows = log.read_text().splitlines()
-    assert any(row.startswith("●   ↻") and ">_" in row and "4 ●" not in row
-               and "Named live conversation" in row for row in rows)
-    assert any("3" in row and re.search(r"  \*  ", row) and "Fix login" in row for row in rows)
+    assert any(row.startswith("○") and "↻" in row and "⬡" in row and "api-4" in row
+               and "Named live conversation" in row for row in rows), rows
+    assert any("api-3" in row and "✱" in row and "Fix login" in row for row in rows)
     assert "--with-nth=-1" in (tmp_path / "fzf.log.args").read_text()
 
 
@@ -216,7 +216,7 @@ def test_resume_default_filters_live_rows_without_dropping_their_details(zsh, tm
     filtered = pathlib.Path(f"{files}.filtered").read_text()
     all_rows = pathlib.Path(f"{files}.all").read_text()
     assert "Dead work" in filtered and "Live work" not in filtered
-    assert "Dead work" in all_rows and "Live work" in all_rows and ">_" in all_rows
+    assert "Dead work" in all_rows and "Live work" in all_rows and "⬡" in all_rows
     assert pathlib.Path(f"{files}.show").read_text().strip() == ""
     r = zsh(shell + "_t_resume api --live; echo rc=$?", _tty=True, **env)
     assert "rc=1" in r.stdout, r.stdout
@@ -343,7 +343,7 @@ def test_mixed_host_batch_uses_transfer_for_both_agents(zsh, tmp_path):
 
 
 @pytest.mark.parametrize('aggregate', [None, 'MIXED'])
-def test_resume_merged_badge_precedes_long_title_and_toggle_keeps_other_rows(zsh, tmp_path, aggregate):
+def test_resume_merged_badge_survives_long_title_and_toggle_keeps_other_rows(zsh, tmp_path, aggregate):
     stub = tmp_path / 'stubbin/fzf'
     stub.write_text(FZF_ALL)
     stub.chmod(0o755)
@@ -380,11 +380,13 @@ def test_resume_merged_badge_precedes_long_title_and_toggle_keeps_other_rows(zsh
     assert 'rc=1' in result.stdout, result.stdout
     initial = pathlib.Path(f'{log}.initial').read_text().splitlines()
     merged = next(row for row in initial if '\tc2\t' in row)
-    pr_column, _, working_on = merged.split('\t')[-1].partition('  2')
-    assert pr_column[8:].startswith('↴ #42')
-    assert ('! #43' in pr_column[8:]) == bool(aggregate)
-    assert ('↗' in pr_column[:8]) == bool(aggregate)
-    assert ('↻' in pr_column[:8]) == bool(aggregate)
+    display = merged.split('\t')[-1]
+    working_on, separator, prs = display.partition('↴ #42')
+    expected_title = 'Associated open and merged PRs' if aggregate else 'Long task title'
+    assert separator and 'api-2' in working_on and expected_title in working_on, display
+    assert ('! #43' in prs) == bool(aggregate), display
+    assert ('↗' in display[:8]) == bool(aggregate), display
+    assert ('↻' in display[:8]) == bool(aggregate), display
     assert '#42' not in working_on
     hidden = pathlib.Path(f'{log}.step0').read_text()
     assert ('\tc2\t' in hidden) == bool(aggregate)

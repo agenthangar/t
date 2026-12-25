@@ -419,7 +419,9 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
     # Blank separators and explanatory chrome yield before the primary controls.
     height = int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24')
     frame = int(os.environ.get('T_PICKER_PAN_FRAME_ROWS') or ('2' if short else '8'))
-    reserve = 3 if unified is not None else 1 if filters_expanded or (short and critical) else 3
+    reserve = 1 if filters_expanded or (short and critical) else 3
+    if unified is not None:
+        reserve = 4 if height >= 30 else 3
     budget = max(3, height - frame - reserve)
     if preview_open:
         budget = max(1, height - frame - int(height * .4) - (unified is None))
@@ -1239,7 +1241,7 @@ def mark_session_columns(source, records=None, columns=''):
                 left, rest = fixed_prefix(display, columns.index('AGENT'))
                 if rest.startswith(glyph):
                     display = left + paint(glyph, role) + rest[len(glyph):]
-        fields[-1] = prefix + '  ' + display
+        fields[-1] = prefix + ' ' * (RESUME_STATUS_WIDTH - SESSION_STATUS_WIDTH) + display
         result.append('\t'.join(fields))
     return '\n'.join(result)
 

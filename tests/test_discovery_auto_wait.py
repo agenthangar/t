@@ -257,7 +257,14 @@ def test_oversized_list_hydration_verifies_only_local_scope(adapter, cfg, monkey
         return SimpleNamespace(returncode=int(scan_error), stdout=fresh, stderr='scan failed' if scan_error else '')
 
     monkeypatch.setattr(adapter, 'request', request)
-    monkeypatch.setattr(adapter.runpy, 'run_path', lambda path: {'scan': lambda: (None, slots)})
+    run_path = adapter.runpy.run_path
+    def load_inventory(path, *args, **kwargs):
+        module = run_path(path, *args, **kwargs)
+        if path.endswith('/t_live_inventory.py'):
+            monkeypatch.setitem(module['hydrate_local'].__globals__, 'scan', lambda: (None, slots))
+        return module
+
+    monkeypatch.setattr(adapter.runpy, 'run_path', load_inventory)
     monkeypatch.setattr(adapter.subprocess, 'run', run)
     result = adapter.hydrate_local(cfg, view, ['/work/api', '/trees/api'], '3', row_projection='list')
     assert len(calls) == 1 and not result.get('unavailable')

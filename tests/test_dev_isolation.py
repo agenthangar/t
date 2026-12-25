@@ -373,7 +373,8 @@ def test_holding_resume_uses_worker_helpers_inside_older_worktree(trees, monkeyp
                generation='fixture-generation', session='dev-demo-1', options=['--model', 'sample-model'], safe=True)
     recovery.Runtime().restore(row, '', pane=('/fixture/tmux.sock', '%7'))
 
-    session, directory, saved_id, agent, launch, socket, pane = (home / 'resumed').read_text().splitlines()
+    session, directory, saved_id, agent, launch, socket, pane, generation = (home / 'resumed').read_text().splitlines()
+    assert generation == row['generation']
     assert (session, directory, saved_id, agent, socket, pane) == (
         'dev-demo-1', str(older), sid, 'codex', '/fixture/tmux.sock', '%7')
     assert shlex.split(launch)[-6:] == ['codex', 'resume', sid, '--model', 'sample-model', '--no-daemon']

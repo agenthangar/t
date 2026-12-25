@@ -1957,6 +1957,20 @@ def _fg_world(zsh, tmp_path, *, panes=None, registered=None, siblings=()):
     return env
 
 
+def test_beta_foreground_actions_ignore_unrelated_agents_but_ownership_checks_see_them(zsh, tmp_path):
+    own = zsh.home / 'code' / 'api'
+    env = _fg_world(zsh, tmp_path, registered=('own-thread', str(own)))
+    env['T_BETA_ROOT'] = str(REPO_ROOT)
+    for command in ('_dev_fg_rows', '_dev_fg_pids'):
+        result = zsh(command, **env)
+        assert result.returncode == 0 and 'own-thread' in result.stdout, result
+        assert PR_WATCH_CWD not in result.stdout and '4242' not in result.stdout
+    check = zsh('_dev_fg_rows --ownership', **env)
+    assert PR_WATCH_CWD in check.stdout and 'own-thread' in check.stdout
+    match = zsh('_dev_fg_match dotfiles-pr136:p4242', **env)
+    assert match.returncode != 0 and not match.stdout
+
+
 def test_zsh_fg_pids_labels_a_claude_with_no_registry_entry(zsh, tmp_path):
     """A send-keys-launched claude is in no registry, so its row carries sid `-` and the
     `<repo>:p<pid>` label — `<repo>` being the cwd's basename, since this worktree is no
@@ -2458,20 +2472,23 @@ def test_zsh_resume_picker_shows_the_display_column_for_every_row(zsh, tmp_path)
     _codex_home(zsh, [(SID, wt3, "Indexed task title", 100, 0, None),
                       ("aaaaaaaa-0000-0000-0000-00000000000b", wt3, "", 200, 0, None, SUBAGENT_SOURCE)])
     log = tmp_path / "fzf.log"
-    r = zsh("_t_resume api --live; echo rc=$?", _tty=True, FZF_LOG=str(log),
-            FAKE_SESSIONS="dev-api-4", FAKE_SESSION_PATH=f"{zsh.home}/code/.worktrees/api/4")
+    wt4 = zsh.home / "code/.worktrees/api/4"
+    wt4.mkdir(parents=True)
+    live = f"_dev_session_rows() {{ print -r -- '-\t{wt4}\tapi-4\tattached\tactive\tLive task\tclaude'; }}; "
+    r = zsh("stty rows 35 cols 145; " + live + "_t_resume api --live; echo rc=$?", _tty=True, FZF_LOG=str(log),
+            FAKE_SESSIONS='dev-api-4', FAKE_SESSION_PATH=str(wt4))
     assert "rc=130" in r.stdout.splitlines(), r.stdout                    # Esc cancels without spawning work
     rows = log.read_text().splitlines()
     assert len(rows) == 3, rows                                # the subagent thread adds no row
-    assert rows[0].split()[:5] == ["?", "-", "api", "3", ">_"] and "Indexed task title" in rows[0], rows
-    assert rows[1].split()[:5] == ["?", "-", "api", "3", "*"] and rows[1].endswith("fix the login bug"), rows
-    assert rows[2].split()[:6] == ["●", "?", "?", "api", "4", "*"], rows
-    header = (tmp_path / "fzf.log.header").read_text()
+    assert rows[0].split()[:2] == ["·", "api-3"] and "Indexed task title" in rows[0] and '⬡' in rows[0], rows
+    assert rows[1].split()[:2] == ["·", "api-3"] and 'fix the login bug' in rows[1] and '✱' in rows[1], rows
+    assert '●' in rows[2] and 'api-4' in rows[2] and '✱' in rows[2], rows
+    header = semantic_chrome((tmp_path / "fzf.log.header").read_text())
     for control in ("0 hidden", "Saved + attached", "Edit filters", "Last turn",
-                    "Next sort", "Pause sort", "Ctrl-B last closed"):
-        assert control in header
-    assert header.splitlines()[-1].split() == ["STATUS", "PRS", "REPO", "SLOT", "AGENT",
-                                               "LAST", "TURN", "TITLE"]
+                    "Next sort", "Pause sort", "Ctrl-B resume last closed"):
+        assert control in header, header
+    assert header.splitlines()[-1].split() == ["STATUS", "SESSION", "WORKING", "ON", "AGENT",
+                                               "LAST", "TURN", "PRS"]
 
 
 def test_zsh_resume_pick_revives_the_row_with_its_own_agent(zsh, tmp_path):
@@ -2525,12 +2542,12 @@ def test_zsh_resume_never_resumes_a_conversation_live_in_another_slot(zsh, tmp_p
             "_t_history_attach() { echo \"ATTACH $*\"; }; ")
     # explicit slot, no TTY: nothing dead to take → listed, and NO resume was sent
     r = zsh(live + "_t_resume api 3; echo rc=$?")
-    assert "rc=1" in r.stdout and re.search(r"\bapi\s+5\s+>_", r.stderr), (r.stdout, r.stderr)
+    assert "rc=1" in r.stdout and re.search(r"\bapi-5\s+.*⬡", r.stderr), (r.stdout, r.stderr)
     assert "send-keys" not in zsh.log.read_text()
     # Under a TTY even the sole live row waits for selection, then attaches
     # the OWNER's slot rather than starting a second conversation.
     r = zsh(live + "_t_resume api 3; echo rc=$?", _tty=True,
-            FZF_LOG=str(tmp_path / 'resume-picker.log'), FZF_PICK='>_')
+            FZF_LOG=str(tmp_path / 'resume-picker.log'), FZF_PICK='⬡')
     assert f"ATTACH api-5 {SID} {wt5} codex" in r.stdout and "send-keys" not in zsh.log.read_text(), r.stdout
     # scan mode: hidden like any live row, and counted
     r = zsh(live + "_t_resume api; echo rc=$?")
@@ -2775,7 +2792,7 @@ def test_open_local_multi_picker(zsh, tmp_path, windows):
         printf 'sid3\t%s\tweb-3\tdetached\tactive\tOther repo\tcodex\n' "$HOME/code/web"
       }
       _dev_open_window() { print -r -- "WINDOW $*"; WINDOW_RESULT; }
-      t session open api --local
+      t session open api --local --attached
       print -r -- "rc=$?"
     '''.replace("WINDOW_RESULT", "return 0" if windows else "return 1")
     result = zsh(snippet, _tty=True, FZF_LOG=str(log), FAKE_HAS_SESSION="1")
@@ -2789,11 +2806,10 @@ def test_open_local_multi_picker(zsh, tmp_path, windows):
     assert "new-session" not in calls and "dev-web-3" not in calls
     args = semantic_chrome(log.read_text())
     assert "--multi" in args and "space:put" in args
-    for action in ("Enter open/Esc", "Tab ✓", "Ctrl-K kill"):
-        assert action in args, args
-    for control in ("Ctrl-F toggle", "Ctrl-X reset", "Ctrl-G agent"):
-        assert control in args
-    assert "Sessions" in args and "Unattached" in args and "Last turn" in args
+    for binding in ("enter:", "esc:abort", "tab:toggle", "ctrl-k:", "ctrl-f:", "ctrl-x:", "ctrl-g:"):
+        assert binding in args, binding
+    assert "Sessions" in args and "Filter  Paused" in args and "Last turn" in args
+    assert "current-footer" in args
 
 
 def test_open_picker_cancel_does_not_create_session(zsh, tmp_path):

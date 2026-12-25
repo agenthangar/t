@@ -861,7 +861,10 @@ def row_catalog(source, host):
     matched = {}
     for record in catalog.get('conversations', []):
         repo = record.get('repo')
-        if not repo or scopes.get(repo) or (repositories and repo not in missing):
+        # A legacy host can return a partial registry with a colliding alias.
+        # Retain membership by canonical repository for matching live paths,
+        # even when that repository is absent from its registry.
+        if not repo or scopes.get(repo):
             continue
         seen = matched.setdefault(repo, set())
         if len(seen) == len(paths):
@@ -1896,7 +1899,7 @@ class _Server(socketserver.ThreadingUnixStreamServer):
                 owner = False
         if owner:
             try:
-                result = self.workers.run([sys.executable, str(SOURCE/'bin/t'), '__cache-hydrate'],
+                result = self.workers.run([sys.executable, str(SOURCE / 'libexec/t_live_inventory.py')],
                                           input=json.dumps(payload), timeout=95,
                                           env=dict(_context_env(identity), T_DISCOVERY_COLLECTOR='1'))
                 if result.returncode:

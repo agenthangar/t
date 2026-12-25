@@ -47,7 +47,16 @@ def test_root_and_group_help_wrap_at_narrow_width(t_mod, monkeypatch):
     assert max(map(len, t_mod._group_help("session").splitlines())) <= 40
 
 
-@pytest.mark.parametrize("group", ["models", "issue", "session", "repo", "cursor", "hosts", "profile", "policy", "agent", "system"])
+def test_library_redirect_and_help_do_not_load_configuration(t_mod, monkeypatch, capsys):
+    monkeypatch.setattr(t_mod, "Config", lambda: pytest.fail("help loaded config"))
+    monkeypatch.setattr(t_mod, "_t_auto_update", lambda _: pytest.fail("help checked updates"))
+    assert t_mod.main(["models"]) == 2
+    assert "t config models list" in capsys.readouterr().err
+    assert t_mod.main(["help", "models"]) == 0
+    assert "Open the machine-wide model library" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("group", ["issue", "session", "repo", "cursor", "hosts", "profile", "policy", "agent", "system"])
 def test_bare_group_and_group_help_have_no_side_effects(t_mod, monkeypatch, capsys, group):
     monkeypatch.setattr(t_mod, "Config", lambda: pytest.fail("help loaded config"))
     assert t_mod.main([group]) == 0
