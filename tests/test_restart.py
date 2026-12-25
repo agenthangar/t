@@ -86,6 +86,7 @@ _t_restart_slot dev-api-1 "$dir" {SID} codex restart-inference 99999 '' /sample/
     result=run_shell(tmp_path,code)
     actions=log.read_text()
     assert (result.returncode==0)==(not failure),result.stderr
+    assert 'helper stop' not in actions
     assert actions.index('capture-pane')<actions.index('helper validate')
     if failure=='validate':
         assert 'signal -TERM' not in actions

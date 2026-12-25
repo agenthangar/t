@@ -2059,7 +2059,16 @@ _t_restart_client_only() {
 
 _t_restart_slot() {
   emulate -L zsh
-  local session="$1" dir="$2" sid="$3" agent="$4" mode="$5" expected_pid="${6:-}" expected_dead="${7:-}" force_token="${8:-}" expected_owner="${9:-}"
+  local session="$1" dir="$2" sid="$3" agent="$4" mode="$5" expected_pid="${6:-}" expected_dead="${7:-}" expected_owner="${9:-}"
+  # Argument eight is either an inference plan or a separately approved stop
+  # token. A model switch must never use its plan to force-stop a client.
+  local force_token= inference_receipt=
+  if [[ $mode == restart-inference ]]; then
+    [[ -z $expected_owner && -n ${8:-} ]] || return 1
+    inference_receipt=$8
+  else
+    force_token=${8:-}
+  fi
   [[ -z $expected_owner ]] || _dev_core_owner_matches "$session" "$expected_owner" "$sid" "$agent" "$expected_pid" || return 75
   local pane cpid up attempt snapshot old_remain actual_dir launch screen invalid_cwd=0 core_generation core_hook_cleanup core_hook_parent
   local cache="${XDG_CACHE_HOME:-$HOME/.cache}/t/restart" lock
