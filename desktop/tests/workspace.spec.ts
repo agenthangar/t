@@ -222,8 +222,8 @@ test("switching to a managed client keeps stale model overrides out of the reque
   await agent.selectOption("opencode");
   await expect(model).toHaveCount(0);
   await expect(dialog.getByText("Choose the model in OpenCode.")).toBeVisible();
-  await agent.focus();
-  await page.keyboard.press("ArrowDown");
+  // Type-ahead selects the option even on macOS, where arrows open the native menu.
+  await agent.press("a");
   await expect(agent).toHaveValue("aider");
   await expect(dialog.getByText("Choose the model in Aider.")).toBeVisible();
   await dialog.getByRole("button", { name: "Review command" }).click();
