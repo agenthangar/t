@@ -45,15 +45,15 @@ Supported workflows vary by agent; see the [support matrix](#agents).
 
 ## Install
 
-### Install the checkout alpha
+### Try the isolated beta
 
-This tag contains the December worktree consolidation. Install it in a dedicated checkout
-and keep that directory in place because the installer links to its files.
+Follow the [beta install and rollback guide](docs/beta.md) for
+[v0.6.24-beta.1](https://github.com/agenthangar/t/releases/tag/v0.6.24-beta.1).
+The beta has its own launcher, settings, agent data, and tmux sockets.
+Your existing `t` stays on its current version.
 
 ```sh
-git clone --depth 1 --branch v0.6.24-alpha.2 https://github.com/agenthangar/t.git "$HOME/t-alpha"
-"$HOME/t-alpha/install.sh"
-"$HOME/bin/t" --version
+"$HOME/.local/share/t-beta/bin/t-beta" --version
 ```
 
 ### Install the stable release

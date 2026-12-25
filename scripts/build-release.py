@@ -11,7 +11,7 @@ import tarfile
 
 VERSION = re.compile(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
 BETA_VERSION = re.compile(VERSION.pattern[:-2] + r"-beta\.[1-9][0-9]*\Z")
-BETA_FILES = {"bin/t-beta", ".t-beta-channel"}
+BETA_FILES = {"bin/t-beta", ".t-beta-channel", "docs/beta.md"}
 EXACT = {
     ".t-install-version", "install.sh", "t.plugin.zsh", "local.zsh.example",
     "LICENSE", "README.md", "docs/nosleep.md",

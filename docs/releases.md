@@ -12,6 +12,24 @@ Published tags and artifacts remain immutable. Existing releases through
 This is the project's pre-1.0 policy; revisit API compatibility rules explicitly
 when declaring 1.0.
 
+## Isolated integration beta
+
+Use the [beta guide](beta.md) to install or roll back the integration build.
+The [beta workflow](../.github/workflows/beta.yml) runs on the dedicated
+`cursor/beta-0.6.24` branch. It validates the exact commit against v0.6.23,
+including full Linux CI, the 90% coverage gate, both fzf versions, the desktop
+frontend and a real archive install and rollback.
+
+After preview approval, the release commit must begin with
+`Publish v0.6.24-beta.1 after full validation`. Other commits only validate.
+The publisher checks the release evidence, branch head and stable baseline,
+then verifies the uploaded draft before publishing it as a prerelease.
+The last job downloads the public assets and repeats the install checks.
+A retry requires rerunning **all jobs** on the same commit. If the tag or
+stable baseline changes, stop and reconcile it before choosing a new version.
+Never replace a published tag. The beta does not advance main, update the
+Homebrew formula, or approve any contributing pull request.
+
 ## Nightly releases
 
 The [Releases workflow](../.github/workflows/release.yml) runs daily at **09:17 UTC**
