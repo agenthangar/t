@@ -1,0 +1,119 @@
+"""Exercise the pinned beta payload without changing the developer's installation."""
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+from _install_helpers import REPO_ROOT, _seed_worktree, git
+from test_release_install import builder, release
+
+TAG = 'v0.6.24-beta.1'
+
+
+@pytest.fixture(scope='module')
+def package(tmp_path_factory):
+    work = tmp_path_factory.mktemp('beta')
+    repo = work / 'repo'
+    _seed_worktree(repo)
+    for name in builder.BETA_FILES:
+        shutil.copy2(REPO_ROOT / name, repo / name)
+    git('init', '-q', cwd=repo)
+    git('add', '.', cwd=repo)
+    git('-c', 'user.name=Tester', '-c', 'user.email=test@example.org', 'commit', '-qm', 'snapshot', cwd=repo)
+    archive = builder.build(TAG, repo, work / 'out', beta=True)
+    second = builder.build(TAG, repo, work / 'again', beta=True)
+    for name in ('t-beta.tar.gz', 'install-beta.py', 'SHA256SUMS'):
+        assert (archive.parent / name).read_bytes() == (second.parent / name).read_bytes()
+    for row in (archive.parent / 'SHA256SUMS').read_text().splitlines():
+        digest, name = row.split()
+        assert hashlib.sha256((archive.parent / name).read_bytes()).hexdigest() == digest
+    with pytest.raises(ValueError):
+        builder.build(TAG, repo, work / 'stable')
+    with pytest.raises(ValueError):
+        builder.build('v0.6.24', repo, work / 'unexpected', beta=True)
+    with pytest.raises(ValueError, match='version'):
+        release.extract_verified(archive.read_bytes(), work / 'stable', TAG)
+    return archive
+
+
+def isolated(home, *args, success=True):
+    env = {k: v for k, v in os.environ.items() if not k.startswith('COV_CORE_')}
+    env.update(HOME=str(home), ZDOTDIR=str(home), CODEX_HOME=str(home / 'real-codex'),
+               T_LOCAL_RC=str(home / 'real-local.zsh'), T_HOME=str(home / 'unrelated'),
+               XDG_STATE_HOME=str(home / 'real-state'), XDG_CONFIG_HOME=str(home / 'real-config'),
+               XDG_DATA_HOME=str(home / 'real-data'), XDG_CACHE_HOME=str(home / 'real-cache'),
+               TMUX_TMPDIR=str(home / 'stable-socket'), TMUX='/unavailable/test,1,1',
+               TMUX_PANE='%33', TERM='dumb', CI='1')
+    result = subprocess.run(args, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            cwd=home, env=env, timeout=35)
+    assert (result.returncode == 0) == success, result
+    return result
+
+
+def test_beta_isolation_and_rollback(package, tmp_path):
+    home = tmp_path / 'Home with spaces'
+    home.mkdir()
+    (home / 'bin').mkdir()
+    stable = home / 'bin/t'
+    stable.write_text('existing t')
+    (home / '.zshrc').write_text('exit 95')
+    (home / 'real-local.zsh').write_text('exit 96')
+    installer = [sys.executable, package.parent / 'install-beta.py']
+    args = [*installer, '--archive', package]
+    isolated(home, *args)
+    base = home / '.local/share/t-beta'
+    launcher = base / 'bin/t-beta'
+    runtime = base / 'versions' / TAG / 'runtime'
+    assert launcher.resolve() == runtime / 'bin/t-beta'
+    first = isolated(home, launcher, '--version')
+    assert first.stdout.startswith('t ' + TAG + '\n')
+    assert str(runtime.resolve()) in first.stdout
+    assert isolated(home, launcher, 'version').stdout == first.stdout
+    assert isolated(home, runtime / 'bin/t', '--version').stdout == first.stdout
+    assert 'USAGE' in isolated(home, launcher, '--help').stdout
+    assert 'install-beta.py' in isolated(home, runtime / 'install.sh', success=False).stderr
+    result = isolated(home, launcher, 'repo', 'list')
+    assert 'real-local.zsh' not in result.stdout
+    private = runtime.parent / 'home'
+    assert (private / '.zshrc').is_file()
+    sentry = private / 'session'
+    sentry.write_text('retain')
+    isolated(home, *args)
+    tampered = tmp_path / 'tampered'
+    tampered.write_bytes(package.read_bytes() + b'x')
+    assert 'checksum' in isolated(home, *installer, '--archive', tampered, success=False).stderr
+    assert launcher.resolve() == runtime / 'bin/t-beta'
+    isolated(home, *installer, '--rollback')
+    isolated(home, *installer, '--rollback')
+    assert not os.path.lexists(launcher)
+    assert stable.read_text() == 'existing t'
+    assert (home / '.zshrc').read_text() == 'exit 95'
+    assert {p.name for p in home.iterdir()} == {'.local', 'bin', '.zshrc', 'real-local.zsh'}
+    assert sentry.read_text() == 'retain'
+    assert runtime.is_dir()
+    (runtime / 'libexec/t_dev.py').unlink()
+    assert 'differs' in isolated(home, *args, success=False).stderr
+    assert not os.path.lexists(launcher)
+
+
+@pytest.mark.parametrize('symlink', [False, True])
+def test_beta_preserves_other_commands(package, tmp_path, symlink):
+    link = tmp_path / '.local/share/t-beta/bin/t-beta'
+    link.parent.mkdir(parents=True)
+    for folder in (link.parent, link.parent.parent):
+        folder.chmod(0o700)
+    other = tmp_path / 'other'
+    other.write_text('keep')
+    if symlink:
+        link.symlink_to(other)
+    else:
+        link.write_text('keep')
+    installer = [sys.executable, package.parent / 'install-beta.py']
+    for args in (['--archive', package], ['--rollback']):
+        result = isolated(tmp_path, *installer, *args, success=False)
+        assert 'unrelated' in result.stderr
+        assert link.read_text() == 'keep'

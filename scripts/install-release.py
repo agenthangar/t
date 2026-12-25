@@ -410,7 +410,7 @@ def beta_main(argv=None):
         fcntl.flock(lock, fcntl.LOCK_EX)
         if link.is_symlink():
             old = Path(os.readlink(link))
-            if (old.parent.name != 'bin' or old != versions / old.parents[2].name / 'runtime/bin/t-beta'
+            if (len(old.parents) < 3 or old.parent.name != 'bin' or old != versions / old.parents[2].name / 'runtime/bin/t-beta'
                     or not BETA_VERSION.fullmatch(old.parents[2].name)):
                 raise ValueError('refusing to replace an unrelated command')
         elif link.exists():
@@ -437,7 +437,7 @@ def beta_main(argv=None):
             extract_verified(archive, stage, tag)
             if not os.access(stage / 'bin/t-beta', os.X_OK) or not (stage / '.t-beta-channel').is_file():
                 raise ValueError('beta launcher missing')
-            if root.is_symlink() or (root.exists() and not trees_match(stage, root)):
+            if root.is_symlink() or (root.exists() and (not trees_match(stage, root) or not trees_match(root, stage))):
                 raise ValueError('installed beta differs, refusing to overwrite it')
             if not root.exists():
                 stage.rename(root)

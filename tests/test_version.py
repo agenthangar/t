@@ -2,7 +2,6 @@
 
 import os
 from pathlib import Path
-import shutil
 import subprocess
 
 import pytest
@@ -20,7 +19,7 @@ def invoke(binary, args, home, cwd, *, shell=False):
     command = [str(binary), *args]
     if shell:
         command = ['zsh', '-f', '-c', 'source "$1"; shift; t "$@"',
-                   'version-test', str(ROOT / 'zsh/shim.zsh'), *args]
+                   'version-test', str(binary.resolve().parents[1] / 't.plugin.zsh'), *args]
     return subprocess.run(command, env=env, cwd=cwd, capture_output=True, text=True, timeout=20)
 
 
@@ -35,10 +34,9 @@ def test_version_and_help_in_installations(sandbox, tmp_path, installation, shel
         expected = 't v1.2.3\n'
     else:
         checkout = tmp_path / 'checkout'
-        (checkout / 'bin').mkdir(parents=True)
+        from _install_helpers import _seed_worktree
+        _seed_worktree(checkout)
         binary = checkout / 'bin/t'
-        shutil.copy2(ROOT / 'bin/t', binary)
-        shutil.copytree(ROOT / 'libexec', checkout / 'libexec', ignore=shutil.ignore_patterns('__pycache__'))
         def git(*args):
             return subprocess.check_output(['git', '-C', str(checkout), *args], text=True).strip()
         git('init', '-q')
