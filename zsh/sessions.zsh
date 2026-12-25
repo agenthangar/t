@@ -1651,8 +1651,40 @@ _dev_list_remote() {
 # "idle — no conversation") has no conversation to interrupt, so kill it without
 # the prompt. Mirrors _dev_list's two-signal distinction; without it `dev kill`
 # prompted "Claude is live there" for the very sessions ls calls idle.
+# Private stable metadata and ownership checks for reviewed desktop mutations.
+_dev_core_owner_metadata() {
+  local sid agent cpid _DEV_PS_AT=0
+  sid=$(_dev_session_sid "$1")
+  agent=$(_dev_agent_of_session "$1")
+  cpid=$(_dev_session_claude_pid "$1")
+  printf '%s\t%s\t%s\n' "$sid" "$agent" "$cpid"
+}
+
+_dev_core_owner_matches() {
+  local session="$1" expected="$2" sid="${3:-}" agent="${4:-}" cpid="${5:-}" actual _DEV_PS_AT=0
+  actual=$(tmux -u display-message -p -t "=$session:" $'#{pid}\t#{session_id}\t#{pane_id}\t#{pane_pid}\t#{session_path}' 2>/dev/null) || return 75
+  [[ $actual == $expected ]] || return 75
+  [[ $(_dev_core_owner_metadata "$session") == "$sid"$'\t'"$agent"$'\t'"$cpid" ]] || return 75
+}
+
+_dev_core_tmux_effect() {
+  local expected="$1" command="$2" generation="${3:-}" output process_condition
+  local -a identity; identity=("${(@ps:\t:)expected}")
+  process_condition="#{==:#{pane_pid},$identity[4]}"
+  if [[ -n $generation ]]; then
+    # macOS tmux clears pane_pid when its process exits. Only the post-stop
+    # respawn path may accept that state. A pane-local hook changes this marker
+    # on ANY intervening respawn, including a replacement that has also exited.
+    process_condition="#{&&:#{==:#{pane_dead},1},#{&&:#{==:#{@t_core_restart_generation},$generation},#{&&:#{==:#{CLAUDE_RESUME_ID},$4},#{&&:#{==:#{DEV_AGENT},$5},#{||:$process_condition,#{==:#{pane_pid},}}}}}}"
+  fi
+  local condition="#{&&:#{==:#{pid},$identity[1]},#{&&:#{==:#{session_id},$identity[2]},#{&&:#{==:#{pane_id},$identity[3]},$process_condition}}}"
+  output=$(tmux if-shell -F -t "$identity[2]" "$condition" "$command" 'display-message -p T_CORE_STALE') || return 75
+  [[ $output != T_CORE_STALE ]] || return 75
+}
+
 _dev_kill_one() {
-  local session="$1" force="$2" agent
+  local session="$1" force="$2" agent expected="${3:-}" expected_sid="${4:-}" expected_agent="${5:-}" expected_client="${6:-}"
+  [[ -z $expected ]] || _dev_core_owner_matches "$session" "$expected" "$expected_sid" "$expected_agent" "$expected_client" || return 75
   if [[ ${T_MCP_DETACHED:-0} == 1 ]]; then
     local self_sid=$(_dev_self_sid) owner_sid=$(_dev_session_sid "$session")
     if [[ ( -n $self_sid && $self_sid == $owner_sid ) || $(_dev_tmux_session_of_pid $$) == $session ]]; then
@@ -1673,6 +1705,7 @@ _dev_kill_one() {
   local wt sid
   wt=$(tmux display-message -p -t "=$session:" '#{session_path}') || return 1
   sid=$(_dev_session_sid "$session")
+  [[ -z $expected ]] || _dev_core_owner_matches "$session" "$expected" "$expected_sid" "$expected_agent" "$expected_client" || return 75
   _t_lifecycle_run close "$session" "$wt" "$sid" "$agent" || return $?
   print -r -- "Killed $session"
   return 0
@@ -3176,6 +3209,10 @@ _t_dev() {
     # resume logging if it stopped (e.g. after server restart)
     tmux pipe-pane -t "=$session:" -o "cat >> $logfile"
     _dev_recovery_watch "$session"
+    if [[ ${T_CORE_DETACH:-} == 1 ]]; then
+      [[ -n ${T_CORE_RESULT:-} ]] && print -r -- "$session" > "$T_CORE_RESULT"
+      return 0
+    fi
     _t_session_attach "$session" "$live_agent" || {
       print -u2 -- "t open: could not attach $session; inspect $logfile"
       return 1
@@ -3199,6 +3236,10 @@ _t_dev() {
     local agent_note=; [[ $agent != claude ]] && agent_note=" · $agent"
     echo "Starting $session in $dir$agent_note (logging to $logfile)"
     _dev_new_session "$session" "$dir" "$branch" "$skip_prepare" "$agent" '' '' '' "$new_workspace" || return 1
+    if [[ ${T_CORE_DETACH:-} == 1 ]]; then
+      [[ -n ${T_CORE_RESULT:-} ]] && print -r -- "$session" > "$T_CORE_RESULT"
+      return 0
+    fi
     _t_session_attach "$session" "$agent" || {
       print -u2 -- "t open: $session did not remain available; inspect $logfile"
       return 1

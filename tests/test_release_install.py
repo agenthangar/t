@@ -14,7 +14,6 @@ import tarfile
 import pytest
 
 from _install_helpers import runtime_assets
-from _install_helpers import ASSETS
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("t_release_installer", ROOT / "scripts/install-release.py")

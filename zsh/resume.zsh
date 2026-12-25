@@ -1103,6 +1103,13 @@ _t_resume() {
     pick=${visible[1]}
     f=("${(@ps:\t:)pick}")
     [[ $f[8] == history && ${f[14]:--} != - ]] || { print -u2 't resume: no verified last close; no conversation was resumed'; return 1; }
+  elif [[ ${T_CORE_DETACH:-} == 1 && -n ${T_CORE_RESUME_SID:-} ]]; then
+    pick=
+    for c in "${(@)visible}"; do
+      f=("${(@ps:\t:)c}")
+      [[ $f[3] == $T_CORE_RESUME_SID ]] && { pick=$c; break; }
+    done
+    [[ -n $pick ]] || { print -u2 -- 't resume: selected conversation is no longer available'; return 1; }
   elif [[ -z $discovery_notice && ${_T_RESUME_REQUIRE_PICKER:-} != 1 && $T_PICKER_UNIFIED != 1 && ( -z $slot || ! -t 0 || ! -t 1 ) ]] && (( $#visible == 1 )) && \
      { (( ! hidden_live || $#cands == 1 )) || [[ ! -t 0 || ! -t 1 ]]; } && \
      f=("${(@ps:\t:)visible[1]}") && [[ $f[7] == - || ( -t 0 && -t 1 ) ]]; then
@@ -1195,6 +1202,12 @@ _t_resume() {
   # failures stop the batch with a visible summary and ready-session hints.
   [[ $T_RESUME_LAST == 1 ]] && T_RESUME_LAST_CLOSED=${f[14]:--}
   local -a picks; picks=("${(@f)pick}")
+  if (( $#picks > 1 )); then
+    if [[ ${T_CORE_DETACH:-} == 1 ]]; then
+      print -u2 -- 't resume: select one exact conversation for a headless resume'
+      return 1
+    fi
+  fi
   # Check the whole selection before the first revive or attachment.
   for pick in "${(@)picks}"; do
     f=("${(@ps:\t:)pick}")
@@ -1474,6 +1487,10 @@ _t_resume() {
     print -u2 -- 't mcp: separate windows require a local tmux session; no action was started'
     return 1
   fi
+  if [[ ${T_CORE_DETACH:-} == 1 && $loc != - && $loc != here ]]; then
+    print -u2 -- 't resume: this owner requires explicit terminal review'
+    return 1
+  fi
   if [[ $loc == fg:* ]]; then
     echo "That conversation is live as foreground $lalias — attaching."
     if [[ $loc == fg:here ]]; then _dev_open_fg "$lalias"
@@ -1574,6 +1591,10 @@ _t_resume() {
     _t_warn "$repo $slot: launch failed; this conversation was not resumed"
     return $resume_rc
   }
+  if [[ ${T_CORE_DETACH:-} == 1 ]]; then
+    [[ -n ${T_CORE_RESULT:-} ]] && print -r -- "$session" > "$T_CORE_RESULT"
+    return 0
+  fi
   if [[ ${T_MCP_DETACHED:-0} == 1 ]]; then
     _t_session_attach "$session" "$agent" fresh
   elif [[ -z $TMUX && -t 0 && -t 1 ]]; then
@@ -2038,8 +2059,9 @@ _t_restart_client_only() {
 
 _t_restart_slot() {
   emulate -L zsh
-  local session="$1" dir="$2" sid="$3" agent="$4" mode="$5" expected_pid="${6:-}" expected_dead="${7:-}" force_token="${8:-}"
-  local pane cpid up attempt snapshot old_remain actual_dir launch screen invalid_cwd=0
+  local session="$1" dir="$2" sid="$3" agent="$4" mode="$5" expected_pid="${6:-}" expected_dead="${7:-}" force_token="${8:-}" expected_owner="${9:-}"
+  [[ -z $expected_owner ]] || _dev_core_owner_matches "$session" "$expected_owner" "$sid" "$agent" "$expected_pid" || return 75
+  local pane cpid up attempt snapshot old_remain actual_dir launch screen invalid_cwd=0 core_generation core_hook_cleanup core_hook_parent
   local cache="${XDG_CACHE_HOME:-$HOME/.cache}/t/restart" lock
   # Do not reuse a process snapshot captured by another command in this shell.
   local _DEV_PS_AT=0
@@ -2187,10 +2209,50 @@ _t_restart_slot() {
       }
     fi
     if [[ -n $cpid ]]; then _t_restart_client_only "$cpid" || return 1; fi
+    [[ -z $expected_owner ]] || _dev_core_owner_matches "$session" "$expected_owner" "$sid" "$agent" "$expected_pid" || return 75
     old_remain=$(tmux show-options -A -p -v -t "$pane" remain-on-exit) || return 1
-    tmux set-environment -t "=$session" CLAUDE_RESUME_ID "$sid" || return 1
-    tmux set-environment -t "=$session" DEV_AGENT "$agent" || return 1
-    tmux set-option -p -t "$pane" remain-on-exit on || return 1
+    if [[ -n $expected_owner ]]; then
+      local -a owner_identity; owner_identity=("${(@ps:\t:)expected_owner}")
+      local core_setup="set-environment -t ${(q)owner_identity[2]} CLAUDE_RESUME_ID ${(q)sid}; set-environment -t ${(q)owner_identity[2]} DEV_AGENT ${(q)agent}; set-option -p -t ${(q)pane} remain-on-exit on"
+      # Older tmux retains the exited pane PID but has no pane-created hook.
+      # Keep the full PID guard there; an empty PID is never accepted without
+      # the generation hook. Probe support before changing or stopping anything.
+      if tmux show-hooks -g pane-created >/dev/null 2>&1; then
+      [[ -z $(tmux show-options -p -v -t "$pane" @t_core_restart_generation 2>/dev/null) ]] || return 1
+      # Temporarily wrap the whole effective array: invalidation MUST precede
+      # every user hook, including a blocking pane-local hook. Preserve the
+      # original local array exactly so inherited hooks remain inherited later.
+      # set-hook -R resolves the effective pane hook and would recurse here.
+      local hook_line hook_name hook_value local_hooks
+      local_hooks=$(tmux show-options -p -t "$pane" pane-created)
+      core_hook_cleanup="set-hook -pu -t ${(q)pane} pane-created"
+      if [[ -n $local_hooks ]]; then
+        [[ $local_hooks != pane-created ]] || core_hook_cleanup+="; set-hook -p -t ${(q)pane} pane-created ''"
+        while IFS= read -r hook_line; do
+          hook_name=${hook_line%% *}
+          [[ $hook_name == 'pane-created['*']' ]] || continue
+          hook_value=$(tmux show-options -pv -t "$pane" "$hook_name") || return 1
+          core_hook_cleanup+="; set-hook -p -t ${(q)pane} ${(q)hook_name} ${(q)hook_value}"
+        done <<< "$local_hooks"
+      fi
+      while IFS= read -r hook_line; do
+        hook_name=${hook_line%% *}; hook_name=${hook_name%\*}
+        [[ $hook_name == 'pane-created['*']' ]] || continue
+        hook_value=$(tmux show-options -Apv -t "$pane" "$hook_name") || return 1
+        [[ -z $hook_value ]] || core_hook_parent+="; $hook_value"
+      done <<< "$(tmux show-options -Ap -t "$pane" pane-created)"
+      core_generation="$$-$RANDOM-$RANDOM"
+      local generation_hook="set-option -p -t ${(q)pane} @t_core_restart_generation changed-$core_generation$core_hook_parent"
+      core_setup+="; set-option -p -t ${(q)pane} @t_core_restart_generation $core_generation; set-hook -p -t ${(q)pane} pane-created ${(q)generation_hook}"
+      fi
+      # A setup error can follow a successful earlier tmux subcommand. Preserve
+      # uncertainty rather than reporting a pre-effect rejection in that case.
+      _dev_core_tmux_effect "$expected_owner" "$core_setup" || return 1
+    else
+      tmux set-environment -t "=$session" CLAUDE_RESUME_ID "$sid" || return 1
+      tmux set-environment -t "=$session" DEV_AGENT "$agent" || return 1
+      tmux set-option -p -t "$pane" remain-on-exit on || return 1
+    fi
     if [[ -n $cpid ]]; then
       if [[ -n $force_token ]]; then
         # Only the separately confirmed immutable client token authorizes KILL.
@@ -2207,7 +2269,13 @@ _t_restart_slot() {
         # kill -0 still succeeds, but a verified Z state cannot run an agent.
         # An unknown or unreadable process state keeps the pane reserved.
         # No -k: tmux must refuse if anything is still running in this pane.
-        if [[ $mode == restart-inference ]]; then
+        if [[ -n $expected_owner ]]; then
+          local core_launch="zsh -lic ${(q)launch}"
+          # We already stopped the old client. A failed post-stop guard is an
+          # uncertain outcome, never a pre-effect rejection safe to replay.
+          [[ $(tmux display-message -p -t "=$session:" '#{session_path}') == $dir ]] || return 1
+          _dev_core_tmux_effect "$expected_owner" "respawn-pane -t ${(q)pane} -c ${(q)dir} ${(q)core_launch}; set-option -p -t ${(q)pane} remain-on-exit ${(q)old_remain}" "$core_generation" "$sid" "$agent" || return 1
+        elif [[ $mode == restart-inference ]]; then
           python3 "$T_HOME/libexec/t_session_inference.py" released "$inference_receipt" || return 1
           tmux set-environment -u -t "=$session" CLAUDE_RESUME_ID || return 1
           # Retain the new pane if its local runtime cannot start; never turn a
@@ -2223,6 +2291,12 @@ _t_restart_slot() {
     print -u2 -- 't restart: the old client or its pane has not exited; no second client was started. Inspect with t session open.'
     return 75
   } always {
+    if [[ -n $core_generation ]]; then
+      # Only clean our marker on the captured server/session/pane generation.
+      # A replacement server reusing numeric pane IDs must remain untouched.
+      local cleanup_condition="#{&&:#{==:#{pid},$owner_identity[1]},#{&&:#{==:#{session_id},$owner_identity[2]},#{&&:#{==:#{pane_id},$owner_identity[3]},#{||:#{==:#{@t_core_restart_generation},$core_generation},#{==:#{@t_core_restart_generation},changed-$core_generation}}}}}"
+      tmux if-shell -F -t "$pane" "$cleanup_condition" "$core_hook_cleanup; set-option -pu -t ${(q)pane} @t_core_restart_generation" '' 2>/dev/null
+    fi
     rmdir "$lock" 2>/dev/null
   }
 }

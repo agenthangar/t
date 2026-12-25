@@ -13,6 +13,8 @@ import time
 
 import pytest
 
+from _terminal_attrs import terminal_attrs_equal
+
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'libexec'))
@@ -542,10 +544,14 @@ def picker(t_mod):
                 private_tmux = shlex.join(['tmux', '-S', socket])
                 screen_check = (private_tmux + ' display-message -p "#{alternate_on}:#{mouse_any_flag}:#{mouse_sgr_flag}" > "$HOME/screen-modes"\n'
                                 + private_tmux + ' capture-pane -p > "$HOME/restored-screen"\n')
-            script = (prefix + 'stty -g > "$HOME/terminal-before"\n'
+            snapshot_code = ('import json, termios; attrs = termios.tcgetattr(0); '
+                             'attrs[6] = [value[0] if isinstance(value, bytes) else value '
+                             'for value in attrs[6]]; print(json.dumps(attrs))')
+            terminal_snapshot = shlex.quote(sys.executable) + ' -c ' + shlex.quote(snapshot_code)
+            script = (prefix + terminal_snapshot + ' > "$HOME/terminal-before"\n'
                       + picker_cmd + redirect + '\n'
                       'printf "%s" "$?" > "$HOME/status"\n'
-                      'stty -g > "$HOME/terminal-after"\n'
+                      + terminal_snapshot + ' > "$HOME/terminal-after"\n'
                       + screen_check + 'printf done > "$HOME/done"\n')
             if profile.startswith('public-unified-invalidated'):
                 script += 'sleep 30\n'
@@ -608,9 +614,9 @@ def picker(t_mod):
                 time.sleep(.05)
             assert (root / 'done').exists()
             assert (root / 'status').read_text() == str(status)
-            before = (root / 'terminal-before').read_text()
-            after = (root / 'terminal-after').read_text()
-            assert terminal_state(before) == terminal_state(after), (before, after)
+            before = json.loads((root / 'terminal-before').read_text())
+            after = json.loads((root / 'terminal-after').read_text())
+            assert terminal_attrs_equal(before, after), (before, after)
             if (root / 'screen-modes').exists():
                 assert (root / 'screen-modes').read_text().strip() == '0:0:0'
                 restored = (root / 'restored-screen').read_text()
