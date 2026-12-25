@@ -978,6 +978,19 @@ def pr_color(text, symbol):
     return f'\033[{PR_COLORS[symbol]}m{text}\033[0m' if symbol in PR_COLORS else text
 
 
+def unified_details(fields):
+    views = os.environ.get('T_PICKER_VIEWS')
+    try:
+        if views and (Path(views) / unified_picker.PR_PREVIEW).read_text() == 'details' and len(fields) >= 18:
+            model = next((v[6:] for v in fields[19:-1] if v.startswith('model=')), '-')
+            status = WORK_STATUS.get(fields[15], WORK_STATUS['unknown'])[1]
+            values = (fields[5], 'Agent  ' + fields[9], 'Model  ' + model, 'Work status  ' + status)
+            return '\n'.join(''.join(c for c in value if c.isprintable()) for value in values)
+    except FileNotFoundError:
+        pass
+    return pr_details(fields)
+
+
 def pr_details(fields):
     refs = unified_picker.pull_requests(fields)
     title = f'PRs  Shift-↑/↓  {key_labels("Esc", compact=True)} back'
@@ -1242,7 +1255,7 @@ if __name__ == '__main__':
         print(f'{title}\n\nAgent  {agent}\nWork status  {WORK_STATUS.get(status, WORK_STATUS["unknown"])[1]}')
         sys.exit(0)
     if sys.argv[1] == '--unified-pr-details':
-        print(pr_details(sys.argv[2].split('\t')))
+        print(unified_details(sys.argv[2].split('\t')))
         sys.exit(0)
     if sys.argv[1] == '--resume-mark':
         print(mark_resume(sys.stdin.read()))

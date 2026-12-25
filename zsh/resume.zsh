@@ -476,13 +476,15 @@ _t_resume() {
   # is running ANYWHERE becomes a live row pointing at its owner.
   # live_sid[sid] = loc \t alias \t slot \t summary \t agent, loc = here | <host>
   # | fg:<host> (a foreground owner: alias = its `t open` label, slot = -).
-  local -A live_sid live_sid_agent live_sid_cwd live_owner_sid live_owner_state
-  local _lh _ls _lc _ln _lst _lctx _lsm _lag2 _extras
-  while IFS=$'\t' read -r _lh _ls _lc _ln _lst _lctx _lsm _lag2 _extras; do
+  local -A live_sid live_sid_agent live_sid_cwd live_owner_sid live_owner_state live_owner_model
+  local _lh _ls _lc _ln _lst _lctx _lsm _lag2 _lmodel _extras
+  while IFS=$'\t' read -r _lh _ls _lc _ln _lst _lctx _lsm _lag2 _lmodel _extras; do
     [[ -n $_ln ]] || continue
     [[ $_lh == local ]] && _lh=here
     live_owner_state[$_lh/$_ln]=$_lst
     live_owner_state[fg:$_lh/$_ln]=$_lst
+    live_owner_model[$_lh/$_ln]=${_lmodel:--}
+    live_owner_model[fg:$_lh/$_ln]=${_lmodel:--}
     [[ -n $_ls && $_ls != - ]] || continue
     live_sid_cwd[$_ls]=$_lc
     live_sid_agent[$_ls]=${_lag2:-claude}
@@ -492,7 +494,7 @@ _t_resume() {
     else
       live_sid[$_ls]="$_lh"$'\t'"${_ln%-*}"$'\t'"${_ln##*-}"$'\t'"$_lsm"$'\t'"${_lag2:-claude}"
     fi
-  done < <(print -r -- "$live_all" | cut -f1-8)
+  done < <(print -r -- "$live_all" | cut -f1-9)
   remote_rows=$(print -r -- "$all_rows" | awk -F'\t' '$1 != "local"')
   # Local live titles, keyed by short session name (dev- prefix stripped).
   local -A local_sum local_agent; local _lsn _lsum _lag
@@ -756,7 +758,7 @@ _t_resume() {
 
   if [[ $T_PICKER_UNIFIED == 1 && $T_RESUME_LAST != 1 ]]; then
     local owner_repo owner_alias owner_slot owner_location owner_key
-    while IFS=$'\t' read -r _lh _ls _lc _ln _lst _lctx _lsm _lag2 _extras; do
+    while IFS=$'\t' read -r _lh _ls _lc _ln _lst _lctx _lsm _lag2 _lmodel _extras; do
       [[ -n $_ln && $_lst != app ]] || continue
       owner_location=$_lh
       [[ $_lh != local ]] || owner_location=here
@@ -1031,6 +1033,7 @@ _t_resume() {
       else owner_label="${${f[8]:#-}:-$f[1]}-$f[2]"; fi
       cands[$i]+=$'\t'"${live_owner_state[$f[7]/$owner_label]:--}"$'\t'"${resume_hosts[$f[1]/$agent/$f[3]/$f[4]]:--}"
       [[ -z $T_PICKER_PERIOD_DAYS ]] || cands[$i]+=$'\t'"${recency[i]}"
+      [[ $f[7] == - ]] || cands[$i]+=$'\t'"model=${live_owner_model[$f[7]/$owner_label]:--}"
     else
       if [[ -n ${pr_second[i]} ]]; then
         printf -v pr_display '%s%*s  %s%*s%s' "$pr_display" $(( first_width - pr_first_width[i] )) '' \

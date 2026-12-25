@@ -612,11 +612,11 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
             return True
         finally:
             stopped.set(); reader.join()
-    def show_pr_preview(picker, focused_row, show):
+    def show_pr_preview(picker, focused_row, show, mode="pull-requests"):
         nonlocal preview_visible
         path = directory / PR_PREVIEW
         if show:
-            path.touch()
+            path.write_text(mode)
         else:
             path.unlink(missing_ok=True)
         render(directory, 'resume', 'focus', int(os.environ['T_PICKER_HEADER_WIDTH']),
@@ -652,8 +652,12 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
             matches = before['matches']
             position = before['position']
             focused_row = matches[position]['text'] if 0 <= position < len(matches) else ''
-            if preview_visible and operation in ('escape', 'pull-requests'):
+            if preview_visible and operation in ('escape', 'pull-requests', 'details'):
                 show_pr_preview(picker, focused_row, False)
+                return
+            if operation == 'details':
+                if focused_row:
+                    show_pr_preview(picker, focused_row, True, operation)
                 return
             if operation == 'pull-requests':
                 if len(pull_requests(focused_row.split('\t'))) > 1:
@@ -815,8 +819,8 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                         if pending_close.exists():
                             to_child.extend(event)
                             continue
-                        if unified and not pasted and event == b'\x16':
-                            update(operation='pull-requests')
+                        if unified and not pasted and event in (b'\x16', b'\x1f'):
+                            update(operation='details' if event == b'\x1f' else 'pull-requests')
                             continue
                         if unified and not pasted and event in HORIZONTAL_KEYS:
                             operation = HORIZONTAL_KEYS[event]
