@@ -566,9 +566,9 @@ def bounded_snapshot(cfg, *, initial=None, explicit=True, usable=None, wait_if_e
                 view = wait_for_refresh(cfg, view, timeout=None, usable=complete, **options)
         if view.get('_list_direct_specs') and not view.get('unavailable'):
             view = hydrate_local(cfg, view, roots, slot, prefer_cached=prefer_cached)
-        elif not _unified_browse() and 'rows' in options['fields'] and any(
+        elif read_local_details and not _unified_browse() and 'rows' in options['fields'] and any(
                 'live_revision' in h for h in view.get('hosts', [])):
-            view = hydrate_local(cfg, view, roots, slot, options.get('row_projection'))
+            view = hydrate_local(cfg, view, roots, slot, options.get('row_projection'), prefer_cached=prefer_cached)
         pending = view.get('loading') or any(host.get('refreshing') for host in view.get('hosts', []))
         if wait_if_empty and not explicit and pending and not view.get('unavailable') and not is_usable(view):
             latest = wait_for_refresh(cfg, view, usable=is_usable, **options)

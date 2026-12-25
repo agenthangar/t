@@ -198,7 +198,7 @@ BEHAVIORS = {
         'during_work': ('Local: during work', 'Run relevant local checks as implementation progresses and report results. Keep required checks and repository validation rules intact.'),
         'before_preview': ('Local: before preview', 'Run relevant local checks before exposing the local preview and report results. Keep required checks and repository validation rules intact.'),
         'before_pr': ('Local: before PR', 'Run relevant local checks before pushing or opening a pull request and report results. Keep required checks and repository validation rules intact.'),
-        'pr_ci': ('On PR CI', 'Use the pull request\'s required CI for shared smoke, security and contract checks; reserve full regression and coverage validation for nightly or explicit manual runs. Keep required checks and branch protections intact; explicit task instructions and repository rules remain authoritative.'),
+        'pr_ci': ('On PR CI', 'Use the pull request\'s required CI for validation. Do not run routine local test, lint, coverage or compilation suites during planning, previews, imports or implementation, or add a local full-suite gate before opening the PR. A list of required checks does not by itself require local execution or change this timing. Before running a local validation command, identify the explicit user request or specific repository rule requiring it locally at that point, and state that reason. Preview approval remains separate. After opening the PR, monitor required CI and resolve failures before merge. Keep required checks and branch protections intact; explicit task instructions and repository rules remain authoritative.'),
     }},
 }
 
@@ -2165,7 +2165,8 @@ def _stage_text(policy, tool='codex', design_source=None):
                      'untracked inputs with `--include PATH`. Select targets with `--target NAME`, '
                      '`--os linux|macos` or `--capability NAME`. Inspect durable results with '
                      '`t runners runs inspect ID`; retrieve complete retained logs with `t runners runs logs ID`. '
-                     'Route focused tests through the selected runner. Before pushing or opening a PR, run the repository-defined shared essential-flow smoke selection on the configured snapshot runner. '
+                     'Route focused tests through the selected runner.')
+    parts.append('Where the repository requires pre-push validation, run its shared essential-flow smoke selection on the configured snapshot runner. '
                      'After integrating main or resolving merge conflicts, invalidate previous smoke evidence and rerun that same selection on the resolved code before pushing. '
                      'A failing smoke run blocks the push. Retain the runner receipt with its tested snapshot and source commit; never reuse pre-conflict evidence. '
                      'Do not substitute a broad local regression suite. Preserve required CI, security and command-contract checks, sandbox HOME/XDG, isolated tmux and worktree safety. '

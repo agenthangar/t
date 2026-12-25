@@ -1137,7 +1137,7 @@ def recover(argv, chosen, cwd, lifecycle_observer=None):
     while True:
         directory = root / str(attempt)
         directory.mkdir(mode=0o700)
-        checkpoint = Checkpoint(directory, cwd, chosen.get('cloud_retry_seconds', RETRY_WINDOW), seed=seed, handoff=handoff)
+        checkpoint = Checkpoint(directory, cwd, seed=seed, handoff=handoff)
         attempt += 1
         def cloud_monitor(cp, frontend, terminal):
             if not cp.due():

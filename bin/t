@@ -7301,6 +7301,15 @@ class _RailUI:
         text = title.upper() + separator + detail
         return f"{self.rail}    {st.b}{st.c}{self.clip(text, self.cols() - 8)}{st.r}"
 
+    def menu_group(self, display, label, section=None, *, gap=False, previous=None):
+        back = label == "Back" or label.startswith("Back to ")
+        if back and previous in self._reset_keys:
+            return
+        if (back or gap or section is not None) and display and display[-1][0] != self.rail:
+            display.append((self.rail, self._back_gap if back and not gap and section is None else None))
+        if section:
+            display.append((self.section(section), None))
+
     def row(self, label, value=None, *, selected=False, mark=None, label_width=0, accent='', styled_label=None, muted_value=False, value_gap=3):
         """Style only after clipping plain text: ANSI codes never count as columns."""
         st, width = self.st, self.cols()
@@ -7347,28 +7356,6 @@ class _RailUI:
             chip = self.swatch(color, self.clip(text, max(1, width - 12)))
             return self.row(label, selected=selected) + [f"{self.rail}      {chip}"]
         chip = self.swatch(color, text)
-        pointer = f"{self.st.c}▸{self.st.r}" if selected else " "
-        focus = self.st.focus if selected else ""
-        return [f"{self.rail}  {pointer} {focus}{label}{self.st.r}  {chip}"]
-
-    def swatch(self, color, text):
-        if not self.st.r or color == 'default':
-            return f"[{text}]"
-        red, green, blue = (int(color[i:i + 2], 16) for i in (1, 3, 5))
-        channels = [channel / 255 for channel in (red, green, blue)]
-        linear = [channel / 12.92 if channel <= .04045 else ((channel + .055) / 1.055) ** 2.4
-                  for channel in channels]
-        luminance = sum(weight * channel for weight, channel in zip((.2126, .7152, .0722), linear))
-        foreground = 30 if luminance > .179 else 97
-        return f"[\033[48;2;{red};{green};{blue}m\033[{foreground}m{text}{self.st.r}]"
-
-    def swatch_row(self, label, color, *, selected=False):
-        """Use an independently styled swatch next to its label."""
-        width = self.cols()
-        text = _workflow_color_label(color)
-        chip = self.swatch(color, text)
-        if 12 + _display_width(label) + len(text) > width:
-            return self.row(label, selected=selected) + [f"{self.rail}      {chip}"]
         pointer = f"{self.st.c}▸{self.st.r}" if selected else " "
         focus = self.st.focus if selected else ""
         return [f"{self.rail}  {pointer} {focus}{label}{self.st.r}  {chip}"]
@@ -7588,11 +7575,6 @@ class _RailUI:
                                 previous=rows[n - 1][0] if n else None)
                 if is_reset and display and display[-1][0] != self.rail:
                     display.append((self.rail, None))
-                if key in sections:
-                    if display:
-                        display.append((self.rail, None))
-                    if sections[key]:
-                        display.append((self.section(sections[key]), None))
                 if table_keys and key == table_keys[0]:
                     display.append((f"{self.rail}    {self.st.y}{table_header}{self.st.r}", None))
                 mark = ("◼" if n in marks else "◻") if multi else row_marks.get(key)
