@@ -2297,7 +2297,11 @@ def test_public_open_reveals_and_scrolls_associated_prs(picker):
     # movement in both the middle and the last page of the list.
     wait('Shift-↑/↓', columns=46, focused='PR details', absent=('fixture/backend#12',),
          ordered=('fixture/api#81', 'fixture/drafts#82'))
-    keys(*(['S-Down'] * 10))
+    # The first real scroll must survive the replacement preview as well.
+    keys('S-Down')
+    wait('fixture/conflicts#83', columns=46, absent=('fixture/api#81',),
+         ordered=('fixture/drafts#82', 'fixture/conflicts#83'))
+    keys(*(['S-Down'] * 9))
     wait('fixture/backend#', absent=('fixture/api#81', 'fixture/backend#12'), columns=46)
     keys(*(['S-Down'] * 10))
     wait('fixture/backend#12', columns=46)

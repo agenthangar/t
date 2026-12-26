@@ -831,6 +831,18 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                             and restored['totalCount'] == len(positions)):
                         picker.request(f'pos({destination})')
                     time.sleep(.005)
+                if unified and preview_visible and 0 <= restored['position'] < len(restored['matches']):
+                    # A resize reflows the old preview before fzf loads the new
+                    # row. Scrolling that temporary page is lost on replacement.
+                    # Keep input queued until the replacement has flushed. Bound
+                    # the wait in case a tiny terminal hides the preview.
+                    row = restored['matches'][restored['position']]['text']
+                    shown = directory / 'preview-row'
+                    until = time.monotonic() + 1
+                    while time.monotonic() < until and process.poll() is None:
+                        if shown.exists() and shown.read_text() == row:
+                            break
+                        time.sleep(.005)
             if unified and operation in ('expand', 'collapse', 'query-focus') and projected:
                 position_path = directory / 'open-position'
                 picker.request(f'pos({int(position_path.read_text())})')

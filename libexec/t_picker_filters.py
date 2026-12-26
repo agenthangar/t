@@ -576,7 +576,7 @@ def write_changed(path, text):
             return
     except FileNotFoundError:
         pass
-    if path.name in ('current', 'current-header', 'last-closed-row', 'search-restore', 'open-focus'):
+    if path.name in ('current', 'current-header', 'last-closed-row', 'search-restore', 'open-focus', 'preview-row'):
         # fzf and the terminal relay can read these while a callback is running.
         with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as staged:
             staged.write(text)
@@ -1370,7 +1370,11 @@ if __name__ == '__main__':
         print(f'{title}\n\nAgent  {agent}\nWork status  {WORK_STATUS.get(status, WORK_STATUS["unknown"])[1]}')
         sys.exit(0)
     if sys.argv[1] == '--unified-pr-details':
-        print(unified_details(sys.argv[2].split('\t')))
+        print(unified_details(sys.argv[2].split('\t')), flush=True)
+        # fzf can repaint the old preview at the new width while this
+        # replacement is starting. Identify the row we actually emitted.
+        if views := os.environ.get('T_PICKER_VIEWS'):
+            write_changed(Path(views) / 'preview-row', sys.argv[2])
         sys.exit(0)
     if sys.argv[1] == '--resume-mark':
         print(mark_resume(sys.stdin.read()))
