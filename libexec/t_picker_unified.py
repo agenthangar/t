@@ -178,6 +178,10 @@ def change_mark(directory, row, *, remove=False):
     elif not remove:
         keys.append(key)
     write_marks(directory, keys)
+    # Legacy fzf can finish a pending search reload after Tab or right-click
+    # and discard its own toggle. Reconcile after this key in the relay, even
+    # when no more input or host updates arrive.
+    (directory / 'marks-reload').touch()
 
 
 def marked_rows(directory):

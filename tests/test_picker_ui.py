@@ -229,6 +229,8 @@ def picker(t_mod):
             elif profile == 'multi':
                 picker_cmd = '_t_fzf_multi open "Saved sessions" --delimiter="$(printf "\\t")" --with-nth=-1 --prompt="multi > " < "$HOME/default"'
             prefix = f'. {shlex.quote(str(ROOT / "ui/fzf.sh"))}\n'
+            if (root / 'reset-native-mark.sh').exists():
+                prefix = '. "$HOME/reset-native-mark.sh"\n'
             redirect = ' > "$HOME/selected"'
             if profile in ('public-resume-refresh', 'public-resume-last', 'public-cold-open',
                            'public-compressed-open', 'public-compressed-resume'):
@@ -658,6 +660,14 @@ _t_resume_history_candidates() {
             shim.chmod(0o700)
             env['PATH'] = directory + os.pathsep + env['PATH']
             return root / 'drop-ack'
+        def reset_native_mark():
+            # Reproduce the selection loss from a delayed legacy fzf reload
+            # without relying on scheduler timing. Keep the real fzf event loop.
+            source = (ROOT / 'ui/fzf.sh').read_text()
+            changed = source.replace("+toggle'", "+toggle+deselect-all'")
+            assert changed != source
+            (root / 'reset-native-mark.sh').write_text(changed)
+        keys.reset_native_mark = reset_native_mark
         keys.enable_ack_drop = enable_ack_drop
         keys.resize = lambda width, height: tmux('resize-window', '-x', str(width), '-y', str(height))
         keys.saved_resume_row = saved_resume_row
@@ -1893,6 +1903,19 @@ def test_unified_marks_survive_filters_and_title_search(picker, outcome):
             assert [row.split('\t')[2] for row in finish()] == ['live-api']
             return
     assert [row.split('\t')[2] for row in finish()] == ['live-api', 'rotate']
+
+
+@pytest.mark.fzf_compat
+def test_search_mark_recovers_from_a_late_native_reset_without_more_input(picker):
+    start, wait, keys, finish = picker
+    keys.reset_native_mark()
+    start(profile='unified', mode='resume', width=120, height=36)
+    wait('Fix token refresh', focused='Fix token refresh')
+    keys('token')
+    wait('open> token', focused='Fix token refresh', ordered=('1/1 (0)',))
+    keys('Tab')
+    wait('1 marked', focused='Fix token refresh', ordered=('1/1 (1)',))
+    assert [row.split('\t')[2] for row in finish()] == ['live-api']
 
 
 @pytest.mark.fzf_compat
