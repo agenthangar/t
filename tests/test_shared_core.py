@@ -643,6 +643,15 @@ def test_reviewed_idle_slot_close_preserves_empty_owner_contract(lifecycle):
     assert not (base / 'agents.log').exists()
 
 
+def test_desktop_command_fixture_matches_current_cli(core):
+    fixture = json.loads((ROOT / 'desktop/tests/fixtures/core-protocol.json').read_text())
+    for section in ('initialize', 'snapshot'):
+        assert fixture[section]['capabilities'] == core.capabilities(), (
+            'Regenerate the desktop command fixture with '
+            'python3 desktop/scripts/generate-protocol-fixture.py'
+        )
+
+
 def test_upstream_standalone_share_has_real_reviewed_routes(core):
     catalog = {item['method']: item['command'] for item in core.capabilities()}
     assert catalog['share.send'] == ['share']
