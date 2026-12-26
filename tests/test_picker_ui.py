@@ -841,7 +841,7 @@ def test_empty_public_resume_can_refresh_in_a_short_terminal(picker):
     assert 'Ctrl-U' in screen and 'Ctrl-B Last closed' in screen
     keys.saved_resume_row(1, 'First Task')
     keys('C-u')
-    screen = wait('1/1 (0)', absent=['No matching conversations'])
+    screen = wait('1/1 (0)', absent=['No matching conversations'], focused='')
     assert '▸' in screen and 'TITLE' in screen
     assert finish('Escape', status=130) == []
 
@@ -1145,7 +1145,9 @@ def test_open_search_details_stay_hidden_in_wide_and_resized_terminals(picker, s
     inset = 6 if '--header-border' in capabilities else 7
     width = 160 if stale_columns is None else 420
     start(profile='public-open', width=width, stale_columns=stale_columns)
-    screen = wait('1/1 (0)', absent=('Last turn:',), min_width=width - inset)
+    # The result count and full-width header can precede the first row.
+    screen = wait('1/1 (0)', absent=('Last turn:',), min_width=width - inset,
+                  focused='No conversation recorded')
     assert screen.count('No conversation recorded') == 1
     keys('C-a')
     wait('2/2 (0)')
@@ -1405,7 +1407,7 @@ def test_open_kill_temporarily_locks_query_then_accepts_typing(picker):
 def test_list_sort_filter_query_and_cancel_at_terminal_sizes(picker, width, height):
     start, wait, keys, finish = picker
     start(profile='list-rich', mode='list', width=width, height=height)
-    screen = wait('2/2 (0)')
+    screen = wait('2/2 (0)', focused='Newest task')
     assert 'Newest task' in screen and '▸' in screen
     for letter in (() if width <= 48 else ('T', 'R', 'G', 'O', 'V')):
         assert 'Alt-' + letter in screen or 'M-' + letter in screen
@@ -1417,7 +1419,7 @@ def test_list_sort_filter_query_and_cancel_at_terminal_sizes(picker, width, heig
     keys('-l', 'claude')
     wait('1/')
     keys('Enter')
-    screen = wait('1/1 (0)', absent=loading)
+    screen = wait('1/1 (0)', absent=loading, focused='Older task')
     assert 'agent=claude' in screen and 'Older task' in screen and '▸' in screen
     keys('-l', 'Older')
     wait('list > Older')
