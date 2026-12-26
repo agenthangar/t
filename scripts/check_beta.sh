@@ -48,3 +48,5 @@ test ! -e "$beta"
 test "$(cat "$home/bin/t")" = "stable t"
 test "$(cat "$home/.zshrc")" = "exit 95"
 printf 'Verified isolated install, read-only commands, rollback and stable state for %s\n' "$tag"
+
+python3 "$(dirname "$0")/check_beta_session.py" "$out"
