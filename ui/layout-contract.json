@@ -10,6 +10,7 @@
         "tests/test_tui.py::test_unset_gap_checklist_keeps_viewport_focus_and_action_visible",
         "tests/test_tui.py::test_primary_enter_hint_preserves_action_on_narrow_terminal",
         "tests/test_offline_recovery.py::test_recovery_picker_uses_shared_viewport",
+        "tests/test_session_cache_preview.py::test_management_preview_keyboard",
         "tests/test_tui.py::test_reset_row_keeps_gap_and_amber_label",
         "tests/test_tui.py::test_menu_footer_actions_share_group",
         "tests/test_design_geometry.py::test_rail_columns_keep_coordinates",
@@ -194,6 +195,7 @@
       ],
       "tests": [
         "tests/test_memory_recovery.py::test_waiting_controls_shared_layout",
+        "tests/test_session_models.py::test_picker_unavailable_refresh_details_and_explicit_retry",
         "tests/test_memory_recovery.py::test_short_memory_menu_shows_remeasure_and_back",
         "tests/test_memory_recovery.py::test_waiting_controls_isolated_tmux"
       ]

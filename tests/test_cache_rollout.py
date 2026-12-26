@@ -112,7 +112,7 @@ def test_both_legacy_generations_share_client_and_stale_launcher_cannot_start(in
         monkeypatch.setenv(key, str(repo.parent/key))
     monkeypatch.delenv('TMUX', raising=False)
     for name in ('t_session_cache.py', 't_live_inventory.py', 't_session_discovery.py',
-                 't_config_path.py', 't_history.py'):
+                 't_config_path.py', 't_history.py', 't_watch.py'):
         shutil.copyfile(REPO_ROOT/'libexec'/name, repo/'libexec'/name)
     managed = subprocess.Popen([sys.executable, str(repo/rollout.HELPER), 'serve-managed'],
                                env={k: v for k, v in os.environ.items() if not k.startswith('COV_CORE_')})
