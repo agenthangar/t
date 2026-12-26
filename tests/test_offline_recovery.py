@@ -58,7 +58,9 @@ def test_ready_model_is_immediate_action(offline):
 
 
 @pytest.mark.parametrize('width,height',[(80,24),(44,20),(32,12),(120,12)])
-def test_recovery_picker_uses_shared_viewport(offline,t_mod,width,height):
+@pytest.mark.parametrize('platform',['linux','darwin'])
+def test_recovery_picker_uses_shared_viewport(offline,t_mod,width,height,platform,monkeypatch):
+    monkeypatch.setattr(t_mod.sys,'platform',platform)
     from test_tui import make_ui
     ui=make_ui(t_mod,['right','j','enter'],width,height)
     assert offline.choose_local(ui,{'catalogue':lambda **kw:{'models':models()}},policy()) is None

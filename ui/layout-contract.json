@@ -9,6 +9,7 @@
         "tests/test_tui.py::test_picker_notice_keeps_focused_choice_visible",
         "tests/test_tui.py::test_unset_gap_checklist_keeps_viewport_focus_and_action_visible",
         "tests/test_tui.py::test_primary_enter_hint_preserves_action_on_narrow_terminal",
+        "tests/test_offline_recovery.py::test_recovery_picker_uses_shared_viewport",
         "tests/test_tui.py::test_reset_row_keeps_gap_and_amber_label",
         "tests/test_tui.py::test_menu_footer_actions_share_group",
         "tests/test_design_geometry.py::test_rail_columns_keep_coordinates",

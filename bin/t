@@ -18273,7 +18273,7 @@ def _main(argv):
             return 0
         return IMPLEMENTED["eval"](Config(), parser.parse_args(argv))
     if argv == ["models"] and not (sys.stdin.isatty() and sys.stdout.isatty()):
-        return cmd_models(None, parser.parse_args(argv))
+        return IMPLEMENTED["models"](None, parser.parse_args(argv))
     if len(argv) == 1 and argv[0] in COMMAND_GROUPS and argv[0] not in ("config", "mcp", "models"):
         print(_group_help(argv[0]), end="")
         return 0
