@@ -32,7 +32,7 @@ WORK_STATUS = {'unfinished': ('↻', 'Work in progress'), 'complete': ('✓', 'C
                'unknown': ('?', 'Unknown (no session work report)')}
 RESUME_MARK_ROLES = {'?': 'action', '●': 'primary', '✓': 'primary', '↶': 'heading', '↻': 'warning', '↗': 'progress'}
 RESUME_AGENTS = {'codex': ('>_', 'agent-codex'), 'claude': ('*', 'agent-claude'),
-                 'cursor': ('<>', 'key')}
+                 'cursor': ('<>', 'key'), 'opencode': ('OC', 'progress'), 'aider': ('AD', 'primary')}
 
 
 def metadata(source, profile):
@@ -591,7 +591,7 @@ def resume_legend(width, short, color, *, attached=True):
     work = '↻ WIP' if width < 64 or short else '↻ work in progress'
     status = (['● attached'] if attached else []) + [close, work, '✓ complete', '? work unknown', '↗ preview']
     prs = ['↴ merged', '○ open', '◌ draft', '! conflict', '× closed', '? unknown', '- no PR']
-    agents = {glyph: (name.capitalize(), role) for name, (glyph, role) in RESUME_AGENTS.items()}
+    agents = {glyph: ('OpenCode' if name == 'opencode' else name.capitalize(), role) for name, (glyph, role) in RESUME_AGENTS.items()}
     if short:
         return [line for line in pack(status, width, '  ')] if not color else [
             '  '.join(resume_mark(part) for part in line.split('  ')) for line in pack(status, width, '  ')]
@@ -601,6 +601,12 @@ def resume_legend(width, short, color, *, attached=True):
     lines = []
     for label, entries, style in groups:
         prefix = f'{label:<6}  '
+        # Keep the focused row visible above the details panel when the
+        # agent legend fits on one line with a single space between entries.
+        if (label == 'Agent'
+                and display_width(prefix + ' '.join(entries)) <= width < display_width(prefix + '  '.join(entries))):
+            lines.append(prefix + ' '.join(style(entry) if color else entry for entry in entries))
+            continue
         for i, line in enumerate(pack(entries, width - len(prefix), '  ')):
             formatted = '  '.join(style(part) for part in line.split('  ')) if color else line
             lines.append((prefix if not i else ' ' * len(prefix)) + formatted)

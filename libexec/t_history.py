@@ -29,6 +29,7 @@ _codex_rows = _CODEX_STORE["rows"]
 _LIFECYCLE = runpy.run_path(str(Path(__file__).with_name("t_lifecycle.py")))
 _CLIENT_STOP = runpy.run_path(str(Path(__file__).with_name('t_client_stop.py')))
 
+MANAGED = _LIFECYCLE['MANAGED']
 VERSION = 1
 PARSER_VERSION = 9
 _DISPLAY = runpy.run_path(str(Path(__file__).with_name('t_session_details.py')))
@@ -42,7 +43,7 @@ _SORT = runpy.run_path(str(Path(__file__).with_name('t_session_sort.py')))
 SORT_MODES = tuple(_SORT['SAVED_SORTS'])
 _THEME = runpy.run_path(str(Path(__file__).with_name('t_picker_theme.py')))
 
-AGENT_GLYPHS = {'codex': '⬡', 'claude': '✱', 'slot': '·', 'revision': '·'}
+AGENT_GLYPHS = {'codex': '⬡', 'claude': '✱', 'opencode': 'OC', 'aider': 'AD', 'slot': '·', 'revision': '·'}
 
 SID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,199}\Z')
 REPO_IDENTITY = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*\Z')
@@ -144,8 +145,10 @@ def private_write(path, data):
 
 
 def validate(record):
-    if not isinstance(record, dict) or record.get('agent') not in ('codex', 'claude') or not isinstance(record.get('sid'), str) or not SID.fullmatch(record['sid']) or not isinstance(record.get('repo'), str) or not record['repo']:
+    if not isinstance(record, dict) or record.get('agent') not in ('codex', 'claude', *MANAGED['AGENTS']) or not isinstance(record.get('sid'), str) or not SID.fullmatch(record['sid']) or not isinstance(record.get('repo'), str) or not record['repo']:
         raise HistoryError('invalid conversation identity')
+    if record['agent'] in MANAGED['AGENTS'] and not MANAGED['SID'].fullmatch(record['sid']):
+        raise HistoryError('invalid managed session identity')
     if not isinstance(record.get('updated', 0), (int, float)) or not math.isfinite(record.get('updated', 0)) or not 0 <= record.get('updated', 0) <= 253402300799:
         raise HistoryError('invalid history timestamp')
     if 'last_turn' in record:
@@ -633,6 +636,13 @@ def pr_output_line(output):
 
 
 def transcript(path, agent, previous=None, *, metadata_only=False):
+    if agent in MANAGED['AGENTS']:
+        try:
+            record = MANAGED['metadata'](path, agent, path.stem)
+        except (ValueError, OSError) as exc:
+            raise HistoryError('invalid managed conversation snapshot') from exc
+        record['_scan'] = dict(parser=PARSER_VERSION, inode=path.stat().st_ino)
+        return record
     record = dict(agent=agent, sid='', title='', summary='', summary_source='unknown', model='-', model_source='unknown', interface='unknown', updated=0, associations=[], prs=[], mentions=[])
     state = previous.get('_scan', {}) if previous else {}
     if previous and state.get('offset', 0) <= path.stat().st_size:
@@ -895,7 +905,7 @@ def format_row(row, width=80):
     turn = turn[:16] if width >= 100 else turn[5:16] if width >= 32 else turn[5:10]
     turn = turn or '-'
     values = [status, ui, glyph + ' ' + display['model'], display['host'], display['slot'], turn]
-    show_turn = row['agent'] in ('codex', 'claude')
+    show_turn = row['agent'] in ('codex', 'claude', *MANAGED['AGENTS'])
     columns = picker_columns(width, show_turn)
     if width < 60:
         slot = display['slot'].rsplit('-', 1)[-1]
@@ -1205,6 +1215,7 @@ class HistoryCommand:
                 continue
         paths = {}
         for root, pattern, agent, archived in (
+                *((MANAGED['root']() / tool, '*.json', tool, False) for tool in MANAGED['AGENTS']),
                 (claude / 'projects', '*/*.jsonl', 'claude', False),
                 (codex / 'sessions', '**/rollout-*.jsonl', 'codex', False),
                 (codex / 'archived_sessions', '**/rollout-*.jsonl', 'codex', True)):
@@ -1529,6 +1540,12 @@ class HistoryCommand:
         home = Path.home()
         codex = Path(os.environ.get('CODEX_HOME') or home / '.codex')
         native_names = _CODEX_STORE['session_names'](codex)
+        for agent in MANAGED['AGENTS']:
+            for path in (MANAGED['root']() / agent).glob('*.json'):
+                try:
+                    self.ingest(self.store.scan(path, agent, metadata_only=metadata_only), alias, path)
+                except (HistoryError, OSError):
+                    continue
         for directory, pattern, agent in [(home / '.claude/projects', '*/*.jsonl', 'claude'),
                                            (codex / 'sessions', '**/rollout-*.jsonl', 'codex'),
                                            (codex / 'archived_sessions', '**/rollout-*.jsonl', 'codex')]:
@@ -1801,7 +1818,7 @@ class HistoryCommand:
             private_write(snapshot, rows)
             terminal = shutil.get_terminal_size((80, 24))
             width = max(12, terminal.columns - (16 if terminal.columns > 60 else 12))
-            sortable = all(row['agent'] in ('codex', 'claude') for row in rows)
+            sortable = all(row['agent'] in ('codex', 'claude', *MANAGED['AGENTS']) for row in rows)
             default_sort = 'closed' if any(_SORT['closed_epoch'](r) != float('-inf') for r in rows) else 'turn'
             sort, sort_enabled = getattr(self, 'picker_sort', (default_sort, True)) if sortable else ('updated', True)
             notice = getattr(self, 'discovery_notice', '')
@@ -1901,6 +1918,8 @@ class HistoryCommand:
                 basename = Path(source['path']).name
                 if row['agent'] == 'codex' and (not basename.startswith('rollout-') or row['sid'] not in basename):
                     raise HistoryError('remote Codex rollout filename does not match its identity')
+                if row['agent'] in MANAGED['AGENTS'] and basename != row['sid'] + '.json':
+                    raise HistoryError('remote conversation filename does not match its identity')
                 destination = self.store.directory / 'transcripts' / row['agent'] / basename
                 destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 remote = self.cfg.hosts[source['host']] + ':' + source['path']
@@ -2233,12 +2252,17 @@ class HistoryCommand:
 
     def install_transcript(self, row, source, destination):
         before = source.lstat()
-        data = source.read_bytes()
-        if source.is_symlink() or not self.verify_source(transcript(source, row['agent']), row):
+        if source.is_symlink() or not source.is_file() or not self.verify_source(transcript(source, row['agent']), row):
             raise HistoryError('selected transcript changed or is a symlink; no session started')
+        data = source.read_bytes()
         after = source.lstat()
         if (before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns) or source.read_bytes() != data:
             raise HistoryError('selected transcript changed during verification; no session started')
+        if row['agent'] in MANAGED['AGENTS']:
+            try:
+                return Path(MANAGED['install'](row['agent'], row['sid'], data))
+            except (ValueError, OSError) as exc:
+                raise HistoryError(str(exc)) from exc
         if row['agent'] == 'codex':
             codex_home = str(Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex'))
             if row.get('archived'):
@@ -2806,7 +2830,7 @@ def prepared_association(sid, workspace, consumer='unknown'):
 
 def capture_association(sid, agent, workspace, transcript_path='', event='launch', interface='unknown'):
     """Capture launch evidence locally before an agent can change the checkout."""
-    if not SID.fullmatch(sid) or agent not in ('claude', 'codex'):
+    if not SID.fullmatch(sid) or agent not in ('claude', 'codex', *MANAGED['AGENTS']):
         return
     prepared = prepared_association(sid, workspace, interface) if event == 'launch' else None
     if prepared:
@@ -2850,7 +2874,7 @@ def publish_association(value):
         store.merge(value)
     finally:
         store.close()
-    if transcript_path:
+    if transcript_path and value['agent'] not in MANAGED['AGENTS']:
         try:
             collector = runpy.run_path(str(Path(__file__).with_name('t_mcp_policy.py')))['collect_observations']
             workspace = next((item['workspace'] for item in value.get('associations', [])

@@ -55,7 +55,7 @@ def test_config_rejects_non_model_input(t_mod, model):
 
 
 def test_config_refuses_unknown_tool(t_mod):
-    with pytest.raises(ValueError, match="choose claude or codex"):
+    with pytest.raises(ValueError, match="choose claude, codex, opencode or aider"):
         t_mod._config_text("", defaults("cursor", {}))
 
 
@@ -427,7 +427,7 @@ def test_config_main_menu_shows_repo_aliases(t_mod, config_cli, monkeypatch):
         assert label == "Local settings"
         assert kwargs["values"]["repos"] == "api, t"
         assert [key for key, _ in rows] == [
-            "tool", "trust", "background", *t_mod.AGENTS, "local", "workflow", "runners",
+            "tool", "trust", "background", *t_mod.CONFIGURABLE_AGENTS, "local", "workflow", "runners",
             "mcp", "repos", "worktrees", "hosts", "beam", "nosleep", "edit", "cancel",
         ]
         assert kwargs["sections"] == {
@@ -437,7 +437,7 @@ def test_config_main_menu_shows_repo_aliases(t_mod, config_cli, monkeypatch):
         assert dict(rows)["workflow"] == "Workflows ›"
         assert kwargs['primary'][:2] == ('s', 'SAVE CHANGES')
         assert kwargs['shortcuts'] == {'s': 'save'}
-        collections = {"background", *t_mod.AGENTS, "local", "workflow", "runners", "mcp", "repos", "worktrees", "hosts", "nosleep"}
+        collections = {"background", *t_mod.CONFIGURABLE_AGENTS, "local", "workflow", "runners", "mcp", "repos", "worktrees", "hosts", "nosleep"}
         assert {key for key, text in rows if text.endswith(" ›")} == collections
         return "cancel"
     ui.pick = pick
@@ -518,7 +518,7 @@ def test_config_group_navigation_retains_focus(t_mod, config_cli, monkeypatch):
 def test_local_worker_entry_keeps_shared_manager(t_mod, config_cli, monkeypatch):
     from test_tui import make_ui
     cfg, local = config_cli
-    ui = make_ui(t_mod, ['j'] * (3 + len(t_mod.AGENTS)) + ['enter', 'q'], 100, 30)
+    ui = make_ui(t_mod, ['j'] * (3 + len(t_mod.CONFIGURABLE_AGENTS)) + ['enter', 'q'], 100, 30)
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     original = t_mod.runpy.run_path
     visited = []
@@ -540,7 +540,7 @@ def test_config_grouped_menu_narrow_navigation(t_mod, config_cli, monkeypatch, w
     cfg.models = {agent: "long-model-name-with-context-window" for agent in t_mod.AGENTS}
     before = t_mod._config_state(cfg)
     # Visit each row in both directions without entering settings or saving.
-    moves = len(t_mod.AGENTS) + 14
+    moves = len(t_mod.CONFIGURABLE_AGENTS) + 14
     ui = make_ui(t_mod, ["j"] * moves + ["k"] * moves + ["q"], width, height)
     monkeypatch.setattr(t_mod, "_RailUI", lambda: ui)
     assert t_mod._config_wizard(cfg) is None
@@ -1656,7 +1656,7 @@ def test_config_local_conflict_does_not_overwrite_or_open_worker(t_mod, local_co
 def test_config_local_continuation_uses_shared_narrow_viewport(t_mod, local_continuation, monkeypatch, width, height):
     from test_tui import make_ui
     cfg, local, opened, _, _ = local_continuation
-    ui = make_ui(t_mod, ['j', 'enter', 'k', 'enter'] + ['j'] * (2 + len(t_mod.AGENTS)) + ['enter'] * 3 + ['q'], width, height)
+    ui = make_ui(t_mod, ['j', 'enter', 'k', 'enter'] + ['j'] * (2 + len(t_mod.CONFIGURABLE_AGENTS)) + ['enter'] * 3 + ['q'], width, height)
     monkeypatch.setattr(t_mod, '_RailUI', lambda: ui)
     assert t_mod._config_wizard(cfg) is None
     assert len(opened) == 1 and 'T_AUTO_TRUST=1' in local.read_text()

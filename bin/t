@@ -115,7 +115,10 @@ def _current_local_rc():
     """Resolve the shell's selected local config, including a cached bridge path."""
     return _resolve_local_rc(config=CONFIG, fallback=ZSHRC_LOCAL)
 
-AGENTS = ("claude", "codex")   # the closed set a dev slot can run (the zsh _dev_agent_valid twin)
+MANAGED_AGENTS = ("opencode", "aider")
+WORKFLOW_TOOLS = ("codex", "claude", "cursor", *MANAGED_AGENTS)
+CONFIGURABLE_AGENTS = ("claude", "codex")
+AGENTS = (*CONFIGURABLE_AGENTS, *MANAGED_AGENTS)   # the closed set a dev slot can run (the zsh _dev_agent_valid twin)
 
 
 def _unquote(v):
@@ -2136,7 +2139,7 @@ def _config_assignment(key, value):
     if key == "T_TERMINAL_CLOSE_RETRY_MINUTES" and not _cleanup_interval(value):
         raise ValueError("Enter whole minutes from 1 to 1,439.")
     if (key == "DEV_AGENT_DEFAULT" or key.startswith("DEV_AGENT[")) and value not in AGENTS:
-        raise ValueError("choose claude or codex")
+        raise ValueError("choose claude, codex, opencode or aider")
     if key.startswith("DEV_MODEL[") and value and not _MODEL_ID.fullmatch(value):
         raise ValueError("model IDs must contain no spaces or shell commands")
     if key.startswith("DEV_EFFORT[") and value and not _EFFORT_ID.fullmatch(value):
@@ -2621,7 +2624,7 @@ def _config_model_menu(ui, cfg, agent, catalogs, setting="model", default_label=
 
 def _config_summary(agent, models, overrides):
     lines = [f"Default tool: {agent}"]
-    lines += [f"{a} model: {models.get(a) or 'tool default'}" for a in AGENTS]
+    lines += [f"{a} model: {models.get(a) or 'tool default'}" for a in CONFIGURABLE_AGENTS]
     lines.append("Applies to new t sessions on this machine (tmux and --fg).")
     if overrides:
         lines.append("Repo tool overrides still win: " + ", ".join(
@@ -2841,7 +2844,7 @@ def _workflow_cfg_helper(cfg):
 
 def _workflow_selected_tool(cfg, args, alias=None):
     tool = getattr(args, "workflow_tool", None) or getattr(cfg, "agents", {}).get(alias) or getattr(cfg, "agent_default", "codex")
-    if tool not in ("codex", "claude", "cursor"):
+    if tool not in WORKFLOW_TOOLS:
         raise ValueError(f"unsupported workflow tool {tool!r}")
     return tool
 
@@ -3381,7 +3384,7 @@ def _workflow_policy_menu(ui, cfg, helper, repository=None, name=None, entry=())
                       helper["resolved"](document, repository))
             alias = next((alias for alias, path in cfg.repos.items() if os.path.realpath(path) == repository), None)
             agent = getattr(cfg, "_workflow_tool", getattr(cfg, "agents", {}).get(alias, getattr(cfg, "agent_default", "codex")))
-            if agent not in ("codex", "claude", "cursor"):
+            if agent not in WORKFLOW_TOOLS:
                 agent = "codex"
             defaults = policy.get("session_defaults", {}).get(agent, {})
             stages = helper["model_stages"](policy)
@@ -3401,15 +3404,15 @@ def _workflow_policy_menu(ui, cfg, helper, repository=None, name=None, entry=())
                 if stage_index is not None:
                     rows.insert(stage_index + 3, (('stage_model', expanded_stage[2]), '    Model settings ›'))
             rows.append(('session_backgrounds', 'Session colors ›'))
-            if not local_only:
+            if not local_only and agent not in MANAGED_AGENTS:
                 rows.append(("stages_enabled", "Use multiple models"))
             rows += [(stage, _workflow_stage_title(stage))
                      for stage in stages if stage not in dict(palette_stages)]
-            if "implementation" not in stages and not local_only:
+            if "implementation" not in stages and not local_only and agent not in MANAGED_AGENTS:
                 rows += [("main_model", "Lead model")]
                 if agent != "cursor":
                     rows.append(("main_effort", "Lead reasoning effort"))
-            if not local_only:
+            if not local_only and agent not in MANAGED_AGENTS:
                 rows.append(("main_speed", "Lead speed"))
             if agent == "codex":
                 rows.append(("inference", "Inference & routing ›"))
@@ -3418,7 +3421,8 @@ def _workflow_policy_menu(ui, cfg, helper, repository=None, name=None, entry=())
             rows.append(("job_watching", "Job watching ›"))
             if helper["PERMISSIONS"]:
                 rows.append(("permissions", "Permissions ›"))
-            rows.append(('mcp', 'MCP servers ›'))
+            if agent not in MANAGED_AGENTS:
+                rows.append(('mcp', 'MCP servers ›'))
             rows += [("instructions", "Text instructions ›")]
             rows += [("edit", "Advanced JSON editor"), ("reset", "Reset workflow to defaults")]
             if name:
@@ -3720,7 +3724,7 @@ def _config_runners(ui, cfg):
     _workflow_session(cfg)
     while True:
         tool = ui.pick("Test runners", [("all_hosts", "Use a registered host for all workflows ›"),
-                                       *((tool, tool.title() + " ›") for tool in _workflow()["TOOLS"]), ("back", "Back")])
+                                       *((tool, ("OpenCode" if tool == "opencode" else tool.title()) + " ›") for tool in _workflow()["TOOLS"]), ("back", "Back")])
         if tool == "all_hosts":
             action = _config_all_runner_hosts(ui, cfg)
             if action:
@@ -3773,7 +3777,7 @@ def _config_workflow(ui, cfg, repo=None):
     _workflow_session(cfg)
     last = getattr(cfg, "agents", {}).get(repo) or getattr(cfg, "agent_default", "codex")
     while True:
-        rows = [(tool, tool.title() + " ›") for tool in _workflow()["TOOLS"]] + [("back", "Back")]
+        rows = [(tool, ("OpenCode" if tool == "opencode" else tool.title()) + " ›") for tool in _workflow()["TOOLS"]] + [("back", "Back")]
         tool = ui.pick("Workflow tool" + (" · " + repo if repo else ""), rows,
                        default=next((i for i, row in enumerate(rows) if row[0] == last), 0))
         if tool in (None, "back"):
@@ -4276,7 +4280,7 @@ def _workflow_hub(ui, cfg, standalone=False, shell_pending=False):
     last = getattr(cfg, "agent_default", "codex")
     while True:
         pending = _workflow_pending(cfg) or shell_pending
-        rows = [(tool, tool.title() + " ›") for tool in helper["TOOLS"]] + [("back", "Cancel" if standalone else "Back to config")]
+        rows = [(tool, ("OpenCode" if tool == "opencode" else tool.title()) + " ›") for tool in helper["TOOLS"]] + [("back", "Cancel" if standalone else "Back to config")]
         values = {tool: _workflow_hub_scope_summary(helper, cfg._workflow_document, tool, repository,
                     configured=(cfg._workflow_before is not None or cfg._workflow_activate or
                                 helper["tool_document"](cfg._workflow_document, tool) !=
@@ -4995,7 +4999,7 @@ def _config_wizard(cfg, workflows_only=False, workflow_target=None):
                         ("background", "Background agents ›")]
                 values = {"tool": edited.agent_default}
                 values["trust"] = ("enabled" if edited.auto_trust == "1" else "disabled") + (" (T_NO_TRUST overrides)" if os.environ.get(_TRUST_NO_ENV) else "")
-                for a in AGENTS:
+                for a in CONFIGURABLE_AGENTS:
                     rows.append((a, f"{a.title()} settings ›"))
                     values[a] = f"{edited.models.get(a) or 'tool default'} · {edited.efforts.get(a) or 'default'} effort"
                     if edited.fast.get(a) == "1":
@@ -5194,7 +5198,7 @@ def _config_wizard(cfg, workflows_only=False, workflow_target=None):
                     if picked is not None:
                         edited.auto_trust = picked
                 elif choice == "tool":
-                    options = [(a, f"{a}" + ("" if shutil.which(a) else f" (install with t install {a})"))
+                    options = [(a, f"{a}" + ("" if shutil.which(a) else f" (install with t agent install {a})"))
                                for a in AGENTS]
                     picked = ui.pick("Default tool (repo overrides still win)", options,
                                      default=AGENTS.index(edited.agent_default) if edited.agent_default in AGENTS else 0)
@@ -6042,7 +6046,7 @@ def cmd_config(cfg, args):
         return _cmd_workflow(cfg, args)
     if args.show:
         print("\n".join(_config_summary(cfg.agent_default, cfg.models, cfg.agents)))
-        for agent in AGENTS:
+        for agent in ("claude", "codex"):
             print(f"{agent} effort: {cfg.efforts.get(agent) or 'tool default'}")
             print(f"{agent} speed: {_config_speed_label(cfg.fast.get(agent))}")
         print(f"Local worker: t config local --show (setup: t config local)")
@@ -8047,7 +8051,8 @@ _CODEX_HOOK_REVIEW = (
 )
 
 
-INSTALL_AGENTS = ("claude", "codex", "cursor")
+LOGIN_AGENTS = ("claude", "codex", "cursor")
+INSTALL_AGENTS = (*LOGIN_AGENTS, *MANAGED_AGENTS)
 
 _CURL_CLAUDE = "curl -fsSL https://claude.ai/install.sh | bash"
 _CURL_CODEX = "curl -fsSL https://chatgpt.com/codex/install.sh | sh"
@@ -8090,6 +8095,18 @@ _INSTALL_AGENTS = {
         "update": ["cursor-agent", "update"],
         "note": None,
     },
+    "opencode": {
+        "glyph": "OC", "label": "OpenCode", "bin": "opencode",
+        "install": {"darwin": "brew install opencode", "darwin-nobrew": "npm install -g @opencode/cli",
+                    "linux": "npm install -g @opencode/cli"},
+        "npm": "@opencode/cli", "note": "Use /connect and /models inside OpenCode.",
+    },
+    "aider": {
+        "glyph": "AD", "label": "Aider", "bin": "aider",
+        "install": {"darwin": "brew install aider", "darwin-nobrew": "uv tool install --python 3.12 --with pip aider-chat",
+                    "linux": "uv tool install --python 3.12 --with pip aider-chat"},
+        "note": "Set up a provider in Aider. Aider commits changes automatically by default.",
+    },
 }
 
 _INSTALL_STALE = "invalid choice: 'install'"
@@ -8126,7 +8143,11 @@ def _install_reinstall_cmd(agent, method, os_name, has_brew=True):
     with; anything the table has no npm package / cask for falls back to the vendor
     one-liner, which overwrites its own tree in place."""
     spec = _INSTALL_AGENTS[agent]
-    if method == "npm" and spec.get("npm"):
+    if agent in MANAGED_AGENTS and method == "brew" and has_brew:
+        line = "brew reinstall " + agent
+    elif agent == "aider":
+        line = "uv tool install --reinstall --python 3.12 --with pip aider-chat"
+    elif method == "npm" and spec.get("npm"):
         line = "npm install -g %s@latest" % spec["npm"]
     elif method == "brew" and spec.get("cask") and has_brew:
         line = "brew reinstall --cask %s" % spec["cask"]
@@ -8198,6 +8219,9 @@ def _install_probe(agents=INSTALL_AGENTS):
             continue
         r = _run([exe, "--version"], timeout=20)
         ver = _install_version(r.stdout) if r.returncode == 0 else None
+        if a in MANAGED_AGENTS:
+            out[a] = {"bin": exe, "path": os.path.realpath(exe), "version": ver or "?", "logged_in": None}
+            continue
         s = _run([exe] + spec["status"][1:], timeout=30)
         out[a] = {"bin": exe, "path": os.path.realpath(exe), "version": ver or "?",
                   "logged_in": _install_status_ok(a, s.returncode, s.stdout + s.stderr)}
@@ -8352,8 +8376,8 @@ def _login_hours(value):
 def _login_agent(value):
     # argparse on older Python checks an empty nargs='*' list against choices.
     # Validate individual tokens instead so bare `t login` reaches discovery.
-    if value not in INSTALL_AGENTS:
-        raise argparse.ArgumentTypeError("choose from: " + ", ".join(INSTALL_AGENTS))
+    if value not in LOGIN_AGENTS:
+        raise argparse.ArgumentTypeError("choose from: " + ", ".join(LOGIN_AGENTS))
     return value
 
 
@@ -8583,7 +8607,7 @@ def cmd_login(cfg, args):
         print("t login: --force requires named agents", file=sys.stderr)
         return 2
     headless = _install_headless(os.environ, args.headless)
-    agents = dict.fromkeys(args.agents or INSTALL_AGENTS)
+    agents = dict.fromkeys(args.agents or LOGIN_AGENTS)
     for agent in agents:
         if agent in args.ignore:
             print(f"{agent}: ignored for this invocation")
@@ -8663,7 +8687,7 @@ def _install_items(probed, want, hosts, update=False, no_login=False, reinstall=
     pre-marks the named agents, or all of them) — a present agent is otherwise a
     locked row, so this is the only door to running its installer again."""
     def wanted(a):
-        return (a in want) if want is not None else True
+        return (a in want) if want is not None else a not in MANAGED_AGENTS
 
     items = [{"t": "header", "sec": "agents", "label": "AGENTS · install"}]
     installed = []
@@ -8678,7 +8702,7 @@ def _install_items(probed, want, hosts, update=False, no_login=False, reinstall=
                           "value": _INSTALL_AGENTS[a]["label"], "checked": wanted(a)})
     items += [{"t": "spacer", "sec": "login"},
               {"t": "header", "sec": "login", "label": "LOGIN"}]
-    for a in INSTALL_AGENTS:
+    for a in LOGIN_AGENTS:
         p = probed.get(a) or {}
         if p.get("logged_in"):
             items.append({"t": "locked", "sec": "login", "alias": a, "value": "logged in"})
@@ -8794,10 +8818,19 @@ def _install_plan(sel, probed, os_name, has_brew, headless, hosts):
         elif present and a in sel.get("reinstall", ()):
             label, cmd = _install_reinstall_cmd(a, _install_method(p.get("path")), os_name, has_brew)
             rec(f"reinstall:{a}", "run", label, cmd)
+        elif present and sel["update"] and a in MANAGED_AGENTS:
+            method = _install_method(p.get("path"))
+            if method == 'brew':
+                command = ['brew', 'upgrade', a]
+            elif a == 'opencode':
+                command = ['npm', 'install', '-g', '@opencode/cli@latest'] if method == 'npm' else ['opencode', 'upgrade']
+            else:
+                command = ['uv', 'tool', 'upgrade', 'aider-chat']
+            rec(f"update:{a}", "run", " ".join(command), command)
         elif present and sel["update"]:
             rec(f"update:{a}", "run", " ".join(_INSTALL_AGENTS[a]["update"]),
                 list(_INSTALL_AGENTS[a]["update"]))
-        if a in sel["login"]:
+        if a in sel["login"] and a in LOGIN_AGENTS:
             if p.get("logged_in"):
                 rec(f"login:{a}", "skip", f"{a} already logged in")
             elif present or a in sel["install"]:
@@ -8818,7 +8851,8 @@ def _install_plan(sel, probed, os_name, has_brew, headless, hosts):
             rec("app:nightr", "run", "nightr update", nightr=nightr)
         else:
             rec("app:nightr", "error", "Nightr: repair the unrecognized installation before retrying")
-    if any(s["do"] == "run" for s in steps):
+    # These clients have no global hooks or provider settings for t to sync.
+    if any(s["do"] == "run" and s["step"].partition(":")[2] not in MANAGED_AGENTS for s in steps):
         rec("sync", "run", "refresh t links, hooks, and selected agent integrations")
     if sel.get("shell"):
         rec("shell", "run", "configure zsh startup and its command link (preserve existing settings)")
@@ -8827,7 +8861,7 @@ def _install_plan(sel, probed, os_name, has_brew, headless, hosts):
     for alias, target in hosts:
         if alias not in sel["hosts"]:
             continue
-        argv = _install_ssh_argv(target, agents or list(INSTALL_AGENTS),
+        argv = _install_ssh_argv(target, agents or list(LOGIN_AGENTS),
                                  no_login=not sel["login"], update=sel["update"],
                                  reinstall=bool(redo))
         rec(f"host:{alias}", "run", f"{alias}: t install {' '.join(agents) or 'everything'}",
@@ -9746,7 +9780,7 @@ def _install_walk(steps, close=False):
                 print(f"✓ {s['label']}")
             continue
         cmd = s["cmd"]
-        if kind in ("login", "update"):
+        if kind in ("login", "update") and cmd[0] in ("env", _INSTALL_AGENTS[agent]["bin"]):
             # A native installer may just have created ~/.local/bin/<agent>,
             # without changing this process's PATH. Re-resolve after it runs.
             exe = _install_agent_executable(agent)
@@ -9935,9 +9969,11 @@ def cmd_install(cfg, args):
     probed = _install_probe()
     if args.status:
         for a in INSTALL_AGENTS:
-            p = probed[a]
+            p = probed.get(a) or {"version": None}
             state = ("missing" if not p["version"] else
                      f"{p['version']} · {'logged in' if p['logged_in'] else 'NOT logged in'}")
+            if a in MANAGED_AGENTS and p['version']:
+                state = f"{p['version']}  native provider settings"
             print(f"  {a:<8} {state}")
         print()
         for ln in _agent_parity_render():
@@ -9983,7 +10019,7 @@ def cmd_install(cfg, args):
         steps = plan()
         lines = _install_render(steps, st)
         if not lines:
-            print("nothing to do — every agent is installed and logged in")
+            print("No changes selected.")
             return 0 if args.dry_run or not args.yes else _install_then_setup(cfg, args, 0, chain=False)
         if args.dry_run or not args.yes:
             print("would run:" if args.dry_run else "t install would run:")
@@ -9996,7 +10032,7 @@ def cmd_install(cfg, args):
             return 1
         return _install_then_setup(cfg, args, _install_walk(steps), chain=False)
     if not _selectable(items):
-        print("nothing to do — every agent is installed and logged in")
+        print("No changes selected.")
         return _install_then_setup(cfg, args, 0)
     wizard_ran = True
     try:
@@ -10043,36 +10079,36 @@ def _install_then_setup(cfg, args, rc, chain=True):
 
 # ─── agent parity — one table, rendered everywhere it is documented ────────────
 #
-# Every `t` surface either supports all three agents or says which it does not, and
+# Every `t` surface either supports every listed agent or says which it does not, and
 # the saying is generated: this table renders into `t -h`, `t install --status`,
 # README's "Agents" section (pinned by test_readme_parity_matrix_matches_bin_t) and
 # `help`. Add a surface → add a row, or the README test fails. Cells: ✓ supported,
 # ✗ not (with why), → the verb that does it instead.
 
 _AGENT_PARITY = [
-    ("surface", "claude", "codex", "cursor"),
-    ("t agent install (login · update · reinstall)", "✓", "✓", "✓"),
-    ("dev slots: t session open / list / close / read", "✓", "✓ t session open --codex or DEV_AGENT", "✗ no slot. Use t cursor list"),
-    ("t session push / pop", "✓", "✓", "✗ no slot"),
-    ("t session resume (saved conversations)", "✓", "✓ (rollouts and thread index)", "→ t cursor resume"),
-    ("t session move / --from", "✓ (t)", "✓ (t)", "→ t cursor send [id] --host / --from"),
-    ("SessionStart stamps (registry · opened · origin)", "✓ settings.json hook",
-     "✓ hooks.json (trust once at startup)", "✗ no hook wired"),
-    ("t session view-plan", "✓", "✗ codex keeps no plan files (says so)", "✗"),
-    ("/tpush · /tpop slash commands", "✓ ~/.claude/commands", "✓ ~/.codex/prompts", "✗"),
-    ("t session search (transcript search)", "✓", "✗ claude transcripts only", "✗"),
-    ("t system diagnose agent row (version · login · hook)", "✓", "✓", "✓ version · login"),
+    ("surface", "claude", "codex", "cursor", "opencode", "aider"),
+    ("t agent install (login, update, reinstall)", "✓", "✓", "✓", "✓ native auth", "✓ native auth"),
+    ("t session open / list / close / read", "✓", "✓ t session open --codex or DEV_AGENT", "✗ no slot. Use t cursor list", "✓ --opencode", "✓ --aider"),
+    ("t session push / pop", "✓", "✓", "✗ no slot", "pop only", "pop only"),
+    ("t session resume (saved conversations)", "✓", "✓ (rollouts and thread index)", "→ t cursor resume", "✓ managed", "✓ managed"),
+    ("t session move / --from", "✓ (t)", "✓ (t)", "→ t cursor send [id] --host / --from", "✓ managed", "✓ managed"),
+    ("SessionStart stamps (registry, opened, origin)", "✓ settings.json hook",
+     "✓ hooks.json (trust once at startup)", "✗ no hook wired", "t supervisor", "t supervisor"),
+    ("t session view-plan", "✓", "✗ codex keeps no plan files (says so)", "✗", "✗", "✗"),
+    ("/tpush, /tpop slash commands", "✓ ~/.claude/commands", "✓ ~/.codex/prompts", "✗", "✗", "✗"),
+    ("t session search (transcript search)", "✓", "✗ claude transcripts only", "✗", "✗", "✗"),
+    ("t system diagnose agent row (version, login, hook)", "✓", "✓", "✓ version, login", "✓ version", "✓ version"),
     ("t policy check (selected policy)", "✓ ~/.claude/settings.json",
-     "✓ ~/.codex/rules/t.rules (argv prefixes) · sandbox network on",
-     "✓ ~/.cursor/cli-config.json (argv + env prefixes)"),
+     "✓ ~/.codex/rules/t.rules (argv prefixes), sandbox network on",
+     "✓ ~/.cursor/cli-config.json (argv + env prefixes)", "✗", "✗"),
     ("default permission mode (opt in with --defaults)", "✓ auto (permissions.defaultMode)",
-     "✓ full access (approval never · danger-full-access)", "✗ left as cursor-agent set it"),
+     "✓ full access (approval never, danger-full-access)", "✗ left as cursor-agent set it", "native", "native"),
     ("default subagent model (seeded when the config names none)",
      "✓ sonnet (env.CLAUDE_CODE_SUBAGENT_MODEL)", "✓ gpt-6-sol ([agents] default_subagent_model)",
-     "✗ not seeded"),
-    ("t agent trust (folder trust · optional auto trust)", "✓ ~/.claude.json projects",
-     "✓ ~/.codex/config.toml [projects]", "✓ ~/.cursor/projects/<slug> marker"),
-    ("nosleep (hold sleep while an agent works)", "✓ caffeinate child · net bytes", "✓ net bytes", "✓ net bytes"),
+     "✗ not seeded", "native", "native"),
+    ("t agent trust (folder trust, optional auto trust)", "✓ ~/.claude.json projects",
+     "✓ ~/.codex/config.toml [projects]", "✓ ~/.cursor/projects/<slug> marker", "native", "native"),
+    ("nosleep (hold sleep while an agent works)", "✓ caffeinate child, net bytes", "✓ net bytes", "✓ net bytes", "✗", "✗"),
 ]
 
 
@@ -10081,7 +10117,7 @@ def _agent_parity_render():
     argparse's epilog verbatim)."""
     # the header names each agent with its icon — the same legend every slot view carries
     rows = [tuple(_AGENT_PARITY[0][:1]) + tuple(f"{_agent_glyph(a)} {a}" for a in _AGENT_PARITY[0][1:])] + _AGENT_PARITY[1:]
-    widths = [max(len(r[i]) for r in rows) for i in range(4)]
+    widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
     lines = []
     for n, row in enumerate(rows):
         cells = [f"{c:<{widths[i]}}" for i, c in enumerate(row)]
@@ -11251,7 +11287,7 @@ def _trust_sync(home, recs, apply=False, which=shutil.which):
     want = how many paths this agent is asked about."""
     targets = _trust_targets(home, which)
     out = {}
-    for agent in INSTALL_AGENTS:
+    for agent in LOGIN_AGENTS:
         path, paths = targets.get(agent), _trust_agent_paths(recs, agent)
         if not path:
             rep = {"state": "absent", "add": []}
@@ -11696,8 +11732,10 @@ def cmd_doctor(cfg, args):
     section("Agents")
     facts_agents = _install_probe()
     for a in INSTALL_AGENTS:
-        p = facts_agents[a]
-        if not p["version"]:
+        p = facts_agents.get(a) or {"version": None}
+        if a in MANAGED_AGENTS and p["version"]:
+            print(f"  {_agent_glyph(a)} {a:<8} {p['version']}  native provider settings")
+        elif not p["version"]:
             print("  %s %-8s missing — t install %s" % (_agent_glyph(a), a, a))
         else:
             print("  %s %-8s %s · %s" % (_agent_glyph(a), a, p["version"], "logged in" if p["logged_in"]
@@ -12013,7 +12051,7 @@ def cmd_restart(cfg, args):
     try:
         row = _slot_select(cfg, _parse_rows(zsh_capture("_dev_session_rows")),
                            args.repo, args.slot, os.getcwd(), "restart")
-        if row["agent"] not in ("codex", "claude") or not re.fullmatch(
+        if row["agent"] not in AGENTS or not re.fullmatch(
                 r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", row["sid"]):
             raise ValueError("the slot has no verified conversation; check t doctor")
         if not os.path.isdir(row["cwd"]):
@@ -12330,6 +12368,13 @@ def _codex_scan_line(st, line):
 
 def _mcp_records():
     records = _index_all(_projects_dir(), _index_dir())
+    managed = runpy.run_path(os.path.join(_t_source_root(), "libexec/t_managed_agent.py"))
+    for rec in managed["records"]():
+        for prompt in _index_trim(rec["prompts"]):
+            prompt["text"] = prompt["text"][:_INDEX_TEXT]
+        if rec.get("last_asst"):
+            rec["last_asst"] = rec["last_asst"][:_INDEX_ASST]
+        records.append({**_index_empty(0), **rec})
     home = os.environ.get('CODEX_HOME') or os.path.join(HOME, '.codex')
     paths = glob.glob(os.path.join(home, 'sessions', '**', 'rollout-*.jsonl'), recursive=True)
     paths += glob.glob(os.path.join(home, 'archived_sessions', '**', 'rollout-*.jsonl'), recursive=True)
@@ -12464,6 +12509,7 @@ def _session_row(cfg, rec, live_by_sid, now, cache_root=None, this_sid=None,
         origin = None
     return {
         "sid": sid, "short": sid[:8], "title": _rec_title(rec), "agent": rec.get("agent", "claude"),
+        **({"model": rec["model"]} if rec.get("model") else {}),
         "repo": alias, "slot": live["slot"] if live else key,
         "cwd": cwd, "worktree": worktree,
         "worktree_exists": bool(worktree and os.path.isdir(worktree)),
@@ -12561,9 +12607,14 @@ def _live_rows(cache_root, projects_dir):
     except OSError:
         pass
     registry = {}
+    markers = Path(cache_root) / 'managed'
+    if markers.is_dir():
+        managed = runpy.run_path(os.path.join(_t_source_root(), "libexec/t_managed_agent.py"))
+        for pid, mark in managed['live']():
+            registry[pid] = (mark['sid'], mark['cwd'])
     for p in glob.glob(os.path.join(cache_root, "*")):
         name = os.path.basename(p)
-        if not name.isdigit():
+        if not name.isdigit() or (markers / name).exists():
             continue
         try:
             os.kill(int(name), 0)
@@ -12860,7 +12911,7 @@ def _mcp_context(cfg, state):
         ctx = next(((h.get('value') or {}).get('mcp') for h in view.get('hosts', [])
                     if (h.get('value') or {}).get('mcp')), None)
         ctx = ctx or dict(recs=[], live={}, idle=[], live_rows=[], cache_root=None)
-        ctx.update(now=time.time(), this_sid=(os.environ.get('CLAUDE_CODE_SESSION_ID') or
+        ctx.update(now=time.time(), this_sid=(os.environ.get('T_MANAGED_SID') or os.environ.get('CLAUDE_CODE_SESSION_ID') or
                    os.environ.get('CODEX_THREAD_ID') or os.environ.get('CODEX_SESSION_ID')),
                    freshness=cache['freshness'](view))
         return ctx
@@ -12886,7 +12937,7 @@ def _mcp_context(cfg, state):
             "live_rows": [{"slot": v["slot"]} for v in live_by_sid.values()]
                          + [{"slot": i["slot"]} for i in idle],
             "now": now, "cache_root": _cache_root(),
-            "this_sid": (os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SESSION_ID"))}
+            "this_sid": (os.environ.get("T_MANAGED_SID") or os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SESSION_ID"))}
 
 
 def _tool_find(cfg, ctx, args):
@@ -13875,7 +13926,7 @@ COMMANDS
 
 SCOPE
   Omit NAME and --repo for the global default. NAME selects a shared definition.
-  --tool selects codex, claude or cursor; otherwise use the repository tool
+  --tool selects codex, claude, cursor, opencode or aider; otherwise use the repository tool
   override or account default.
   --repo explicitly selects a registered repository; it cannot combine with NAME.
   List reads local configuration without network access, prompts or writes.
@@ -13913,7 +13964,7 @@ COMMANDS
 SCOPE
   Start infers the registered canonical repository from the current checkout or
   linked worktree. --repo must match that checkout. No repository picker opens.
-  --tool selects codex, claude or cursor runner preferences; otherwise use the
+  --tool selects codex, claude, cursor, opencode or aider runner preferences; otherwise use the
   repository tool override or account default.
   --include PATH explicitly adds intended untracked files. Tracked edits are
   included without committing or pushing source. One snapshot serves all targets.
@@ -13940,7 +13991,7 @@ COMMANDS
 
 SCOPE
   Omit NAME and --repo for the global default. NAME edits a shared definition.
-  --tool selects codex, claude or cursor; otherwise use the repository tool
+  --tool selects codex, claude, cursor, opencode or aider; otherwise use the repository tool
   override or account default.
   --repo selects a registered repository explicitly, without checkout inference.
   NAME and --repo cannot be combined. Repository edits customize only that repo.
@@ -13978,9 +14029,9 @@ COMMANDS
   instructions  Show or edit human-written Markdown instructions
 
 SCOPE
-  Use --tool codex, claude or cursor; default: repository or account tool.
-  Omit --repo for that tool's global workflow. --repo selects a registered repository
-  alias, basename or origin name explicitly.
+  --tool selects codex, claude, cursor, opencode or aider.
+  Defaults to the repo or account tool. Omit --repo for its global workflow.
+  --repo accepts a registered alias, basename or origin name.
   Context infers the current checkout; other explicit verbs do not.
   Bare t workflow opens the editor in a terminal; otherwise it prints help.
   Delete keeps at least one workflow and preserves repository exclusions.
@@ -13996,8 +14047,7 @@ SCOPE
   Frontend design configures prototypes and repository design systems.
   CLI planning previews have independent timing and approval settings.
   Workflow → Repositories assigns repos; each repo also exposes its design source.
-  Text instructions can override work preferences and model-stage guidance.
-  Task/repo rules prevail; Markdown overrides preferences, then stage guidance.
+  Task/repo rules prevail. Markdown overrides preferences, then stage guidance.
   Edits publish native instructions, then reconcile supported loaded sessions.
   List reports propagation without connecting; saves and starts apply preferences.
 
@@ -14032,7 +14082,7 @@ SCOPE
   t issue <verb> [repo] [arguments] [flags]
   t issue list [repo] [-a|--all] [--state open|closed|all] [--json]
   t issue status [repo] <id> [--json]
-  t issue start [repo] [id ...] [--codex|--claude]
+  t issue start [repo] [id ...] [--codex|--claude|--opencode|--aider]
   t issue open [repo] [id ...] [--repo REPO]
 
 List repository issues, inspect existing agent work, start agents, or open issues in a browser.
@@ -14429,6 +14479,8 @@ def build_parser():
     agents = issue_start.add_mutually_exclusive_group()
     agents.add_argument("--codex", action="store_true", help="use Codex for new local sessions")
     agents.add_argument("--claude", action="store_true", help="use Claude for new local sessions")
+    agents.add_argument("--opencode", action="store_true", help="use OpenCode for new local sessions")
+    agents.add_argument("--aider", action="store_true", help="use Aider for new local sessions")
     issue_open = issue_sub.add_parser("open", help="open issues in your browser",
         usage="%(prog)s [repo] [id ...] [--repo REPO]",
         description="Open GitHub issues in your browser. Use explicit issue numbers or issue URLs, "
@@ -14591,8 +14643,9 @@ EXAMPLES
         description="Browse sessions or attach to a verified owner.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""EXAMPLES
-  %(prog)s                     Browse sessions in the current scope
   %(prog)s --codex --new        Start Codex directly
+  %(prog)s --opencode --new     Models via /models
+  %(prog)s --aider --new        Models via /model
 
 SELECTION
   Tab marks. Enter opens. Ctrl-F toggles filters. Ctrl-U refreshes.
@@ -14660,8 +14713,10 @@ OPENING DEFAULTS
   Known worktree owners and reservations still block. Reused workspaces and
   saved resumes retain stricter checks; unresolved IDs remain in the receipt.
   Legacy desktop opening defaults are ignored.
-  --codex and --claude select the agent for a fresh slot. Otherwise,
-  DEV_AGENT[repo] overrides DEV_AGENT_DEFAULT (fallback: claude).
+  --codex, --claude, --opencode and --aider select the agent for a fresh slot.
+  OpenCode and Aider manage their own provider, model and permissions.
+  For these two agents, t tracks only sessions it starts.
+  Without an explicit choice, DEV_AGENT[repo] overrides DEV_AGENT_DEFAULT (fallback: claude).
   Guarded Codex resume applies the latest applicable explicit main model/effort
   over saved thread values; invocation overrides win. Saved workflow permissions
   apply at CLI launch/resume; speed stays unchanged. Live attach retains its owner;
@@ -14675,7 +14730,7 @@ RECOVERY
   choose a saved conversation for that slot in the resume picker. This path
   requires a terminal, an isolated worktree, and automatic host and agent selection.
   Other numbered open failures in a terminal offer Repair or Cancel.
-  Repair retains an explicit --codex or --claude choice. Unresolved native
+  Repair retains the explicit agent choice. Unresolved native
   writers get a bounded 30-second wait to publish their worktree metadata;
   healthy ownership checks do not wait. Expiry never bypasses ownership.
   If repair fails, choose Force open to reset only that session's t records,
@@ -14710,15 +14765,17 @@ REMOTE SESSIONS
     sp.add_argument("--attached", action="store_true", help="include attached/loaded sessions in the picker")
     sp.add_argument("--force", action="store_true", help="reset and reopen an explicit slot")
     sp.add_argument("-y", "--yes", action="store_true", help="confirm --force for one explicit slot")
-    sp.add_argument("--fg", action="store_true", help="run in this terminal, without tmux")
+    sp.add_argument("--fg", action="store_true", help="run without tmux")
     sp.add_argument("--cli", action="store_true", help="open in the CLI")
     ag = sp.add_argument_group("agent (fresh slots)").add_mutually_exclusive_group()
     ag.add_argument("--codex", action="store_true", help="use Codex")
     ag.add_argument("--claude", action="store_true", help="use Claude Code")
+    ag.add_argument("--opencode", action="store_true", help="use OpenCode")
+    ag.add_argument("--aider", action="store_true", help="use Aider")
     location = sp.add_argument_group("location")
     location.add_argument("-l", "--local", "--here", dest="local", action="store_true", help="use this machine only")
     location.add_argument("-r", "--remote", action="store_true", help="attach remotely; --new starts a session")
-    location.add_argument("--host", help="open or attach on this host")
+    location.add_argument("--host", help="choose a host")
     _session_discovery_flags(sp)
 
     sp = sub.add_parser("ls", help="list dev sessions (attached + active context)",
@@ -15472,7 +15529,7 @@ EXAMPLES
                                  '  Choose Wait for a turn, Interrupt all sessions, or Back. Interruption acts\n'
                                  '  directly on the listed sessions, without a second confirmation. Progress\n'
                                  '  refreshes automatically; the test waits for confirmed runtime release.')
-        leaf.add_argument("--tool", dest="workflow_tool", choices=("codex", "claude", "cursor"),
+        leaf.add_argument("--tool", dest="workflow_tool", choices=WORKFLOW_TOOLS,
                           help="workflow tool; default: repository tool or account default")
         if verb not in ("add", "open", "delete"):
             leaf.add_argument("--repo", dest="workflow_repo", metavar="ALIAS", required=verb in ("exclude", "inherit"),
@@ -15499,7 +15556,7 @@ EXAMPLES
     instructions_sub = instructions.add_subparsers(dest="workflow_instructions_action")
     for verb in ("show", "edit"):
         leaf = instructions_sub.add_parser(verb, help="print raw Markdown" if verb == "show" else "edit Markdown in VISUAL/EDITOR")
-        leaf.add_argument("--tool", dest="workflow_tool", choices=("codex", "claude", "cursor"),
+        leaf.add_argument("--tool", dest="workflow_tool", choices=WORKFLOW_TOOLS,
                           help="workflow tool; default: repository tool or account default")
         leaf.add_argument("workflow_name", nargs="?", metavar="NAME", help="named workflow; default: global workflow")
         leaf.add_argument("--repo", dest="workflow_repo", metavar="ALIAS", help="registered repository alias, basename or origin name; cannot combine with NAME")
@@ -15509,7 +15566,7 @@ EXAMPLES
     for verb in ("list", "edit"):
         leaf = runner_sub.add_parser(verb, help="list configured test targets" if verb == "list" else "edit runner JSON in VISUAL/EDITOR",
             description="Global default unless NAME or --repo explicitly selects another scope. No checkout inference or picker.")
-        leaf.add_argument("--tool", dest="workflow_tool", choices=("codex", "claude", "cursor"),
+        leaf.add_argument("--tool", dest="workflow_tool", choices=WORKFLOW_TOOLS,
                           help="workflow tool; default: repository tool or account default")
         leaf.add_argument("workflow_name", nargs="?", metavar="NAME", help="named workflow; default: global workflow")
         leaf.add_argument("--repo", dest="workflow_repo", metavar="ALIAS", help="registered repository alias; cannot combine with NAME")
@@ -15524,7 +15581,7 @@ EXAMPLES
     run_sub = runs.add_subparsers(dest="run_action")
     leaf = run_sub.add_parser("start", help="snapshot the current checkout, run targets concurrently, and wait for results",
         description="Requires a registered current checkout. --repo must match that checkout. Tracked current files are included; untracked inputs require --include. Native GUI tests remain opt-in.")
-    leaf.add_argument("--tool", dest="workflow_tool", choices=("codex", "claude", "cursor"),
+    leaf.add_argument("--tool", dest="workflow_tool", choices=WORKFLOW_TOOLS,
                       help="workflow tool; default: repository tool or account default")
     leaf.add_argument("--repo", dest="workflow_repo", metavar="ALIAS", help="registered repository; must match the current checkout")
     leaf.add_argument("--target", dest="targets", action="append", metavar="NAME", help="configured target; repeat to select several")
@@ -15681,7 +15738,7 @@ EXAMPLES
             "Ignored tools are not probed. No tools are installed and no remote hosts are changed.")
     sp.add_argument("agents", nargs="*", metavar="AGENT", type=_login_agent,
                     help="claude, codex, cursor (default: all installed tools)")
-    sp.add_argument("--ignore", action="append", default=[], choices=INSTALL_AGENTS,
+    sp.add_argument("--ignore", action="append", default=[], choices=LOGIN_AGENTS,
                     help="skip this tool without probing it; repeatable, invocation only")
     sp.add_argument("--within-hours", type=_login_hours, default=24,
                     help="warn at this many hours before cached token expiry (default: 24)")
@@ -15691,19 +15748,16 @@ EXAMPLES
     sp.add_argument("--dry-run", action="store_true", help="probe and display the plan without signing in")
     sp.add_argument("--status", action="store_true", help="probe and display the plan without signing in")
 
-    sp = sub.add_parser("install", help="install + log in the agent CLIs (claude, codex, cursor)",
-        description='Install and log in agent CLIs using a checklist and command review. Missing agents start marked; '
-            'installed, authenticated entries are locked. Enter runs reviewed commands; n edits; q aborts. '
-            'Registered SSH hosts are offered next unless --no-hosts. --yes skips review. Installers preserve '
-            'existing settings; logins may open a browser. On macOS, the interactive checklist offers optional Nightr setup.',
+    sp = sub.add_parser("install", help="install agent CLIs including opencode and aider",
+        description='Review agent installs and sign-ins. OpenCode and Aider are opt-in. '
+            'Enter runs commands, n edits and q cancels. Registered SSH hosts are offered next unless --no-hosts. '
+            '--yes skips review. Logins may open a browser. On macOS, the checklist offers optional Nightr setup.',
         help_details="""DETAILS
 
-  The `t config setup`-style checklist for the agent binaries themselves: probes
-  which of Claude Code, Codex CLI and the Cursor CLI are installed and logged in
-  here, then offers the rest on ONE list — installed and logged-in entries locked
-  under a ✓, the missing ones pre-marked — with the vendors' install one-liners and
-  each agent's login command shown verbatim in a review before anything runs (Enter
-  runs, n goes back, q aborts).
+  Select agents to install, then review the exact commands. Enter runs them,
+  n goes back and q cancels. OpenCode and Aider are opt-in and manage their
+  own providers. Use /connect in OpenCode or configure Aider before opening it.
+  Aider commits edits automatically unless you change its native settings.
 
   Logins are interactive (browser, or a device code over ssh / --headless).
 
@@ -15724,15 +15778,15 @@ REMOTE INSTALLATION
   again is its own OPTIONS row (reinstall <agent>), which --reinstall pre-marks.
 
 AFTER INSTALLATION
-  A run that changes anything ends by syncing each installed agent (hooks and any
-  explicitly selected policy or auto trust).
+  Other agents sync supported hooks and selected policies after changes.
+  Installing only OpenCode or Aider skips that step.
 
   A successful run also configures zsh startup without replacing existing settings.
 
   When ~/code holds git repos DEV_REPOS does not know yet, `t config setup` opens
   next (under -y it is only named).""")
     sp.add_argument("agents", nargs="*", metavar="agent",
-                    help=f"pre-mark only these ({', '.join(INSTALL_AGENTS)}); default: every missing one")
+                    help=f"pre-mark only these ({', '.join(INSTALL_AGENTS)}); OpenCode and Aider are opt-in")
     sp.add_argument("-y", "--yes", action="store_true", help="no list, no review: run the marks as they stand")
     sp.add_argument("--no-login", action="store_true", help="install only, skip the login steps")
     sp.add_argument("--update", action="store_true", help="also run each installed agent's updater")

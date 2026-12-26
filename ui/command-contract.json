@@ -573,7 +573,8 @@
       "scope": "explicit/inferred repository; list may span registered GitHub repositories",
       "confirmation": "per_target",
       "tests": [
-        "tests/test_issue_verbs.py::test_start_without_ids_uses_shared_multiselect"
+        "tests/test_issue_verbs.py::test_start_without_ids_uses_shared_multiselect",
+        "tests/test_managed_agents.py::test_managed_commands_opt_in_and_native_auth"
       ],
       "modes": {
         "default": {
@@ -605,7 +606,8 @@
             "tests/test_issue_verbs.py::test_batch_starts_every_selected_issue_before_attaching",
             "tests/test_issue.py::test_start_skips_unavailable_sources",
             "tests/test_issue.py::test_recover_published_issue_work",
-            "tests/test_offline_open.py::test_issue_resume_skips_offline_host"
+            "tests/test_offline_open.py::test_issue_resume_skips_offline_host",
+            "tests/test_managed_agents.py::test_managed_commands_opt_in_and_native_auth"
           ],
           "layout": "inherit"
         },
@@ -664,7 +666,7 @@
           "layout": "inherit"
         }
       },
-      "notes": "Unavailable hosts and unconfigured optional providers warn and skip. Known owners and local checks remain enforced. Recover a unique explicitly linked GitHub PR automatically; review ambiguous PRs/branches. Fetch published commits into a fresh worktree and recheck before launch.",
+      "notes": "Unavailable hosts and unconfigured optional providers warn and skip. Known owners and local checks remain enforced. Recover a unique explicitly linked GitHub PR automatically; review ambiguous PRs/branches. Fetch published commits into a fresh worktree and recheck before launch. --opencode and --aider select the CLI for new local issue work.",
       "progress": "Terminal-only discovery stages on stderr; no progress in redirected output, JSON, or remote protocols.",
       "layout": "picker"
     },
@@ -754,7 +756,8 @@
         "tests/test_codex_ownership.py::test_standalone_writer_without_metadata_is_scoped",
         "tests/test_discovery_incremental.py::test_warm_browsing_does_not_wait_for_remote_or_activity",
         "tests/test_discovery_incremental.py::test_cold_service_failure_recovers_without_rerunning_command",
-        "tests/test_terminal_close.py::test_public_terminal_closure"
+        "tests/test_terminal_close.py::test_public_terminal_closure",
+        "tests/test_session_lifecycle.py::test_public_managed_slot_exact_resume"
       ],
       "modes": {
         "default": {
@@ -925,7 +928,8 @@
             "tests/test_picker_ui.py::test_open_ctrl_n_explicitly_starts_new_local_session",
             "tests/test_picker_ui.py::test_open_ctrl_n_works_without_a_selectable_row",
             "tests/test_open_picker.py::test_unscoped_new_uses_registered_local_repository_picker",
-            "tests/test_open_picker.py::test_public_local_new_keeps_local_allocator"
+            "tests/test_open_picker.py::test_public_local_new_keeps_local_allocator",
+            "tests/test_session_lifecycle.py::test_public_managed_slot_exact_resume"
           ],
           "notes": "Ctrl-N in an ordinary open picker explicitly starts a fresh local session, using its repository scope or first selecting a registered local repository with the shared single profile. No selectable placeholder session. Empty list Enter is a no-op and Esc cancels. Host-targeted and explicit remote browsing do not expose this action.",
           "layout": "inherit"
@@ -969,7 +973,7 @@
       },
       "native_agents": "Terminal session launch/resume uses the native ~/.local/bin fallback, preserving PATH and shell wrappers; no global PATH changes.",
       "progress": "Terminal-only discovery stages on stderr; no progress in redirected output, JSON, or remote protocols.",
-      "notes": "Terminal launches run without echoing internal shell commands or exit instructions; agent output and diagnostics remain visible. Newly allocated worktrees with a verified device/inode identity record unresolved Codex sibling writers in the lifecycle receipt without a host-wide launch refusal. Reused, restored and debris workspaces retain unidentified-writer refusals. Known same-workspace writers, tmux/foreground owners, reservations and unsafe ownership stores still block. Saved resume and transfer checks remain strict. Discovery reads one RAM cache API; 24-hour inventory reconciliation retains rows; active namespaces observe local activity every five seconds and remote generations every thirty seconds. SQLite is restart persistence only. Lifecycle actions verify ownership live and update affected records; attach schedules activity without expiring history. Launch hooks capture revision evidence before detaching history writes and transcript enrichment. Cache invalidations do not wait for the service and carry no deferred live-row overlays. Ownership, launch settings, usage attribution and workspace preparation remain synchronous; active checkouts are never changed in the background. Sort labels show last turn ↓ or text ↑; preserve last turn, repository, agent, host and session choices and Ctrl-S/Ctrl-Y controls. Fresh local allocation reserves monotonically increasing numbers under a canonical-repository counter lock, then validates and creates under the workspace launch claim. It never reclaims old branches or queries remote desktop reservations. Cached origin or local default refs supply a pinned commit; one detached worker fetches origin refs every five minutes and observes t-managed update, push and merge refresh requests. Foreground preflight reads identity/cwd without title or label enrichment. Cached inventory never proves absence of live ownership. Unresolved native writers receive a bounded 30-second metadata-settling wait with fresh checks. Known conflicts, healthy checks and allocator-proven fresh workspaces do not wait; expiry never authorizes a launch. Retained snapshots open immediately. Cold discovery and service loss use shared wait/recovery controls. Inventory TTL is 24 hours; failure retries and activity checks are independent. On terminal loss, managed sessions close only with verified empty/completed work and no draft, pending changes, unknown background task or open PR. Direct-agent Python static previews with exact native identities, safe import environment and verified loopback listeners may receive individual TERM signals after all guards pass; any changed identity, unsupported work, surviving preview or incomplete cleanup preserves the session. Explicit detach and unknown evidence retain the session; history and worktrees are preserved. Available eligible results in the requested discovery scope return immediately. With none and refresh pending, automatically observe one bounded 30-second refresh, including redirected/JSON routes. Explicit --wait observes its requested refresh through completion or failure. Settled empty/failure returns immediately; timeout retains the final snapshot/notice without another retry rail. Ctrl-C 130 leaves shared refresh running. Picker visibility filters/search never rediscover; explicit targets remain exact. Local numbered slots appear as resume workers finish. Open preserves query, filters, focus and marks when inserting rows, and attaches verified rows by terminal ID. Explicit wait starts or joins a fresh local tmux inventory.",
+      "notes": "Terminal launches run without echoing internal shell commands or exit instructions; agent output and diagnostics remain visible. Newly allocated worktrees with a verified device/inode identity record unresolved Codex sibling writers in the lifecycle receipt without a host-wide launch refusal. Reused, restored and debris workspaces retain unidentified-writer refusals. Known same-workspace writers, tmux/foreground owners, reservations and unsafe ownership stores still block. Saved resume and transfer checks remain strict. Discovery reads one RAM cache API; 24-hour inventory reconciliation retains rows; active namespaces observe local activity every five seconds and remote generations every thirty seconds. SQLite is restart persistence only. Lifecycle actions verify ownership live and update affected records; attach schedules activity without expiring history. Launch hooks capture revision evidence before detaching history writes and transcript enrichment. Cache invalidations do not wait for the service and carry no deferred live-row overlays. Ownership, launch settings, usage attribution and workspace preparation remain synchronous; active checkouts are never changed in the background. Sort labels show last turn ↓ or text ↑; preserve last turn, repository, agent, host and session choices and Ctrl-S/Ctrl-Y controls. Fresh local allocation reserves monotonically increasing numbers under a canonical-repository counter lock, then validates and creates under the workspace launch claim. It never reclaims old branches or queries remote desktop reservations. Cached origin or local default refs supply a pinned commit; one detached worker fetches origin refs every five minutes and observes t-managed update, push and merge refresh requests. Foreground preflight reads identity/cwd without title or label enrichment. Cached inventory never proves absence of live ownership. Unresolved native writers receive a bounded 30-second metadata-settling wait with fresh checks. Known conflicts, healthy checks and allocator-proven fresh workspaces do not wait; expiry never authorizes a launch. Retained snapshots open immediately. Cold discovery and service loss use shared wait/recovery controls. Inventory TTL is 24 hours; failure retries and activity checks are independent. On terminal loss, managed sessions close only with verified empty/completed work and no draft, pending changes, unknown background task or open PR. Direct-agent Python static previews with exact native identities, safe import environment and verified loopback listeners may receive individual TERM signals after all guards pass; any changed identity, unsupported work, surviving preview or incomplete cleanup preserves the session. Explicit detach and unknown evidence retain the session; history and worktrees are preserved. Available eligible results in the requested discovery scope return immediately. With none and refresh pending, automatically observe one bounded 30-second refresh, including redirected/JSON routes. Explicit --wait observes its requested refresh through completion or failure. Settled empty/failure returns immediately; timeout retains the final snapshot/notice without another retry rail. Ctrl-C 130 leaves shared refresh running. Picker visibility filters/search never rediscover; explicit targets remain exact. Local numbered slots appear as resume workers finish. Open preserves query, filters, focus and marks when inserting rows, and attaches verified rows by terminal ID. Explicit wait starts or joins a fresh local tmux inventory. Use --opencode or --aider for a fresh slot. Model selection stays in the client. Existing live sessions keep their agent.",
       "layout": "picker"
     },
     "session list": {
@@ -1229,7 +1233,8 @@
       "scope": "explicit/inferred repository or all local/remote sessions",
       "confirmation": "when_interrupting",
       "tests": [
-        "tests/test_restart.py::test_restart_command"
+        "tests/test_restart.py::test_restart_command",
+        "tests/test_session_lifecycle.py::test_public_managed_slot_exact_resume"
       ],
       "modes": {
         "default": {
@@ -1242,7 +1247,8 @@
           ],
           "read_only": false,
           "tests": [
-            "tests/test_restart.py::test_restart_command"
+            "tests/test_restart.py::test_restart_command",
+            "tests/test_session_lifecycle.py::test_public_managed_slot_exact_resume"
           ],
           "layout": "inherit"
         },
@@ -1265,7 +1271,8 @@
           "layout": "inherit"
         }
       },
-      "layout": "plain"
+      "layout": "plain",
+      "notes": "OpenCode and Aider restart through their verified supervisor, preserving the original conversation."
     },
     "session push": {
       "patterns": [
@@ -1401,7 +1408,8 @@
         "tests/test_discovery_incremental.py::test_warm_browsing_does_not_wait_for_remote_or_activity",
         "tests/test_discovery_incremental.py::test_cold_service_failure_recovers_without_rerunning_command",
         "tests/test_terminal_close.py::test_public_terminal_closure",
-        "tests/test_picker_ui.py::test_resume_table_wheel_pans_header_and_rows_preserving_focus_marks"
+        "tests/test_picker_ui.py::test_resume_table_wheel_pans_header_and_rows_preserving_focus_marks",
+        "tests/test_session_lifecycle.py::test_public_managed_slot_exact_resume"
       ],
       "modes": {
         "default": {
@@ -1479,7 +1487,8 @@
           ],
           "read_only": false,
           "tests": [
-            "tests/test_desktop_removal.py::test_codex_remote_resume_reaches_guarded_transfer"
+            "tests/test_desktop_removal.py::test_codex_remote_resume_reaches_guarded_transfer",
+            "tests/test_session_lifecycle.py::test_public_managed_slot_exact_resume"
           ],
           "notes": "Explicit terminal destination; preserves existing saved resume behavior.",
           "layout": "inherit"
@@ -1612,7 +1621,7 @@
         ]
       },
       "progress": "Terminal-only discovery stages on stderr; no progress in redirected output, JSON, or remote protocols.",
-      "notes": "Claude and Codex use guarded t transfers. Legacy native-handoff settings are ignored; older peers receive an explicit t policy. Discovery reads one RAM cache API; 24-hour inventory reconciliation retains rows; active namespaces observe local activity every five seconds and remote generations every thirty seconds. SQLite is restart persistence only. Lifecycle actions verify ownership live and update affected records; attach schedules activity without expiring history. Sort labels include direction (last closed/last turn ↓, text ↑). Slot-specific resume history offers Ctrl-S toggle and Ctrl-Y cycling through last closed, last turn, repository, agent, host and session. Verified close or actual last-turn sorting happens before pagination, unknown last. A fixed-width ↶ marker identifies the unique latest recorded closure when discovery is complete. Sort changes clear marks and reset page; search, paging and refresh retain choices; off restores snapshot order. Unresolved native writers receive a bounded 30-second metadata-settling wait with fresh checks. Known conflicts, healthy checks and allocator-proven fresh workspaces do not wait; expiry never authorizes a launch. Retained snapshots open immediately. Cold discovery and service loss use shared wait/recovery controls. Inventory TTL is 24 hours; failure retries and activity checks are independent. On terminal loss, managed sessions close only with verified empty/completed work and no draft, pending changes, unknown background task or open PR. Direct-agent Python static previews with exact native identities, safe import environment and verified loopback listeners may receive individual TERM signals after all guards pass; any changed identity, unsupported work, surviving preview or incomplete cleanup preserves the session. Explicit detach and unknown evidence retain the session; history and worktrees are preserved. Available eligible results in the requested discovery scope return immediately. With none and refresh pending, automatically observe one bounded 30-second refresh, including redirected/JSON routes. Explicit --wait observes its requested refresh through completion or failure. Settled empty/failure returns immediately; timeout retains the final snapshot/notice without another retry rail. Ctrl-C 130 leaves shared refresh running. Picker visibility filters/search never rediscover; explicit targets remain exact. Resume table wheel-up pans left and wheel-down right without Shift; horizontal wheel follows direction. Query, controls and selection gutter remain fixed. Header and rows share a cell viewport; canonical rows preserve search and output identities. Pan retains query cursor, marks and focus. Wheel over controls/details remains native. No new command or flags.",
+      "notes": "Claude and Codex use guarded t transfers. Legacy native-handoff settings are ignored; older peers receive an explicit t policy. Discovery reads one RAM cache API; 24-hour inventory reconciliation retains rows; active namespaces observe local activity every five seconds and remote generations every thirty seconds. SQLite is restart persistence only. Lifecycle actions verify ownership live and update affected records; attach schedules activity without expiring history. Sort labels include direction (last closed/last turn ↓, text ↑). Slot-specific resume history offers Ctrl-S toggle and Ctrl-Y cycling through last closed, last turn, repository, agent, host and session. Verified close or actual last-turn sorting happens before pagination, unknown last. A fixed-width ↶ marker identifies the unique latest recorded closure when discovery is complete. Sort changes clear marks and reset page; search, paging and refresh retain choices; off restores snapshot order. Unresolved native writers receive a bounded 30-second metadata-settling wait with fresh checks. Known conflicts, healthy checks and allocator-proven fresh workspaces do not wait; expiry never authorizes a launch. Retained snapshots open immediately. Cold discovery and service loss use shared wait/recovery controls. Inventory TTL is 24 hours; failure retries and activity checks are independent. On terminal loss, managed sessions close only with verified empty/completed work and no draft, pending changes, unknown background task or open PR. Direct-agent Python static previews with exact native identities, safe import environment and verified loopback listeners may receive individual TERM signals after all guards pass; any changed identity, unsupported work, surviving preview or incomplete cleanup preserves the session. Explicit detach and unknown evidence retain the session; history and worktrees are preserved. Available eligible results in the requested discovery scope return immediately. With none and refresh pending, automatically observe one bounded 30-second refresh, including redirected/JSON routes. Explicit --wait observes its requested refresh through completion or failure. Settled empty/failure returns immediately; timeout retains the final snapshot/notice without another retry rail. Ctrl-C 130 leaves shared refresh running. Picker visibility filters/search never rediscover; explicit targets remain exact. Resume table wheel-up pans left and wheel-down right without Shift; horizontal wheel follows direction. Query, controls and selection gutter remain fixed. Header and rows share a cell viewport; canonical rows preserve search and output identities. Pan retains query cursor, marks and focus. Wheel over controls/details remains native. No new command or flags. Resume t-managed OpenCode and Aider conversations by verified identity. Standalone sessions stay outside discovery.",
       "source_reconciliation": {
         "scope": "selected local and cross-host saved conversations",
         "checkpoint": "verified source workspace; normal Git identity/hooks; tracked, staged and nonignored untracked code",
@@ -1887,7 +1896,8 @@
         "tests/test_move_local_receive.py::test_selected_remote_conversation_lands_locally",
         "tests/test_desktop_removal.py::test_move_without_live_owner_points_to_saved_resume",
         "tests/test_transfer_snapshots.py::test_snapshot_relands_divergent_slot_without_overwriting_branch",
-        "tests/test_lifecycle_transfer_e2e.py::test_public_move_retry_reconciles_disconnect_without_duplicate_owner"
+        "tests/test_lifecycle_transfer_e2e.py::test_public_move_retry_reconciles_disconnect_without_duplicate_owner",
+        "tests/test_managed_agents.py::test_managed_claim_snapshot_and_transfer"
       ],
       "modes": {
         "default": {
@@ -1925,7 +1935,8 @@
           "read_only": false,
           "tests": [
             "tests/test_command_groups_shell.py::test_grouped_shell_commands_keep_arguments_and_caller_shell",
-            "tests/test_move_picker.py::test_explicit_and_current_targets_bypass_picker"
+            "tests/test_move_picker.py::test_explicit_and_current_targets_bypass_picker",
+            "tests/test_managed_agents.py::test_managed_claim_snapshot_and_transfer"
           ],
           "notes": "Resolve exact local/remote ownership first; unique match skips the source picker, ambiguous matches require selection. --host local receives here.",
           "layout": "inherit"
@@ -2076,7 +2087,7 @@
           "notes": "Available scoped results display immediately. Empty pending discovery waits automatically for up to 30 seconds. Explicit --wait starts or joins one refresh and observes it through completion or failure. Ctrl-C returns 130. Redirected output stays static."
         }
       },
-      "notes": "Claude and Codex use guarded t transfers. Legacy native-handoff settings are ignored; older peers receive an explicit t policy. When no current owner is found, suggest t session resume [repo] [slot] for saved work. Worktree snapshots preflight push access and peer capability before stopping; exact immutable transfer refs preserve divergent slot branches. No destination starts when snapshot publication or fetching fails. Available eligible results in the requested discovery scope return immediately. With none and refresh pending, automatically observe one bounded 30-second refresh, including redirected/JSON routes. Explicit --wait observes its requested refresh through completion or failure. Settled empty/failure returns immediately; timeout retains the final snapshot/notice without another retry rail. Ctrl-C 130 leaves shared refresh running. Picker visibility filters/search never rediscover; explicit targets remain exact.",
+      "notes": "Claude and Codex use guarded t transfers. Legacy native-handoff settings are ignored; older peers receive an explicit t policy. When no current owner is found, suggest t session resume [repo] [slot] for saved work. Worktree snapshots preflight push access and peer capability before stopping; exact immutable transfer refs preserve divergent slot branches. No destination starts when snapshot publication or fetching fails. Available eligible results in the requested discovery scope return immediately. With none and refresh pending, automatically observe one bounded 30-second refresh, including redirected/JSON routes. Explicit --wait observes its requested refresh through completion or failure. Settled empty/failure returns immediately; timeout retains the final snapshot/notice without another retry rail. Ctrl-C 130 leaves shared refresh running. Picker visibility filters/search never rediscover; explicit targets remain exact. Managed transfers carry one OpenCode export or Aider chat. Reject divergent history and wait for the source writer to exit.",
       "layout": "mixed"
     },
     "session read": {
@@ -3546,7 +3557,8 @@
       "confirmation": "enter",
       "tests": [
         "tests/test_install.py::test_install_plan_full_matrix",
-        "tests/test_install_codex_hooks.py::test_install_never_changes_hook_approval_records"
+        "tests/test_install_codex_hooks.py::test_install_never_changes_hook_approval_records",
+        "tests/test_managed_agents.py::test_managed_commands_opt_in_and_native_auth"
       ],
       "modes": {
         "default": {
@@ -3599,13 +3611,15 @@
           "read_only": true,
           "tests": [
             "tests/test_install.py::test_install_plan_full_matrix",
-            "tests/test_command_behavior.py::test_readonly_commands_never_offer_updates"
+            "tests/test_command_behavior.py::test_readonly_commands_never_offer_updates",
+            "tests/test_managed_agents.py::test_managed_commands_opt_in_and_native_auth"
           ],
           "layout": "inherit"
         }
       },
       "hook_review": "Explain Codex CLI /hooks; never grant hook trust.",
-      "layout": "rail"
+      "layout": "rail",
+      "notes": "OpenCode and Aider installs are opt-in. The client handles sign-in."
     },
     "agent background status": {
       "patterns": [
@@ -4003,7 +4017,8 @@
       "scope": "local installed agents and optional hosts",
       "confirmation": "none",
       "tests": [
-        "tests/test_install.py::test_install_status_ok_claude_reads_json"
+        "tests/test_install.py::test_install_status_ok_claude_reads_json",
+        "tests/test_managed_agents.py::test_managed_commands_opt_in_and_native_auth"
       ],
       "modes": {
         "default": {
@@ -4017,7 +4032,8 @@
           "read_only": true,
           "tests": [
             "tests/test_install.py::test_install_status_ok_claude_reads_json",
-            "tests/test_command_behavior.py::test_readonly_commands_never_offer_updates"
+            "tests/test_command_behavior.py::test_readonly_commands_never_offer_updates",
+            "tests/test_managed_agents.py::test_managed_commands_opt_in_and_native_auth"
           ],
           "layout": "inherit"
         },
@@ -4038,7 +4054,8 @@
           "layout": "inherit"
         }
       },
-      "layout": "plain"
+      "layout": "plain",
+      "notes": "For OpenCode and Aider report the installed version without probing native credentials."
     },
     "agent trust": {
       "patterns": [
@@ -11446,7 +11463,8 @@
       "tests": [
         "tests/test_workflow_update.py::test_command_contract",
         "tests/test_workflow_update.py::test_installed_loaders_ship_session_discovery_policy",
-        "tests/test_workflow_update.py::test_resolved_discovery_policy_respects_disabled_and_excluded_scopes"
+        "tests/test_workflow_update.py::test_resolved_discovery_policy_respects_disabled_and_excluded_scopes",
+        "tests/test_managed_agents.py::test_managed_workflow_is_scoped_and_keeps_native_settings"
       ],
       "modes": {
         "default": {
@@ -11459,7 +11477,8 @@
           ],
           "read_only": true,
           "tests": [
-            "tests/test_workflow_update.py::test_command_contract"
+            "tests/test_workflow_update.py::test_command_contract",
+            "tests/test_managed_agents.py::test_managed_workflow_is_scoped_and_keeps_native_settings"
           ],
           "layout": "inherit"
         },
@@ -11480,7 +11499,7 @@
         }
       },
       "layout": "plain",
-      "notes": "Enabled context distributes MCP-first session discovery, candidate verification and the t mcp --call fallback. Native workflow loaders carry the same guidance conditional on enabled scope; disabled/excluded policies suppress it. Discovery does not authorize session controls."
+      "notes": "Enabled context distributes MCP-first session discovery, candidate verification and the t mcp --call fallback. Native workflow loaders carry the same guidance conditional on enabled scope; disabled/excluded policies suppress it. Discovery does not authorize session controls. OpenCode and Aider use scoped instructions with native model settings."
     },
     "remote workflow context": {
       "patterns": [

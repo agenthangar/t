@@ -88,7 +88,7 @@ def private_path(name):
     parts = Path(name).parts
     leaf = parts[-1].lower()
     return (any(p in ('.codex', '.claude', '.ssh', '.aws', '.gnupg') for p in parts)
-            or leaf in ('credentials', 'credentials.json', 'auth.json', '.netrc', '.npmrc', '.pypirc')
+            or leaf in ('.aider.chat.history.md', '.aider.input.history', '.aider.conf.yml', 'credentials', 'credentials.json', 'auth.json', '.netrc', '.npmrc', '.pypirc')
             or leaf == '.env' or leaf.startswith('.env.') and leaf not in ('.env.example', '.env.sample', '.env.template')
             or leaf.endswith(('.pem', '.key', '.p12', '.pfx')) or leaf.startswith(('id_rsa', 'id_ed25519')))
 
