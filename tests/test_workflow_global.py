@@ -29,7 +29,10 @@ def configured_document(w, tmp_path):
     document['repositories'] = {repository: {'workflow': 'alternate'},
                                 inline: {'inline': copy.deepcopy(document['workflows']['standard'])},
                                 excluded: {'excluded': True}}
-    for tool in ('claude', 'cursor'):
+    # Independent catalogues have no repository exclusions until configured.
+    for tool in w.TOOLS:
+        if tool == 'codex':
+            continue
         view = w.tool_document(document, tool)
         view['repositories'][repository] = {'workflow': 'standard'}
         view['repositories'][excluded] = {'excluded': True}
@@ -39,9 +42,15 @@ def configured_document(w, tmp_path):
     return document, repository, inline, excluded
 
 
-def test_global_gate_round_trips_all_tools_and_preserves_scoped_preferences(global_workflow, tmp_path):
+@pytest.mark.parametrize('shared', [False, True], ids=['independent', 'shared'])
+def test_global_gate_round_trips_all_tools_and_preserves_scoped_preferences(global_workflow, tmp_path, shared):
     w, refreshes = global_workflow
     original, repository, inline, excluded = configured_document(w, tmp_path)
+    if shared:
+        original = w.share_catalogue(original)
+        w.config_path().write_text(w.encode(original))
+    for tool in w.TOOLS:
+        assert w.tool_document(original, tool)['repositories'][excluded] == {'excluded': True}
     stored = w.config_path().read_bytes()
     assert w.save_global_enabled(False) is False
     disabled, _ = w.load()
