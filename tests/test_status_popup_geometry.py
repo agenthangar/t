@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import pty
 import re
+import select
 import shlex
 import shutil
 import subprocess
@@ -27,9 +28,10 @@ from test_session_appearance import REPO_ROOT, appearance, server  # noqa: F401
 def popup_input(t_mod):
     master, slave = pty.openpty()
     try:
-        tty.setraw(slave)
         ui = t_mod._RailUI.__new__(t_mod._RailUI)
         ui.fd = slave
+        ui.old_attrs = termios.tcgetattr(slave)
+        tty.setraw(slave)
         ui._popup_mouse = True
         ui.cols = lambda: 40
         ui.lines = lambda: 12
@@ -101,14 +103,29 @@ def test_popup_restore_flushes_pending_reports(popup_input):
     master, ui = popup_input
     ui.out = io.StringIO()
     ui.old_attrs = termios.tcgetattr(ui.fd)
-    os.write(master, b'\x1b[<0;7;5m')
+    report = b'\x1b[<0;7;5m'
+    assert os.write(master, report) == len(report)
     ui.restore()
-    import select
     assert not select.select([ui.fd], [], [], .05)[0]
     controls = ui.out.getvalue()
     assert '\x1b[?1000l' in controls and '\x1b[?25h' in controls
     ui.restore()
     assert ui.out.getvalue() == controls
+
+
+def test_popup_restore_keeps_mouse_input_out_of_the_next_line(popup_input):
+    master, ui = popup_input
+    ui.out = io.StringIO()
+    termios.tcsetattr(ui.fd, termios.TCSANOW, ui.old_attrs)
+    ui.raw(popup_mouse=True)
+    # No intervening poll or read. A pending report must not reach the next
+    # line when the popup hands the PTY back to its original reader.
+    os.write(master, b'\x1b[<0;7;5m')
+    ui.restore()
+    assert termios.tcgetattr(ui.fd)[3] & termios.ICANON
+    os.write(master, b'next\n')
+    assert select.select([ui.fd], [], [], 2)[0] == [ui.fd]
+    assert os.read(ui.fd, 128) == b'next\n'
 
 
 @pytest.mark.parametrize('code', [errno.EIO, errno.EINVAL])
@@ -224,6 +241,29 @@ def model_preview(server, width, height):
             subprocess.run(['tmux', '-S', str(inner), 'kill-server'], capture_output=True)
 
 
+def restored_conversation(frame, folder, conversation, status_ready):
+    # The inner tmux can redraw the conversation before display-popup
+    # releases mouse input. Wait for its jobs to exit before the next click.
+    socket, = folder.glob('t-model-preview-*/tmux.sock')
+
+    def popup_closed():
+        jobs = subprocess.check_output(['tmux', '-S', str(socket), 'show-messages', '-J'],
+                                       text=True, timeout=2)
+        return 'preview_session_models.py' not in jobs and 'display-popup' not in jobs
+
+    until(popup_closed, detail=lambda: 'model preview popup still running')
+    previous = None
+
+    def settled(rows):
+        nonlocal previous
+        ready = status_ready(rows) and [line.rstrip() for line in rows[:-2]] == conversation
+        stable = ready and rows == previous
+        previous = rows if ready else None
+        return stable
+
+    return frame(settled)
+
+
 def test_workflow_keyboard_back_returns_to_its_opener(server):
     with model_preview(server, 115, 36) as (frame, click, key, _folder):
         frame(lambda rows: '↴ #37' in rows[-2] and 'session workflow' in rows[-1])
@@ -282,7 +322,11 @@ def test_model_and_background_popup_geometry(server, width, height):
         path, = folder.glob('t-model-preview-*/preview-thread/t-stage-settings.json')
         assert json.loads(path.read_text())['single'] is True
         key('Escape')
-        lines = frame(lambda rows: [line.rstrip() for line in rows[:-2]] == preview_body)
+
+        def status_ready(rows):
+            return 'session workflow' in rows[-1] and (width < 42 or 'Design checks' in rows[-2])
+
+        lines = restored_conversation(frame, folder, preview_body, status_ready)
         if width >= 42:
             click(lines, height - 2, 'Design checks')
         else:
@@ -335,20 +379,6 @@ def test_stage_and_global_controls_preserve_preview_scopes(server, width, height
         outer_gate = folder / 'caller-config' / 't' / 'workflow-state.json'
         caller_state = outer_gate.read_bytes()
 
-        def restored_conversation(status_ready):
-            # The inner tmux can repaint the pane while its popup still owns
-            # mouse input. Wait for a complete, stable frame before one click.
-            previous = None
-
-            def settled(rows):
-                nonlocal previous
-                ready = status_ready(rows[-1]) and [line.rstrip() for line in rows[:-2]] == conversation
-                stable = ready and rows == previous
-                previous = rows if ready else None
-                return stable
-
-            return frame(settled)
-
         if width == 32:
             key('C-b', 'a')
             menu('Session appearance')
@@ -360,7 +390,7 @@ def test_stage_and_global_controls_preserve_preview_scopes(server, width, height
         frame(lambda rows: contains(rows[:-2], 'Enable plan'))
         if width > 32:
             key('Escape')
-            lines = restored_conversation(lambda status: 'plan off' in status)
+            lines = restored_conversation(frame, folder, conversation, lambda rows: 'plan off' in rows[-1])
             click(lines, height - 1, 'plan')
             lines = frame(lambda rows: 'plan Astra' in rows[-1])
             click(lines, height - 1, 'plan')
@@ -406,7 +436,8 @@ def test_stage_and_global_controls_preserve_preview_scopes(server, width, height
         if width == 32:
             assert focus(menu('Session appearance')).startswith('Session workflow')
             key('Escape')
-        lines = restored_conversation(lambda status: status.strip() == 'session workflow')
+        lines = restored_conversation(frame, folder, conversation,
+                                      lambda rows: rows[-1].strip() == 'session workflow')
         click(lines, height - 1, 'session workflow')
         lines = menu('Session workflow')
         assert contains(lines[:-2], 'GLOBAL SETTINGS')

@@ -7596,6 +7596,9 @@ class _RailUI:
                 try:
                     self.out.write("\x1b[?1006l\x1b[?1000l\x1b[?1049l\x1b[?25h")
                     self.out.flush()
+                    # On Linux a mouse release may still be in the PTY input
+                    # buffer when TCSAFLUSH clears the line discipline.
+                    termios.tcflush(self.fd, termios.TCIFLUSH)
                 finally:
                     termios.tcsetattr(self.fd, termios.TCSAFLUSH, self.old_attrs)
             except (OSError, termios.error) as exc:
