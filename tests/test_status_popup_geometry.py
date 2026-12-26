@@ -335,6 +335,20 @@ def test_stage_and_global_controls_preserve_preview_scopes(server, width, height
         outer_gate = folder / 'caller-config' / 't' / 'workflow-state.json'
         caller_state = outer_gate.read_bytes()
 
+        def restored_conversation(status_ready):
+            # The inner tmux can repaint the pane while its popup still owns
+            # mouse input. Wait for a complete, stable frame before one click.
+            previous = None
+
+            def settled(rows):
+                nonlocal previous
+                ready = status_ready(rows[-1]) and [line.rstrip() for line in rows[:-2]] == conversation
+                stable = ready and rows == previous
+                previous = rows if ready else None
+                return stable
+
+            return frame(settled)
+
         if width == 32:
             key('C-b', 'a')
             menu('Session appearance')
@@ -346,7 +360,7 @@ def test_stage_and_global_controls_preserve_preview_scopes(server, width, height
         frame(lambda rows: contains(rows[:-2], 'Enable plan'))
         if width > 32:
             key('Escape')
-            lines = frame(lambda rows: 'plan off' in rows[-1] and [line.rstrip() for line in rows[:-2]] == conversation)
+            lines = restored_conversation(lambda status: 'plan off' in status)
             click(lines, height - 1, 'plan')
             lines = frame(lambda rows: 'plan Astra' in rows[-1])
             click(lines, height - 1, 'plan')
@@ -392,7 +406,7 @@ def test_stage_and_global_controls_preserve_preview_scopes(server, width, height
         if width == 32:
             assert focus(menu('Session appearance')).startswith('Session workflow')
             key('Escape')
-        lines = frame(lambda rows: [line.rstrip() for line in rows[:-2]] == conversation)
+        lines = restored_conversation(lambda status: status.strip() == 'session workflow')
         click(lines, height - 1, 'session workflow')
         lines = menu('Session workflow')
         assert contains(lines[:-2], 'GLOBAL SETTINGS')
