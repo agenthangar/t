@@ -176,6 +176,59 @@ def test_actions_success_failure_cancel_and_monitor(ui_module,monkeypatch):
     ui=Monitor();m.monitor_cli(ui);assert ui.pages[0][0]=='Local model usage'
 
 
+def test_model_action_monitor_reports_current_download(ui_module, monkeypatch, tmp_path):
+    import threading
+
+    m = ui_module
+    service = m.helper('t_local_manager')
+    monkeypatch.setattr(m, 'manager', lambda: dict(service, root=lambda: tmp_path))
+    reported = threading.Event()
+    release = threading.Event()
+
+    class ProgressUI(UI):
+        def pick(self, title, rows, **kwargs):
+            assert reported.wait(2)
+            assert not kwargs['refresh']()
+            assert 'Downloading model layer (42%)' in kwargs['context']
+            assert 'fixture:7b  ollama' in m.model_action_lines()[0]
+            release.set()
+            deadline = m.time.monotonic() + 3
+            while not kwargs['refresh']():
+                assert m.time.monotonic() < deadline
+                m.time.sleep(.01)
+            return '__done__'
+
+    def download(cancel):
+        cancel.report_progress('Downloading model layer (42%)')
+        reported.set()
+        assert release.wait(3)
+        return {'downloaded': True}
+
+    assert m.run_model_action(ProgressUI(), download, 'fixture:7b', provider='ollama')['downloaded']
+    assert m.model_action_lines() == ['No model actions in progress.']
+
+
+def test_model_action_monitor_ignores_stale_and_incomplete_records(ui_module, monkeypatch, tmp_path):
+    m = ui_module
+    service = m.helper('t_local_manager')
+    monkeypatch.setattr(m, 'manager', lambda: dict(
+        service, root=lambda: tmp_path,
+        process_identity=lambda pid: {101: 'current owner', 102: 'reused pid'}.get(pid),
+    ))
+    directory = service['private_directory'](tmp_path / 'model-actions')
+    current = dict(model='fixture:7b', provider='ollama', phase='Downloading',
+                   started=m.time.time(), pid=101, identity='current owner')
+    service['write_json'](directory / 'active.json', current)
+    service['write_json'](directory / 'reused.json', dict(current, pid=102, model='stale'))
+    service['write_json'](directory / 'gone.json', dict(current, pid=103, model='gone'))
+    service['write_json'](directory / 'incomplete.json', dict(pid=101, identity='current owner'))
+    lines = m.model_action_lines()
+    assert len(lines) == 1 and lines[0].startswith('Downloading')
+    service['write_json'](directory / 'active.json', dict(current, phase='Loading'))
+    lines = m.model_action_lines()
+    assert len(lines) == 1 and lines[0].startswith('Loading')
+
+
 def test_preflight_cancel_never_executes_and_reserved_action_is_quiet(ui_module,monkeypatch):
     m=ui_module;original=m.helper;closed=[];lease=SimpleNamespace(token='test',error=None,close=lambda:closed.append(True))
     monkeypatch.setattr(m,'manager',lambda:{'status':lambda:{'requests':[]}})

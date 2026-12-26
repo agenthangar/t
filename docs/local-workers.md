@@ -148,7 +148,7 @@ t config models measure mlx-community/Qwen3.8-27B-8bit
 ```
 
 `list` and `show` are read-only and never start inference or open a picker.
-`--provider lmstudio|ollama` filters or disambiguates artifacts. All commands
+`--provider lmstudio|mlx-vlm|ollama` filters or disambiguates artifacts. All commands
 accept `--json` and `--context TOKENS` (default 32768). `refresh` updates the existing public Ollama/LiveBench metadata
 cache; curated MLX identities and publisher scores ship with t and are not scraped
 or silently replaced. Model installation pins the current Hugging Face commit,

@@ -43,6 +43,14 @@ def test_rank_within_release_and_hardware(models):
     assert m.report(data(m),machine(m,64))['recommended']=='qwen3:30b'
     assert m.report(data(m),machine(m,16), '2026-01-01')['recommended'] is None
     assert m.report(data(m),machine(m,16,1))['recommended'] is None
+    library = m.report(data(m), machine(m, 64, 1), catalog_evidence=True)
+    rows = {row['model']: row for row in library['models']}
+    assert rows['qwen3:8b']['fit']
+    assert rows['qwen3:8b']['coding_evidence']['version'] == '2025-01-01'
+    assert rows['qwen3:30b']['coding_evidence']['score'] == 90
+    assert rows['new:4b']['coding_evidence'] is None
+    larger_context = m.report(data(m), machine(m, 16), context=131072, catalog_evidence=True)
+    assert all(not row['fit'] for row in larger_context['models'])
     assert m.report(data(m),dict(machine(m),vram_bytes=None))['recommended'] is None
     with pytest.raises(ValueError,match='available'): m.report(data(m),machine(m),'bad')
     assert m.score_for('qwen3:8b',{'qwen3-14b-thinking':100})==(None,None)
@@ -104,6 +112,64 @@ def test_refresh_atomic_and_failure(models,monkeypatch):
     ticks=iter([0]+[100]*20)
     monkeypatch.setattr(m.time,'monotonic',lambda:next(ticks))
     with pytest.raises(ValueError,match='time budget'):m.refresh()
+
+
+def test_published_benchmarks_keep_exact_identity_and_suite(models, monkeypatch):
+    m = models
+    candidates = [
+        {'modelId': 'Qwen/Qwen3.6-35B-A3B', 'value': 95, 'filename': 'swe_bench_pro_v2.yaml'},
+        {'modelId': 'Qwen/Qwen3.6-35B-A3B', 'value': 0, 'notes': 'Example harness',
+         'source': {'url': 'https://example.test/results'}, 'verified': True},
+        {'modelId': 'unrelated/Qwen3.6-35B-A3B', 'value': 99},
+        {'modelId': 'Qwen/Qwen3.6-27B', 'value': float('nan')},
+        {'modelId': 'Qwen/Qwen3.6-2B', 'value': True},
+    ]
+    monkeypatch.setattr(m, 'fetch', lambda url: json.dumps(candidates))
+    scores = m.leaderboard('swe-bench-pro', 'ScaleAI/SWE-bench_Pro', 'Public')
+    snapshot = {'leaderboards': {'swe-bench-pro': {'scores': scores}}}
+    match = m.published_evidence(snapshot, m.publisher_id('qwen3.6:35b'))['swe-bench-pro']
+    assert match['score'] == 0
+    assert match['evaluated_model'] == 'Qwen/Qwen3.6-35B-A3B'
+    assert match['source'] == 'https://example.test/results'
+    assert match['harness'] == 'Example harness' and match['leaderboard_verified']
+    assert m.published_evidence(snapshot, m.publisher_id('qwen3.6:27b')) == {}
+    assert m.published_evidence(snapshot, m.publisher_id('qwen3.6:2b')) == {}
+
+
+def test_published_refresh_retains_cached_inventory_and_failed_source(models, monkeypatch):
+    m = models
+    score = {'modelId': 'Qwen/Qwen3-8B', 'value': 42}
+
+    def available(url):
+        return json.dumps([score]) if url.endswith('/leaderboard') else fake_fetch(url)
+
+    monkeypatch.setattr(m, 'fetch', available)
+    first = m.refresh(published=True)
+    assert first['leaderboards']['swe-bench-pro']['scores']['qwen/qwen3-8b']['score'] == 42
+
+    score['value'] = 48
+
+    def partial(url):
+        if url == m.LIBRARY or 'SWE-bench_Pro/leaderboard' in url:
+            raise OSError('fixture unavailable')
+        return available(url)
+
+    monkeypatch.setattr(m, 'fetch', partial)
+    second = m.refresh(published=True)
+    assert second['models'] == first['models']
+    assert second['fetched_at'] == first['fetched_at']
+    assert second['inventory_warning'] == 'fixture unavailable'
+    assert second['leaderboards']['swe-bench-pro'] == dict(first['leaderboards']['swe-bench-pro'], status='unavailable')
+    assert second['leaderboards']['swe-bench-verified']['scores']['qwen/qwen3-8b']['score'] == 48
+    original = m.cache_path().read_bytes()
+
+    def offline(url):
+        raise OSError('offline')
+
+    monkeypatch.setattr(m, 'fetch', offline)
+    with pytest.raises(ValueError, match='previous catalog kept'):
+        m.refresh(published=True)
+    assert m.cache_path().read_bytes() == original
 
 
 def test_fetch_size_bound(models,monkeypatch):

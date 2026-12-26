@@ -1,5 +1,5 @@
 """Local inference policy, pinned MLX artifacts and owned LM Studio model leases."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import fcntl
 import hashlib
 import platform
@@ -13,6 +13,7 @@ import signal
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 import textwrap
 import urllib.parse
@@ -33,7 +34,7 @@ def duration(seconds):
     return f'{seconds // 60} min' if seconds % 60 == 0 else f'{seconds} sec'
 
 
-SUITES = ('swe-bench-verified-bash-only', 'swe-bench-pro', 'deepswe', 'gpqa', 'terminal-bench', 'livebench-coding')
+SUITES = ('swe-bench-verified-bash-only', 'swe-bench-pro', 'swe-bench-verified', 'deepswe', 'gpqa', 'terminal-bench', 'livebench-coding')
 
 
 def helper(name):
@@ -283,29 +284,57 @@ def runtime(name, context=32768, ttl=1800):
                 run_lms('server', 'stop')
 
 
-def download_command(command, cancel=None, **kwargs):
+def report_progress(cancel, message):
+    callback = getattr(cancel, 'report_progress', None)
+    if callback is not None:
+        callback(message)
+
+
+def ollama_pull_progress(stream, cancel):
+    end = os.fstat(stream.fileno()).st_size
+    output = os.pread(stream.fileno(), min(end, 4096), max(0, end - 4096)).decode(errors='replace')
+    output = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', output)
+    layers = re.findall(r'pulling [a-f\d]{6,64}:?\s+(\d{1,3})%', output)
+    if unfinished := [value for value in layers if int(value) < 100]:
+        report_progress(cancel, f'Downloading model layer ({unfinished[-1]}%)')
+    elif 'verifying sha256 digest' in output:
+        report_progress(cancel, 'Checking downloaded layers')
+    elif layers:
+        report_progress(cancel, 'Downloading model layers')
+    errors = re.findall(r'(?:^|[\r\n])Error:\s*([^\r\n]+)', output)
+    if errors:
+        message = re.sub(r'https?://\S+', '[remote URL]', errors[-1])
+        return ''.join(char for char in message if char.isprintable())[:240]
+    return None
+
+
+def download_command(command, cancel=None, *, progress=None, **kwargs):
     if cancel is None:
         return subprocess.run(command, check=True, **kwargs)
     if cancel.is_set():
         raise ValueError('Model action cancelled')
-    process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kwargs)
-    try:
-        while process.poll() is None:
-            if cancel.wait(.1):
-                raise ValueError('Model action cancelled; partial files can be resumed')
-        if process.returncode:
-            raise ValueError('Model download failed; retry to resume partial files')
-    finally:
-        if process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
+    with (tempfile.TemporaryFile() if progress else nullcontext(subprocess.DEVNULL)) as output:
+        process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=output, **kwargs)
+        try:
+            while process.poll() is None:
+                if cancel.wait(.1):
+                    raise ValueError('Model action cancelled. Retry to resume partial files.')
+                if progress:
+                    progress(output, cancel)
+            if process.returncode:
+                detail = progress(output, cancel) if progress else None
+                raise ValueError(detail or 'Model download failed. Retry to resume partial files.')
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
 
 
-def install(name, download_only=False, context=32768, cancel=None, provider='lmstudio'):
+def install(name, download_only=False, context=32768, cancel=None, provider='lmstudio', *, require_installed=False):
     artifact(name)
     directory = model_directory(name)
     directory.mkdir(parents=True, exist_ok=True)
@@ -314,10 +343,10 @@ def install(name, download_only=False, context=32768, cancel=None, provider='lms
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError('Another install or test of this artifact is in progress') from None
-        return install_locked(name, download_only, context, cancel, provider)
+        return install_locked(name, download_only, context, cancel, provider, require_installed=require_installed)
 
 
-def install_locked(name, download_only=False, context=32768, cancel=None, provider='lmstudio'):
+def install_locked(name, download_only=False, context=32768, cancel=None, provider='lmstudio', *, require_installed=False):
     policy({'context_tokens': context})
     row = artifact(name)
     destination = model_directory(name)
@@ -325,12 +354,15 @@ def install_locked(name, download_only=False, context=32768, cancel=None, provid
     suitability = report(row, machine, context, provider)
     if not suitability['disk_fit'] or (not download_only and not suitability.get('verification_allowed', suitability['fit'] is True)):
         raise ValueError(suitability['reason'] if suitability['disk_fit'] else 'insufficient disk space')
-    if provider == 'mlx-vlm' and not download_only:
-        helper('t_mlx_runtime')['install']()
-    if provider == 'lmstudio' and not download_only and not receipt(name):
-        lms()  # Report a missing runtime before starting a large download.
     existing = receipt(name)
+    if require_installed and not existing:
+        raise ValueError('Model files changed or are missing. Review install before downloading.')
+    if provider == 'mlx-vlm' and not download_only:
+        helper('t_mlx_runtime')['available' if require_installed else 'install']()
+    if provider == 'lmstudio' and not download_only and not existing:
+        lms()  # Report a missing runtime before starting a large download.
     if not existing:
+        report_progress(cancel, 'Fetching model manifest')
         manifest = request('https://huggingface.co/api/models/' + name + '?blobs=true')
         revision = manifest['sha']
         if not re.fullmatch('[0-9a-f]{40}', revision):
@@ -351,6 +383,7 @@ def install_locked(name, download_only=False, context=32768, cancel=None, provid
             if cancel is None:
                 print(f"{name}: file {i+1}/{len(files)} · {item['name']}", flush=True, file=sys.stderr)
             if not path.exists() or path.stat().st_size != item['size']:
+                report_progress(cancel, f'Downloading file {i+1} of {len(files)}')
                 partial = path.with_name(path.name + '.partial')
                 url = f'https://huggingface.co/{name}/resolve/{revision}/' + urllib.parse.quote(item['name'], safe='/')
                 download_command(['curl', '-fL', '--retry', '3', '--connect-timeout', '30', '--continue-at', '-', '--progress-bar', '-o', str(partial), url], cancel)
@@ -359,6 +392,7 @@ def install_locked(name, download_only=False, context=32768, cancel=None, provid
                 partial.replace(path)
             expected = item['sha256'] or item.get('blob_sha1')
             if expected:
+                report_progress(cancel, f'Checking file {i+1} of {len(files)}')
                 with path.open('rb') as stream:
                     hasher = hashlib.sha256() if item['sha256'] else hashlib.sha1(f"blob {item['size']}\0".encode(), usedforsecurity=False)
                     for chunk in iter(lambda: stream.read(8 * 1024 * 1024), b''):
@@ -372,6 +406,7 @@ def install_locked(name, download_only=False, context=32768, cancel=None, provid
         existing = {'model': name, 'revision': revision, 'files': files}
         (destination / '.t-artifact.json').write_text(json.dumps(existing, indent=2))
     if not download_only:
+        report_progress(cancel, 'Starting offline verification')
         # Contention and runtime outages do not erase prior valid inference evidence.
         evidence = existing if provider == 'lmstudio' else existing.setdefault('verifications', {}).setdefault(provider, {})
         evidence.pop('verification_error', None)
@@ -449,16 +484,12 @@ def catalogue(suite='swe-bench-pro', context=32768):
     models = helper('t_local_models')
     machine = models['hardware']()
     rows = [report(row, machine, context, provider) for row in artifacts() for provider in ('lmstudio', 'mlx-vlm')]
-    legacy = models['report']()
+    legacy = models['report'](machine=machine, context=context, catalog_evidence=True)
     for row in legacy['models']:
         row = dict(row, provider='ollama', installed=models['missing_bytes'](row['model'], row['bytes']) == 0)
         row['context_tokens'] = context
-        row['memory_bytes'] = int(row.get('memory_bytes', row['bytes'] * 1.2 + 4 * 1024**3) + 4 * 1024**3 * (context/32768 - 1))
-        if context != 32768:
-            ram, vram = machine.get('ram_bytes'), machine.get('vram_bytes')
-            capacity = min(ram*.8, vram*.9) if ram and vram else None
-            row['fit'] = row['memory_bytes'] <= capacity if capacity else None
-            row['reason'] = 'estimated fit' if row['fit'] else 'memory estimate exceeds budget' if row['fit'] is False else 'accelerator capacity unknown'
+        if row['reason'] == 'accelerator capacity unknown':
+            row['fit'] = None
         try:
             evidence = json.loads(measurement_path(row['model']).with_suffix('.ready.json').read_text())
             row['verified'] = bool(row['installed'] and evidence.get('revision') and
@@ -468,9 +499,10 @@ def catalogue(suite='swe-bench-pro', context=32768):
         except (OSError, ValueError, TypeError):
             row['ready'] = False
         row['disk_fit'] = row.get('download_bytes', row['bytes']) <= machine['free_disk_bytes']
-        row['benchmarks'] = ({'livebench-coding': {'score': row['score'], 'source': legacy['benchmark']['source'],
-                              'version': legacy['benchmark']['release'], 'kind': 'base-model benchmark; local artifact not evaluated'}}
-                             if row['score'] is not None else {})
+        coding = row.pop('coding_evidence')
+        row['score'] = coding['score'] if coding else None
+        row['evaluated_model'] = coding['evaluated_model'] if coding else None
+        row['benchmarks'] = {'livebench-coding': coding} if coding is not None else {}
         try:
             measured = json.loads(measurement_path(row['model']).read_text())
             if measured['model'] == row['model'] and all(isinstance(measured[k], (int, float)) for k in ('median', 'min', 'max')):
@@ -479,9 +511,27 @@ def catalogue(suite='swe-bench-pro', context=32768):
         except (OSError, ValueError, KeyError, TypeError):
             pass
         rows.append(row)
+    boards = legacy.get('leaderboards', {})
+    lookup = boards.get('swe-bench-pro', {}).get('status', 'not checked')
     for row in rows:
-        row['benchmark'] = row.get('benchmarks', {}).get(suite)
-    return {'hardware': machine, 'suite': suite, 'context_tokens': context, 'models': rows}
+        identity = row.get('base_model')
+        if identity is None and boards:
+            identity = models['publisher_id'](row['model'])
+        if identity and boards:
+            row['benchmarks'].update(models['published_evidence'](legacy, identity))
+        row['benchmark'] = row['benchmarks'].get(suite)
+        preferred = lookup
+        if 'swe-bench-pro' in row['benchmarks']:
+            preferred = 'found'
+        elif lookup == 'checked':
+            preferred = 'no match' if identity else 'unmapped'
+        row['benchmark_lookup'] = {
+            'evaluated_identity': identity, 'swe-bench-pro': preferred,
+        }
+    coverage = {'sources': {key: {k: v for k, v in board.items() if k != 'scores'}
+                            for key, board in boards.items()}, 'inventory_warning': legacy.get('inventory_warning')}
+    return {'hardware': machine, 'suite': suite, 'context_tokens': context, 'models': rows,
+            'benchmark_coverage': coverage}
 
 
 def leased_runtime(chosen):
@@ -504,8 +554,10 @@ def leased_runtime(chosen):
 
 
 def detail_lines(row):
+    display = helper('t_model_display')
+    fit = display['MEMORY_STATES'][display['model_fit'](row)]
     lines = [row['model'], f"Provider: {row['provider']} · Precision: {row.get('precision', 'runtime metadata')}",
-             f"Memory fit {'✓' if row['fit'] is True else '✕' if row['fit'] is False else '?'} · {row['reason']}",
+             f"Memory fit {fit['icon']} · {row['reason']}",
              f"Download: {row['bytes']/1e9:.1f} GB · Runtime estimate: {row.get('memory_bytes', 0)/1e9:.1f} GB",
              f"Context capacity: {row.get('context_tokens', 32768)}; estimated runtime overhead and OS headroom included.",
              'State: ' + model_status(row)]
@@ -516,8 +568,10 @@ def detail_lines(row):
     lines.append('Publisher benchmarks · original models; local quantization not evaluated:')
     for suite, score in row.get('benchmarks', {}).items():
         lines.extend([f"  {suite}: {score['score']} · {score['version']}", '  ' + score.get('harness', score['kind']), '  ' + score['source']])
-    if not row.get('benchmarks'):
-        lines.append('  No verified results in this catalog.')
+    if 'swe-bench-pro' not in row.get('benchmarks', {}):
+        lookup = row.get('benchmark_lookup', {}).get('swe-bench-pro', 'not checked')
+        lines.append('  SWE-bench Pro · ' + {'no match': 'No matching score', 'unmapped': 'Publisher identity unknown',
+                      'unavailable': 'Source unavailable', 'not checked': 'Refresh to check scores'}[lookup])
     measure = row.get('measurement')
     if measure:
         lines.extend([f"Measured speed: {measure['median']:.1f} · {measure['metric']}",
@@ -654,8 +708,9 @@ def model_menu(ui, row, context, use_label='Use in workflow'):
 
 
 BENCHMARK_LABELS = {'swe-bench-pro': 'SWE Pro', 'deepswe': 'DeepSWE',
-                    'terminal-bench': 'Terminal', 'gpqa': 'GPQA',
-                    'swe-bench-verified-bash-only': 'SWE Verified', 'livebench-coding': 'LiveBench'}
+                    'terminal-bench': 'Terminal 2', 'gpqa': 'GPQA',
+                    'swe-bench-verified-bash-only': 'SWE Verified Bash', 'swe-bench-verified': 'SWE Verified',
+                    'livebench-coding': 'LiveBench'}
 
 
 def model_name(row):
@@ -686,7 +741,7 @@ def prepare_model(ui, row, context):
                     context=[('Model', model_name(row)), ('Reason', blocked),
                              ('Files', 'Retained on disk' if row['installed'] else 'Not downloaded')])
             return None
-        fit = None if row.get('reason') == 'accelerator capacity unknown' else row.get('fit')
+        fit = display['model_fit'](row)
         summary = [('Model', row['model']), ('Runtime', row['provider']),
                    ('Memory', display['MEMORY_STATES'][fit]['label']),
                    ('State', display['MODEL_STATES'][display['model_state'](row)]['label']),
@@ -923,10 +978,14 @@ def workflow_menu(ui, value=None, entry=None):
 def ollama_action(name, action, download_only=False, context=32768, cancel=None):
     w = helper('t_local_worker')
     if action in ('install', 'download') and not ollama_revision(name):
+        report_progress(cancel, 'Starting Ollama')
         with w['reservation'](), w['ollama_server'](context) as (_, env):
-            download_command([w['executable']('ollama'), 'pull', name], cancel, env=env)
+            report_progress(cancel, 'Downloading from Ollama')
+            download_command([w['executable']('ollama'), 'pull', name], cancel,
+                             progress=ollama_pull_progress, env=env)
     if download_only or action == 'download':
         return {'model': name, 'provider': 'ollama', 'downloaded': True, 'ready': False}
+    report_progress(cancel, 'Starting offline verification' if action != 'measure' else 'Starting speed measurement')
     with managed_runtime(name, 'ollama', context, 'measurement' if action == 'measure' else 'verification', cancel=cancel) as (base, _, info):
         if action != 'measure':
             value = request(base + '/api/generate', {'model': name, 'stream': False,
@@ -967,7 +1026,7 @@ def command(args):
     suite = getattr(args, 'suite', None) or ('livebench-coding' if getattr(args, 'benchmark', None) else 'swe-bench-pro')
     if action in ('list', 'refresh'):
         if action == 'refresh':
-            helper('t_local_models')['refresh']()
+            helper('t_local_models')['refresh'](published=True)
         if getattr(args, 'benchmark', None) and suite != 'livebench-coding':
             raise ValueError('--benchmark DATE requires --suite livebench-coding')
         view = catalogue(suite, context)
@@ -975,14 +1034,35 @@ def command(args):
             legacy = helper('t_local_models')['report'](benchmark=args.benchmark)
             scores = {r['model']: r for r in legacy['models']}
             for row in view['models']:
-                score = scores.get(row['model'], {}).get('score')
-                row['benchmark'] = dict(legacy['benchmark'], score=score) if score is not None else None
+                match = scores.get(row['model'], {})
+                score = match.get('score')
+                evidence = dict(score=score, source=legacy['benchmark']['source'],
+                                version=legacy['benchmark']['release'], evaluated_model=match.get('evaluated_model'),
+                                kind='base-model benchmark; local artifact not evaluated') if score is not None else None
+                row['benchmarks'].pop(suite, None)
+                if evidence is not None:
+                    row['benchmarks'][suite] = evidence
+                row['benchmark'] = evidence
+                if row['provider'] == 'ollama':
+                    row['score'], row['evaluated_model'] = score, match.get('evaluated_model')
         if provider:
             view['models'] = [r for r in view['models'] if r['provider'] == provider]
         if getattr(args, 'json', False):
             print(json.dumps(view, indent=2))
         else:
             print(f"Local models · {view['hardware']['accelerator']} · Context {view['context_tokens']}\nBenchmark: {suite}")
+            if action == 'refresh':
+                artifacts_by_name = {}
+                for row in view['models']:
+                    artifacts_by_name.setdefault(row['model'], set()).update(row['benchmarks'])
+                scored = sum(suite in scores for scores in artifacts_by_name.values())
+                print(f'{scored}/{len(artifacts_by_name)} artifacts have {suite} scores')
+                coverage = view['benchmark_coverage']
+                if coverage['inventory_warning']:
+                    print('Inventory refresh incomplete · using cached inventory', file=sys.stderr)
+                for key, source in coverage['sources'].items():
+                    if source['status'] == 'unavailable':
+                        print(f'{key} source unavailable · retaining cached scores', file=sys.stderr)
             display = helper('t_model_display')
             print('\n'.join(display['lines'](display['local_models'](view['models'], suite), suite,
                                            shutil.get_terminal_size((100, 24)).columns if sys.stdout.isatty() else 10000)))
