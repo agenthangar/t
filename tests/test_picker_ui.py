@@ -584,6 +584,11 @@ _t_resume_history_candidates() {
                 tmux('-f', '/dev/null', 'new-session', '-d', '-x', str(width), '-y', str(height), command)
 
         def wait(text, absent=(), ordered=(), focused=None, columns=None, timeout=None, row_pattern=None, absent_rows=(), raw=False, min_width=0):
+            # fzf can flush a new count and header before it paints the rows.
+            # Match a complete positive count only, leaving empty states,
+            # partial updates and explicit identity checks independent.
+            if focused is None and re.fullmatch(r'[1-9]\d*/\d+ \(\d+\)', text):
+                focused = ''
             if timeout is None:
                 timeout = 30 if cache_processes else 12
             deadline = time.monotonic() + timeout
@@ -841,7 +846,7 @@ def test_empty_public_resume_can_refresh_in_a_short_terminal(picker):
     assert 'Ctrl-U' in screen and 'Ctrl-B Last closed' in screen
     keys.saved_resume_row(1, 'First Task')
     keys('C-u')
-    screen = wait('1/1 (0)', absent=['No matching conversations'], focused='')
+    screen = wait('1/1 (0)', absent=['No matching conversations'])
     assert '▸' in screen and 'TITLE' in screen
     assert finish('Escape', status=130) == []
 
@@ -1187,8 +1192,7 @@ def test_open_removed_shortcuts_never_launch_or_preview(picker, empty, source):
 def test_inline_filters_keep_the_list_visible_and_repeat_clears(picker, width, height, profile):
     start, wait, keys, finish = picker
     start(profile=profile, width=width, height=height)
-    # The count can arrive a terminal write before fzf paints its first row.
-    screen = wait('2/2 (0)', focused='')
+    screen = wait('2/2 (0)')
     assert ('Filters ON' if profile == 'public-kill' else 'Unattached') in screen and '▸' in screen
     if profile == 'public-kill':
         assert 'Sort: OFF' in screen
@@ -1200,14 +1204,14 @@ def test_inline_filters_keep_the_list_visible_and_repeat_clears(picker, width, h
     else:
         wait('All keys')
     keys('C-g')
-    screen = wait('1/1 (0)', focused='')
+    screen = wait('1/1 (0)')
     assert 'Filters >' not in screen and '▸' in screen
     if width >= 80 and (height > 14 or profile == 'public-kill'):
         assert 'agent=codex' in screen
     keys('C-g')
     wait('2/2 (0)')
     keys('C-f' if profile == 'public-kill' else 'C-a')
-    screen = wait('4/4 (0)', focused='')
+    screen = wait('4/4 (0)')
     assert ('Filters OFF' if profile == 'public-kill' else 'Paused') in screen and 'Filters >' not in screen
     keys('C-f' if profile == 'public-kill' else 'C-l')
     wait('2/2 (0)')
@@ -1580,7 +1584,7 @@ def test_resume_table_wheel_pans_header_and_rows_preserving_focus_marks(picker, 
     keys('Tab')
     screen = wait('(1)', focused='[OPEN]')
     def wheel(code):
-        frame = wait('resume >')
+        frame = wait('resume >', focused='')
         row = next(i for i, line in enumerate(frame.splitlines(), 1) if '▸' in line and 'filters ▸' not in line)
         keys('-l', f'\x1b[<{code};12;{row}M')
     for _ in range(10): wheel(65)
@@ -1606,7 +1610,7 @@ def test_resume_table_wheel_pans_header_and_rows_preserving_focus_marks(picker, 
 def test_resume_pan_serializes_query_mark_wheel_and_accept_in_one_burst(picker):
     start, wait, keys, finish = picker
     start(profile='resume-pan', mode='resume', width=44, height=20)
-    screen = wait('[OPEN]')
+    screen = wait('[OPEN]', focused='')
     row = next(i for i, line in enumerate(screen.splitlines(), 1) if '▸' in line and 'filters ▸' not in line)
     # No polling between these events: query, mark and pan must keep input order.
     keys('-l', 'Older api\t' + f'\x1b[<65;12;{row}M' * 4)
@@ -1623,7 +1627,7 @@ def test_resume_pan_keeps_query_cursor_and_handles_horizontal_wheel(picker):
     keys('-l', 'Older api')
     wait('1/1 (0)')
     keys('Left', 'Left', 'Left')
-    frame = wait('resume > Older api')
+    frame = wait('resume > Older api', focused='')
     row = next(i for i, line in enumerate(frame.splitlines(), 1) if '▸' in line and 'filters ▸' not in line)
     keys('-l', f'\x1b[<67;12;{row}M' * 4)
     wait('api task', focused='api task')
@@ -2686,7 +2690,7 @@ def test_open_sort_with_query_preserves_focused_identity(picker):
 def test_open_regions_align_and_actions_follow_results(picker, width, height, background):
     start, wait, keys, finish = picker
     start(profile='public-open-all', width=width, height=height, background=background)
-    screen = wait('All keys', raw=True)
+    screen = wait('All keys', raw=True, focused='')
     lines = screen.splitlines()
     title = next(i for i, line in enumerate(lines) if 'Sessions' in line)
     query = next(i for i, line in enumerate(lines) if 'open >' in line)
