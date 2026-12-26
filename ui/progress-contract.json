@@ -184,6 +184,10 @@
       "kind": "protocol",
       "reason": "The live terminal input barrier waits for PTY writability in ten-millisecond steps within its five-second deadline. fzf retains visible terminal ownership throughout synchronization."
     },
+    "libexec/t_picker_viewport.py:wait_for_focus:time.sleep": {
+      "kind": "protocol",
+      "reason": "The active fzf screen owns the terminal. Five-millisecond polls confirm the cursor position during a reload or mark repair within the existing picker request deadline."
+    },
     "libexec/t_picker_viewport.py:relay.synchronize:time.sleep": {
       "kind": "protocol",
       "reason": "Five-millisecond polls await the native input acknowledgement and settled canonical rows under the input and picker API deadlines. The active fzf screen supplies the interaction; an added spinner would overwrite it."
