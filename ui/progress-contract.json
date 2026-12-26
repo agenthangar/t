@@ -15,6 +15,8 @@
     ["libexec/t_history.py", "HistoryCommand.execute", "self.records"],
     ["libexec/t_ideate.py", "list_ideas", "root.glob"],
     ["libexec/t_issue.py", "IssueCommand.list_issues", "self.issues"],
+    ["libexec/t_managed_agent.py", "launch", "prepare_opencode"],
+    ["libexec/t_managed_agent.py", "launch", "change_source"],
     ["libexec/t_recovery_picker.py", "command", "refresh"],
     ["libexec/t_session_discovery.py", "bounded_snapshot", "discover"]
   ],
@@ -554,6 +556,22 @@
     "libexec/t_lifecycle.py:verify_ready:time.sleep": {
       "kind": "protocol",
       "reason": "Bounded native-writer readiness probe inside the lifecycle protocol worker; shell controller owns progress."
+    },
+    "libexec/t_managed_agent.py:opencode:subprocess.run": {
+      "kind": "protocol",
+      "reason": "Capture native session JSON for startup, transfer and periodic snapshots. Startup owns its spinner and snapshots must stay silent while OpenCode controls the terminal."
+    },
+    "libexec/t_managed_agent.py:change_source:subprocess.run": {
+      "kind": "phase",
+      "reason": "The bounded database path probe runs inside the shared session preparation spinner."
+    },
+    "libexec/t_managed_agent.py:wait_released:time.sleep": {
+      "kind": "protocol",
+      "reason": "The lifecycle controller owns progress while its private worker waits for the writer lock and final snapshot."
+    },
+    "libexec/t_managed_agent.py:launch:subprocess.Popen": {
+      "kind": "passthrough",
+      "reason": "The native client owns the terminal from launch through interactive input, including Aider's return to the chat after an issue prompt."
     },
     "libexec/t_local_status.py:tmux:subprocess.run": {
       "kind": "protocol",

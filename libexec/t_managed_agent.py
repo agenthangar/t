@@ -370,15 +370,19 @@ def launch(agent, sid, mode, task=''):
     with claim(path) as fd:
         if fresh and path.exists():
             raise ValueError('managed conversation already exists')
-        row = dict(agent=agent, sid=sid, version=1, cwd=cwd) if fresh else recover(path, agent, sid)
-        args = workflow(agent, cwd, path, env)
+        _spinner = runpy.run_path(str(HERE / 't_progress.py'))['spinner']
+        label = 'OpenCode' if agent == 'opencode' else 'Aider'
+        with _spinner(f'Preparing {label} session'):
+            row = dict(agent=agent, sid=sid, version=1, cwd=cwd) if fresh else recover(path, agent, sid)
+            args = workflow(agent, cwd, path, env)
+            if agent == 'opencode':
+                native_id = prepare_opencode(row, cwd, fresh)
+                args += ['--standalone', '--session', native_id]
+                if task:
+                    args += ['--prompt', Path(task).read_text()]
+            watched = change_source(path, agent, binary)
         interactive = None
-        if agent == 'opencode':
-            native_id = prepare_opencode(row, cwd, fresh)
-            args += ['--standalone', '--session', native_id]
-            if task:
-                args += ['--prompt', Path(task).read_text()]
-        else:
+        if agent == 'aider':
             chat, inputs = path.with_suffix('.chat.md'), path.with_suffix('.input')
             has_chat, has_inputs = safe_file(chat), safe_file(inputs)
             if fresh:
@@ -406,7 +410,6 @@ def launch(agent, sid, mode, task=''):
         birth = native(os.getpid())['birth']
         pending = path.with_suffix('.pending')
         write(pending, '')
-        watched = change_source(path, agent, binary)
         process = subprocess.Popen([binary, *args], env=env, pass_fds=(fd,))
         stopping = False
 
