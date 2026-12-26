@@ -73,3 +73,32 @@ def test_session_columns_and_priority(t_mod, zsh, tmp_path, monkeypatch, width):
     panned, _ = viewport.project(snapshot, ['\t'.join(row) for row in rendered],
                                  resume_heading, width, fixed=filters.SESSION_PREFIX_WIDTH)
     assert next(line.rsplit('\t', 1)[-1] for line in panned if line.startswith('api\t1\t')).startswith('●★✓↻')
+
+
+def test_list_loads_watcher_helper_once_and_reads_only_missing_local_status(t_mod, monkeypatch):
+    loads, reads = [], []
+    original = t_mod._watchers()
+
+    def records(sid, *, display):
+        reads.append((sid, display))
+        return [dict(id='watch-123456abcdef', active=True)] if sid == 'one' else []
+
+    def watchers():
+        loads.append(True)
+        return dict(original, records=records)
+
+    monkeypatch.setattr(t_mod, '_watchers', watchers)
+    source = '\n'.join(
+        f'{host}\t{sid}\t/repo\trepo-{i}\tattached\tactive\tTask {i}\tcodex{extra}'
+        for i, (host, sid, extra) in enumerate([
+            ('local', '-', ''), ('mini', 'peer', ''), ('local', 'captured', '\t-\t-\t[]'),
+            ('local', 'one', ''), ('local', 'two', '')], 1))
+    rows = t_mod._parse_rows(source, host_prefixed=True)
+    assert reads == [('one', True), ('two', True)]
+    assert len(loads) == 1
+    for render in (t_mod._session_table_lines, t_mod._session_picker_rows):
+        loads.clear()
+        rendered = render(rows, remote=True)
+        assert 'active watch-123456abcdef' in '\n'.join(rendered)
+        assert len(loads) == 1
+    assert rows[3]['summary'] == 'Task 4'
