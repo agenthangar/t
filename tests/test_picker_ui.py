@@ -2496,10 +2496,12 @@ def test_unified_picker_marks_last_closed_saved_child_when_expanded(picker):
 def test_public_open_keeps_last_closed_marker_after_hydration(picker):
     start, wait, keys, finish = picker
     start(profile='public-delayed-details', mode='resume', width=193, height=80)
-    initial = wait('Saved conversation', ordered=('3/3 (0)',))
+    # The same title appears in the pinned header before the table paints.
+    saved_row = r'\bapi\s+5\b.*Saved conversation.*\bResume\b'
+    initial = wait('Saved conversation', ordered=('3/3 (0)',), row_pattern=saved_row)
     assert '↶' in next(line for line in initial.splitlines() if 'Saved conversation' in line and 'Resume' in line), initial
     keys.release_collector()
-    settled = wait('Hydrated token refresh', absent=('… local',))
+    settled = wait('Hydrated token refresh', absent=('… local',), row_pattern=saved_row)
     assert '↶' in next(line for line in settled.splitlines() if 'Saved conversation' in line and 'Resume' in line), settled
     assert '↶' not in next(line for line in settled.splitlines() if 'Hydrated token refresh' in line), settled
     assert finish('Escape', status=130) == []

@@ -44,6 +44,7 @@
         "tests/test_picker_ui.py::test_unified_marks_survive_filters_and_title_search",
         "tests/test_picker_ui.py::test_public_open_aligns_title_actions_and_resizes_visible_columns",
         "tests/test_picker_ui.py::test_public_open_keeps_layout_fixed_during_refresh_and_hydration",
+        "tests/test_picker_ui.py::test_public_open_keeps_last_closed_marker_after_hydration",
         "tests/test_picker_ui.py::test_public_open_reveals_and_scrolls_associated_prs",
         "tests/test_picker_ui.py::test_open_changes_history_period_with_query_and_hidden_mark",
         "tests/test_picker_ui.py::test_public_open_filters_exact_last_closed_child",
