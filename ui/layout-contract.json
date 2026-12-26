@@ -62,6 +62,7 @@
         "tests/test_resume_last.py::test_picker_close_refuses_conflicting_source_evidence",
         "tests/test_resume_last.py::test_picker_close_ownership_probe_requires_related_peers_only",
         "tests/test_picker_ui.py::test_search_mark_recovers_from_a_late_native_reset_without_more_input",
+        "tests/test_picker_ui.py::test_public_resume_ctrl_u_refreshes_actual_discovery_without_launching",
         "tests/test_picker_ui.py::test_public_open_observes_idle_host_changes_with_unchanged_rows",
         "tests/test_picker_ui.py::test_unified_saved_row_edges_follow_terminal_resize",
         "tests/test_picker_ui.py::test_unified_resize_with_wheel_input_keeps_marks_and_accepts_return",

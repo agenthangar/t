@@ -286,6 +286,7 @@ def picker(t_mod):
             case "$*" in
               *'_dev_session_rows --details'*)
                 if [ -f "$HOME/hold-collector" ]; then
+                  touch "$HOME/collector-blocked"
                   while [ -f "$HOME/hold-collector" ]; do sleep .05; done
                 fi
                 # These history fixtures have no live agent owners.
@@ -697,6 +698,7 @@ _t_resume_history_candidates() {
         keys.resize = lambda width, height: tmux('resize-window', '-x', str(width), '-y', str(height))
         keys.saved_resume_row = saved_resume_row
         keys.hold_collector = lambda: (root / 'hold-collector').touch()
+        keys.collector_blocked = lambda: (root / 'collector-blocked').exists()
         keys.hydrate_started = lambda: (root / 'hydrate-started').exists()
         keys.manual_refresh_requested = lambda: (root / 'manual-refresh-requested').exists()
         keys.hold_manual_refresh = lambda: (root / 'hold-manual-refresh').touch()
@@ -792,8 +794,16 @@ def test_public_resume_ctrl_u_refreshes_actual_discovery_without_launching(picke
     keys.hold_collector()
     keys.saved_resume_row(3, 'New Task')
     keys('C-u')
-    screen = wait('✓ local', absent=['Skip waiting'], focused='First Task')
-    assert '> Task' in screen and '(1)' in screen, screen
+    # The compact local health label is identical before and during refresh.
+    # Verify Ctrl-U reached the held collector, then check the whole frame
+    # after native fzf has restored selection, including the exact marked row.
+    deadline = time.monotonic() + 12
+    while not keys.collector_blocked() and time.monotonic() < deadline:
+        time.sleep(.025)
+    assert keys.collector_blocked()
+    screen = wait('✓ local', absent=['Skip waiting'], focused='First Task',
+                  ordered=('> Task', '2/2 (1)', '✓ local', 'Second Task'))
+    assert any('✓' in line and 'Second Task' in line for line in screen.splitlines()), screen
     assert_compact_host_health(screen, '✓ local')
     keys('Up')
     wait('✓ local', absent=['Skip waiting'], focused='Second Task')
