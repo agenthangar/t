@@ -786,7 +786,12 @@ session, retaining an explicit `--codex` or `--claude` choice. If repair fails,
 the existing **Force open** option resets only that session's t records. It still
 requires verified ownership and preserves worktree files and native transcripts.
 
-After quitting a session, run `t resume api 3` and select the conversation.
+Run `t resume api 3` and select one conversation. If ChatGPT or Codex on this
+Mac holds the writer, **Close this tab and resume here** is available only
+when Accessibility identifies the exact tab and its close button. Otherwise
+close the named tab yourself and choose **Wait for release**. Resume waits
+up to 90 seconds, then lets you wait again or cancel. Other tabs stay open.
+
 If it still belongs to that worktree, it reopens there with the current branch,
 staged changes, and working files intact. If recovery needs another worktree,
 the interactive command shows the reason and proposed slot first. **Wait for release**

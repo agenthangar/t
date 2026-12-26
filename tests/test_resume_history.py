@@ -387,3 +387,19 @@ def test_explicit_slot_failed_owner_scan_never_attaches(zsh):
     ''', _tty=True, FAKE_SESSIONS='dev-api-3', FAKE_SESSION_PATH=str(wt))
     assert result.returncode == 1 and 'ownership could not be verified' in result.stdout
     assert 'UNEXPECTED_ATTACH' not in result.stdout
+
+
+def test_resume_desktop_routes_exact_thread_to_history_not_foreground(zsh):
+    sid = '12345678-1234-5678-9abc-123456789abc'
+    wt = zsh.home / 'code/.worktrees/api/api-3'
+    wt.mkdir(parents=True)
+    setup = shell_candidates([history_row(sid, workspace=wt)]) + (
+        f"_dev_session_rows() {{ print -r -- '{sid}\t{wt}\tapi-3:app-12345678\tapp\tactive\tSample\tcodex'; }}; "
+        '_t_fzf_filtered() { print -r -- "$2"; }; '
+        '_dev_open_fg() { print -u2 WRONG_OWNER; return 1; }; '
+        '_t_resume_history_launch() { print -u2 -- "HISTORY $*"; _t_sample_receipt 99; }; '
+    )
+    result = zsh(setup + '_t_resume api 3 --live', _tty=True)
+    assert result.returncode == 0, result.stdout
+    assert f'HISTORY api {sid} codex launch - 3 {wt}' in result.stdout
+    assert 'WRONG_OWNER' not in result.stdout and 'live as foreground' not in result.stdout

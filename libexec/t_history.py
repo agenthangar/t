@@ -189,14 +189,37 @@ def validate(record):
     return record
 
 
-def generation(workspace, *, timeout=30):
+def generation(workspace, *, timeout=30, device=None):
     gitfile = Path(workspace) / '.git'
     try:
         info = gitfile.stat()
     except OSError:
         return ''
     gitdir = run(['git', '-C', str(workspace), 'rev-parse', '--absolute-git-dir'], timeout=timeout, optional=True).strip()
-    return hashlib.sha256(json.dumps([gitdir, info.st_dev, info.st_ino, info.st_ctime_ns]).encode()).hexdigest() if gitdir else ''
+    return hashlib.sha256(json.dumps([gitdir, info.st_dev if device is None else device, info.st_ino, info.st_ctime_ns]).encode()).hexdigest() if gitdir else ''
+
+
+def same_generation(row, association, path):
+    expected = association.get('generation')
+    if not expected:
+        return False
+    if generation(path) == expected:
+        return True
+    if sys.platform != 'darwin' or association.get('host') != 'local':
+        return False
+    # APFS can assign a different device number on reboot. Only substitute
+    # the old device from this exact session's independent recovery journal.
+    recovery = runpy.run_path(str(Path(__file__).with_name('t_auto_recovery.py')))
+    try:
+        key = recovery['key'](row['agent'], row['sid'])
+        saved = recovery['read'](recovery['root']() / 'journal.json')['sessions'][key]
+        workspace = saved['workspace']
+        return (isinstance(saved.get('boot'), str) and saved['sid'] == row['sid'] and saved['agent'] == row['agent']
+                and saved['boot'] and saved['boot'] != recovery['boot']()
+                and recovery['same_remounted_workspace'](workspace, recovery['workspace'](path))
+                and generation(path, device=workspace['device']) == expected)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
+        return False
 
 
 class Store:
@@ -987,6 +1010,7 @@ class HistoryCommand:
         self.reservation = None
         self.local_open = False
         self.repair_writer = None
+        self.waiting_for_writer = False
         self.prepared_destination = None
         self.discovery_identities = dict(getattr(self.store, 'identities', {}))
         self.repository_proofs = {}
@@ -2013,7 +2037,7 @@ class HistoryCommand:
             return '', 'The original worktree has a live owner.'
         if any(os.path.lexists(other) for other in paths if other != path):
             return '', 'Two worktrees claim the original slot.'
-        if not association.get('generation') or association['generation'] != generation(path):
+        if not same_generation(row, association, path):
             return '', 'The original worktree has been replaced or its identity cannot be verified.'
         records = list(self.store.records())
         occupants = self.workspace_occupants(path, records)
@@ -2335,6 +2359,57 @@ class HistoryCommand:
         _LIFECYCLE['verify_fresh_resume_source'](row['sid'], str(source), workspace=workspace)
         return revision, source
 
+    def release_desktop(self, row, source):
+        """Check just the selected writer before proposing or creating a workspace."""
+        native = _CLIENT_STOP['OWNERSHIP']
+        sid = row['sid']
+        if row['agent'] != 'codex' or not native['_UUID'].fullmatch(sid):
+            return False
+        home = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
+        try:
+            folder = native['_lock_dir'](str(home))
+            if not folder:
+                return False
+            target = os.path.join(folder, sid + '.lock')
+            try:
+                initial = os.lstat(target)
+            except FileNotFoundError:
+                return False
+            if not native['_lock_held'](target):
+                return False
+
+            def held():
+                if not native['_lock_held'](target):
+                    return False
+                if not os.path.samestat(initial, os.lstat(target)):
+                    raise HistoryError('Writer changed. Check the current owner before resuming.')
+                return True
+
+            if self.waiting_for_writer:
+                deadline = time.monotonic() + 10
+                with _spinner('Waiting for conversation ownership'):
+                    while held() and time.monotonic() < deadline:
+                        time.sleep(.25)
+                if held():
+                    raise WriterBusy('The selected writer is still busy. Retry t resume after release.')
+                return False
+            if (repair_terminal() and not self.local_open and not row.get('_transfer')
+                    and os.environ.get('T_RESUME_BATCH') != '1'
+                    and os.environ.get('T_MCP_DETACHED') != '1'):
+                desktop = runpy.run_path(str(Path(self.root) / 'libexec/t_desktop_resume.py'))
+                with redirect_stdout(sys.stderr):
+                    if desktop['handoff'](self.api, home, row, source, held, HistoryCancelled):
+                        return True
+            if held():
+                raise WriterBusy('the selected Codex conversation is still loaded (its writer lock is held). '
+                                 + native['_selected_writer_hint'](target, self.api['_run'])
+                                 + 'Close it in its owning client and retry t resume.')
+            return False
+        except HistoryError:
+            raise
+        except (ValueError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
+            raise HistoryError('Could not verify the selected writer. ' + clean(error)) from error
+
     def resume(self, alias, row, *, detached=False, prepare_only=False, return_owner=False, fresh=None):
         expected_close = os.environ.get('T_RESUME_LAST_CLOSED')
         if expected_close:
@@ -2364,6 +2439,12 @@ class HistoryCommand:
             raise HistoryError('repository opts out of worktree-per-session; no saved conversation resumed')
         self.strict_identity = True
         source = self.source(row) if fresh is None else fresh[1]
+        if fresh is None and self.release_desktop(row, source):
+            _CACHE_REQUEST('event', {'targets': ['local']})
+            owners = self.owners(True)
+            if any(o['sid'] == row['sid'] and o['agent'] == row['agent'] for o in owners):
+                raise HistoryError('Another client now owns this conversation. Return to that client.')
+            source = self.source(row)
         alias = self.materialize_repository(row['repo']) if alias not in self.cfg.repos else alias
         if not self.same_repository(self.identity(alias), row['repo']):
             raise HistoryError('repository identity changed before resume')
@@ -2440,7 +2521,7 @@ class HistoryCommand:
                     final_owners = self.owners(True)
                     if any(owner['sid'] == row['sid'] and owner['agent'] == row['agent'] for owner in final_owners) or self.destination_busy(alias, slot, (destination,), final_owners):
                         raise HistoryError('conversation or workspace became live before restore; rerun t resume')
-                    if not created and association.get('generation') != generation(destination):
+                    if not created and not same_generation(row, association, destination):
                         raise HistoryError('workspace generation changed before restore')
                     actual = run(['git', '-C', destination, 'rev-parse', 'HEAD']).strip()
                     if actual != revision:
