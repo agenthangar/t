@@ -740,7 +740,8 @@ def announce(view):
         print('t: Session discovery unavailable; showing the last available snapshot.', file=sys.stderr)
     if view.get('unavailable'):
         print('t: ' + view.get('message', 'Session cache unavailable. Open t config > Background agents > Session cache.'), file=sys.stderr)
-    elif view.get('loading') or (not any(h.get('value') is not None for h in view.get('hosts', []))
+    elif view.get('loading') or (not any(h.get('value') is not None or h.get('live_error')
+                                         for h in view.get('hosts', []))
                                  and any(h.get('refreshing') for h in view.get('hosts', []))):
         print('t: Session discovery is refreshing; run again shortly.', file=sys.stderr)
     else:

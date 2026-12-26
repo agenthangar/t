@@ -291,6 +291,15 @@ def test_failed_cold_host_reports_cooldown(adapter, capsys):
     assert 'refresh failed' in text and 'refreshing' not in text
 
 
+def test_cold_inventory_failure_is_visible_during_catalog_refresh(adapter, capsys):
+    data = view()
+    data['hosts'][0].update(value=None, checked=0, refreshing=True, error='socket closed',
+                            live_error='socket closed', error_kind='collector')
+    adapter.announce(data)
+    text = capsys.readouterr().err
+    assert 'refresh failed' in text and 'retaining' not in text
+
+
 def test_catalog_projection_filters_and_preserves_repository_identity(adapter, monkeypatch):
     history = SimpleNamespace(cfg=SimpleNamespace(repos={'api': '/work'}),
                               repository_alias=lambda repo: 'api',

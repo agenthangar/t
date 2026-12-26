@@ -2601,6 +2601,34 @@ def test_fast_mode_reaches_new_tmux_and_foreground_launches(zsh, agent, fast, ar
     assert f'respawn-pane -t %1 env SHELL_SESSIONS_DISABLE=1 zsh -lic setopt no_monitor no_notify; {resume}' in zsh.log.read_text()
 
 
+@pytest.mark.parametrize('custom,error,code', [
+    ('0', 'no server running on /tmp/default', 0),
+    ('1', 'no server running on /tmp/custom', 1),
+    ('1', 'no sessions', 0),
+    ('0', 'permission denied', 1),
+    ('1', '', 0),
+])
+def test_session_inventory_uses_one_socket_observation(zsh, custom, error, code):
+    result = zsh("""
+        tmux() {
+            [[ $1 == list-sessions ]] || return 1
+            print -r -- "$*" >> "$HOME/scans"
+            if [[ -n $SCAN_ERROR ]]; then
+                print -ru2 -- "$SCAN_ERROR"
+                return 1
+            fi
+        }
+        _dev_fg_rows() { :; }
+        _pr_state_flush() { :; }
+        _dev_session_rows_cli
+    """, T_DISCOVERY_CUSTOM_TMUX=custom, SCAN_ERROR=error)
+    assert result.returncode == code, result.stderr
+    assert result.stdout == ''
+    assert len((zsh.home / 'scans').read_text().splitlines()) == 1
+    if code:
+        assert error in result.stderr
+
+
 @pytest.mark.parametrize('live', [False, True])
 def test_retained_tmux_slot_stays_cli_after_exit(zsh, live):
     wt = f'{zsh.home}/code/.worktrees/api/3'

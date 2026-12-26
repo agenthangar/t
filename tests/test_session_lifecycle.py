@@ -389,6 +389,26 @@ def test_public_list_uses_callers_tmux_server(discovery_servers):
     add("repo-1")
     serve(inside)
     assert "Review session repo-2" in listed(inside, "t ls repo -l -w").stdout
+    # Live inventory can render before the background catalog has observed
+    # this socket. Require a retained row before testing recovery after restart.
+    observe = """
+import runpy, sys, time
+api = runpy.run_path(sys.argv[1])
+discover = api['_session_discovery']()['discover']
+config = api['Config']()
+deadline = time.monotonic() + 12
+while True:
+    # Include MCP to read the catalog without projecting live tmux rows.
+    view = discover(config, local=True, fields=['rows', 'mcp'], observe=True)
+    host = view['hosts'][0]
+    if host.get('checked') and 'repo-2' in (host.get('value') or {}).get('rows', ''):
+        break
+    if time.monotonic() > deadline:
+        raise RuntimeError(host.get('error') or 'No retained custom socket row')
+    time.sleep(.05)
+"""
+    saved = _run([sys.executable, "-c", observe, str(ROOT / "bin/t")], env=inside, cwd=ROOT)
+    assert saved.returncode == 0, saved.stderr
     tmux(["kill-server"], inside)
     serve(env)
     first = listed(env)
@@ -400,7 +420,11 @@ def test_public_list_uses_callers_tmux_server(discovery_servers):
     restarted = listed(env)
     assert "Review session repo-1" in restarted.stdout and "repo-2" not in restarted.stdout
     failed = listed(inside, "t ls repo -l -w")
-    assert "repo-2" in failed.stdout and "refresh failed" in failed.stderr
+    assert re.search(r"\brepo-2\s+Review session repo-2\b", failed.stdout), failed.stdout
+    assert "refresh failed" in failed.stderr
+    # A process on another socket can appear as a foreground owner (repo:ID),
+    # but never as a numbered tmux slot belonging to this socket.
+    assert not re.search(r"\brepo-1\s+Review session repo-1\b", failed.stdout)
 
 
 def test_public_list_wait_rechecks_warm_tmux_inventory(discovery_servers):

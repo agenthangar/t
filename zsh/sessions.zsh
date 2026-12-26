@@ -1334,29 +1334,16 @@ _dev_session_rows_cli() {
       lightweight_agents[dev-$identity[3]]=$identity[7]
     done
   fi
+  # Keep the path last so read retains '|' in names. Use the same observation
+  # for error handling and rows, including when the socket disappears mid-list.
+  local inventory custom_tmux="${T_DISCOVERY_CUSTOM_TMUX:-${TMUX:+1}}"
   local tmux_format='#{session_name}|#{?session_attached,attached,detached}|#{session_path}'
-  if [[ -n ${T_DISCOVERY_CUSTOM_TMUX:-} ]]; then
-    if ! tmux_rows=$(LC_ALL=C tmux list-sessions -F "$tmux_format" 2>&1); then
-      if [[ $tmux_rows == 'no sessions' ||
-            ( $T_DISCOVERY_CUSTOM_TMUX == 0 &&
-              $tmux_rows == ('no server running on '*|*' (No such file or directory)') ) ]]; then
-        tmux_rows=''
-      else
-        print -ru2 -- "${tmux_rows:-tmux session scan failed}"
-        return 1
-      fi
-    fi
-  else
-    tmux_rows=$(tmux list-sessions -F "$tmux_format" 2>/dev/null)
-  fi
-  # tmux replaces literal tabs in -F with `_` on macOS 3.7c. Keep the
-  # variable-length path last so read retains any `|` in a worktree name.
-  local inventory
-  if ! inventory=$(tmux list-sessions -F '#{session_name}|#{?session_attached,attached,detached}|#{session_path}' 2>&1); then
-    if [[ -z $TMUX && ( $inventory == *'no server running on '* || $inventory == *'(No such file or directory)'* ) ]]; then
+  if ! inventory=$(LC_MESSAGES=C tmux list-sessions -F "$tmux_format" 2>&1); then
+    if [[ $inventory == 'no sessions' ||
+          ( $custom_tmux != 1 && $inventory == ('no server running on '*|*' (No such file or directory)') ) ]]; then
       inventory=''
     else
-      print -u2 -r -- "${inventory:-tmux list-sessions failed}"
+      print -ru2 -- "${inventory:-tmux list-sessions failed}"
       return 1
     fi
   fi
