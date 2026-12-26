@@ -29,7 +29,7 @@ def lifecycle(lifecycle_environment):
     # Session discovery can enumerate system-wide process tables. Hide those
     # unrelated agents while preserving real per-PID ownership checks.
     ps = base / "bin" / "ps"
-    ps.write_text("#!/bin/sh\ncase \"$*\" in -Axo*|'-A -o pid=,ppid=,comm=') exit 0 ;; esac\nexec " +
+    ps.write_text("#!/bin/sh\ncase \"$*\" in -Axo*|'-A -o pid,comm'|'-A -o pid=,ppid=,comm=') exit 0 ;; esac\nexec " +
                   shlex.quote(shutil.which("ps")) + " \"$@\"\n")
     ps.chmod(0o755)
     # Avoid host-wide login startup files rewriting the supplied sandbox PATH.

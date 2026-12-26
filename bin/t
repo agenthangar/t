@@ -14146,7 +14146,7 @@ def _live_rows(cache_root, projects_dir):
             panes.append((f[0], f[1]))
     parents = {}
     try:
-        r = subprocess.run(["ps", "-Axo", "pid=,ppid="], stdout=subprocess.PIPE,
+        r = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], stdout=subprocess.PIPE,
                            stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True)
         for line in r.stdout.splitlines():
             f = line.split()

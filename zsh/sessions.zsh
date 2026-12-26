@@ -633,7 +633,7 @@ _dev_fg_rows() {
       _dev_agent_is_proc "$(ps -o comm= -p $up 2>/dev/null)" && { me=$up; break; }
       up=$(ps -o ppid= -p $up 2>/dev/null | tr -d ' ')
     done
-    claudes=(${(f)"$(ps -Axo pid,comm 2>/dev/null | awk '{n=$0; sub(/^[[:space:]]*[0-9]+[[:space:]]+/,"",n); sub(/.*\//,"",n)} n=="claude"||n=="codex"||n~/^codex-(aarch64|x86_64)-/{print $1}')"})
+    claudes=(${(f)"$(ps -A -o pid,comm 2>/dev/null | awk '{n=$0; sub(/^[[:space:]]*[0-9]+[[:space:]]+/,"",n); sub(/.*\//,"",n)} n=="claude"||n=="codex"||n~/^codex-(aarch64|x86_64)-/{print $1}')"})
   fi
   local -A live
   local pid cwd repo k label sid title summary context agent
@@ -1795,7 +1795,7 @@ _dev_fg_pids() {
     up=$(ps -o ppid= -p $up 2>/dev/null | tr -d ' ')
   done
   local pid cwd repo sid label agent
-  for pid in ${(f)"$(ps -Axo pid,comm 2>/dev/null | awk '{n=$0; sub(/^[[:space:]]*[0-9]+[[:space:]]+/,"",n); sub(/.*\//,"",n)} n=="claude"||n=="codex"||n~/^codex-(aarch64|x86_64)-/{print $1}')"}; do
+  for pid in ${(f)"$(ps -A -o pid,comm 2>/dev/null | awk '{n=$0; sub(/^[[:space:]]*[0-9]+[[:space:]]+/,"",n); sub(/.*\//,"",n)} n=="claude"||n=="codex"||n~/^codex-(aarch64|x86_64)-/{print $1}')"}; do
     [[ -n ${inslot[$pid]} || $pid == $me ]] && continue
     # Never accept a foreground handle from another installation.
     [[ -z ${T_BETA_ROOT:-} || -f $reg/$pid ]] || continue

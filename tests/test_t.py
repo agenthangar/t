@@ -1674,6 +1674,39 @@ def test_session_row_outside_any_repo(t_mod, tmp_path, monkeypatch):
 
 # ─── mcp: liveness ─────────────────────────────────────────────────────────────
 
+def test_live_rows_join_linux_child_to_its_pane(t_mod, tmp_path, monkeypatch):
+    cfg = _mcp_cfg(t_mod, tmp_path, monkeypatch)
+    registry = tmp_path / "agents"
+    registry.mkdir()
+    pid = os.getpid()
+    pane = pid + 1
+    (registry / str(pid)).write_text("test-sid\t/wt/financial-forecast/17\n")
+
+    def run(argv, **kwargs):
+        if argv[0] == "ps":
+            # procps rejects -Axo. The combined BSD and Unix flags lose the
+            # parent map and make the registered child look like a second owner.
+            if argv[1:] != ["-A", "-o", "pid=,ppid="]:
+                return _NS(stdout="", returncode=1)
+            return _NS(stdout=f" {pid} {pane}\n {pane} 1\n", returncode=0)
+        assert argv[0] == "tmux"
+        values = {"session_name": "dev-ff-17", "session_path": "/wt/financial-forecast/17",
+                  "?session_attached,attached,detached": "detached", "pane_pid": str(pane)}
+        if argv[1] == "show-environment":
+            return _NS(stdout="", returncode=1)
+        reply = argv[-1]
+        for name, value in values.items():
+            reply = reply.replace("#{" + name + "}", value)
+        return _NS(stdout=reply + "\n", returncode=0)
+
+    monkeypatch.setattr(t_mod.subprocess, "run", run)
+    rows = t_mod._live_rows(str(registry), str(tmp_path / "projects"))
+    live, idle = t_mod._live_index(*rows, cfg)
+    assert live["test-sid"]["slot"] == "ff-17"
+    assert live["test-sid"]["state"] == "detached"
+    assert not idle
+
+
 def test_live_index_joins_by_pid_ancestry(t_mod, tmp_path, monkeypatch):
     cfg = _mcp_cfg(t_mod, tmp_path, monkeypatch)
     tmux_rows = [("dev-ff-17", "/wt/financial-forecast/17", "attached"),

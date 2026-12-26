@@ -72,6 +72,50 @@ def test_beta_avoids_global_completion_prompt_before_zshrc(package, tmp_path, mo
     assert 'compinit:' not in result.stderr
 
 
+def session_snapshot(*slots, refreshing=False, **health):
+    host = dict(checked=1, refreshing=refreshing, error='')
+    from scripts.check_beta_session import FIXTURE_SID
+    return dict(sessions=[dict(slot=slot, sid=FIXTURE_SID, state='detached', context='active')
+                          for slot in slots],
+                freshness=dict(hosts=[host], **health))
+
+
+def test_beta_session_check_waits_for_catalog_after_live_inventory(monkeypatch):
+    from scripts import check_beta_session as probe
+
+    pauses = []
+    monkeypatch.setattr(probe.time, 'sleep', pauses.append)
+    samples = iter([session_snapshot(loading=True), session_snapshot(),
+                    session_snapshot(refreshing=True), session_snapshot('repo-1')])
+    probe.check_sessions(lambda: next(samples), [])
+    probe.check_sessions(lambda: next(samples), ['repo-1'])
+    assert len(pauses) == 2
+
+
+@pytest.mark.parametrize('sample', [
+    session_snapshot('sentinel-8', refreshing=True),
+    session_snapshot('repo-1', 'repo-1'),
+    session_snapshot('repo-2'),
+    dict(session_snapshot('repo-1'), sessions=[dict(slot='repo-1', sid='', state='detached', context='idle')]),
+    session_snapshot(),
+    session_snapshot('repo-1', unavailable=True),
+    session_snapshot('repo-1', persistence_error='could not save'),
+    dict(sessions=[], freshness={'hosts': [dict(error='failed', refreshing=True)]}),
+])
+def test_beta_session_check_refuses_failed_or_wrong_inventory(sample):
+    from scripts.check_beta_session import check_sessions
+
+    with pytest.raises(AssertionError):
+        check_sessions(lambda: sample, ['repo-1'], timeout=0)
+
+
+def test_beta_session_check_bounds_stuck_discovery():
+    from scripts.check_beta_session import check_sessions
+
+    with pytest.raises(TimeoutError):
+        check_sessions(lambda: session_snapshot(refreshing=True), ['repo-1'], timeout=0)
+
+
 def test_ssh_move_uses_a_stable_install_fixture(tmp_path):
     archive = tmp_path / 'source.tar'
     runpy.run_path(str(REPO_ROOT / 'tests/ssh/move.py'))['source_archive'](archive)

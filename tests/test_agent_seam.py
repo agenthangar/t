@@ -33,7 +33,7 @@ HOOK = REPO_ROOT / "bin" / "t-session-start"
 
 PS_STUB = r"""#!/bin/bash
 # ps -o comm= -p <pid> | ps -o ppid= -p <pid>, answered from $FAKE_PS ("pid ppid comm").
-# `ps -Axo pid,comm` (the whole table — what _dev_fg_pids enumerates over) is answered
+# `ps -A -o pid,comm` (the whole table — what _dev_fg_pids enumerates over) is answered
 # too. Only tests with FAKE_PS_SNAPSHOT opt in to a full snapshot; the rest
 # exercise the per-pid fallback.
 if [[ "$*" == "-A -o pid=,ppid=,comm=" ]]; then
@@ -45,8 +45,8 @@ if [[ "$1" == -ww ]]; then
   [[ -n "${FAKE_ARGS:-}" ]] && awk -v p="$pid" '$1==p {$1=""; print}' "$FAKE_ARGS"
   exit 0
 fi
-if [[ "$1" == -Axo ]]; then
-  [[ "$2" == pid,comm ]] && awk '{print $1, $3}' "$FAKE_PS"
+if [[ "$*" == "-A -o pid,comm" ]]; then
+  awk '{print $1, $3}' "$FAKE_PS"
   exit 0
 fi
 pid="${@: -1}"

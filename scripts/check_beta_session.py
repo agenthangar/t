@@ -17,6 +17,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 TAG = 'v0.6.24-beta.1'
+FIXTURE_SID = '12345678-1234-1234-1234-123456789abc'
 
 
 def attach(launcher, env, folder, target):
@@ -59,6 +60,32 @@ def attach(launcher, env, folder, target):
             os.waitpid(pid, 0)
 
 
+def check_sessions(fetch, expected, timeout=30):
+    """MCP reads the cached catalog, which may trail the live tmux scan."""
+    deadline = time.monotonic() + timeout
+    while True:
+        response = fetch()
+        rows = response['sessions']
+        slots = [row['slot'] for row in rows]
+        health = response['freshness']
+        hosts = health.get('hosts', [])
+        if 'sentinel' in str(rows) or (slots and slots != expected):
+            raise AssertionError(f'Unexpected beta sessions: {slots}')
+        if (health.get('unavailable') or health.get('persistence_error')
+                or any(host.get('error') for host in hosts)):
+            raise AssertionError(f'Beta discovery failed: {health}')
+        if not health.get('loading') and not any(host.get('refreshing') for host in hosts):
+            if slots != expected or not hosts or not all(host.get('checked') for host in hosts):
+                raise AssertionError(f'Expected {expected}, got {slots} after discovery: {health}')
+            if rows and (rows[0].get('sid') != FIXTURE_SID or rows[0].get('state') != 'detached'
+                         or rows[0].get('context') != 'active'):
+                raise AssertionError('The detached beta pane lost its registered conversation')
+            return
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f'Beta discovery did not settle: {health}')
+        time.sleep(.2)
+
+
 def check(payload, work):
     outer = work / 'outer'
     outer.mkdir()
@@ -93,7 +120,7 @@ def check(payload, work):
                    '#{session_name} #{pid} #{pane_id} #{pane_pid} #{pane_dead}')
 
     def sessions():
-        return json.loads(run(launcher, 'mcp', '--call', 'list_sessions', '{}'))['sessions']
+        return json.loads(run(launcher, 'mcp', '--call', 'list_sessions', '{}'))
 
     installer = (sys.executable, payload / 'install-beta.py')
     activate = (*installer, '--archive', payload / 't-beta.tar.gz')
@@ -124,19 +151,19 @@ def check(payload, work):
             f'DEV_WORKTREE_ROOT={shlex.quote(str(work / "worktrees"))}\n'
             f'export T_TEST_AGENT_LOG={shlex.quote(str(work / "launches"))}\n'
             'export T_TEST_AGENT_SCREEN=BETA_FIXTURE_READY T_RECOVERY_DISABLE=1\n'
-            'export T_TEST_AGENT_SECONDS=180 T_TEST_FRESH_SID=12345678-1234-1234-1234-123456789abc\n')
+            f'export T_TEST_AGENT_SECONDS=180 T_TEST_FRESH_SID={FIXTURE_SID}\n')
         assert str(work / 'repo') in run(launcher, 'repo', 'list')
         run(launcher, 'agent', 'background', 'start', 'cache')
-        assert not sessions()
+        check_sessions(sessions, [])
         attach(launcher, env, work, '--new')
         first = panes(isolated)
         assert first.startswith('dev-repo-1 ') and first.endswith(' 0') and '\n' not in first
         attach(launcher, env, work, '1')
         assert panes(isolated) == first
         assert len((work / 'launches').read_text().splitlines()) == 1
-        run(launcher, 'session', 'list', '--wait')
-        visible = sessions()
-        assert len(visible) == 1 and 'repo-1' in str(visible) and 'sentinel' not in str(visible)
+        listed = run(launcher, 'session', 'list', '--wait')
+        assert 'repo-1' in listed and 'sentinel' not in listed, listed
+        check_sessions(sessions, ['repo-1'])
         run(launcher, 'agent', 'background', 'stop', 'cache')
         run(*installer, '--rollback')
         assert not os.path.lexists(launcher)

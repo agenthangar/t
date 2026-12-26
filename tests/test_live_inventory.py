@@ -47,7 +47,7 @@ def servers(tmp_path, monkeypatch):
         shim.chmod(0o755)
         ps = shutil.which('ps')
         process_shim = bin_dir / 'ps'
-        process_shim.write_text('#!/bin/sh\nif [ "$*" = "-A -o pid=,ppid=,comm=" ] || [ "$*" = "-Axo pid,comm" ]; then\n' +
+        process_shim.write_text('#!/bin/sh\nif [ "$*" = "-A -o pid=,ppid=,comm=" ] || [ "$*" = "-A -o pid,comm" ]; then\n' +
                                 '  ' + shlex.quote(ps) + ' "$@" | awk \'$NF !~ /(^|\\/)(codex|claude|codex-(aarch64|x86_64)-[^ ]*)$/\'\n' +
                                 'else\n  exec ' + shlex.quote(ps) + ' "$@"\nfi\n')
         process_shim.chmod(0o755)
