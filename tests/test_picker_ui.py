@@ -666,6 +666,22 @@ _t_resume_history_candidates() {
             shim.chmod(0o700)
             env['PATH'] = directory + os.pathsep + env['PATH']
             return root / 'drop-ack'
+        def delay_search_position():
+            # Emulate the old child's late focus callback during the clear
+            # reload, after the parent has already been projected.
+            shim = root / 'cat'
+            shim.write_text('#!/bin/sh\n'
+                            'case "$1" in "$T_PICKER_CURRENT"|"$T_PICKER_CURRENT_HEADER")\n'
+                            '  if [ -f "$HOME/late-child" ] && [ ! -s "$T_PICKER_VIEWS/pan-query" ]; then\n'
+                            '    printf 2 > "$T_PICKER_VIEWS/late-$$"\n'
+                            '    mv "$T_PICKER_VIEWS/late-$$" "$T_PICKER_VIEWS/open-position"\n'
+                            '    touch "$HOME/late-callback"\n'
+                            '  fi;;\n'
+                            'esac\nexec /bin/cat "$@"\n')
+            shim.chmod(0o700)
+            env['PATH'] = directory + os.pathsep + env['PATH']
+            return root / 'late-child', root / 'late-callback'
+        keys.delay_search_position = delay_search_position
         def reset_native_mark(after_settle=False):
             # Reproduce a lost selection both in the original action chain and
             # after the first synchronization, using the real native event loop.
@@ -1058,9 +1074,11 @@ def test_single_picker_abort_keys_override_hostile_fzf_options(picker, source, k
 def test_primary_action_and_focused_row_visible_in_small_viewports(picker, width, height, profile, prompt):
     start, wait, keys, finish = picker
     start(width=width, height=height, profile=profile)
-    screen = wait('▸')
+    # The cursor can arrive before the keyboard legend on a busy runner.
     action = ('Enter/Ctrl-K kill/Esc' if width <= 60 else 'Enter open · Ctrl-K kill · Esc')
-    assert (action if profile == 'filtered' else 'Enter open · Esc') in screen
+    expected = action if profile == 'filtered' else 'Enter open · Esc'
+    screen = wait(expected, focused='api', ordered=(f'{prompt} >',))
+    assert expected in screen
     assert any('▸' in line and 'api' in line for line in screen.splitlines())
     assert f'{prompt} >' in screen
     assert len(finish()) == 1
@@ -1804,6 +1822,49 @@ def test_unified_picker_searches_titles_only_and_keeps_saved_parent(picker):
 
 
 @pytest.mark.fzf_compat
+@pytest.mark.parametrize('timing', ['step-by-step', 'burst', 'navigate-and-accept'])
+def test_shortening_search_follows_the_child_then_its_parent(picker, timing):
+    start, wait, keys, finish = picker
+    start(profile='unified', mode='resume', width=120, height=36)
+    wait('Fix token refresh', focused='Fix token refresh')
+    keys('Trace')
+    wait('open> Trace', focused='Trace slow requests', ordered=('▾ 1 more',))
+    if timing == 'navigate-and-accept':
+        # Navigation immediately after clearing must run on the restored list.
+        keys(*(['BSpace'] * 5), 'Down')
+        assert [row.split('\t')[2] for row in finish()] == ['navigation']
+        return
+    if timing == 'burst':
+        keys(*(['BSpace'] * 5))
+    else:
+        for query in ('Trac', 'Tra', 'Tr', 'T'):
+            keys('BSpace')
+            wait(f'open> {query} ', focused='Trace slow requests')
+        keys('BSpace')
+    wait('▸ 2 more', focused='Fix token refresh', absent_rows=('Trace slow requests',))
+    keys.resize(95, 30)
+    wait('▸ 2 more', focused='Fix token refresh', columns=95)
+    assert [row.split('\t')[2] for row in finish()] == ['live-api']
+
+
+@pytest.mark.fzf_compat
+def test_escape_keeps_parent_when_a_search_position_arrives_late(picker):
+    start, wait, keys, finish = picker
+    late, observed = keys.delay_search_position()
+    start(profile='unified', mode='resume', width=120, height=36)
+    wait('Fix token refresh', focused='Fix token refresh')
+    keys('Trace')
+    wait('open> Trace', focused='Trace slow requests', ordered=('▾ 1 more',))
+    late.touch()
+    keys('Escape')
+    wait('▸ 2 more', focused='Fix token refresh', absent_rows=('Trace slow requests',))
+    keys.resize(95, 30)
+    wait('▸ 2 more', focused='Fix token refresh', columns=95)
+    assert observed.exists()
+    assert [row.split('\t')[2] for row in finish()] == ['live-api']
+
+
+@pytest.mark.fzf_compat
 def test_unified_picker_matches_approved_mockup(picker):
     start, wait, keys, finish = picker
     start(profile='unified', mode='resume', width=120, height=36)
@@ -1927,8 +1988,9 @@ def test_unified_marks_survive_filters_and_title_search(picker, outcome):
     wait('Fix token refresh', focused='Fix token refresh')
     keys('Tab', 'C-t')
     wait('Ctrl-T Resume only', ordered=('1 marked',), absent=('Fix token refresh',))
+    # The child can be visible under the filter before search settles.
     keys('signing')
-    wait('Rotate signing keys', focused='Rotate signing keys')
+    wait('open> signing', focused='Rotate signing keys', ordered=('1/1 (0)', '1 marked'))
     keys('Tab')
     wait('2 marked')
     keys('-l', ' keys')

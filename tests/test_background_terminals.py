@@ -196,11 +196,16 @@ def test_background_details_click_and_refresh_use_rendered_popup():
     def tmux(*args):
         return subprocess.run(['tmux', '-f', '/dev/null', '-S', socket, *args],
                               env=env, text=True, capture_output=True, timeout=5)
-    def frame(marker, *, status=False):
+    def frame(marker, *required, status=False):
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             lines = tmux('capture-pane', '-pN', '-t', 'view').stdout.splitlines()
-            if any(marker in line for line in (lines[-1:] if status else lines)):
+            # tmux may flush its two status rows and the popup in separate
+            # writes. Click only after the full target frame is visible.
+            if status:
+                if len(lines) >= 2 and marker in lines[-1] and 'Design checks' in lines[-2]:
+                    return lines
+            elif all(part in '\n'.join(lines) for part in (marker, *required)):
                 return lines
             time.sleep(.05)
         pytest.fail(f'Missing {marker}: {lines}')
@@ -217,11 +222,11 @@ def test_background_details_click_and_refresh_use_rendered_popup():
         lines = frame('session workflow', status=True)
         assert 'Design checks' in lines[-2]
         click(lines, 'Design checks')
-        lines = frame('Background terminals')
+        lines = frame('Background terminals', 'Terminal 42', 'design_check.py', 'Refresh')
         assert 'Terminal 42' in '\n'.join(lines)
         assert 'design_check.py' in '\n'.join(lines)
         click(lines, 'Refresh')
-        assert 'Terminal 42' in '\n'.join(frame('Background terminals'))
+        assert 'Terminal 42' in '\n'.join(frame('Background terminals', 'Terminal 42'))
         tmux('send-keys', '-t', 'view', 'Escape')
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:

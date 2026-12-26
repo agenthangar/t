@@ -576,7 +576,7 @@ def write_changed(path, text):
             return
     except FileNotFoundError:
         pass
-    if path.name in ('current', 'current-header', 'last-closed-row'):
+    if path.name in ('current', 'current-header', 'last-closed-row', 'search-restore'):
         # fzf reads these files directly when it reloads and paints a frame.
         with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as staged:
             staged.write(text)
@@ -1002,6 +1002,15 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
     if profile == 'resume':
         write_changed(expanded_file, '1' if filters_expanded else '0')
     if unified:
+        if action == 'search':
+            # A shorter query can insert rows above the current child, or
+            # fold it back into its parent. Native focus callbacks can replace
+            # open-position while the new results are still being loaded.
+            pending = directory / 'search-restore'
+            if len(query) < len(previous) and focus_row and not identity:
+                write_changed(pending, json.dumps([query, unified_picker.row_key(focus_row)]))
+            else:
+                pending.unlink(missing_ok=True)
         write_changed(directory / 'last-closed-row', closed_row)
         rows = {json.dumps(unified_picker.row_key(fields)): [
                 'collapse' if branch or (count and opened) else 'expand' if count else '', position]

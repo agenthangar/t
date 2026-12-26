@@ -5,6 +5,7 @@ is sliced; selections are translated back before leaving the shared picker.
 """
 import errno
 import fcntl
+import json
 import os
 from pathlib import Path
 import re
@@ -499,6 +500,7 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
     saved = termios.tcgetattr(terminal)
     master, slave = os.openpty()
     directory = Path(os.environ['T_PICKER_VIEWS'])
+    search_restore = directory / 'search-restore'
     def geometry():
         size = os.get_terminal_size(terminal)
         return size.lines, size.columns
@@ -618,6 +620,7 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
         if not check_rows:
             return True
         picker = Picker(len((directory / 'all').read_text().splitlines()) + 1)
+        retry_reload = time.monotonic() + .2
         while True:
             if time.monotonic() >= deadline:
                 raise TimeoutError('picker inventory synchronization timed out')
@@ -633,19 +636,53 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                 if unified and (directory / 'observed' / 'base').exists():
                     time.sleep(.005)
                     continue
-                if unified and (directory / 'marked.json').exists():
+                restoring = unified and search_restore.exists()
+                if restoring or (unified and (directory / 'marked.json').exists()):
                     positions = {identity(item['text']): i for i, item in enumerate(state['matches'], 1)}
+                    target = state['position'] + 1
+                    if restoring:
+                        # Consume once, before another navigation key can move
+                        # the cursor. Never replay a row number in a new view.
+                        try:
+                            query, key = json.loads(search_restore.read_text())
+                            search_restore.unlink(missing_ok=True)
+                            if query == state['query']:
+                                target = positions.get(tuple(key), target)
+                        except FileNotFoundError:
+                            pass
                     visible = [key for key in marked_keys(directory) if key in positions]
+                    actions = []
                     if set(visible) != {identity(item['text']) for item in state['selected']}:
                         actions = ['deselect-all', *(f'pos({positions[key]})+select' for key in visible)]
-                        target = state['position'] + 1
+                    if actions or target != state['position'] + 1:
                         if 1 <= target <= len(expected):
                             actions.append(f'pos({target})')
+                        if restoring:
+                            # An HTTP response only acknowledges queuing. A
+                            # second pos() queued during a slow focus callback
+                            # can undo the user's next arrow key.
+                            ready = directory / 'search-focused'
+                            ready.unlink(missing_ok=True)
+                            actions.append('execute-silent(touch "$T_PICKER_VIEWS/search-focused")')
                         picker.request('+'.join(actions))
+                        if restoring:
+                            while not ready.exists():
+                                if time.monotonic() >= deadline:
+                                    raise TimeoutError('picker search focus timed out')
+                                time.sleep(.005)
                         if 1 <= target <= len(expected):
                             wait_for_focus(picker, state['query'], expected, target)
                         continue
                 return True
+            # fzf may publish the new count but keep the preceding matches
+            # after rapid deletion. Retry only the read of the current view,
+            # once. Still require exact rows before forwarding any input.
+            if (unified and retry_reload is not None and time.monotonic() >= retry_reload
+                    and not state['reading'] and state['totalCount'] == len(expected)
+                    and search_restore.exists()
+                    and state['query'] == (directory / 'pan-query').read_text()):
+                picker.request(os.environ.get('T_PICKER_RELOAD', 'reload-sync(cat "$T_PICKER_CURRENT")'))
+                retry_reload = None
             time.sleep(.005)
     def barrier(*, check_rows=True, position=None):
         stopped = threading.Event()
@@ -672,7 +709,7 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
         picker.request('transform-header(cat "$T_PICKER_CURRENT_HEADER")+' + preview_action)
         preview_visible = show
     def update(direction=0, operation='current'):
-        nonlocal finishing
+        nonlocal finishing, previous_query
         if not (directory / 'pan-port').exists():
             return
         stopped = threading.Event()
@@ -716,6 +753,10 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                     finishing = True
                     return
                 before['query'] = ''
+                # Escape restores the projected parent itself. Treat the empty
+                # query as handled so a late focus callback for the old child
+                # cannot replay its position against the restored rows.
+                previous_query = ''
                 operation = 'clear-search'
             focus = identity(focused_row) if focused_row else None
             path = directory / 'pan-offset'
@@ -828,7 +869,7 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                     generation = reload_signal.stat().st_mtime_ns
                     if generation != last_mark_reload:
                         last_mark_reload = generation
-                        if (directory / 'marked.json').exists() and not barrier():
+                        if (search_restore.exists() or (directory / 'marked.json').exists()) and not barrier():
                             break
                     if (last_paint is not None and not to_child and not mouse.paste
                             and time.monotonic() - max(last_input, last_paint) >= .12):
@@ -961,8 +1002,9 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
             if unified and not finishing and not pasted and not pending_close.exists() and (query_path := directory / 'pan-query').exists():
                 current_query = query_path.read_text()
                 if current_query != previous_query:
+                    if len(current_query) >= len(previous_query):
+                        update(operation='query-focus')
                     previous_query = current_query
-                    update(operation='query-focus')
         try:
             return process.wait(timeout=1)
         except subprocess.TimeoutExpired:
