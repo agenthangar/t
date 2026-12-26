@@ -29,6 +29,24 @@ def plain(text):
     return ANSI.sub('', text)
 
 
+def wait_for_focus(picker, query, expected, target):
+    """Hold input until the queued focus action lands or this view changes."""
+    retry_at = time.monotonic() + .05
+    while True:
+        # Picker.request enforces the publication or input barrier deadline.
+        state = picker.request()
+        if (state['query'] != query or state['position'] == target - 1
+                or [plain(item['text']) for item in state['matches']] != expected):
+            return
+        # A legacy reload can discard a queued position. Only retry focus,
+        # never a selection or a position in a different view.
+        if (not state['reading'] and state['totalCount'] == len(expected)
+                and time.monotonic() >= retry_at):
+            picker.request(f'pos({target})')
+            retry_at = time.monotonic() + .1
+        time.sleep(.005)
+
+
 def window(text, offset, width):
     """Slice terminal cells, preserving SGR and padding split wide glyphs."""
     if width <= 0:
@@ -620,9 +638,12 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                     visible = [key for key in marked_keys(directory) if key in positions]
                     if set(visible) != {identity(item['text']) for item in state['selected']}:
                         actions = ['deselect-all', *(f'pos({positions[key]})+select' for key in visible)]
-                        if state['matches']:
-                            actions.append(f'pos({state["position"] + 1})')
+                        target = state['position'] + 1
+                        if 1 <= target <= len(expected):
+                            actions.append(f'pos({target})')
                         picker.request('+'.join(actions))
+                        if 1 <= target <= len(expected):
+                            wait_for_focus(picker, state['query'], expected, target)
                         continue
                 return True
             time.sleep(.005)

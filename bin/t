@@ -1364,7 +1364,7 @@ def _resume_picker_update(directory, picker, status, rebuild=None, *, preserve_m
 
 def _resume_restore_marks(picker, before, rendered, row_key, enriched_ids, *, focused_row=None):
     """Restore marks and focus across a legacy reload or verified SID enrichment."""
-    from t_picker_viewport import plain
+    from t_picker_viewport import plain, wait_for_focus
 
     def key(item):
         current = row_key(item['text'])
@@ -1391,14 +1391,7 @@ def _resume_restore_marks(picker, before, rendered, row_key, enriched_ids, *, fo
     if actions:
         picker.request('+'.join(actions))
         if target and os.environ.get('T_PICKER_UNIFIED') == '1':
-            # A successful POST queues the action. Keep the publication open
-            # until fzf applies it so it cannot undo the next user key.
-            while True:
-                state = picker.request()
-                if (state['query'] != before['query'] or state['position'] == target - 1
-                        or [plain(item['text']) for item in state['matches']] != expected):
-                    break
-                time.sleep(.005)
+            wait_for_focus(picker, before['query'], expected, target)
 
 
 def _resume_picker_work_rows(directory, cache, view, aliases, slot):

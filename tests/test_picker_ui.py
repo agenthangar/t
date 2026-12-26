@@ -682,16 +682,23 @@ _t_resume_history_candidates() {
                     native = Picker(1)
                     ack = view.with_name('pan-sync-ack')
                     mark = view.with_name('marks-reload')
-                    while ack.stat().st_mtime_ns < mark.stat().st_mtime_ns:
-                        assert time.monotonic() < native.deadline
+                    # The ack orders input but a reload can still clear the
+                    # mark. Require its recovery before forcing a second loss.
+                    while True:
+                        before = native.request()
+                        if (ack.exists() and mark.exists() and ack.stat().st_mtime_ns >= mark.stat().st_mtime_ns
+                                and not before['reading'] and before['selected']):
+                            break
                         time.sleep(.01)
-                    selected = native.request()['selected']
-                    assert len(selected) == 1
+                    assert len(before['selected']) == 1
                     native.request('deselect-all')
                     while native.request()['selected']:
                         time.sleep(.005)
-                    # Check native state instead of racing a transient screen.
-                    while native.request()['selected'] != selected:
+                    # Verify the mark and cursor together in the native state.
+                    while True:
+                        after = native.request()
+                        if after['selected'] == before['selected'] and after['position'] == before['position']:
+                            break
                         time.sleep(.01)
                 keys.drop_mark = reset
             else:
@@ -1965,6 +1972,21 @@ def test_search_mark_recovers_from_a_late_native_reset_without_more_input(picker
 
 
 @pytest.mark.fzf_compat
+def test_reinstating_a_lost_mark_keeps_focus_on_the_other_row(picker, monkeypatch):
+    start, wait, keys, finish = picker
+    keys.reset_native_mark(after_settle=True)
+    start(profile='unified', mode='resume', width=120, height=36)
+    wait('Fix token refresh', focused='Fix token refresh')
+    keys('navigation')
+    wait('open> navigation', focused='Restore keyboard navigation', ordered=('2/2 (0)',))
+    keys('Tab')
+    wait('1 marked', focused='Review navigation', ordered=('2/2 (1)',))
+    keys.drop_mark(monkeypatch)
+    wait('1 marked', focused='Review navigation', ordered=('2/2 (1)',))
+    assert [row.split('\t')[2] for row in finish()] == ['navigation']
+
+
+@pytest.mark.fzf_compat
 def test_unified_wip_composes_with_resume_and_unattached(picker):
     start, wait, keys, finish = picker
     start(profile='unified', mode='resume', width=120, height=36)
@@ -2199,8 +2221,13 @@ def test_public_open_reveals_and_scrolls_associated_prs(picker):
     for state, style in (('○ open', '33'), ('! conflict', '91'), ('↴ merged', '92')):
         assert re.search(rf'\x1b\[[0-9;]*{style}m[^\n]*{state}', styled), styled
     keys.resize(46, 14)
-    wait('Shift-↑/↓', columns=46, focused='PR details', absent=('fixture/backend#12',))
-    keys(*(['S-Down'] * 20))
+    # Resize starts another preview. Wait for the narrow body, then verify
+    # movement in both the middle and the last page of the list.
+    wait('Shift-↑/↓', columns=46, focused='PR details', absent=('fixture/backend#12',),
+         ordered=('fixture/api#81', 'fixture/drafts#82'))
+    keys(*(['S-Down'] * 10))
+    wait('fixture/backend#', absent=('fixture/api#81', 'fixture/backend#12'), columns=46)
+    keys(*(['S-Down'] * 10))
     wait('fixture/backend#12', columns=46)
     keys(*(['S-Up'] * 20))
     wait('fixture/api#81', absent=('fixture/backend#12',), columns=46)

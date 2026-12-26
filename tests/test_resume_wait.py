@@ -519,6 +519,37 @@ def test_observer_publishes_rows_and_header_in_one_action(t_mod, monkeypatch, tm
     assert not (tmp_path / 'observed').exists()
 
 
+@pytest.mark.parametrize('outcome', ['dropped', 'query-changed', 'rows-changed'])
+def test_background_focus_retry_requires_the_same_results(t_mod, monkeypatch, outcome):
+    """The legacy picker may acknowledge a focus request and then discard it."""
+    monkeypatch.setenv('T_PICKER_UNIFIED', '1')
+    monkeypatch.syspath_prepend(str(REPO_ROOT / 'libexec'))
+    rows = [{'text': item} for item in ('New Task', 'Second Task', 'First Task')]
+    before = dict(query='Task', position=1, matches=rows[1:], selected=[rows[1]])
+    posted = []
+
+    class Picker:
+        reads = 0
+
+        def request(self, action=None):
+            if action is not None:
+                posted.append(action)
+                return
+            self.reads += 1
+            assert self.reads < 50, 'lost focus action was never retried'
+            state = dict(query='Task', position=2 if len(posted) > 1 else 1, matches=rows,
+                         selected=[rows[1]], totalCount=3, reading=False)
+            if posted and outcome == 'query-changed':
+                state['query'] = 'Another task'
+            if posted and outcome == 'rows-changed':
+                state['matches'] = rows[::-1]
+            return state
+
+    t_mod._resume_restore_marks(Picker(), before, 'New Task\nSecond Task\nFirst Task\n',
+                                lambda row: row, {})
+    assert posted == ['pos(2)+select+pos(3)'] + (['pos(3)'] if outcome == 'dropped' else [])
+
+
 def test_unified_refresh_restores_reordered_focus_without_blocking_input(t_mod, monkeypatch, tmp_path):
     monkeypatch.setenv('T_PICKER_UNIFIED', '1')
     monkeypatch.setenv('T_PICKER_TRACK', 'track-current+')
