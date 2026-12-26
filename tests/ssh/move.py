@@ -64,7 +64,10 @@ def main():
                 git config --global user.email test@example.invalid
             ''')
         public_keys = [docker('exec', name, 'cat', '/root/.ssh/id_ed25519.pub') for name in peers.values()]
-        known_hosts = [peer + ' ' + docker('exec', name, 'cat', '/etc/ssh/ssh_host_ed25519_key.pub')
+        # The container starts key generation in parallel with the install.
+        # Pin the key from inside the container only when sshd is listening.
+        probe = Path(__file__).with_name('host_key.py').read_bytes()
+        known_hosts = [peer + ' ' + docker('exec', '-i', name, 'python3', '-', data=probe, timeout=45)
                        for peer, name in peers.items()]
         for peer, name in peers.items():
             def write(path, content):

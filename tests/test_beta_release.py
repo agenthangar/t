@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -114,6 +115,38 @@ def test_beta_session_check_bounds_stuck_discovery():
 
     with pytest.raises(TimeoutError):
         check_sessions(lambda: session_snapshot(refreshing=True), ['repo-1'], timeout=0)
+
+
+def test_ssh_move_waits_for_key_and_listening_server(tmp_path):
+    import io
+    from unittest.mock import MagicMock
+
+    host_key = runpy.run_path(str(REPO_ROOT / 'tests/ssh/host_key.py'))['host_key']
+    key = tmp_path / 'host.pub'
+    banner = MagicMock()
+    banner.__enter__.return_value.makefile.side_effect = [
+        io.BytesIO(b''), io.BytesIO(b'SSH-2.0-OpenSSH_test\r\n')]
+    connect = MagicMock(side_effect=[ConnectionRefusedError(), banner, banner])
+    pauses = []
+
+    def pause(seconds):
+        pauses.append(seconds)
+        key.write_text('ssh-ed25519 fixture\n')
+
+    host_key.__globals__['time'] = SimpleNamespace(monotonic=time.monotonic, sleep=pause)
+    host_key.__globals__['socket'] = SimpleNamespace(create_connection=connect)
+    assert host_key(key) == 'ssh-ed25519 fixture'
+    assert len(pauses) == 3
+    assert connect.call_count == 3
+    connect.assert_called_with(('127.0.0.1', 22), timeout=1)
+
+
+def test_ssh_move_rejects_missing_host_key_after_deadline(tmp_path):
+    host_key = runpy.run_path(str(REPO_ROOT / 'tests/ssh/host_key.py'))['host_key']
+    clock = iter([0, 0, 31])
+    host_key.__globals__['time'] = SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda _: None)
+    with pytest.raises(TimeoutError, match='did not become ready'):
+        host_key(tmp_path / 'missing.pub')
 
 
 def test_ssh_move_uses_a_stable_install_fixture(tmp_path):
