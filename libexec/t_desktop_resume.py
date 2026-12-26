@@ -10,8 +10,10 @@ import time
 HERE = Path(__file__).resolve().parent
 DESKTOP = runpy.run_path(str(HERE / 't_external_codex.py'))
 NATIVE = runpy.run_path(str(HERE / 't_terminal_close.py'))
+_spinner = DESKTOP['_spinner']
 
 
+@_spinner('Checking desktop ownership')
 def owner(home, sid, source):
     """Bind a native lock, rollout and desktop ancestry to stable process identities."""
     folder = home / 'thread-writer-locks'
@@ -43,12 +45,13 @@ def verified_tab(pid, sid):
     try:
         ready = False
         try:
-            if subprocess.run(['/usr/bin/xcode-select', '-p'], capture_output=True, timeout=2).returncode == 0:
-                child = subprocess.Popen(['/usr/bin/swift', str(HERE / 't_codex_tab.swift'), str(pid), sid],
-                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                         stderr=subprocess.DEVNULL, text=True)
-                ready = bool(select.select([child.stdout], [], [], 8)[0] and
-                             child.stdout.readline().strip() == 'verified')
+            with _spinner('Verifying the conversation tab'):
+                if subprocess.run(['/usr/bin/xcode-select', '-p'], capture_output=True, timeout=2).returncode == 0:
+                    child = subprocess.Popen(['/usr/bin/swift', str(HERE / 't_codex_tab.swift'), str(pid), sid],
+                                             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                             stderr=subprocess.DEVNULL, text=True)
+                    ready = bool(select.select([child.stdout], [], [], 8)[0] and
+                                 child.stdout.readline().strip() == 'verified')
         except (OSError, subprocess.SubprocessError):
             pass
         yield child if ready else None
@@ -59,6 +62,7 @@ def verified_tab(pid, sid):
             child.communicate()
 
 
+@_spinner('Closing the verified tab')
 def close_tab(tab):
     try:
         tab.communicate('close\n', timeout=6)
