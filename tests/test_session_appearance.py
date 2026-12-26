@@ -495,6 +495,25 @@ def test_rendered_action_and_title_follow_the_active_pane(appearance, server):
     assert '☆ priority' not in render() and '1:shell' in render()
 
 
+def test_status_mouse_command_without_tmux_mouse_notes(appearance, server):
+    _, tmux = server
+
+    def no_mouse_notes(*args):
+        if args[:2] == ('list-keys', '-N'):
+            return subprocess.CompletedProcess(args, 1, '', 'unknown key')
+        return tmux(*args)
+
+    def install():
+        appearance.install_status_badge(no_mouse_notes, 'dev-colors-1', '%0')
+        return appearance.get(tmux, '%0', appearance.CLICK)
+
+    assert install() == install() == '1'
+    # A user action mentioning a t option is not the managed mouse command.
+    tmux('bind-key', '-T', 'root', appearance.STATUS_KEY, 'display-message', appearance.TOGGLE).check_returncode()
+    assert not install()
+    assert 'display-message' in tmux('list-keys', '-T', 'root', appearance.STATUS_KEY).stdout
+
+
 def test_status_badge_respects_existing_mouse_binding(appearance, server):
     socket, tmux = server
     recovery = appearance.helper('t_recovery')
@@ -551,7 +570,7 @@ def test_workflow_line_uses_resolved_models_and_active_palette(appearance, serve
     assert '#[range=user|t-more underscore]session workflow#[' in render('dark', 120)
     assert appearance.model_range('lead') in render('dark', 120)
     plan = render('dark', 120).split('range=user|' + appearance.stage_range('planning'), 1)[1]
-    assert plan.index('plan ') < plan.index(appearance.model_range('planning')) < plan.index('Astra 6.2')
+    assert plan.index('plan#[norange] ') < plan.index(appearance.model_range('planning')) < plan.index('Astra 6.2')
     assert '#[fill=#202836]' in render('dark', 120)
     compact = plain('light', 80)
     assert 'lead Sol 6.2' in compact and 'plan Astra 6.2' in compact
@@ -695,7 +714,7 @@ def test_stage_wait_complete_and_next_prompt_appearance(appearance, server, atta
         assert ('│ waiting ' in first) == waiting
         assert not re.search(r'│ active (lead|plan|build|review|ship)\b|Action Required', first)
         second_row = render(2)
-        assert re.search(r'\]' + role + r' #\[range=user\|t-s-m[0-9a-f]+\]#\[[^\]]*bg=' + background + r' bold nounderscore\]Astra 6\.2 H', second_row)
+        assert re.search(r'\]' + role + r'#\[norange\] #\[range=user\|t-s-m[0-9a-f]+\]#\[[^\]]*bg=' + background + r' bold nounderscore\]Astra 6\.2 H', second_row)
         for option in appearance.OPTIONS:
             style = tmux('show-options', '-Apqv', '-t', '%0', option).stdout.strip()
             if background == 'default':

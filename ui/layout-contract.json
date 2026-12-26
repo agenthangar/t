@@ -8,6 +8,7 @@
         "tests/test_tui.py::test_shared_picker_keeps_focus_and_primary_action_visible",
         "tests/test_tui.py::test_picker_notice_keeps_focused_choice_visible",
         "tests/test_tui.py::test_unset_gap_checklist_keeps_viewport_focus_and_action_visible",
+        "tests/test_tui.py::test_primary_enter_hint_preserves_action_on_narrow_terminal",
         "tests/test_tui.py::test_reset_row_keeps_gap_and_amber_label",
         "tests/test_tui.py::test_menu_footer_actions_share_group",
         "tests/test_design_geometry.py::test_rail_columns_keep_coordinates",
@@ -192,6 +193,7 @@
       ],
       "tests": [
         "tests/test_memory_recovery.py::test_waiting_controls_shared_layout",
+        "tests/test_memory_recovery.py::test_short_memory_menu_shows_remeasure_and_back",
         "tests/test_memory_recovery.py::test_waiting_controls_isolated_tmux"
       ]
     },
@@ -202,6 +204,8 @@
         "tests/test_session_appearance.py::test_click_model_opens_settings_popup",
         "tests/test_session_appearance.py::test_workflow_line_uses_resolved_models_and_active_palette",
         "tests/test_session_appearance.py::test_status_badge_is_idempotent_and_preserves_status_controls",
+        "tests/test_session_appearance.py::test_status_mouse_command_without_tmux_mouse_notes",
+        "tests/test_session_appearance.py::test_status_badge_respects_existing_mouse_binding",
         "tests/test_session_rendered_colors.py::test_fullscreen_pane_and_status_edges_render_stage_colors",
         "tests/test_status_popup_geometry.py::test_arrow_cells_stay_clickable_at_fourteen_columns",
         "tests/test_status_popup_geometry.py::test_model_and_background_popup_geometry",

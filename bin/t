@@ -7387,7 +7387,10 @@ class _RailUI:
         st, width = self.st, self.cols()
         head = self.head(label) + [self.rail]
         separator = getattr(self, "key_separator", " · ")
-        hints = _theme_helpers()['key_grid'](keys.split(" · "), width - 8, columns=3,
+        # On short terminals the key rows have a two-cell inset on each
+        # side. Use their full width before taking rows from the menu.
+        hint_width = width - (4 if self.lines() <= 14 else 8)
+        hints = _theme_helpers()['key_grid'](keys.split(" · "), hint_width, columns=3,
                                               compact=self.lines() <= 14 or width <= 40)
         footer = [self.rail] + [f"  {st.y}{hint}{st.r}" for hint in hints]
         if self.lines() <= 14:
@@ -7398,7 +7401,9 @@ class _RailUI:
             footer = [f"  {st.y}{line}{st.r}" for line in _wrap_columns(brief, width - 4)]
         if primary:
             key, action, detail = primary
-            text = self.clip(self.labels(f"{key}  {action}"), width - 8)
+            text = self.labels(f"{key}  {action}")
+            if _display_width(text) > width - 8:
+                text = self.clip(self.labels(f"{key} {action}"), width - 8)
             if self.lines() <= 14:
                 footer.insert(0, f"      {st.g}{st.b}{text}{st.r}")
             else:

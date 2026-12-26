@@ -228,8 +228,10 @@ PREVIOUS_WATCH_LEADING = (PREVIOUS_STAGE_LEADING.replace(RIGHT_LIMIT, ROW_RIGHT_
                           .replace('#{e|+:14,#{w:', '#{e|+:18,#{w:'))
 ATTENTION_PREFIX = 's/^[[] [.!] []] Action Required [|] //'
 BG_FRESH = '#{&&:#{==:#{CLAUDE_RESUME_ID},#{@t-bg-sid}},#{e|<=:#{T:@t-status-clock},#{@t-bg-until}}}'
+# tmux 3.6 includes the first cell after a range in the old hit area.
+# End the inherited left range before the gap, not on the first label cell.
 BG_HINT = ('#{?#{&&:' + BG_FRESH + ',#{@t-bg-label}},'
-           '#{?#{e|>=:#{client_width},42},│ #[range=user|t-s-bg underscore]#{=22/…:@t-bg-label}#[norange nounderscore] ,},'
+           '#{?#{e|>=:#{client_width},42},│#[norange] #[range=user|t-s-bg underscore]#{=22/…:@t-bg-label}#[norange nounderscore] ,},'
            + PREVIOUS_STAGE_HINT + '}')
 PREVIOUS_BG_LEADING = (PREVIOUS_WATCH_LEADING.replace(SPINNER, SPINNER + ';' + ATTENTION_PREFIX)
                        .replace(PREVIOUS_STAGE_HINT, BG_HINT))
@@ -787,16 +789,17 @@ def layout_options(rows, prefs, section, stage, background='default'):
     lead_group = f'#[{active_style}]' if lead_active else ''
     if single and current_label:
         lead_group += f'#[range=user|{stage_range(stage)}]'
-    lead_part = lead_group + f'{lead_label} #[range=user|{model_range("lead")}]{lead_style}{lead}' + normal
+    # Leave a neutral space between stage and model click targets on 3.6.
+    lead_part = lead_group + f'{lead_label}#[norange] #[range=user|{model_range("lead")}]{lead_style}{lead}' + normal
     parts = []
     for key, label, model in entries:
         value = 'off' if key in off else model
         active = value != 'off' and section == 'workflow' and stage == key
         group_style = active_style if active else 'nobold'
         value_style = active_model if active else f'#[nounderscore fg={model_color(model) if value != "off" else ink}]'
-        model_hit = f'#[range=user|{model_range(key)}]' if value not in ('off', 'manual') else ''
+        model_hit = f'#[norange] #[range=user|{model_range(key)}]' if value not in ('off', 'manual') else ' '
         part = (f'#[range=user|{stage_range(key)} {group_style}]' + label
-                + ' ' + model_hit + value_style + value + normal)
+                + model_hit + value_style + value + normal)
         parts.append((part, len(label + ' ' + value)))
     # Pack whole stages around the active one. Only store each distinct layout
     # once; nested formats stay small even with long model IDs and custom stages.
@@ -1465,16 +1468,39 @@ def control_format(current, legacy, quote=False):
     return f'#{{?#{{{current}}},#{{{modifier}{current}}},#{{{modifier}{legacy}}}}}'
 
 
-def managed_binding(tmux, table, key, note, legacy_note):
+def managed_binding(tmux, table, key, note, legacy_note, *, expected=()):
     existing = tmux('list-keys', '-T', table, key)
     if not existing.stdout.strip():
         return True
     labelled = tmux('list-keys', '-N', '-T', table, key).stdout
-    return labelled.rstrip().endswith((note, legacy_note))
+    if labelled.strip() or not expected:
+        return labelled.rstrip().endswith((note, legacy_note))
+    # tmux 3.6 omits mouse keys from list-keys -N. Recognize only the
+    # exact command we install. Leave any different user binding alone.
+    try:
+        return shlex.split(existing.stdout) == ['bind-key', '-T', table, key, *expected]
+    except ValueError:
+        return False
 
 
 LEGACY_STATUS_NOTE = OLD_STATUS_NOTE
 LEGACY_STATUS_MODELS = STATUS_MODELS.replace(WORKFLOW_STATUS, '@t-appearance-workflow')
+
+
+def status_mouse_command():
+    toggle = control_format(TOGGLE, LEGACY_TOGGLE)
+    selected = f'#{{&&:#{{==:#{{mouse_status_range}},{STATUS_RANGE}}},{toggle}}}'
+    command = 'sh -c ' + control_format(TOGGLE, LEGACY_TOGGLE, quote=True)
+    action = 'run-shell -b ' + shlex.quote(command)
+    show = ("run-shell -b 'tmux -S #{q:socket_path} display-popup -E -B -c #{q:client_name} "
+            + POPUP_SIZE + " #{q:@t-appearance-menu}#{?#{==:t-more,#{mouse_status_range}},,\" \"#{q:mouse_status_range}}'")
+    setting = ('#{&&:#{@t-appearance-setting},#{||:#{m:t-s-*,#{mouse_status_range}},'
+               '#{==:t-model,#{mouse_status_range}}}}')
+    mutate = "run-shell -b '#{@t-appearance-setting} #{q:mouse_status_range}'"
+    menu = ('#{&&:#{@t-appearance-menu},#{||:#{==:t-more,#{mouse_status_range}},'
+            '#{||:#{==:t-s-bg,#{mouse_status_range}},#{m:t-s-m*,#{mouse_status_range}}}}}')
+    fallback = shlex.join(['if-shell', '-F', setting, mutate])
+    return ('if-shell', '-F', selected, action, shlex.join(['if-shell', '-F', menu, show, fallback]))
 
 
 def install_status_badge(tmux, session, pane):
@@ -1549,22 +1575,10 @@ def install_status_badge(tmux, session, pane):
         scoped = f'#{{?#{{{COMMAND}}},{edge},{original.replace(",", " ")}}}'
         tmux('set-option', '-t', target, 'status-style', scoped)
     # Use mouse-up so existing mouse-down handlers keep their window and session actions.
+    command = status_mouse_command()
     clickable = False
-    if managed_binding(tmux, 'root', STATUS_KEY, STATUS_NOTE, LEGACY_STATUS_NOTE):
-        toggle = control_format(TOGGLE, LEGACY_TOGGLE)
-        selected = f'#{{&&:#{{==:#{{mouse_status_range}},{STATUS_RANGE}}},{toggle}}}'
-        command = 'sh -c ' + control_format(TOGGLE, LEGACY_TOGGLE, quote=True)
-        action = 'run-shell -b ' + shlex.quote(command)
-        show = ("run-shell -b 'tmux -S #{q:socket_path} display-popup -E -B -c #{q:client_name} "
-                + POPUP_SIZE + " #{q:@t-appearance-menu}#{?#{==:t-more,#{mouse_status_range}},,\" \"#{q:mouse_status_range}}'")
-        setting = ('#{&&:#{@t-appearance-setting},#{||:#{m:t-s-*,#{mouse_status_range}},'
-                   '#{==:t-model,#{mouse_status_range}}}}')
-        mutate = "run-shell -b '#{@t-appearance-setting} #{q:mouse_status_range}'"
-        clickable = tmux('bind-key', '-N', STATUS_NOTE, '-T', 'root', STATUS_KEY, 'if-shell', '-F', selected,
-                         action, 'if-shell -F '
-                         + shlex.quote('#{&&:#{@t-appearance-menu},#{||:#{==:t-more,#{mouse_status_range}},#{||:#{==:t-s-bg,#{mouse_status_range}},#{m:t-s-m*,#{mouse_status_range}}}}}') + ' '
-                         + shlex.quote(show) + ' ' + shlex.quote('if-shell -F ' + shlex.quote(setting)
-                                                                + ' ' + shlex.quote(mutate))).returncode == 0
+    if managed_binding(tmux, 'root', STATUS_KEY, STATUS_NOTE, LEGACY_STATUS_NOTE, expected=command):
+        clickable = tmux('bind-key', '-N', STATUS_NOTE, '-T', 'root', STATUS_KEY, *command).returncode == 0
     if clickable or get(tmux, pane, CLICK):
         set_option(tmux, pane, CLICK, '1' if clickable else None)
 

@@ -335,8 +335,10 @@ def test_unset_gap_checklist_keeps_viewport_focus_and_action_visible(t_mod, widt
         assert all(t_mod._vis_len(line) <= width for line in frame)
 
 
-@pytest.mark.parametrize('width,key', [(20, '↵'), (32, 'enter')])
-def test_primary_enter_hint_preserves_action_on_narrow_terminal(t_mod, width, key):
+@pytest.mark.parametrize('platform', ['linux', 'darwin'])
+@pytest.mark.parametrize('width', [20, 32])
+def test_primary_enter_hint_preserves_action_on_narrow_terminal(t_mod, monkeypatch, width, platform):
+    monkeypatch.setattr(t_mod.sys, 'platform', platform)
     ui = make_ui(t_mod, [], width, 8)
     _, footer = ui.chrome('Choose', 'enter select', primary=('enter', 'SELECT', ''))
     plain = '\n'.join(t_mod._ANSI_RE.sub('', line) for line in footer)

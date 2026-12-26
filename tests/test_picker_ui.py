@@ -1800,8 +1800,9 @@ def test_unified_picker_searches_titles_only_and_keeps_saved_parent(picker):
 def test_unified_picker_matches_approved_mockup(picker):
     start, wait, keys, finish = picker
     start(profile='unified', mode='resume', width=120, height=36)
+    # Wait for the final result, which can follow the focused row in a later write.
     frame = wait('resume conversation', focused='Fix token refresh',
-                 ordered=('▸ 2 more', 'Polish empty states'))
+                 ordered=('▸ 2 more', 'Polish empty states'), row_pattern='Measure upload latency')
     assert 'Restore keyboard navigation' in frame and 'Polish empty states' in frame, frame
     assert '2 more' in frame and 'resume conversation' in frame, frame
     assert_compact_host_health(frame, '✓ local', refresh=False)
@@ -2349,7 +2350,10 @@ def test_public_open_observer_hydrates_without_losing_filters(picker, legacy):
         time.sleep(.025)
     assert keys.manual_refresh_requested(), 'Ctrl-U did not request live refresh during hydration'
     keys.release_collector()
+    # Live details and PR history arrive independently. Check the settled
+    # row, including its PR, while the filter and mark must both survive.
     frame = wait('Hydrated token refresh', focused='Hydrated token refresh',
+                 row_pattern=r'#81\b.*Hydrated token refresh',
                  timeout=15, ordered=('2/2 (1)', 'Hydrated token refresh', 'Earlier live work'),
                  absent_rows=('Saved conversation',), absent=('… local',))
     assert 'Ctrl-T Open only' in frame and 'Repository: api' in frame
