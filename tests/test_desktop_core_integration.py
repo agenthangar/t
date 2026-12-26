@@ -489,12 +489,18 @@ def _assert_restart_hook_cleanup(base, env, user_hook=None):
             assert _tmux(base, env, "show-hooks", "-p", "-t", "%0", "pane-created").stdout == ""
 
 
+def _require_pane_created(base, env):
+    # Before the first session exists, show-hooks fails even on supported tmux.
+    hooks = _tmux(base, env, "show-hooks", "-g")
+    assert hooks.returncode == 0, hooks.stderr
+    if _tmux(base, env, "show-hooks", "-g", "pane-created").returncode:
+        pytest.skip("this tmux has no pane-created hook")
+
+
 @pytest.mark.parametrize("hook_scope", [None, "pane", "global"], ids=["no-user-hook", "pane-hook", "global-hook"])
 @pytest.mark.parametrize("clear_exited_pid", [False, True], ids=["native-tmux", "cleared-exited-pid"])
 def test_prepared_restart_preserves_unchanged_conversation(lifecycle, clear_exited_pid, hook_scope):
     base, env = lifecycle
-    if (clear_exited_pid or hook_scope) and _tmux(base, env, "show-hooks", "-g", "pane-created").returncode:
-        pytest.skip("this tmux retains exited PID and has no pane-created hook")
     if clear_exited_pid:
         # Some tmux/platform combinations retain pane_pid after exit; macOS
         # clears it. Exercise the cleared format on every host, using real tmux
@@ -511,6 +517,8 @@ def test_prepared_restart_preserves_unchanged_conversation(lifecycle, clear_exit
         wrapper.write_text(source)
     _apply(base, env, _prepare(base, env, repo="repo", slot=1, agent="claude"))
     _until(lambda: _launches(base))
+    if clear_exited_pid or hook_scope:
+        _require_pane_created(base, env)
     user_hook = _user_pane_hook(base, env, hook_scope) if hook_scope else None
     original_identity, original_sid = _slot_identity(base, env)
     _save_claude_thread(base, original_sid)
@@ -531,10 +539,10 @@ def test_prepared_restart_preserves_unchanged_conversation(lifecycle, clear_exit
 @pytest.mark.parametrize("hook_scope", [None, "global", "pane-blocking"])
 def test_reviewed_restart_rejects_same_pane_respawn_after_stopping_owner(lifecycle, replacement_exits, hook_scope):
     base, env = lifecycle
-    if hook_scope and _tmux(base, env, "show-hooks", "-g", "pane-created").returncode:
-        pytest.skip("this tmux has no pane-created hook")
     _apply(base, env, _prepare(base, env, repo="repo", slot=1, agent="claude"))
     _until(lambda: _launches(base))
+    if hook_scope:
+        _require_pane_created(base, env)
     user_hook = _user_pane_hook(base, env, hook_scope) if hook_scope else None
     original_identity, sid = _slot_identity(base, env)
     _save_claude_thread(base, sid)
