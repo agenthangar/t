@@ -113,6 +113,8 @@ def test_picker_filters_and_sort(tmp_path, monkeypatch):
     header = (tmp_path/'current-header').read_text()
     plain = re.sub(r'\x1b\[[0-9;]*m', '', header)
     assert all(s in plain for s in ('FILTER', 'SORT', 'Status unknown', 'Open pane', 'Restoring'))
+    assert all(name in plain for name in ('Codex', 'Claude', 'Cursor'))
+    assert 'OpenCode' not in plain and 'Aider' not in plain
     assert all(s not in plain for s in ('·', '—', 'Review launch', 'Owner unverified'))
     marker_lines = [line for line in plain.splitlines() if line.startswith(('Status ', 'PRs ', 'Agent '))]
     assert all(line[8] in '●↴>' for line in marker_lines)

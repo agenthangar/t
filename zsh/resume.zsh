@@ -862,6 +862,7 @@ _t_resume() {
       codex) agent_glyph='>_' ;;
       claude) agent_glyph='*' ;;
       cursor) agent_glyph='<>' ;;
+      opencode|aider) agent_glyph=$(_dev_agent_glyph "$agent") ;;
       *) agent_glyph='?' ;;
     esac
     printf -v agent_display '%s%*s' "$agent_glyph" $(( aw - ${#agent_glyph} )) ''
@@ -1817,7 +1818,7 @@ _t_restart_slot() {
   local cache="${XDG_CACHE_HOME:-$HOME/.cache}/t/restart" lock
   # Do not reuse a process snapshot captured by another command in this shell.
   local _DEV_PS_AT=0
-  [[ $agent == codex || $agent == claude ]] || return 1
+  _dev_agent_valid "$agent" || return 1
   [[ -d $dir ]] || { print -u2 -- 't restart: worktree is missing'; return 1; }
   tmux has-session -t "=$session:" 2>/dev/null || return 1
   actual_dir=$(tmux display-message -p -t "=$session:" '#{session_path}')
@@ -2079,7 +2080,7 @@ _dev_resume_session_effect() {
   if (( ${+functions[_dev_issue_preparing]} )) && _dev_issue_preparing "$dir"; then
     print -u2 't: issue launch is reserved; rerun t issue start <issue> to recover it'; return 1
   fi
-  _dev_auto_trust "$dir"
+  _dev_auto_trust "$dir" "$agent"
   local logfile="$HOME/.tmux-logs/${session}.log"
   mkdir -p "$HOME/.tmux-logs"
   # No fixed geometry / window-size latest: fit the active client so attaching from
@@ -2259,6 +2260,10 @@ _t_push() {
   if [[ -n $self_sid && -z $pick ]]; then
     sid=$self_sid; cwd=$PWD                        # current-session mode (claude or codex)
     agent=$(_dev_self_agent); agent=${agent:-claude}
+    if [[ $agent == (opencode|aider) ]]; then
+      print -u2 't push: exit this agent first, then run t session resume'
+      return 1
+    fi
   else
     local row filter="$PWD"
     [[ -n $all ]] && filter=""                     # --all: every project
@@ -2484,6 +2489,10 @@ _t_pop() {
 # (you'd worked there more recently) it's preserved rather than clobbered.
 _tbeam_sync_transcript() {
   local cwd="$1" host="$2" agent="${3:-claude}" sid="${4:-}"
+  if [[ $agent == (opencode|aider) ]]; then
+    print -u2 't: use t session move for managed conversations'
+    return 1
+  fi
   if [[ $agent == codex ]]; then
     # One rollout (+ its .origin), sent with its path RELATIVE to ~/.codex (rsync -R
     # and the `/./` anchor) so the far side keeps the YYYY/MM/DD layout codex scans;
@@ -2509,6 +2518,10 @@ _tbeam_sync_transcript() {
 # beam flows.
 _tbeam_pull_transcript() {
   local cwd="$1" host="$2" agent="${3:-claude}" sid="${4:-}"
+  if [[ $agent == (opencode|aider) ]]; then
+    print -u2 't: use t session move for managed conversations'
+    return 1
+  fi
   if [[ $agent == codex ]]; then
     # Ask the host where the rollout lives, then mirror its directory locally.
     # Pull named files without -R: macOS rsync 2.6.9 sends an extra .codex parent
@@ -2934,7 +2947,7 @@ _t_beam() {
   if [[ -n ${T_MOVE_EXPECT_ROW:-} ]]; then
     local -a selected_fields=("${(@ps:\t:)T_MOVE_EXPECT_ROW}")
     sid=$selected_fields[1]; cwd=$selected_fields[2]; agent=$selected_fields[7]
-    [[ $sid_arg == "$sid" && $agent == (claude|codex) ]] || {
+    [[ $sid_arg == "$sid" && $agent == (claude|codex|opencode|aider) ]] || {
       print -u2 't session move: selected session changed or closed; select it again'; return 1;
     }
   elif [[ -n $repo_arg && -n $slot_arg && -z $pick ]]; then

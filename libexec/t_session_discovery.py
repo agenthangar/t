@@ -463,7 +463,7 @@ def rows(view, *, prefixed=True, repo=None, cli_only=False, remote_only=False,
             if len(fields) >= 7:
                 if cli_only and fields[3] == 'app':
                     continue
-                if move_only and (fields[0] in ('', '-') or fields[3] not in ('attached', 'detached') or fields[6] not in ('codex', 'claude')):
+                if move_only and (fields[0] in ('', '-') or fields[3] not in ('attached', 'detached') or fields[6] not in ('codex', 'claude', 'opencode', 'aider')):
                     continue
                 if slot is not None and not fields[2].endswith('-' + slot):
                     continue

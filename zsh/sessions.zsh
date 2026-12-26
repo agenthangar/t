@@ -73,14 +73,14 @@ _t_wait_for_exit_impl() {
 # from a snapshot taken minutes ago. Every consumer keeps its original fork-based
 # path and falls back to it when the snapshot is empty (no ps, no tmux server), so
 # behaviour is identical — this is a cache, not a new source of truth.
-typeset -gA _DEV_PS_COMM _DEV_PS_PPID _DEV_PS_KIDS _DEV_PANE_PIDS _DEV_SESS_PID _DEV_PS_APP
+typeset -gA _DEV_PS_COMM _DEV_PS_PPID _DEV_PS_KIDS _DEV_PANE_PIDS _DEV_SESS_PID _DEV_PS_APP _DEV_MANAGED_SID
 typeset -g _DEV_PS_AT=0
 _dev_ps_snapshot() {
   if (( ${#_DEV_PS_COMM} )); then
     [[ ${T_DISCOVERY_LIGHTWEIGHT:-0} == 1 ]] && return 0
     (( EPOCHREALTIME - _DEV_PS_AT < 3 )) && return 0
   fi
-  _DEV_PS_COMM=(); _DEV_PS_PPID=(); _DEV_PS_KIDS=(); _DEV_PANE_PIDS=(); _DEV_SESS_PID=(); _DEV_PS_APP=()
+  _DEV_PS_COMM=(); _DEV_PS_PPID=(); _DEV_PS_KIDS=(); _DEV_PANE_PIDS=(); _DEV_SESS_PID=(); _DEV_PS_APP=(); _DEV_MANAGED_SID=()
   local pid ppid comm sname
   # comm can contain spaces (an .app bundle path), so it takes the rest of the line
   # and :t trims it to the basename — same normalization the old per-pid ps did.
@@ -94,6 +94,17 @@ _dev_ps_snapshot() {
     _DEV_PS_PPID[$pid]=$ppid
     _DEV_PS_KIDS[$ppid]="${_DEV_PS_KIDS[$ppid]:-} $pid"
   done < <(ps -A -o pid=,ppid=,comm= 2>/dev/null)
+  # Only the supervisor has a t identity. Never classify a shared OpenCode
+  # service, unrelated Python interpreter or standalone session as a slot.
+  local managed_root="${XDG_CACHE_HOME:-$HOME/.cache}/claude-sessions/managed" managed_agent managed_sid
+  local -a registered=( "$managed_root"/<->(N.) )
+  if (( $#registered )); then
+    while IFS=$'\t' read -r pid managed_agent managed_sid; do
+      [[ $pid == <-> && -n ${_DEV_PS_COMM[$pid]:-} && $managed_agent == (opencode|aider) ]] || continue
+      _DEV_PS_COMM[$pid]="t-$managed_agent"
+      _DEV_MANAGED_SID[$pid]=$managed_sid
+    done < <(python3 "$T_HOME/libexec/t_managed_agent.py" live)
+  fi
   # tmux sanitizes a literal tab in -F to `_` on macOS (tmux 3.7c), so use a
   # printable separator. Without this the pane map is empty and a live Codex
   # child is invisible to the session PID resolver.
@@ -397,6 +408,7 @@ def scan(st, text):
 
 db, paths = sys.argv[1], sys.argv[2:]
 names = codex_names(db, paths)
+managed = None
 
 for path in paths:
     if not path:
@@ -405,6 +417,18 @@ for path in paths:
         info = os.stat(path)
     except OSError:
         sys.stdout.write('%s\t\t\n' % path)
+        continue
+    if path.endswith('.json') and Path(path).parent.name in ('opencode', 'aider'):
+        if managed is None:
+            managed = runpy.run_path(str(Path(os.environ['T_CACHE_SOURCE']) / 'libexec/t_managed_agent.py'))
+        p = Path(path)
+        title = ''
+        try:
+            if managed['path_for'](p.parent.name, p.stem) == p:
+                title = managed['metadata'](p, p.parent.name, p.stem)['title'][:50]
+        except (OSError, ValueError):
+            pass
+        sys.stdout.write('%s\t%s\t\n' % (path, title))
         continue
     key = hashlib.sha1(path.encode('utf-8', 'surrogateescape')).hexdigest()[:20]
     st = load(key)
@@ -500,6 +524,7 @@ _dev_session_sid() {
   [[ -n $dir ]] || dir=$(tmux display-message -p -t "=$session:" '#{session_path}' 2>/dev/null)
   if (( $# >= 5 )); then cpid=$3; [[ $cpid != - ]] || cpid=; agent=$4
   else
+    _dev_ps_snapshot
     cpid=$(_dev_session_claude_pid "$session")
     agent=$(_dev_agent_of_session "$session")
   fi
@@ -511,9 +536,14 @@ _dev_session_sid() {
   reg="${XDG_CACHE_HOME:-$HOME/.cache}/claude-sessions/$cpid"
   if [[ -n $cpid && -r $reg ]]; then
     line="$(<"$reg")"; sid="${line%%$'\t'*}"; rcwd="${line#*$'\t'}"
-    [[ -n $sid && $rcwd == $dir ]] && { print -r -- "$sid"; return 0; }
+    if [[ $agent == (opencode|aider) ]]; then
+      [[ ${_DEV_PS_COMM[$cpid]:-} == "t-$agent" && ${_DEV_MANAGED_SID[$cpid]:-} == "$sid" ]] || return 0
+    fi
+    [[ -n $sid && -n $rcwd && -n $dir && ${rcwd:A} == ${dir:A} ]] && { print -r -- "$sid"; return 0; }
     sid=
   fi
+  # A tmux stamp alone cannot prove a live managed client.
+  [[ $agent != (opencode|aider) ]] || return 0
   sid=$(tmux show-environment -t "=$session" CLAUDE_RESUME_ID 2>/dev/null | cut -d= -f2)
   # Claude's path is cwd-keyed; Codex needs an explicit cwd check because its
   # date-keyed rollout can exist even when the stamp belongs to another worktree.
@@ -556,6 +586,7 @@ _dev_session_summary() {
     [[ -n $tx ]] && _transcript_title "$tx"
     return 0
   fi
+  [[ $agent != (opencode|aider) ]] || return 0
   _dev_summary_for_pid "$dir" "$(_dev_session_claude_pid "$session")"
 }
 
@@ -614,6 +645,9 @@ _dev_fg_rows() {
     agent=$(_dev_agent_of_comm "${_DEV_PS_COMM[$pid]:-$(ps -o comm= -p $pid 2>/dev/null)}"); [[ -n $agent ]] || agent=claude
     sid= cwd=
     [[ -r $reg/$pid ]] && IFS=$'\t' read -r sid cwd < "$reg/$pid"
+    if [[ $agent == (opencode|aider) ]]; then
+      [[ -n $sid && ${_DEV_MANAGED_SID[$pid]:-} == "$sid" ]] || continue
+    fi
     [[ -n $cwd ]] || cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null)   # Linux: no lsof needed
     [[ -n $cwd ]] || cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -1)
     [[ -n $cwd ]] || continue
@@ -1344,6 +1378,8 @@ _dev_session_rows_cli() {
       # transcript locator.)
       if [[ $agent == claude ]]; then
         [[ $sid != - ]] && tx=( "$HOME/.claude/projects/${dir//[^A-Za-z0-9]/-}/$sid".jsonl(N) )
+      elif [[ $agent == (opencode|aider) ]]; then
+        [[ $sid == - ]] || tx=( "$(_dev_agent_transcript "$agent" "$sid" "$dir" 2>/dev/null)" )
       elif [[ ${T_DISCOVERY_LIGHTWEIGHT:-0} != 1 ]]; then
         # A fallback title never upgrades the row's unknown targeting id.
         tx=( "$(_dev_agent_transcript codex "$sid" "$dir" 2>/dev/null || _codex_live_transcript "$dir" "$(_dev_session_claude_pid "$s")")" )
@@ -1703,6 +1739,9 @@ _dev_fg_pids() {
     _dev_agent_is_client "$pid" "$(ps -o comm= -p "$pid" 2>/dev/null)" || continue
     sid= cwd=
     [[ -r $reg/$pid ]] && IFS=$'\t' read -r sid cwd < "$reg/$pid"
+    if [[ $agent == (opencode|aider) ]]; then
+      [[ -n $sid && ${_DEV_MANAGED_SID[$pid]:-} == "$sid" ]] || continue
+    fi
     [[ -n $cwd ]] || cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null)   # Linux: no lsof needed
     [[ -n $cwd ]] || cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -1)
     [[ -n $cwd ]] || continue
@@ -2311,12 +2350,12 @@ _t_terminal_processes_clear() {
 _dev_history_record() {
   local sid=$1 agent=$2 dir=$3 event=${4:-launch} interface=${5:-cli} tx mode=record
   [[ -n $sid && $sid != - ]] || return 0
-  [[ $event == (launch|resume) ]] && mode=record-deferred
+  [[ $event == (launch|resume) && $agent != (opencode|aider) ]] && mode=record-deferred
   # SessionStart supplies its known transcript independently. Initial history
   # must freeze the revision now, without waiting for transcript discovery.
   [[ $mode == record-deferred ]] || tx=$(_dev_agent_transcript "$agent" "$sid" "$dir" 2>/dev/null)
   python3 "$T_HOME/libexec/t_history.py" "$mode" "$sid" "$agent" "$dir" "$tx" "$event" "$interface" >/dev/null 2>&1 || true
-  if [[ $event == (close|handoff) && -f $T_HOME/libexec/t_auto_recovery.py ]]; then
+  if [[ $event == (close|handoff) && $agent != (opencode|aider) && -f $T_HOME/libexec/t_auto_recovery.py ]]; then
     python3 "$T_HOME/libexec/t_auto_recovery.py" retire "$agent" "$sid" || return 1
   fi
   return 0
@@ -2515,9 +2554,8 @@ _dev_new_session_effect() {
     return 1
   }
   tmux set-option -t "=$session:" window-size latest 2>/dev/null || { tmux kill-session -t "=$session:"; return 1; }
-  # Which agent occupies the slot, for every later reader (_dev_agent_of_session). Only
-  # claude takes a pre-assigned id; a codex slot is stamped by its SessionStart hook once
-  # codex has minted one (there is no `codex --session-id`).
+  # Claude and t-managed clients start with an assigned ID. Codex supplies
+  # its own ID later via the SessionStart hook.
   tmux set-environment -t "=$session" DEV_AGENT "$agent" || { tmux kill-session -t "=$session:"; return 1; }
   # tmux's server environment may predate this launch. Transfer creation
   # evidence explicitly so the SessionStart hook receives the pinned revision.
@@ -2528,7 +2566,7 @@ _dev_new_session_effect() {
   if [[ -n $7 ]]; then
     tmux set-environment -t "=$session" T_ISSUE_TOKEN "$7" || { tmux kill-session -t "=$session:"; return 1; }
   fi
-  if [[ $agent == claude ]]; then
+  if [[ $agent == (claude|opencode|aider) ]]; then
     tmux set-environment -t "=$session" CLAUDE_RESUME_ID "$sid" || { tmux kill-session -t "=$session:"; return 1; }
   fi
   # Keep the pane quiet while logging and metadata are installed. Replace only
@@ -2707,13 +2745,14 @@ _t_dev() {
       -r|--remote)       remote=1 ;;
       -l|--local|--here) local_only=1 ;;
       -a|--all)          all=1 ;;
-      --codex)           agent_over=codex ;;
-      --claude)          agent_over=claude ;;
+      --codex|--claude|--opencode|--aider)
+        [[ -z $agent_over || $agent_over == ${arg#--} ]] || { print -u2 't open: choose one agent'; return 2; }
+        agent_over=${arg#--} ;;
       # An unknown flag is an error, never a positional: `t open dot --news` (a typo of
       # --new) once became slot "--news" — a real session dev-dot---news with its own
       # worktree .../dotfiles/--news and branch dev/dotfiles---news.
       -*)
-        echo "t open: unknown flag '$arg' (flags: --new --fg --here -r --host <h> --codex --claude)" >&2
+        echo "t open: unknown flag '$arg' (flags: --new --fg --here -r --host <h> --codex --claude --opencode --aider)" >&2
         return 2 ;;
       *)                 pos+=("$arg") ;;
     esac
@@ -2839,7 +2878,7 @@ _t_dev() {
   if [[ -z "$repo" || -z "${DEV_REPOS[$repo]}" ]]; then
     if [[ -n $repo ]]; then
       print -u2 -r -- "t open: unknown repository '$repo'."
-      if [[ $repo == codex || $repo == claude ]]; then
+      if _dev_agent_valid "$repo"; then
         print -u2 -r -- "  Select the agent with --$repo: t open --$repo --new"
       else
         print -u2 -- '  Run `t repo list` to see registered repositories.'

@@ -25,6 +25,7 @@ from types import SimpleNamespace
 import uuid
 
 PROTOCOL = 1
+MANAGED = runpy.run_path(str(Path(__file__).with_name('t_managed_agent.py')))
 ROOT = Path(__file__).resolve().parent.parent
 STORE = runpy.run_path(str(ROOT / 'libexec/t_codex_store.py'))
 OWNERSHIP = runpy.run_path(str(ROOT / 'libexec/t_codex_ownership.py'))
@@ -119,7 +120,7 @@ def native_writer_claim(sid):
 
 
 def validate_identity(agent, sid, workspace):
-    if agent not in ('claude', 'codex') or not OWNERSHIP['_UUID'].fullmatch(sid):
+    if agent not in ('claude', 'codex', *MANAGED['AGENTS']) or not OWNERSHIP['_UUID'].fullmatch(sid):
         raise LifecycleError('invalid conversation identity')
     if not isinstance(workspace, str) or not os.path.isabs(workspace):
         raise LifecycleError('invalid workspace identity')
@@ -416,6 +417,19 @@ def native_preflight(agent, sid, workspace, rollout=None, *, retry='Retry: t ses
                      new_workspace=None, fresh_resume=None):
     if fresh_resume and (agent != 'codex' or not sid):
         raise LifecycleError('fresh-resume proof requires the selected Codex conversation')
+    if agent in MANAGED['AGENTS']:
+        MANAGED['executable'](agent)
+        if sid:
+            path = MANAGED['path_for'](agent, sid)
+            if rollout:
+                source = Path(rollout)
+                if source.is_symlink() or not source.is_file() or source.stat().st_size > SOURCE['MAX_BUNDLE']:
+                    raise LifecycleError('unsafe staged conversation')
+                MANAGED['install'](agent, sid, source.read_bytes(), check_only=True)
+            else:
+                with MANAGED['claim'](path):
+                    MANAGED['recover'](path, agent, sid)
+        return
     if agent != 'codex':
         return
     if not sid:
@@ -463,6 +477,8 @@ def native_preflight(agent, sid, workspace, rollout=None, *, retry='Retry: t ses
 
 
 def wait_released(agent, sid, *, timeout=15):
+    if agent in MANAGED['AGENTS'] and sid:
+        return MANAGED['wait_released'](agent, sid, timeout)
     if agent != 'codex' or not sid:
         return
     home = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
@@ -865,12 +881,12 @@ def transcript_manifest(agent, sid, workspace, filename):
     assets = []
     candidates = []
     origin = path.with_suffix('.origin')
-    if origin.exists():
+    if agent not in MANAGED['AGENTS'] and origin.exists():
         candidates.append(('origin', origin))
     directory = path.parent / sid
     if directory.is_symlink():
         raise LifecycleError('unsafe conversation asset directory')
-    if directory.is_dir():
+    if agent not in MANAGED['AGENTS'] and directory.is_dir():
         candidates.extend(('assets/' + item.relative_to(directory).as_posix(), item)
                           for item in sorted(directory.rglob('*')) if not item.is_dir() or item.is_symlink())
     total = len(data)
@@ -897,6 +913,8 @@ def verify_transcript(agent, sid, workspace, data):
         # Creation cwd can legitimately differ after an earlier relocation.
         if not isinstance(metadata.get('cwd'), str) or not os.path.isabs(metadata['cwd']):
             raise LifecycleError('transcript workspace identity is invalid')
+    elif agent in MANAGED['AGENTS']:
+        MANAGED['decode'](data, agent, sid, workspace)
     elif agent == 'claude':
         records = [json.loads(line) for line in data.splitlines() if line.strip()]
         identities = {r.get('sessionId') for r in records if r.get('sessionId')}
@@ -945,6 +963,10 @@ def _install_transfer(token, manifest, workspace):
         raise LifecycleError('transferred transcript checksum differs; no destination started')
     agent, sid = manifest['agent'], manifest['sid']
     verify_transcript(agent, sid, manifest['workspace'], data)
+    if agent in MANAGED['AGENTS']:
+        if manifest.get('assets'):
+            raise LifecycleError('unexpected assets for a managed conversation')
+        return MANAGED['install'](agent, sid, data)
     if agent == 'codex':
         home = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
         try:

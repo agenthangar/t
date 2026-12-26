@@ -103,6 +103,8 @@ Each picker supplies the facets, sort choices, and actions that apply to it.
 Order the legend by table column and use matching glyphs, colors, and meanings
 in rows. In resume, the groups are Status, PRs, and Agent. Status shows attached (●), last verified close (↶), session-reported work
 status (↻ in progress, ✓ complete, ? unknown), and verified preview (↗).
+The Agent column uses OC for OpenCode and AD for Aider. Keep these two-cell
+labels aligned with the other agent symbols and spell out both names in the legend.
 Keep the focus pointer and selection ✓ in their own gutters. Give each status
 marker a fixed position and one cell of separation. Use readable contrast on
 selected and unselected rows.

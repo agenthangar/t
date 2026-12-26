@@ -14,6 +14,27 @@ def tool_model(w, document, tool, model):
     return w['with_tool_document'](document, tool, scoped)
 
 
+@pytest.mark.parametrize('agent', ('opencode', 'aider'))
+def test_managed_instructions_round_trip_uses_native_model(sync, tmp_path, agent):
+    w = sync.workflow()
+    before = w['defaults']()
+    scoped = w['tool_document'](before, agent)
+    scoped['workflows']['standard']['instructions'] = 'Use the checked-out repository'
+    after = w['with_tool_document'](before, agent, scoped)
+    scopes = sync.changed_scopes(before, after)
+    assert scopes == ['tool:' + agent]
+    payload, missing = sync.portable(after, scopes)
+    assert not missing and set(payload['tools']) == {agent}
+    assert sync.receive(payload, {})['pending_scopes'] == 0
+    document = w['load']()[0]
+    assert 'Use the checked-out repository' in w['render'](document, agent)
+    assert 'Use the checked-out repository' not in w['render'](document, 'codex')
+    assert not sync.launch_settings(agent, str(tmp_path))
+    assert not w['main_session_settings'](w['effective'](before), agent)
+    with pytest.raises(ValueError, match='inside OpenCode or Aider'):
+        tool_model(w, document, agent, 'not-supported')
+
+
 def test_tool_launch_settings_choose_actual_tool_before_repository(sync, monkeypatch, tmp_path):
     w = sync.workflow()
     document = tool_model(w, w['defaults'](), 'codex', 'codex-main')

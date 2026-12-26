@@ -2466,7 +2466,7 @@ def test_zsh_resume_picker_shows_the_display_column_for_every_row(zsh, tmp_path)
     assert rows[0].split()[:5] == ["?", "-", "api", "3", ">_"] and "Indexed task title" in rows[0], rows
     assert rows[1].split()[:5] == ["?", "-", "api", "3", "*"] and rows[1].endswith("fix the login bug"), rows
     assert rows[2].split()[:6] == ["●", "?", "?", "api", "4", "*"], rows
-    header = (tmp_path / "fzf.log.header").read_text()
+    header = semantic_chrome((tmp_path / "fzf.log.header").read_text())
     for control in ("0 hidden", "Saved + attached", "Edit filters", "Last turn",
                     "Next sort", "Pause sort", "Ctrl-B last closed"):
         assert control in header

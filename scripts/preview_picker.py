@@ -122,6 +122,8 @@ RESUME_CASES = [
     ('api', '5', 'cursor', 'local', '◌ #21', 'DRAFT', '2026-11-19', '-', False, 'unknown', True, 'Update the cache documentation'),
     ('web', '1', 'codex', 'mini', '! #37', 'UNKNOWN', '2026-11-18', '-', False, 'unknown', False, 'Prepare a responsive navigation preview'),
     ('api', '2', 'codex', 'local', '-', 'NONE', '2026-11-17', '-', False, 'complete', False, 'Clean up the deployment checklist'),
+    ('api', '7', 'opencode', 'local', '○ #39', 'OPEN', '2026-11-16', '2026-11-16', False, 'unfinished', False, 'Review retry behavior'),
+    ('web', '6', 'aider', 'mini', '-', 'NONE', '2026-11-15', '2026-11-15', False, 'complete', False, 'Simplify the settings form'),
 ]
 
 
