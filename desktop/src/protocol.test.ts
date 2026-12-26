@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseArgs, mcpCapabilities } from "./protocol";
+import { parseArgs, mcpCapabilities, workspaceCapabilities } from "./protocol";
 import { coreParams, target } from "./CoreForm";
 import golden from "../tests/fixtures/core-protocol.json";
 describe("actual shared-core protocol goldens", () => {
@@ -14,10 +14,21 @@ describe("actual shared-core protocol goldens", () => {
       golden["mcp.reindex"].command,
     ]);
   });
-  it("prepares the actual narrow MCP installation syntax without executing it", () => {
+  it("keeps one palette entry per method with the advertised core route", () => {
+    const commands = workspaceCapabilities(golden.snapshot.capabilities);
+    expect(new Set(commands.map((c) => c.method)).size).toBe(commands.length);
+    expect(commands.find((c) => c.method === "mcp.install")).toMatchObject({
+      command: ["mcp", "install"],
+      label: "Install MCP integration",
+    });
+    expect(commands.find((c) => c.method === "mcp.call")?.coreMethod).toBe(
+      "mcp.call",
+    );
+  });
+  it("prepares the canonical MCP installation syntax without executing it", () => {
     expect(golden["mcp.install"].prepared.command).toEqual([
       "mcp",
-      "--install",
+      "install",
     ]);
     expect(golden["mcp.install"].applied.state).toBe("ready");
     expect(golden["mcp.install"].applied.method).toBe("terminal");

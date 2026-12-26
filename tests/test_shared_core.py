@@ -521,11 +521,11 @@ def test_attachment_claim_rejects_replacement_and_changed_host(core, monkeypatch
 
 
 def test_readonly_mcp_routes_and_live_cd_shell(core):
-    for flag in ('--install', '--list-tools', '--reindex'):
+    for flag in ('install', '--install', '--list-tools', '--reindex'):
         command = ['mcp', flag]
         core.cli.build_parser().parse_args(command)
         assert core.prepare({'command': command})['command'] == command
-    assert core.call('mcp.capabilities', {})['installCommand'] == ['mcp', '--install']
+    assert core.call('mcp.capabilities', {})['installCommand'] == ['mcp', 'install']
     record = core.prepare({'command': ['repo', 'cd', 'demo']})
     assert '&& exec zsh -l' in record['attachment']['argv'][-1]
 

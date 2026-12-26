@@ -18,7 +18,7 @@ export type Capability = {
   method: string;
   command: string[];
   label?: string;
-  coreMethod?: string;
+  coreMethod?: string | null;
   kind?: string;
   description?: string;
   summary?: string;
@@ -116,7 +116,7 @@ export const mcpCapabilities: Capability[] = [
   {
     label: "Install MCP integration",
     method: "mcp.install",
-    command: ["mcp", "--install"],
+    command: ["mcp", "install"],
     kind: "terminal",
     description: "Configure the sessions MCP integration for your agent.",
   },
@@ -135,3 +135,13 @@ export const mcpCapabilities: Capability[] = [
     description: "Rebuild the shared transcript search index.",
   },
 ];
+
+export function workspaceCapabilities(core: Capability[]): Capability[] {
+  // Core owns the route. Desktop metadata can enrich the same action, but
+  // duplicate method keys leave stale buttons in filtered React lists.
+  const commands = new Map(core.map((c) => [c.method, c]));
+  for (const extra of mcpCapabilities) {
+    commands.set(extra.method, { ...extra, ...commands.get(extra.method) });
+  }
+  return Array.from(commands.values());
+}

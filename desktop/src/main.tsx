@@ -22,7 +22,7 @@ import { request, reconnect } from "./transport";
 import { TerminalPane } from "./TerminalPane";
 import {
   emptySnapshot,
-  mcpCapabilities,
+  workspaceCapabilities,
   title,
   key,
   parseArgs,
@@ -98,7 +98,7 @@ function App() {
       setSnapshot({
         ...emptySnapshot,
         ...data,
-        capabilities: [...data.capabilities, ...mcpCapabilities],
+        capabilities: workspaceCapabilities(data.capabilities),
       });
     try {
       const local = await request<Snapshot>("workspace.snapshot", {
@@ -1082,10 +1082,14 @@ function App() {
                 const index = buttons.indexOf(
                   document.activeElement as HTMLButtonElement,
                 );
-                buttons[
-                  (index + (e.key === "ArrowDown" ? 1 : -1) + buttons.length) %
-                    buttons.length
-                ]?.focus();
+                if (!buttons.length) return;
+                const next =
+                  e.key === "ArrowDown"
+                    ? (index + 1) % buttons.length
+                    : index <= 0
+                      ? buttons.length - 1
+                      : index - 1;
+                buttons[next].focus();
               }
               if (
                 e.key === "Enter" &&

@@ -145,7 +145,7 @@ with tempfile.TemporaryDirectory(prefix="t-desktop-golden-") as home:
         applied = call("operations.apply", {"operationId": prepared["operationId"]})
         golden[method] = {"prepared": prepared, "applied": applied}
     mcp_prepared = call(
-        "operations.prepare", {"command": ["mcp", "--install"], "cwd": home}
+        "operations.prepare", {"command": ["mcp", "install"], "cwd": home}
     )
     golden["mcp.install"] = {
         "prepared": mcp_prepared,

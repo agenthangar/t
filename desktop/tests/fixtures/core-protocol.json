@@ -2996,15 +2996,15 @@
       "arguments": {
         "command": [
           "mcp",
-          "--install"
+          "install"
         ],
         "cwd": "/tmp/t-desktop-fixture"
       },
       "state": "prepared",
-      "summary": "mcp --install",
+      "summary": "mcp install",
       "command": [
         "mcp",
-        "--install"
+        "install"
       ],
       "fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
       "attachment": {
@@ -3012,7 +3012,7 @@
         "argv": [
           "zsh",
           "-lic",
-          "setopt no_monitor no_notify; export T_NO_UPDATE_CHECK=1 T_NO_AUTORELOAD=1; export PATH=/fixture/core/bin:/fixture/python/bin:$PATH:/opt/homebrew/bin:/usr/local/bin:/tmp/t-desktop-fixture/.local/bin:/tmp/t-desktop-fixture/bin; source /fixture/core/t.plugin.zsh; setopt no_monitor no_notify; export T_NO_UPDATE_CHECK=1 T_NO_AUTORELOAD=1; export PATH=/fixture/core/bin:/fixture/python/bin:$PATH:/opt/homebrew/bin:/usr/local/bin:/tmp/t-desktop-fixture/.local/bin:/tmp/t-desktop-fixture/bin; t mcp --install"
+          "setopt no_monitor no_notify; export T_NO_UPDATE_CHECK=1 T_NO_AUTORELOAD=1; export PATH=/fixture/core/bin:/fixture/python/bin:$PATH:/opt/homebrew/bin:/usr/local/bin:/tmp/t-desktop-fixture/.local/bin:/tmp/t-desktop-fixture/bin; source /fixture/core/t.plugin.zsh; setopt no_monitor no_notify; export T_NO_UPDATE_CHECK=1 T_NO_AUTORELOAD=1; export PATH=/fixture/core/bin:/fixture/python/bin:$PATH:/opt/homebrew/bin:/usr/local/bin:/tmp/t-desktop-fixture/.local/bin:/tmp/t-desktop-fixture/bin; t mcp install"
         ],
         "cwd": "/tmp/t-desktop-fixture",
         "env": {},
@@ -3025,15 +3025,15 @@
       "arguments": {
         "command": [
           "mcp",
-          "--install"
+          "install"
         ],
         "cwd": "/tmp/t-desktop-fixture"
       },
       "state": "ready",
-      "summary": "mcp --install",
+      "summary": "mcp install",
       "command": [
         "mcp",
-        "--install"
+        "install"
       ],
       "fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
       "attachment": {
@@ -3041,7 +3041,7 @@
         "argv": [
           "zsh",
           "-lic",
-          "setopt no_monitor no_notify; export T_NO_UPDATE_CHECK=1 T_NO_AUTORELOAD=1; export PATH=/fixture/core/bin:/fixture/python/bin:$PATH:/opt/homebrew/bin:/usr/local/bin:/tmp/t-desktop-fixture/.local/bin:/tmp/t-desktop-fixture/bin; source /fixture/core/t.plugin.zsh; setopt no_monitor no_notify; export T_NO_UPDATE_CHECK=1 T_NO_AUTORELOAD=1; export PATH=/fixture/core/bin:/fixture/python/bin:$PATH:/opt/homebrew/bin:/usr/local/bin:/tmp/t-desktop-fixture/.local/bin:/tmp/t-desktop-fixture/bin; t mcp --install"
+          "setopt no_monitor no_notify; export T_NO_UPDATE_CHECK=1 T_NO_AUTORELOAD=1; export PATH=/fixture/core/bin:/fixture/python/bin:$PATH:/opt/homebrew/bin:/usr/local/bin:/tmp/t-desktop-fixture/.local/bin:/tmp/t-desktop-fixture/bin; source /fixture/core/t.plugin.zsh; setopt no_monitor no_notify; export T_NO_UPDATE_CHECK=1 T_NO_AUTORELOAD=1; export PATH=/fixture/core/bin:/fixture/python/bin:$PATH:/opt/homebrew/bin:/usr/local/bin:/tmp/t-desktop-fixture/.local/bin:/tmp/t-desktop-fixture/bin; t mcp install"
         ],
         "cwd": "/tmp/t-desktop-fixture",
         "env": {},

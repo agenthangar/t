@@ -550,7 +550,7 @@ class Core:
         if method == 'attachments.validate':
             return self.validate_attachment(params.get('validation'))
         if method == 'mcp.capabilities':
-            return {'tools': sorted(self.cli._MCP_HANDLERS), 'transport': 'shared-read', 'installCommand': ['mcp', '--install']}
+            return {'tools': sorted(self.cli._MCP_HANDLERS), 'transport': 'shared-read', 'installCommand': ['mcp', 'install']}
         if method == 'initialize':
             return {'protocolVersion': 1, 'version': self.cli._t_version(), 'capabilities': self.capabilities()}
         if method == 'operations.prepare':

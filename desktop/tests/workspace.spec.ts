@@ -373,6 +373,35 @@ test("existing resume carries selected SID and unslotted search routes to explic
     calls.find((c: any) => c.method === "sessions.search").params.query,
   ).toBe("workspace");
 });
+test("command palette keeps the focused action in sync with the filter", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.keyboard.press("Meta+k");
+  const dialog = page.getByRole("dialog", { name: "Command palette" });
+  const input = dialog.getByPlaceholder("What would you like to do?");
+  const buttons = dialog.getByRole("button");
+  await input.fill("mcp install");
+  await expect(buttons).toHaveCount(1);
+  await expect(buttons.first()).toContainText("Install MCP integration");
+  await input.fill("no matching command");
+  await expect(buttons).toHaveCount(0);
+  await input.press("Enter");
+  await expect(input).toBeFocused();
+  await input.fill("issue ");
+  expect(await buttons.count()).toBeGreaterThan(1);
+  await input.press("ArrowUp");
+  await expect(buttons.last()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(buttons.first()).toBeFocused();
+  await input.fill("issue start");
+  await expect(buttons).toHaveCount(1);
+  await expect(buttons.first()).toContainText("t issue start");
+  await input.press("Enter");
+  await expect(page.getByLabel("Issue numbers or URLs")).toBeVisible();
+  const calls = await page.evaluate(() => (window as any).fixtureCalls);
+  expect(calls.some((c: any) => c.method === "operations.prepare")).toBe(false);
+});
 test("multi-issue apply opens independent tabs and interactive review remains available", async ({
   page,
 }) => {
