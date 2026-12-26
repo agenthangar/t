@@ -19,6 +19,7 @@ import tty
 
 import pytest
 
+from _model_preview import wait_for_popup_exit
 from native_agent_fixture import write_native_agent
 from test_recovery_tmux import SID, terminal, until  # noqa: F401
 from test_session_appearance import REPO_ROOT, appearance, server  # noqa: F401
@@ -242,16 +243,7 @@ def model_preview(server, width, height):
 
 
 def restored_conversation(frame, folder, conversation, status_ready):
-    # The inner tmux can redraw the conversation before display-popup
-    # releases mouse input. Wait for its jobs to exit before the next click.
-    socket, = folder.glob('t-model-preview-*/tmux.sock')
-
-    def popup_closed():
-        jobs = subprocess.check_output(['tmux', '-S', str(socket), 'show-messages', '-J'],
-                                       text=True, timeout=2)
-        return 'preview_session_models.py' not in jobs and 'display-popup' not in jobs
-
-    until(popup_closed, detail=lambda: 'model preview popup still running')
+    wait_for_popup_exit(folder)
     previous = None
 
     def settled(rows):
@@ -338,6 +330,8 @@ def test_model_and_background_popup_geometry(server, width, height):
             assert contains(lines[:-2], label), '\n'.join(lines)
         back = next(i for i, line in enumerate(lines[:-2]) if re.search(r'\bBack\b', line))
         click(lines, back, 'Back')
+        if width >= 42:
+            wait_for_popup_exit(folder)
         frame(lambda rows: not contains(rows[:-2], 'Terminal 42'))
 
 

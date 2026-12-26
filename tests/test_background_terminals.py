@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from _model_preview import wait_for_popup_exit
 from conftest import REPO_ROOT, load_script
 
 
@@ -227,7 +228,8 @@ def test_background_details_click_and_refresh_use_rendered_popup():
         assert 'design_check.py' in '\n'.join(lines)
         click(lines, 'Refresh')
         assert 'Terminal 42' in '\n'.join(frame('Background terminals', 'Terminal 42'))
-        tmux('send-keys', '-t', 'view', 'Escape')
+        tmux('send-keys', '-t', 'view', 'Escape').check_returncode()
+        wait_for_popup_exit(tmp_path)
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             lines = frame('session workflow', status=True)

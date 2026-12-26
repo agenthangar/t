@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from _model_preview import wait_for_popup_exit
 from conftest import load_script, REPO_ROOT
 
 
@@ -1494,17 +1495,25 @@ def test_click_model_opens_settings_popup(server, width, name, title):
     folder = Path(socket).parent
     launch = shlex.join(['env', '-u', 'TMUX', '-u', 'TMUX_PANE', 'TERM=xterm-256color',
                          'TMPDIR=' + str(folder), sys.executable, str(REPO_ROOT / 'scripts/preview_session_models.py')])
-    def frame(marker, *, columns=None):
+
+    def frame(marker, *required, columns=None, status=False, closed=None):
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
             lines = tmux('capture-pane', '-pN', '-t', 'view').stdout.splitlines()
-            if columns is not None:
-                if lines and len(lines[-1]) == columns and lines[-1].strip().endswith(marker):
+            if len(lines) == 32:
+                body = '\n'.join(lines[:-2])
+                target = lines[-1] if status else body
+                sized = columns is None or (len(lines[-1]) == columns and lines[-1].strip().endswith(marker))
+                if sized and (not closed or closed not in body) and all(label in target for label in (marker, *required)):
                     return lines
-            elif any(marker in line for line in lines):
-                return lines
             time.sleep(.05)
         pytest.fail(f'{marker} missing from rendered settings preview at {width} columns: {lines}')
+
+    def dismiss(title, marker, *required, columns=None):
+        tmux('send-keys', '-t', 'view', 'Escape').check_returncode()
+        wait_for_popup_exit(folder)
+        return frame(marker, *required, columns=columns, status=True, closed=title)
+
     def click(lines, text, index):
         x, y = lines[index].index(text) + 1, index + 1
         for event in ('M', 'm'):
@@ -1512,7 +1521,7 @@ def test_click_model_opens_settings_popup(server, width, name, title):
             tmux('send-keys', '-t', 'view', '-H', *(f'{b:02x}' for b in packet)).check_returncode()
     try:
         tmux('new-session', '-d', '-x', str(width), '-y', '32', '-s', 'view', launch).check_returncode()
-        lines = frame('session workflow')
+        lines = frame('session workflow', name, status=True)
         if width == 100:
             # Released bindings can dispatch model ranges through the setting callback.
             inner, = folder.glob('t-model-preview-*/tmux.sock')
@@ -1520,7 +1529,7 @@ def test_click_model_opens_settings_popup(server, width, name, title):
                             '-T', 'root', 'MouseUp1Status', 'if-shell', '-F', '#{m:t-s-*,#{mouse_status_range}}',
                             "run-shell -b '#{@t-appearance-setting} #{q:mouse_status_range}'"], check=True)
         click(lines, name, len(lines) - 1)
-        opened = '\n'.join(frame(title))
+        opened = '\n'.join(frame(title, 'Thinking', 'Speed', 'Save changes', 'GLOBAL SETTINGS', 'Workflow ›'))
         assert 'Thinking' in opened and 'Speed' in opened and 'Save changes' in opened
         assert 'GLOBAL SETTINGS' in opened and 'Workflow ›' in opened and 'Disable workflow' not in opened
         if width == 100:
@@ -1528,31 +1537,24 @@ def test_click_model_opens_settings_popup(server, width, name, title):
                 lines = frame(label)
                 click(lines, label, next(i for i, row in enumerate(lines) if label in row))
             frame('Disable plan')
-        tmux('send-keys', '-t', 'view', 'Escape')
-        deadline = time.monotonic() + 5
-        while title in '\n'.join(frame('session workflow')) and time.monotonic() < deadline:
-            time.sleep(.05)
-        assert title not in '\n'.join(frame('session workflow'))
+        lines = dismiss(title, 'session workflow', name)
+        assert title not in '\n'.join(lines)
         if width == 100:
-            lines = frame('session workflow')
             click(lines, 'plan ', len(lines) - 1)
-            lines = frame('plan off')
+            lines = frame('plan off', 'build Sol', status=True)
             assert 'build Sol' in lines[-1]
             click(lines, 'plan off', len(lines) - 1)
-            assert 'plan Astra' in frame('plan Astra')[-1]
+            assert 'plan Astra' in frame('plan Astra', status=True)[-1]
         else:
             for columns in (28, 14):
                 tmux('resize-window', '-t', 'view', '-x', str(columns), '-y', '32').check_returncode()
                 label = 'session workflow' if columns == 28 else 'workflow'
-                lines = frame(label, columns=columns)
+                lines = frame(label, columns=columns, status=True)
                 assert lines[-1].strip().endswith(label)
                 click(lines, label, len(lines) - 1)
                 assert any('Models' in row for row in frame('Models')[:-2])
-                tmux('send-keys', '-t', 'view', 'Escape')
-                deadline = time.monotonic() + 5
-                while any('Models' in row for row in frame(label)[:-2]) and time.monotonic() < deadline:
-                    time.sleep(.05)
-                assert not any('Models' in row for row in frame(label)[:-2])
+                lines = dismiss('Models', label, columns=columns)
+                assert not any('Models' in row for row in lines[:-2])
     finally:
         for inner in folder.glob('t-model-preview-*/tmux.sock'):
             subprocess.run(['tmux', '-S', str(inner), 'kill-server'], capture_output=True)
