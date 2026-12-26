@@ -489,7 +489,7 @@ def model_relay(command):  # pragma: no cover - isolated real-PTY lifecycle matr
 def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tests
     """Give fzf its own controlling tty, keeping row stdin and result stdout intact."""
     from t_picker_close import Picker, identity
-    from t_picker_filters import render
+    from t_picker_filters import render, write_changed
     if os.environ.get('T_MODEL_LIBRARY'):
         return model_relay(command)
     unified = os.environ.get('T_PICKER_UNIFIED') == '1'
@@ -673,6 +673,11 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                         if 1 <= target <= len(expected):
                             wait_for_focus(picker, state['query'], expected, target)
                         continue
+                if unified and state['query'] and 0 <= state['position'] < len(state['matches']):
+                    # A reload can reuse a row number without a focus callback.
+                    # Anchor the next edit to the actual highlighted session.
+                    row = state['matches'][state['position']]['text']
+                    write_changed(directory / 'open-focus', json.dumps(identity(row)))
                 return True
             # fzf may publish the new count but keep the preceding matches
             # after rapid deletion. Retry only the read of the current view,

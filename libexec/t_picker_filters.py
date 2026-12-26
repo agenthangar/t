@@ -576,8 +576,8 @@ def write_changed(path, text):
             return
     except FileNotFoundError:
         pass
-    if path.name in ('current', 'current-header', 'last-closed-row', 'search-restore'):
-        # fzf reads these files directly when it reloads and paints a frame.
+    if path.name in ('current', 'current-header', 'last-closed-row', 'search-restore', 'open-focus'):
+        # fzf and the terminal relay can read these while a callback is running.
         with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as staged:
             staged.write(text)
         os.replace(staged.name, path)
@@ -823,7 +823,7 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
         write_changed(query_file, facet or '')
     elif unified and action in ('focus', 'expand', 'collapse'):
         if facet:
-            focus_file.write_text(json.dumps(unified_picker.identity(facet)))
+            write_changed(focus_file, json.dumps(unified_picker.identity(facet)))
     elif action != 'current' and not (initial_period and action == 'period'):
         raise ValueError('unknown picker filter: ' + action)
     if mask > (len(unified_picker.ACTION_FILTERS) - 1 if unified else 2 if profile == 'open' else maximum):

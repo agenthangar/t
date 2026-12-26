@@ -666,6 +666,13 @@ _t_resume_history_candidates() {
             shim.chmod(0o700)
             env['PATH'] = directory + os.pathsep + env['PATH']
             return root / 'drop-ack'
+        def set_cached_focus(sid):
+            from t_picker_unified import identity
+            view = next(root.glob('t-picker.*/pan-query')).parent
+            rows = (view / 'all').read_text().splitlines()
+            row = next(row for row in rows if row.split('\t')[2] == sid)
+            (view / 'open-focus').write_text(json.dumps(identity(row)))
+        keys.set_cached_focus = set_cached_focus
         def delay_search_position():
             # Emulate the old child's late focus callback during the clear
             # reload, after the parent has already been projected.
@@ -1822,7 +1829,7 @@ def test_unified_picker_searches_titles_only_and_keeps_saved_parent(picker):
 
 
 @pytest.mark.fzf_compat
-@pytest.mark.parametrize('timing', ['step-by-step', 'burst', 'navigate-and-accept'])
+@pytest.mark.parametrize('timing', ['step-by-step', 'stale-focus', 'burst', 'navigate-and-accept'])
 def test_shortening_search_follows_the_child_then_its_parent(picker, timing):
     start, wait, keys, finish = picker
     start(profile='unified', mode='resume', width=120, height=36)
@@ -1840,6 +1847,9 @@ def test_shortening_search_follows_the_child_then_its_parent(picker, timing):
         for query in ('Trac', 'Tra', 'Tr', 'T'):
             keys('BSpace')
             wait(f'open> {query} ', focused='Trace slow requests')
+            if timing == 'stale-focus' and query == 'Tr':
+                # The same index held this unrelated session before reload.
+                keys.set_cached_focus('navigation')
         keys('BSpace')
     wait('▸ 2 more', focused='Fix token refresh', absent_rows=('Trace slow requests',))
     keys.resize(95, 30)
