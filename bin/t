@@ -6124,12 +6124,24 @@ class _RailUI:
         self.rail = "  "
         self.painted = [0]   # screen ROWS of the block currently on screen (0 = nothing to erase)
 
+    def terminal_size(self):
+        # Saved resume captures stdout for its receipt and paints on stderr.
+        # shutil consults the original stdout even under redirect_stdout.
+        if self.out is not sys.__stdout__:
+            try:
+                size = os.get_terminal_size(self.out.fileno())
+                if size.columns and size.lines:
+                    return size
+            except (AttributeError, OSError, ValueError):
+                pass
+        return shutil.get_terminal_size((100, 24))
+
     def cols(self):
         # re-read per paint: a phone rotates, a window resizes, mid-wizard
-        return max(20, shutil.get_terminal_size((100, 24)).columns)
+        return max(20, self.terminal_size().columns)
 
     def lines(self):
-        return max(8, shutil.get_terminal_size((100, 24)).lines)
+        return max(8, self.terminal_size().lines)
 
     def intro(self, title, note):
         st = self.st
@@ -14948,6 +14960,8 @@ REMOTE SESSIONS
   Reopen the selected conversation in its verified worktree with staged and
   unstaged edits intact. If recovery needs a fresh worktree, review the proposed
   slot first. Wait for release rechecks a busy writer. Local edits stay in the original worktree.
+  For one local Codex conversation, confirm closing its verified Mac tab or
+  close it manually. Resume waits up to 90 seconds for release before retrying.
 
   Tab marks conversations; Enter resumes marks or focus. Ctrl-F/B change page, Ctrl-R refreshes
   remote metadata, Ctrl-/ shows details, and Escape cancels.
@@ -15006,6 +15020,8 @@ REMOTE SESSIONS
   Reopen the selected conversation in its verified worktree with staged and
   unstaged edits intact. If recovery needs a fresh worktree, review the proposed
   slot first. Wait for release rechecks a busy writer. Local edits stay in the original worktree.
+  For one local Codex conversation, confirm closing its verified Mac tab or
+  close it manually. Resume waits up to 90 seconds for release before retrying.
 
   Offers EVERY conversation associated with the repository across registered hosts,
   including swept and renamed workspaces and the canonical checkout (one global

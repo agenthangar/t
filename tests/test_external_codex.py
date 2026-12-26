@@ -229,3 +229,124 @@ def test_external_picker_renders_and_reveals_hidden_sessions(picker, monkeypatch
     captures.mkdir(parents=True, exist_ok=True)
     (captures / f'{width}x{height}.txt').write_text(before + '\n\nFILTERS OFF\n\n' + after)
     assert finish('Escape', status=130) == []
+
+
+@pytest.fixture
+def handoff():
+    spec = importlib.util.spec_from_file_location('handoff', ROOT / 'libexec/t_desktop_resume.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize('mode', ['close', 'manual', 'cancel', 'changed', 'failed', 'wait'])
+def test_desktop_handoff_rechecks_exact_owner(handoff, monkeypatch, mode):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    proof = (100, 101, [1, 2], 'ChatGPT')
+    observations = iter([proof, None if mode == 'changed' else proof])
+    monkeypatch.setattr(handoff.sys, 'platform', 'darwin')
+    monkeypatch.setattr(handoff, 'owner', lambda *a: next(observations))
+    monkeypatch.setattr(handoff, 'verified_tab', lambda pid, sid: nullcontext(None if mode == 'manual' else (pid, sid)))
+    calls = []
+    monkeypatch.setattr(handoff, 'close_tab', lambda tab: calls.append(tab) or mode != 'failed')
+    monkeypatch.setattr(handoff, 'wait_for_release', lambda *a: calls.append('wait'))
+    def choose(label, rows):
+        keys = [r['key'] for r in rows]
+        if mode == 'manual' or mode == 'failed' and calls:
+            assert keys == ['wait', 'cancel']
+            return 'wait'
+        assert keys == ['close', 'wait', 'cancel']
+        return mode if mode in ('wait', 'cancel') else 'close'
+    ui = SimpleNamespace(rail=True, intro=lambda *a: None, choose=choose)
+    monkeypatch.setattr(handoff.runpy, 'run_path', lambda name: dict(ShareUI=lambda api: nullcontext(ui)))
+    args = ({}, None, dict(sid=SID, title='Sample'), None, lambda: True, RuntimeError)
+    if mode in ('cancel', 'changed'):
+        with pytest.raises(RuntimeError if mode == 'cancel' else ValueError):
+            handoff.handoff(*args)
+        assert not calls
+    else:
+        assert handoff.handoff(*args)
+        assert calls == ([(100, SID), 'wait'] if mode in ('close', 'failed') else ['wait'])
+
+
+def test_desktop_release_timeout_retry_cancel(handoff):
+    from types import SimpleNamespace
+    choices = iter(['__done__', 'retry', 'cancel'])
+    rail = SimpleNamespace(intro=lambda *args: None, repaint=lambda *args: None,
+                           pick=lambda *a, **kw: next(choices))
+    with pytest.raises(RuntimeError, match='cancelled'):
+        handoff.wait_for_release(rail, lambda: True, 'ChatGPT', RuntimeError, timeout=0)
+    rail.pick = lambda *a, **kw: '__done__' if kw['refresh']() else 'cancel'
+    handoff.wait_for_release(rail, lambda: False, 'ChatGPT', RuntimeError)
+
+
+def test_handoff_proof_requires_exact_rollout_and_stable_birth(desktop, handoff, monkeypatch):
+    m, home, cwd, rollout, lock, state, run = desktop
+    monkeypatch.setitem(handoff.DESKTOP, 'run', run)
+    monkeypatch.setitem(handoff.DESKTOP, 'discover', lambda h, **kw: m.discover(h, runner=run, **kw))
+    monkeypatch.setitem(handoff.NATIVE, 'process_detail', lambda pid, **kw: {'birth': pid + 4})
+    assert handoff.owner(home, SID, rollout) == (100, 101, [104, 105], 'ChatGPT')
+    assert handoff.owner(home, SID, lock.name) is None
+    ticks = iter([1, 2, 1, 3])
+    monkeypatch.setitem(handoff.NATIVE, 'process_detail', lambda *a, **kw: {'birth': next(ticks)})
+    assert handoff.owner(home, SID, rollout) is None
+    state['files'] += f'p102\nn{lock.name}\n'
+    assert handoff.owner(home, SID, rollout) is None
+
+
+@pytest.mark.parametrize('answer', ['close', 'cancel', 'unverified'])
+def test_tab_helper_requires_explicit_confirmation(handoff, monkeypatch, tmp_path, answer):
+    import sys
+    actual = subprocess.Popen
+    marker = tmp_path / 'pressed'
+    monkeypatch.setattr(subprocess, 'run', lambda *a, **kw: subprocess.CompletedProcess([], 0))
+    def child(argv, **kw):
+        assert argv[-2:] == ['101', SID]
+        code = ("import sys, pathlib; print(sys.argv[1], flush=True); "
+                "reply=sys.stdin.readline(); "
+                "reply=='close\\n' and pathlib.Path(sys.argv[2]).touch()")
+        return actual([sys.executable, '-c', code, 'unavailable' if answer == 'unverified' else 'verified',
+                       str(marker)], **kw)
+    monkeypatch.setattr(subprocess, 'Popen', child)
+    with handoff.verified_tab(101, SID) as tab:
+        assert (tab is None) == (answer == 'unverified')
+        if answer == 'close':
+            assert handoff.close_tab(tab)
+    assert marker.exists() == (answer == 'close')
+
+
+@pytest.mark.parametrize('manual', [True, False])
+def test_sample_desktop_rail_keyboard_flow(manual):
+    import os
+    import pty
+    import select
+    import sys
+    import time
+    master, slave = pty.openpty()
+    command = [sys.executable, str(ROOT / 'scripts/preview_session_repair.py'), 'resume', '--desktop']
+    process = subprocess.Popen(command + (['--blocked'] if manual else []),
+                               stdin=slave, stdout=slave, stderr=slave, env={**os.environ, 'TERM': 'xterm'})
+    os.close(slave)
+    screen = bytearray()
+    def wait(label):
+        deadline = time.monotonic() + 10
+        while label not in screen and time.monotonic() < deadline:
+            if select.select([master], [], [], .1)[0]:
+                try:
+                    screen.extend(os.read(master, 8192))
+                except OSError:
+                    break
+        assert label in screen, screen.decode(errors='replace')
+    try:
+        wait(b'Wait for release')
+        assert (b'Close this tab and resume here' in screen) != manual
+        os.write(master, b'jk\r')
+        wait(b'Waiting for ChatGPT')
+        wait(b'Resumed the selected sample conversation')
+        assert process.wait(timeout=3) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=3)
+        os.close(master)

@@ -151,7 +151,17 @@ is valid when it descends from the recorded commit. If relocation is necessary,
 the recovery rail explains the reason and names the proposed destination before
 creating a checkpoint or worktree. Cancel returns 130.
 
-**Wait for release** rechecks a native writer in the same prepared workspace.
+For one local, interactive Codex resume, check the selected native writer
+before allocating a worktree. A desktop owner offers **Close this tab and
+resume here** only with a unique full thread ID and a tab-specific close
+control. Verify the owner and control again on confirmation. If unavailable,
+identify the tab for manual close. **Wait for release** observes the exact
+writer for up to 90 seconds with retry and cancel. Recheck live ownership
+and the workspace after release. Never send a global keystroke, archive a
+thread or signal an app service. Batch, remote and machine calls cannot
+close desktop tabs.
+
+For terminal recovery, **Wait for release** rechecks a native writer in the same prepared workspace.
 A deterministic startup failure reports the current attempt’s sanitized native
 error and finishes. When a failed managed close left a verified local Codex writer
 without its terminal, the rail identifies the stranded client and offers to stop
@@ -180,7 +190,8 @@ log. Shared backends, cwd overrides on standalone clients, unsupported modes,
 and ambiguous evidence remain blocked. These checks never delete a lock or stop its owner.
 
 Development preview: `python3 scripts/preview_session_repair.py` exercises the
-shared repair rail with sample data. Use `open` for numbered-open recovery or
+shared repair rail with sample data. Use `resume --desktop` for the verified tab flow, add
+`--blocked` for a manual close, use `open` for numbered-open recovery or
 `resume --blocked` to try the fresh worktree choice. No real sessions are changed.
 
 `t session open api 3 --force` enters the force confirmation directly. `--yes`
