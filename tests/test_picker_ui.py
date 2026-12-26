@@ -660,11 +660,36 @@ _t_resume_history_candidates() {
             shim.chmod(0o700)
             env['PATH'] = directory + os.pathsep + env['PATH']
             return root / 'drop-ack'
-        def reset_native_mark():
-            # Reproduce the selection loss from a delayed legacy fzf reload
-            # without relying on scheduler timing. Keep the real fzf event loop.
+        def reset_native_mark(after_settle=False):
+            # Reproduce a lost selection both in the original action chain and
+            # after the first synchronization, using the real native event loop.
             source = (ROOT / 'ui/fzf.sh').read_text()
-            changed = source.replace("+toggle'", "+toggle+deselect-all'")
+            if after_settle:
+                import secrets
+                key = secrets.token_hex(32)
+                changed = re.sub(r'(?m)^      FZF_API_KEY=.*$', '      FZF_API_KEY=' + key, source)
+                def reset(monkeypatch):
+                    from t_picker_close import Picker
+                    view, = root.glob('t-picker.*/pan-port')
+                    monkeypatch.setenv('FZF_PORT', view.read_text().strip())
+                    monkeypatch.setenv('FZF_API_KEY', key)
+                    native = Picker(1)
+                    ack = view.with_name('pan-sync-ack')
+                    mark = view.with_name('marks-reload')
+                    while ack.stat().st_mtime_ns < mark.stat().st_mtime_ns:
+                        assert time.monotonic() < native.deadline
+                        time.sleep(.01)
+                    selected = native.request()['selected']
+                    assert len(selected) == 1
+                    native.request('deselect-all')
+                    while native.request()['selected']:
+                        time.sleep(.005)
+                    # Check native state instead of racing a transient screen.
+                    while native.request()['selected'] != selected:
+                        time.sleep(.01)
+                keys.drop_mark = reset
+            else:
+                changed = source.replace("+toggle'", "+toggle+deselect-all'")
             assert changed != source
             (root / 'reset-native-mark.sh').write_text(changed)
         keys.reset_native_mark = reset_native_mark
@@ -1906,15 +1931,19 @@ def test_unified_marks_survive_filters_and_title_search(picker, outcome):
 
 
 @pytest.mark.fzf_compat
-def test_search_mark_recovers_from_a_late_native_reset_without_more_input(picker):
+@pytest.mark.parametrize('after_settle', [False, True], ids=['during-toggle', 'after-sync'])
+def test_search_mark_recovers_from_a_late_native_reset_without_more_input(picker, monkeypatch, after_settle):
     start, wait, keys, finish = picker
-    keys.reset_native_mark()
+    keys.reset_native_mark(after_settle)
     start(profile='unified', mode='resume', width=120, height=36)
     wait('Fix token refresh', focused='Fix token refresh')
     keys('token')
     wait('open> token', focused='Fix token refresh', ordered=('1/1 (0)',))
     keys('Tab')
     wait('1 marked', focused='Fix token refresh', ordered=('1/1 (1)',))
+    if after_settle:
+        keys.drop_mark(monkeypatch)
+        wait('1 marked', focused='Fix token refresh', ordered=('1/1 (1)',), timeout=3)
     assert [row.split('\t')[2] for row in finish()] == ['live-api']
 
 

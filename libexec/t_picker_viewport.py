@@ -535,6 +535,30 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
         while data:
             count = os.write(fd, data)
             data = data[count:]
+    last_paint = None
+    def paint(data):
+        nonlocal last_paint
+        write_all(terminal, data)
+        if unified:
+            last_paint = time.monotonic()
+
+    def lost_marks():
+        # A late native search result can clear the visible selection *after*
+        # fzf has acknowledged the mark. Check once after a burst of paints.
+        # A matching selection needs no injected key and no further polling.
+        keys = set(marked_keys(directory))
+        if not keys:
+            return False
+        try:
+            state = Picker(len(keys) + 1).request()
+        except (OSError, ValueError, KeyError):
+            return False
+        selected = {identity(item['text']) for item in state['selected']}
+        if selected == keys or state['reading']:
+            return False
+        rows = (directory / 'current').read_text().splitlines()
+        return selected != keys.intersection(identity(row) for row in rows)
+
     def drain(stop):
         # HTTP reload/mark restoration needs a live fzf event loop. Drain its
         # tty concurrently so even a large repaint cannot fill the PTY buffer.
@@ -543,7 +567,7 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                 try: data = os.read(master, 65536)
                 except OSError: return
                 if not data: return
-                write_all(terminal, data)
+                paint(data)
     def synchronize(*, check_rows=True):
         nonlocal sync_number
         sync_number += 1
@@ -785,6 +809,11 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                         last_mark_reload = generation
                         if (directory / 'marked.json').exists() and not barrier():
                             break
+                    if (last_paint is not None and not to_child and not mouse.paste
+                            and time.monotonic() - max(last_input, last_paint) >= .12):
+                        last_paint = None
+                        if lost_marks() and not barrier():
+                            break
                 size = geometry()
                 if resized or child_size != size:
                     if unified and child_size != size:
@@ -810,7 +839,7 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                     if exc.errno != errno.EIO: raise
                     data = b''
                 if not data: break
-                write_all(terminal, data)
+                paint(data)
             if terminal in ready:
                 data = os.read(terminal, 65536)
                 if not data: break
