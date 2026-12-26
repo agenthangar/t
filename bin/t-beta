@@ -30,7 +30,10 @@ def main():
     env = {key: value for key, value in os.environ.items()
            if key in ('TERM', 'COLORTERM', 'COLORFGBG', 'NO_COLOR', 'LANG', 'TZ', 'USER',
                       'LOGNAME', 'SHELL', 'COLUMNS', 'LINES') or key.startswith('LC_')}
+    # Debian and Ubuntu can start interactive completion before our .zshrc.
+    # No beta command or child shell needs to trust host completion paths.
     env.update(HOME=str(home), ZDOTDIR=str(home), TMUX_TMPDIR=str(sockets),
+               skip_global_compinit='1',
                TMPDIR=str(private(sockets / 'tmp')), T_BETA_ROOT=str(root),
                SHELL_SESSIONS_DISABLE='1', T_NO_AUTORELOAD='1', T_NO_UPDATE_CHECK='1', T_NO_TRUST='1',
                T_NO_MCP='1', T_NO_CODEX_HOOKS='1', T_NO_PERMISSIONS='1',

@@ -1,8 +1,10 @@
 """Run a public session move between two disposable OpenSSH servers."""
 from contextlib import ExitStack
 from pathlib import Path
+import runpy
 import shlex
 import subprocess
+import tarfile
 import tempfile
 import uuid
 
@@ -18,6 +20,21 @@ def docker(*args, data=None, timeout=90):
     return result.stdout.decode().strip()
 
 
+def source_archive(archive):
+    # These hosts simulate the stable release below. Use its install surface
+    # even in a beta checkout, plus the two independent SSH test helpers.
+    helpers = runpy.run_path(str(ROOT / 'tests/_install_helpers.py'))
+    paths = set(helpers['runtime_assets']())
+    if (ROOT / '.git').exists():
+        pending = subprocess.check_output(
+            ['git', 'ls-files', '-o', '--exclude-standard', '-z', '--', 'libexec/*.py'], cwd=ROOT)
+        paths.update(name.decode() for name in pending.split(b'\0') if name)
+    paths.update(('tests/ssh/seed_thread.py', 'tests/ssh/session_agent.c'))
+    with tarfile.open(archive, 'w') as bundle:
+        for name in sorted(paths):
+            bundle.add(ROOT / name, arcname=name, recursive=False)
+
+
 def main():
     tag = 't-session-ssh-e2e:local'
     docker('build', '-t', tag, str(ROOT / 'tests/ssh'), timeout=600)
@@ -27,13 +44,7 @@ def main():
         cleanup.callback(docker, 'network', 'rm', network)
         peers = {}
         archive = Path(scratch) / 'source.tar'
-        paths = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT)
-        # Include new CLI helpers and the test fixture when run before a commit.
-        paths += subprocess.check_output(['git', 'ls-files', '-o', '--exclude-standard', '-z', '--',
-                                          'libexec/*.py', 'tests/ssh'], cwd=ROOT)
-        with archive.open('wb') as stream:
-            subprocess.run(['tar', '-cf', '-', '--null', '-T', '-'], cwd=ROOT,
-                           input=paths, stdout=stream, check=True)
+        source_archive(archive)
         for peer in ('first', 'second'):
             name = network + '-' + peer
             docker('run', '-d', '--name', name, '--network', network, '--network-alias', peer, tag)

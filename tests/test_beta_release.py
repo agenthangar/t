@@ -3,9 +3,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
 
 import pytest
@@ -54,6 +56,31 @@ def isolated(home, *args, success=True):
                             cwd=home, env=env, timeout=35)
     assert (result.returncode == 0) == success, result
     return result
+
+
+def test_beta_avoids_global_completion_prompt_before_zshrc(package, tmp_path, monkeypatch):
+    isolated(tmp_path, sys.executable, package.parent / 'install-beta.py', '--archive', package)
+    base = tmp_path / '.local/share/t-beta'
+    private = base / 'versions' / TAG / 'home'
+    # Ubuntu may start compinit before the private .zshrc loads the plugin.
+    # Check the startup environment even on hosts without that system zshrc.
+    monkeypatch.delenv('skip_global_compinit', raising=False)
+    (private / '.zshenv').write_text(
+        '[[ $skip_global_compinit == 1 ]] || { print -u2 "global compinit enabled"; exit 91; }\n')
+    result = isolated(tmp_path, base / 'bin/t-beta', '--version')
+    assert result.stdout.startswith('t ' + TAG + '\n')
+    assert 'compinit:' not in result.stderr
+
+
+def test_ssh_move_uses_a_stable_install_fixture(tmp_path):
+    archive = tmp_path / 'source.tar'
+    runpy.run_path(str(REPO_ROOT / 'tests/ssh/move.py'))['source_archive'](archive)
+    with tarfile.open(archive) as bundle:
+        files = set(bundle.getnames())
+    assert {'install.sh', 'bin/t', 't.plugin.zsh', 'tests/ssh/session_agent.c',
+            'tests/ssh/seed_thread.py'} <= files
+    assert not files.intersection(builder.BETA_FILES)
+    assert all(builder.runtime_file(name) or name.startswith('tests/ssh/') for name in files)
 
 
 def test_beta_isolation_and_rollback(package, tmp_path):
