@@ -397,7 +397,6 @@ class Core:
                     setting = array[1] if array else key
                     agents = getattr(self.cli, 'AGENTS', ('codex', 'claude'))
                     choices = {'DEV_AGENT_DEFAULT': agents, 'DEV_AGENT': agents,
-                               'DEV_OPEN_MODE_DEFAULT': ('cli', 'app'), 'DEV_OPEN_MODE': ('cli', 'app'),
                                'T_AUTO_TRUST': ('0', '1'), 'DEV_WORKTREE_DEFAULT': ('0', '1'),
                                'DEV_WORKTREE': ('0', '1')}
                     if setting in choices and value not in choices[setting]:

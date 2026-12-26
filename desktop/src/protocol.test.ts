@@ -32,6 +32,21 @@ describe("actual shared-core protocol goldens", () => {
       coreParams("sessions.open", { repo: "fixture", new: "true", agent: "" }),
     ).not.toHaveProperty("agent");
   });
+  it("sends only supported changes from shared settings", () => {
+    expect(
+      coreParams("config.set", {
+        DEV_AGENT_DEFAULT: "opencode",
+        DEV_OPEN_MODE_DEFAULT: "app",
+        DEV_BRANCH: "",
+        DEV_WORKTREE_ROOT: "/tmp/worktrees",
+      }),
+    ).toEqual({
+      changes: {
+        DEV_AGENT_DEFAULT: "opencode",
+        DEV_WORKTREE_ROOT: "/tmp/worktrees",
+      },
+    });
+  });
   it("leaves model settings to the selected client, including per-repo defaults", () => {
     const fields = { repo: "fixture", model: "other", effort: "high" };
     for (const agent of ["opencode", "aider"]) {

@@ -124,6 +124,8 @@ with tempfile.TemporaryDirectory(prefix="t-desktop-golden-") as home:
             ],
         }
         if method == "issues.start"
+        else {"changes": args["changes"]}
+        if method == "config.set"
         else {
             "session": "dev-fixture-1",
             "attachment": core.attachment("dev-fixture-1", home)
@@ -132,6 +134,7 @@ with tempfile.TemporaryDirectory(prefix="t-desktop-golden-") as home:
         }
     )
     for method, params in [
+        ("config.set", {"changes": {"DEV_AGENT_DEFAULT": "opencode"}}),
         ("sessions.open", {"repo": "fixture", "new": True}),
         ("sessions.resume", {"repo": "fixture", "slot": "1"}),
         ("sessions.restart", {"repo": "fixture", "slot": "1"}),

@@ -135,6 +135,7 @@ async function setup(
             if (
               (args.method.startsWith("sessions.") &&
                 args.method !== "sessions.attach") ||
+              args.method === "config.set" ||
               args.method === "issues.start"
             ) {
               appliedMethod = args.method;
@@ -234,6 +235,22 @@ test("switching to a managed client keeps stale model overrides out of the reque
     slot: "",
     new: true,
     agent: "aider",
+  });
+});
+test("shared settings review sends only the edited agent default", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.getByRole("button", { name: "Settings & diagnostics" }).click();
+  await page.getByRole("button", { name: "Edit shared settings" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByLabel("Default interface")).toHaveCount(0);
+  await dialog.getByLabel("Default agent").selectOption("opencode");
+  await dialog.getByRole("button", { name: "Review command" }).click();
+  await expect(page.getByText("Review before running")).toBeVisible();
+  const calls = await page.evaluate(() => (window as any).fixtureCalls);
+  expect(calls.find((c: any) => c.method === "config.set").params).toEqual({
+    changes: { DEV_AGENT_DEFAULT: "opencode" },
   });
 });
 test("attach and detach preserve session visibility; keyboard command palette works", async ({

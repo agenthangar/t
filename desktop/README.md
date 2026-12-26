@@ -1,8 +1,8 @@
 # t Workspace
 
 A macOS desktop workspace for the same sessions, ownership checks, repositories,
-configuration, and worktrees as the `t` CLI. This application is distinct from
-`t app`, which opens the external agent application.
+configuration, and worktrees as the `t` CLI. Open or resume sessions in a terminal.
+Historical external app records are read-only.
 
 Open the [standalone browser preview](preview/index.html) to explore the session
 manager with sample data. [Preview instructions](preview/README.md) cover local

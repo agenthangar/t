@@ -252,21 +252,6 @@ export function CoreForm({
             <option value="aider">Aider</option>
           </select>
         </label>
-        <label>
-          Default interface
-          <select
-            value={
-              values.DEV_OPEN_MODE_DEFAULT ||
-              String(snapshot.config.DEV_OPEN_MODE_DEFAULT || "cli")
-            }
-            onChange={(e) =>
-              setValues({ ...values, DEV_OPEN_MODE_DEFAULT: e.target.value })
-            }
-          >
-            <option value="cli">Terminal</option>
-            <option value="app">External agent app</option>
-          </select>
-        </label>
         {field(
           "DEV_BRANCH",
           "Default branch",
@@ -324,7 +309,10 @@ export function coreParams(
     return {
       changes: Object.fromEntries(
         Object.entries(v).filter(
-          ([key, value]) => key.startsWith("DEV_") && value,
+          ([key, value]) =>
+            ["DEV_AGENT_DEFAULT", "DEV_BRANCH", "DEV_WORKTREE_ROOT"].includes(
+              key,
+            ) && value,
         ),
       ),
     };

@@ -175,7 +175,8 @@ def test_config_changes_use_same_atomic_writer(core, monkeypatch, tmp_path):
     assert result['changes']['REMOTE_HOSTS[new]'] == 'user@new'
     assert 'REMOTE_HOSTS[new]' in path.read_text()
     assert core._mutate('config.set', {'changes': {'DEV_AGENT_DEFAULT': 'codex'}})['changes'] == {'DEV_AGENT_DEFAULT': 'codex'}
-    for changes in ([], {'SECRET': 'x'}, {'DEV_BRANCH': 'x\ny'}, {'DEV_BRANCH': 3}):
+    for changes in ([], {'SECRET': 'x'}, {'DEV_BRANCH': 'x\ny'}, {'DEV_BRANCH': 3},
+                    {'DEV_OPEN_MODE_DEFAULT': 'app'}, {'DEV_OPEN_MODE[fixture]': 'app'}):
         with pytest.raises(t_core.CoreError):
             core._mutate('config.set', {'changes': changes})
     monkeypatch.setattr(cli, '_run', lambda *args, **kwargs: SimpleNamespace(returncode=0))
