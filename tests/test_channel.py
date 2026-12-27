@@ -155,10 +155,13 @@ def test_protect_settings(channel, capsys):
 def test_linux_profile_mode_and_edit_during_fetch(channel, monkeypatch):
     c = channel
     c.rc.write_bytes(b"# original\n")
+    # macOS temporary files can inherit a different group from the parent.
+    os.chown(c.rc, -1, os.getgid())
     c.rc.chmod(0o664)
     assert c.m.change() == 0
     assert c.m.change(rollback=True) == 0
     assert c.rc.stat().st_mode & 0o777 == 0o664
+    assert c.rc.stat().st_gid == os.getgid()
     monkeypatch.setattr(c.m, "prepare", lambda *_: c.rc.write_bytes(b"# concurrent edit\n"))
     assert c.m.change() == 1
     assert c.rc.read_bytes() == b"# concurrent edit\n" and not (c.base / "active").exists()
