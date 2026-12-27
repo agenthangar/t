@@ -2149,6 +2149,10 @@ login behavior. Use `nightr config` or the Nightr entry in `t config` to edit pr
 Nightr only after opting in, preserves its package owner, and never installs a
 missing app.
 
+During setup and updates, t writes its agent executable names to
+`$XDG_STATE_HOME/t/runtime/agents.tsv` (default `~/.local/state/t/runtime/agents.tsv`).
+Nightr can use this list to detect new agents without launching them.
+
 Usage inspection: `t system usage show` selects a record with named columns and a compact
 session summary like `t ls`. Missing local/cloud token counts leave the percentage
 unavailable; `t system usage list --json` retains null measurements.

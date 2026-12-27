@@ -863,7 +863,23 @@ def inspect_pane(context, socket, pane):
     return None
 
 
-def reconcile(previous_sources=(), bootstrap_install=False, registered_repos=()):
+def publish_agent_catalog(catalog):
+    path = private_root() / 'agents.tsv'
+    if len(catalog) > 16384:
+        raise ValueError('agent catalog too large')
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise ValueError('unsafe agent catalog')
+        if info.st_mode & 0o777 == 0o600 and info.st_size == len(catalog) and path.read_bytes() == catalog.encode():
+            return
+    write(path, catalog)
+
+
+def reconcile(previous_sources=(), bootstrap_install=False, registered_repos=(), agent_catalog=None):
     if (ROOT / '.git').is_file():
         return dict(protocol=PROTOCOL, source=str(ROOT), results=[dict(component='source', status='deferred',
                     reason='development runtime remains pinned')], failed=False)
@@ -984,5 +1000,7 @@ def reconcile(previous_sources=(), bootstrap_install=False, registered_repos=())
     results.extend(context.get('cache_results', []))
     value = dict(protocol=PROTOCOL, source=str(ROOT), results=results,
                  failed=any(result['status'] == 'failed' for result in results))
+    if agent_catalog is not None and not value['failed']:
+        publish_agent_catalog(agent_catalog)
     write(private_root() / 'last-reconcile.json', value)
     return value

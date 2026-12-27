@@ -41,6 +41,52 @@ def runtime(source, tmp_path, monkeypatch):
     return load_script(source / 'libexec/t_runtime.py', 'runtime_test')
 
 
+def test_agent_catalog_tracks_installed_tools_and_repairs_missing_file(runtime, t_mod, monkeypatch):
+    monkeypatch.setattr(runtime.ADAPTERS[-1], 'inspect', lambda *args: runtime.outcome('current'))
+    monkeypatch.setattr(runtime, 'socket_hints', lambda: [])
+    path = runtime.private_root() / 'agents.tsv'
+    catalog = t_mod._agent_catalog()
+    assert catalog.splitlines() == [
+        't-agents-v1', 'aider\taider', 'claude\tclaude', 'codex\tcodex',
+        'cursor-agent\tcursor', 'opencode\topencode', 'ori\tori',
+        't-aider\taider', 't-opencode\topencode', 't-ori\tori',
+    ]
+    runtime.reconcile(bootstrap_install=True, agent_catalog=catalog)
+    assert path.read_text() == catalog
+    assert path.stat().st_mode & 0o777 == 0o600
+    inode = path.stat().st_ino
+    runtime.reconcile(agent_catalog=catalog)
+    assert path.stat().st_ino == inode
+    monkeypatch.setitem(t_mod._INSTALL_AGENTS, 'sample', {'bin': 'sample-cli'})
+    monkeypatch.setattr(t_mod, 'MANAGED_AGENTS', (*t_mod.MANAGED_AGENTS, 'sample'))
+    updated = t_mod._agent_catalog()
+    assert 'sample-cli\tsample\n' in updated
+    assert 't-sample\tsample\n' in updated
+    runtime.reconcile(agent_catalog=updated)
+    assert path.read_text() == updated
+    assert path.stat().st_ino != inode
+    path.unlink()
+    runtime.reconcile(agent_catalog=updated)
+    assert path.read_text() == updated
+    (runtime.ROOT / '.git').touch()
+    runtime.reconcile(agent_catalog=catalog)
+    assert path.read_text() == updated
+
+
+def test_agent_catalog_rejects_invalid_names_and_unsafe_destinations(runtime, t_mod, monkeypatch, tmp_path):
+    for name in ('../cli', 'foo\nbar', 'codex'):
+        monkeypatch.setitem(t_mod._INSTALL_AGENTS, 'sample', {'bin': name})
+        with pytest.raises(ValueError, match='agent'):
+            t_mod._agent_catalog()
+    path = runtime.private_root() / 'agents.tsv'
+    target = tmp_path / 'target'
+    target.write_text('original')
+    path.symlink_to(target)
+    with pytest.raises(ValueError, match='unsafe agent catalog'):
+        runtime.publish_agent_catalog('t-agents-v1\n')
+    assert target.read_text() == 'original'
+
+
 def test_noop_retries_partial_adapters_and_receipts(runtime, monkeypatch):
     calls = []
     class Adapter:
