@@ -439,21 +439,24 @@ def test_public_resume_ctrl_u_refreshes_actual_discovery_without_launching(picke
     assert '↶ last closed' in lines[legend + 1]
     keys('-l', 'Task')
     keys('Tab')
-    wait('(1)', focused='First Task')
+    wait('2/2 (1)', ordered=('> Task', '2/2 (1)', 'Second Task'), focused='First Task')
     keys.hold_collector()
     keys.saved_resume_row(3, 'New Task')
     keys('C-u')
-    screen = wait('Refreshing local', absent=['Skip waiting'], focused='First Task')
-    assert '> Task' in screen and '(1)' in screen
+    # Legacy fzf can paint the refresh header before it restores marks after
+    # a metadata reload. Check the query, count and marked row in one frame.
+    screen = wait('Refreshing local', absent=['Skip waiting'], focused='First Task',
+                  ordered=('> Task', '2/2 (1)', 'Refreshing local', 'Second Task'))
+    assert any('✓' in line and 'Second Task' in line for line in screen.splitlines()), screen
     keys('Up')
     wait('Refreshing local', absent=['Skip waiting'], focused='Second Task')
     keys('Down')
     wait('Refreshing local', focused='First Task')
     keys.release_collector()
     stable_ids = '--id-nth' in subprocess.check_output(['fzf', '--help'], text=True)
-    screen = wait('3/3 (1)' if stable_ids else '3/3 (0)', focused='First Task' if stable_ids else None)
-    assert 'New Task' in screen
-    assert '> Task' in screen and '✓ local' in screen
+    count = '3/3 (1)' if stable_ids else '3/3 (0)'
+    wait('New Task', ordered=('> Task', count, '✓ local', 'New Task'),
+         focused='First Task' if stable_ids else None)
     assert finish('Escape', status=130) == []
 
 
