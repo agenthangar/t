@@ -462,6 +462,16 @@ empty result or no-op returns 0; a launched tool's exit status is preserved.
 In a batch, cancellation stops the remaining actions; already completed actions
 are kept and reported. Cancellation never rolls back completed work or attaches
 to another target automatically.
+
+`t system update --beta` and `t system update --rollback` are explicit local
+actions. Print the selection, the managed startup change and the next command.
+Leave the calling shell, existing installations and live sessions alone.
+The private beta setup review omits host integrations. A failed download,
+unexpected tag or altered startup entry must leave the previous selection intact.
+Try both directions with `python3 scripts/preview_channel.py` in a disposable
+home. Add `--checkout` to build the pinned Git tag instead of downloading the
+release archive. Both paths require access to GitHub unless the tag is local.
+
 `t system update --all` is a direct batch action: update locally, then registered
 SSH targets in alias order (duplicate targets run once). Report one concise result
 per host: `up to date`, `updated`, or `failed (exit N)`. Suppress routine Git/setup

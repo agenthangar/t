@@ -253,6 +253,9 @@ def test_packaged_install_loads_function_in_fresh_shell_and_repairs_missing_rc(s
     home, base = sandbox
     root = release.install(*artifact(), base, home)
     env = env_for(home)
+    # macOS path_helper in /etc/zprofile otherwise reintroduces the real
+    # Homebrew agents and their login probes into this disposable account.
+    (home / ".zprofile").write_text('export PATH="/usr/bin:/bin:/usr/local/bin"\n')
     for command in ('t doctor', 't system diagnose'):
         result = subprocess.run(['zsh', '-lic', 'whence -w t; '+command],
                                 env=env, cwd=home, capture_output=True, text=True, timeout=45)

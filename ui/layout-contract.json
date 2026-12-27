@@ -47,6 +47,8 @@
     },
     "plain": {
       "tests": [
+        "tests/test_channel.py::test_single_t_command",
+        "tests/test_onboarding.py::test_channel_setup_uses_private_shell",
         "tests/test_design_geometry.py::test_table_coordinates_and_narrow_stacking"
       ],
       "renderers": [

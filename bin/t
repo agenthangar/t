@@ -9567,6 +9567,9 @@ def cmd_apps(cfg, args):
 
 
 def cmd_update(cfg, args):
+    if getattr(args, "beta", False) or getattr(args, "rollback", False):
+        channel = runpy.run_path(str(Path(__file__).resolve().parents[1] / "libexec/t_channel.py"))
+        return channel["change"](rollback=getattr(args, "rollback", False))
     if getattr(args, "all", False):
         return _t_update_all(cfg, args)
     result = _cmd_update_t(cfg, args)
@@ -15827,15 +15830,20 @@ PERIODIC CHECKS
                     help="enable interval, 1–720 hours (default 24); errors retry hourly")
 
     sp = sub.add_parser("update", help="update the installed t via Homebrew, release, or Git checkout",
-        description='Update t from Homebrew, a published release, or canonical Git main. --local switches any '
-            'installation to a local checkout. --relink repeats the selected source; --dev selects the '
-            'current t worktree without changing shared installation links. --all updates this machine and registered SSH hosts, continuing after '
-            'failures. Current installs skip setup. Ctrl-C stops remaining updates.',
+        description='Update t from Homebrew, a published release, or canonical Git main. '
+            '--beta selects the isolated beta in new zsh terminals. --rollback restores the previous t. '
+            '--local switches to a checkout. --relink repairs links. --dev checks scoped development. '
+            '--all includes registered SSH hosts. Ctrl-C stops remaining updates.',
         help_details="""DETAILS
 
   For Homebrew, upgrade the formula and keep any existing user links.
 
   For a versioned release, install the latest published release.
+
+  t system update --beta selects the verified beta for new zsh terminals.
+  It adds a managed .zshrc entry and uses separate settings and sessions.
+  t system update --rollback removes the entry and keeps beta data.
+  Open a new terminal and run t --version after either change.
 
   For a Git checkout, fetch and fast-forward canonical main before relinking.
   Already-current installations skip setup. Routine Git and setup output is quiet;
@@ -15859,6 +15867,8 @@ PERIODIC CHECKS
     group.add_argument("--dev", action="store_true", help="use this t worktree for scoped development without changing shared links")
     group.add_argument("--relink", action="store_true", help="relink the currently selected source")
     group.add_argument("--check", action="store_true", help="check for a newer version without installing it")
+    group.add_argument("--beta", action="store_true", help="select the isolated beta for new zsh terminals")
+    group.add_argument("--rollback", action="store_true", help="restore the previous t and keep beta data")
     group.add_argument("--local", nargs="?", const="", metavar="PATH",
                        help="switch to local canonical main (registered t repo, current checkout, or PATH)")
 
