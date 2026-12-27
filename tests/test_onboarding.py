@@ -152,6 +152,24 @@ def test_welcome_skip_and_cancel_leave_account_untouched(onboarding, account, mo
     assert not onboarding._marker().exists()
 
 
+def test_channel_setup_uses_private_shell(onboarding, account, monkeypatch, discovery):
+    root = account.home.parent / "runtime"
+    root.mkdir()
+    monkeypatch.setattr(onboarding, "__file__", str(root / "libexec/t_onboarding.py"))
+    monkeypatch.setenv("T_BETA_ROOT", str(root))
+    assert not onboarding._private_shell()
+    (root / ".t-beta-channel").touch()
+    project = str(account.home / "checkout")
+    discovery["discover_local"] = lambda *_: [{"path": project, "identity": "example/project"}]
+    dialog = Choices(["setup", [], [project]])
+    interactive(monkeypatch, onboarding, dialog, discovery)
+    assert onboarding.run(account.cfg, account.api) == 0
+    review = "\n".join(dialog.reviewed[0])
+    assert "private beta settings" in review and "Add agent prompts" not in review
+    assert "integrate" not in account.events and ("register", project) in account.events
+    assert not onboarding.needed(account.cfg, account.api)
+
+
 def test_complete_flow_reviews_before_cloning_and_registers_selection(onboarding, account, monkeypatch, discovery):
     path = str(account.home / "code" / "api")
     discovery.update(discover_local=lambda *_: [{"path": path, "identity": "acme/api"}],

@@ -380,11 +380,21 @@ def _collect(cfg, api, dialog, discovery, state=None, *, back=False):
             "clones": clones, "aliases": proposals, "hosts": hosts}
 
 
+def _private_shell():
+    root = Path(__file__).resolve().parents[1]
+    return (os.environ.get("T_BETA_ROOT") == str(root) and (root / ".t-beta-channel").is_file()
+            and Path.home().resolve() == root.parent / "home")
+
+
 def _review(plan, api):
-    lines = ["Connect t to this account:",
-             "  Add t's zsh startup block and command/helper links; preserve existing settings.",
-             "  Add agent prompts, session hooks, and public-repository workflow instructions.",
-             "  Register Claude sessions MCP when available; hook approval stays with the agent."]
+    if _private_shell():
+        lines = ["Use the private beta settings.",
+                 "  Keep the existing shell links, agent hooks and instructions unchanged."]
+    else:
+        lines = ["Connect t to this account:",
+                 "  Add t's zsh startup block and command/helper links; preserve existing settings.",
+                 "  Add agent prompts, session hooks, and public-repository workflow instructions.",
+                 "  Register Claude sessions MCP when available; hook approval stays with the agent."]
     if plan.get("authenticated"):
         lines.insert(1, "Already logged in: " + ", ".join(plan["authenticated"]))
     if plan["agent"]:
@@ -439,7 +449,7 @@ def _apply(cfg, api, discovery, plan):
     _complete(plan["agent"], completed=False)
     if plan["steps"] and api["_install_walk"](plan["steps"]):
         return 1
-    if api["cmd_integrate"](cfg, argparse.Namespace()):
+    if not _private_shell() and api["cmd_integrate"](cfg, argparse.Namespace()):
         return 1
     api["_host_refresh_config"]()
     current = api["Config"]()
