@@ -8132,6 +8132,22 @@ _INSTALL_AGENTS = {
 _INSTALL_STALE = "invalid choice: 'install'"
 
 
+def _agent_catalog():
+    """Publish only exact process names, never installation or login commands."""
+    names = {}
+    for agent, spec in _INSTALL_AGENTS.items():
+        aliases = [spec["bin"]]
+        if agent in MANAGED_AGENTS:
+            aliases.append("t-" + agent)
+        for name in aliases:
+            if not all(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", item) for item in (agent, name)):
+                raise ValueError("invalid agent catalog name")
+            if name in names:
+                raise ValueError("duplicate agent executable")
+            names[name] = agent
+    return "t-agents-v1\n" + "".join(f"{name}\t{agent}\n" for name, agent in sorted(names.items()))
+
+
 def _install_cmd(agent, os_name, has_brew=True):
     """(label, argv) for installing `agent` on this OS: the vendor one-liner run through
     `sh -c`, with the label being the one-liner itself so the review shows exactly
@@ -16325,6 +16341,7 @@ def _main(argv):
                     helper()[operation]()
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     failures.append(dict(component=component, status='failed', reason=str(error)))
+            request['agent_catalog'] = _agent_catalog()
             value = runpy.run_path(os.path.join(_t_source_root(), 'libexec/t_runtime.py'))['reconcile'](**request)
             try:
                 _data_migrations()['queue'](_t_source_root(), _current_local_rc())
