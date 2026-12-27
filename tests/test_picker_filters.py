@@ -489,8 +489,9 @@ def test_resume_legend_matches_row_colors(filters, monkeypatch):
     assert plain(attached)[:filters.RESUME_STATUS_WIDTH] == '●   ?   '
     for width in (56, 59, 60):
         legend = [plain(line) for line in filters.resume_legend(width, False, True)]
-        agents = next(line for line in legend if line.startswith('Agent'))
-        assert 'OC OpenCode' in agents and 'AD Aider' in agents and filters.display_width(agents) <= width
+        agents = legend[next(i for i, line in enumerate(legend) if line.startswith('Agent')):]
+        assert all(filters.display_width(line) <= width for line in agents)
+        assert all(any(label in line for line in agents) for label in ('OC OpenCode', 'AD Aider', 'OR Ori'))
 
 
 @pytest.mark.parametrize('platform,enter', [('darwin', 'Return'), ('linux', 'Enter')])
