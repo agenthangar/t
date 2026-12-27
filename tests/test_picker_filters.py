@@ -847,3 +847,24 @@ def test_idle_render_does_not_rewrite_snapshot(filters, tmp_path, monkeypatch, p
     before = {path.name: path.stat().st_mtime_ns for path in root.iterdir()}
     filters.render(root, 'open', 'current', 72, 'SESSION  TASK')
     assert {path.name: path.stat().st_mtime_ns for path in root.iterdir()} == before
+
+
+def test_identical_search_results_wait_for_the_latest_reload(filters, tmp_path, monkeypatch):
+    import t_picker_viewport
+
+    root = snapshot(tmp_path)
+    monkeypatch.setenv('T_PICKER_PAN', '1')
+    monkeypatch.setattr(t_picker_viewport, 'search', lambda rows, query: rows)
+    revisions = iter([1, 2])
+    monkeypatch.setattr(filters.time, 'monotonic_ns', lambda: next(revisions))
+
+    def frame(action, query=None):
+        filters.render(root, 'open', action, 72, 'SESSION  TASK', query)
+        return [row.rsplit('\t', 2) for row in (root / 'current').read_text().splitlines()]
+
+    initial = frame('current')
+    assert initial and all(revision == '0' for _, revision, _ in initial)
+    for query, expected in [('T', '1'), ('Ta', '2')]:
+        updated = frame('search', query)
+        assert updated == [[row, expected, display] for row, _, display in initial]
+        assert frame('current') == updated

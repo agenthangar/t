@@ -374,7 +374,18 @@ exec /bin/zsh "$@"
         def keys(*values):
             return tmux('send-keys', *values)
         keys.capture = lambda: tmux('capture-pane', '-p').stdout
-        keys.has_pan_barrier = lambda: any(root.glob('t-picker.*/pan-sync-request'))
+        keys.has_pan_barrier = lambda: any(root.glob('t-picker.*/pan-sync-request-*'))
+        def drop_first_barrier():
+            cp = root / 'cp'
+            cp.write_text('#!/bin/sh\n'
+                          'case "$1" in */pan-sync-request-*)\n'
+                          '  if [ ! -f "$HOME/dropped" ]; then touch "$HOME/dropped"; exit 0; fi ;;\n'
+                          'esac\n'
+                          'exec ' + shlex.quote(shutil.which('cp')) + ' "$@"\n')
+            cp.chmod(0o700)
+            env['PATH'] = directory + os.pathsep + env['PATH']
+            return root / 'dropped'
+        keys.drop_first_barrier = drop_first_barrier
         keys.resize = lambda width, height: tmux('resize-window', '-x', str(width), '-y', str(height))
         keys.saved_resume_row = saved_resume_row
         keys.hold_collector = lambda: (root / 'hold-collector').touch()
@@ -439,21 +450,24 @@ def test_public_resume_ctrl_u_refreshes_actual_discovery_without_launching(picke
     assert '↶ last closed' in lines[legend + 1]
     keys('-l', 'Task')
     keys('Tab')
-    wait('(1)', focused='First Task')
+    wait('2/2 (1)', ordered=('> Task', '2/2 (1)', 'Second Task'), focused='First Task')
     keys.hold_collector()
     keys.saved_resume_row(3, 'New Task')
     keys('C-u')
-    screen = wait('Refreshing local', absent=['Skip waiting'], focused='First Task')
-    assert '> Task' in screen and '(1)' in screen
+    # Legacy fzf can paint the refresh header before it restores marks after
+    # a metadata reload. Check the query, count and marked row in one frame.
+    screen = wait('Refreshing local', absent=['Skip waiting'], focused='First Task',
+                  ordered=('> Task', '2/2 (1)', 'Refreshing local', 'Second Task'))
+    assert any('✓' in line and 'Second Task' in line for line in screen.splitlines()), screen
     keys('Up')
     wait('Refreshing local', absent=['Skip waiting'], focused='Second Task')
     keys('Down')
     wait('Refreshing local', focused='First Task')
     keys.release_collector()
     stable_ids = '--id-nth' in subprocess.check_output(['fzf', '--help'], text=True)
-    screen = wait('3/3 (1)' if stable_ids else '3/3 (0)', focused='First Task' if stable_ids else None)
-    assert 'New Task' in screen
-    assert '> Task' in screen and '✓ local' in screen
+    count = '3/3 (1)' if stable_ids else '3/3 (0)'
+    wait('New Task', ordered=('> Task', count, '✓ local', 'New Task'),
+         focused='First Task' if stable_ids else None)
     assert finish('Escape', status=130) == []
 
 
@@ -1173,6 +1187,20 @@ def test_resume_table_wheel_pans_header_and_rows_preserving_focus_marks(picker, 
     assert len(selected[0].split('\t')) >= 3, selected
     assert selected[0].split('\t')[2] == 'sid1'
     assert selected[0].endswith('END-OF-TITLE')
+
+
+@pytest.mark.fzf_compat
+def test_resume_retries_dropped_barrier_without_replaying_input(picker):
+    start, wait, keys, finish = picker
+    dropped = keys.drop_first_barrier()
+    start(profile='resume-pan', mode='resume', width=120, height=30)
+    wait('[OPEN]')
+    assert not dropped.exists()
+    keys('-l', 'Older api\t')
+    wait('1/1 (1)', ordered=('> Older api', '1/1 (1)'), focused='api task')
+    assert dropped.exists()
+    selected = finish()
+    assert len(selected) == 1 and selected[0].split('\t')[2] == 'sid2'
 
 
 @pytest.mark.fzf_compat

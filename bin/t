@@ -665,52 +665,52 @@ def _resume_picker_update(directory, picker, status, rebuild=None, *, preserve_m
         (snapshot / 'base').write_text(base)
         picker.deadline = time.monotonic() + 5
         legacy = reload_rows and preserve_marks and os.environ.get('T_PICKER_CLEAR_MARKS')
-        if legacy:
+        tracked = bool(reload_rows and os.environ.get('T_PICKER_TRACK'))
+        if legacy or tracked:
             picker.count = len((directory / 'all').read_text().splitlines()) + 1
             before = picker.request()
-        picker.request('execute-silent(T_PICKER_ADOPT=1 sh -c "$T_PICKER_REFRESH_CALLBACK"; '
-                       'sh "$T_PICKER_TOGGLE" current && touch "$T_PICKER_VIEWS/observed/ready")')
+        # Publish one frame in fzf's action loop. A reload can supersede
+        # trailing actions, so acknowledge adoption before starting the reload.
+        action = ('execute-silent(T_PICKER_ADOPT=1 sh -c "$T_PICKER_REFRESH_CALLBACK" && '
+                  'sh "$T_PICKER_TOGGLE" current && touch "$T_PICKER_VIEWS/observed/ready")'
+                  '+transform-header(cat "$T_PICKER_CURRENT_HEADER")')
+        if reload_rows:
+            preserve = os.environ.get('T_PICKER_TRACK', '') + os.environ.get('T_PICKER_CLEAR_MARKS', '')
+            action += '+' + preserve + 'reload-sync(cat "$T_PICKER_CURRENT")'
+        picker.request(action)
         ready = snapshot / 'ready'
         while not ready.exists():
             if time.monotonic() >= picker.deadline:
                 raise TimeoutError('picker update timed out')
-            time.sleep(.05)
-        action = 'transform-header(cat "$T_PICKER_CURRENT_HEADER")'
-        if legacy:
+            time.sleep(.01)
+        if legacy or tracked:
             picker.count = len((directory / 'all').read_text().splitlines()) + 1
-        if reload_rows:
-            preserve = os.environ.get('T_PICKER_TRACK', '') + os.environ.get('T_PICKER_CLEAR_MARKS', '')
-            action += '+' + preserve + 'reload-sync(cat "$T_PICKER_CURRENT")'
-        if legacy:
-            action += '+execute-silent(touch "$T_PICKER_VIEWS/observed/reloaded")'
-        picker.request(action)
-        if legacy:
-            reloaded = snapshot / 'reloaded'
-            while not reloaded.exists():
-                if time.monotonic() >= picker.deadline:
-                    raise TimeoutError('picker update timed out')
-                time.sleep(.01)
-            _resume_restore_marks(picker, before, (directory / 'current').read_text())
+            _resume_restore_marks(picker, before, (directory / 'current').read_text(), native=tracked)
     finally:
         shutil.rmtree(snapshot, ignore_errors=True)
 
 
-def _resume_restore_marks(picker, before, rendered):
-    """Older fzf clears marks on reload; restore surviving resume identities."""
+def _resume_restore_marks(picker, before, rendered, *, native=False):
+    """Wait for a tracked reload before the next update. Only legacy fzf needs reselection."""
     from t_picker_viewport import plain
 
     def key(item):
         return tuple(item['text'].split('\t')[:3])
 
     expected = [plain(line) for line in rendered.splitlines()]
+    # Without the viewport helper fzf itself filters the rows by query.
+    filtered = native and before['query'] and not os.environ.get('T_PICKER_PAN')
     while True:
         after = picker.request()
         if after['query'] != before['query']:
             return
         if (not after['reading'] and after['totalCount'] == len(expected)
-                and [plain(item['text']) for item in after['matches']] == expected):
+                and after.get('progress', 100) == 100
+                and (filtered or [plain(item['text']) for item in after['matches']] == expected)):
             break
         time.sleep(.01)
+    if native:
+        return
     positions = {key(item): index for index, item in enumerate(after['matches'], 1)}
     marks = [positions[key(item)] for item in before['selected'] if key(item) in positions]
     actions = [f'pos({position})+select' for position in marks]
@@ -16409,7 +16409,8 @@ def _main(argv):
                 fresh_local='--open' in argv, roots=projection.get('local_roots', ()),
                 slot=projection.get('slot'), usable=lambda snapshot: bool(cache['rows'](snapshot, **projection)))
         except (OSError, ValueError) as error:
-            print(f't: {error}', file=sys.stderr)
+            command = 't open' if '--open' in argv else 't'
+            print(f'{command}: {error}', file=sys.stderr)
             return 1
         if '--notice-file' in argv:
             notice_path = Path(argv[argv.index('--notice-file') + 1])

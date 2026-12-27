@@ -351,7 +351,8 @@ def test_queued_observer_does_not_overwrite_a_superseding_manual_refresh(t_mod, 
     assert source.read_text() == 'new manual rows'
 
 
-def test_legacy_picker_restores_mark_and_focus_after_metadata_reorder(t_mod, tmp_path, monkeypatch):
+@pytest.mark.parametrize('mode', ['legacy', 'tracked', 'native-filter', 'query-changed'])
+def test_resume_waits_for_reload_and_restores_only_legacy_marks(t_mod, tmp_path, monkeypatch, mode):
     saved = 'api\t1\tsid1\tOld title'
     second = 'api\t2\tsid2\tOther task'
     updated = 'api\t1\tsid1\tNew title'
@@ -363,7 +364,14 @@ def test_legacy_picker_restores_mark_and_focus_after_metadata_reorder(t_mod, tmp
                   matches=[dict(text=saved), dict(text=second)])
     after = dict(query='task', reading=False, totalCount=2,
                  matches=[dict(text=second), dict(text=updated)])
-    responses = iter([before, after])
+    if mode == 'native-filter':
+        # Native search only returns the subset matching the query.
+        after['matches'] = [dict(text=second)]
+    elif mode == 'query-changed':
+        after['query'] = 'another'
+    pending = dict(after, reading=True)
+    partial = dict(after, progress=50)
+    responses = iter([before, pending, partial, after])
     actions = []
 
     def request(command=None):
@@ -375,18 +383,27 @@ def test_legacy_picker_restores_mark_and_focus_after_metadata_reorder(t_mod, tmp
             (tmp_path / 'observed/ready').touch()
         if 'reload-sync' in command:
             (tmp_path / 'current').write_text(source.read_text())
-            (tmp_path / 'observed/reloaded').touch()
 
     def rebuild(snapshot):
         rows = second + '\n' + updated + '\n'
         (snapshot / 'source').write_text(rows)
         (snapshot / 'all').write_text(rows)
 
-    monkeypatch.setenv('T_PICKER_CLEAR_MARKS', 'clear-selection+')
+    native = mode in ('tracked', 'native-filter')
+    monkeypatch.setenv('T_PICKER_CLEAR_MARKS', '' if native else 'deselect-all+')
+    monkeypatch.setenv('T_PICKER_TRACK', 'track-current+' if native else '')
+    monkeypatch.setenv('T_PICKER_PAN', '' if mode == 'native-filter' else '1')
     monkeypatch.syspath_prepend(str(REPO_ROOT / 'libexec'))
     t_mod._resume_picker_update(tmp_path, SimpleNamespace(request=request), {'hosts': []}, rebuild)
-    assert 'reload-sync' in actions[1]
-    assert actions[-1] == 'pos(2)+select+pos(1)'
+    # The listener can discard an action sent during track-current.
+    # Send adoption, header and reload together, then wait for complete rows.
+    assert actions[0].startswith('execute-silent(T_PICKER_ADOPT=1')
+    assert '+transform-header(' in actions[0]
+    assert ('+track-current+' if native else '+deselect-all+') in actions[0]
+    assert actions[0].endswith('reload-sync(cat "$T_PICKER_CURRENT")')
+    assert actions[1:] == (['pos(2)+select+pos(1)'] if mode == 'legacy' else [])
+    if mode != 'query-changed':
+        assert next(responses, None) is None
     assert source.read_text() == second + '\n' + updated + '\n'
     assert not (tmp_path / 'observed').exists()
 
