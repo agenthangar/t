@@ -669,9 +669,9 @@ SH
   fi
   if [ "$_t_picker_rc" = 0 ]; then
     if [ "${T_PICKER_PAN:-}" = 1 ]; then
-      # The private final field is presentation only; command callers receive
-      # the original complete row and exact selection identity.
-      python3 -c 'import sys; sys.stdout.writelines(line.rsplit("\t", 1)[0] + "\n" for line in sys.stdin.read().splitlines())' < "$_t_picker_dir/result"
+      # Strip the search revision and projected display field. Command callers
+      # receive the original complete row and exact selection identity.
+      python3 -c 'import sys; sys.stdout.writelines(line.rsplit("\t", 2)[0] + "\n" for line in sys.stdin.read().splitlines())' < "$_t_picker_dir/result"
     else
       cat "$_t_picker_dir/result"
     fi

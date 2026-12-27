@@ -367,6 +367,10 @@ def write_changed(path, text):
 
 def render(directory, profile, action, width, columns='', facet=None, identity=()):
     directory = Path(directory)
+    if action == 'search' and os.environ.get('T_PICKER_PAN') == '1':
+        # A query can match exactly the same rows as the previous query.
+        # Give the input barrier a way to distinguish the two reloads.
+        (directory / 'pan-revision').write_text(str(time.monotonic_ns()))
     if profile == 'recovery':
         from t_recovery_picker import render as render_recovery
         return render_recovery(directory, action, width, facet, identity)

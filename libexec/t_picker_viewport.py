@@ -94,7 +94,11 @@ def project(directory, rows, columns, width, fixed=0):
         if fixed:
             return prefix[:-1] + left + window(body, offset, size) + right
         return left + window(body, offset, size) + right
-    return [row + '\t' + cell(row.rsplit('\t', 1)[-1]) for row in rows], cell(columns)
+    # The revision is private, like the projected display field. Without it,
+    # Tab can overtake a same-result search and legacy fzf clears the mark.
+    revision = directory / 'pan-revision'
+    suffix = '\t' + (revision.read_text() if revision.exists() else '0') + '\t'
+    return [row + suffix + cell(row.rsplit('\t', 1)[-1]) for row in rows], cell(columns)
 
 
 def search(rows, query):
