@@ -428,7 +428,9 @@ def native_preflight(agent, sid, workspace, rollout=None, *, retry='Retry: t ses
                 MANAGED['install'](agent, sid, source.read_bytes(), check_only=True)
             else:
                 with MANAGED['claim'](path):
-                    MANAGED['recover'](path, agent, sid)
+                    row = MANAGED['recover'](path, agent, sid)
+                    if agent == 'ori' and Path(row['cwd']).resolve() != Path(workspace).resolve():
+                        raise LifecycleError('Resume Ori Code in its original worktree')
         return
     if agent != 'codex':
         return
@@ -1092,6 +1094,8 @@ def execute_peer(request, adapter):
 
 def move(operation, adapter):
     source, destination, workspace, sid, agent, repo, slot, detach = operation.value['arguments']
+    if agent == 'ori':
+        raise LifecycleError('Resume Ori Code on its original host and worktree')
     receipts = operation.value['receipts']
     peer = lambda host, stage, *args: peer_request(adapter, host, operation, stage, *args)
     saved = operation.value['verb'] == 'restore'

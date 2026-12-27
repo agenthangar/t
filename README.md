@@ -14,7 +14,7 @@ Unknown usage and cost remain unavailable; workflow attribution is recorded at l
 
 **Your sessions. Any terminal.**
 
-Run Claude Code, Codex, OpenCode or Aider in tmux with a Git worktree for each
+Run Claude Code, Codex, OpenCode, Aider or Ori Code in tmux with a Git worktree for each
 task. Move a session and its worktree between configured SSH hosts. Cursor has
 separate transfer tools.
 
@@ -1093,7 +1093,7 @@ An external task can be left running or taken over after you stop or hand it off
 and publish a PR. Takeover starts from that PR's exact published commit in a fresh
 local worktree and asks the agent to update the existing PR. Unpublished cloud
 edits must be exported or published first. New work uses your configured CLI agent
-(`--claude`, `--codex`, `--opencode` and `--aider` override it) and is instructed to implement, test, and
+(`--claude`, `--codex`, `--opencode`, `--aider` and `--ori` override it) and is instructed to implement, test, and
 open a PR, following the repository's merge and deployment instructions.
 
 Unavailable registered hosts (including incompatible remote scanners) are warned
@@ -1899,6 +1899,29 @@ the adapter preserves existing personal permission/trust choices.
 
 ## Agents
 
+### Ori Code
+
+Install Ori explicitly and sign in through OpenRouter on the host running the session.
+
+```bash
+t agent install ori
+ori login
+t session open api --new --ori
+```
+
+Ori downloads its coding agent on first launch. Choose models in Ori. Use
+`t config` to select `ori` as the default tool or set it for one repository.
+Check the installed version with `t agent status`. Native authentication and
+billing stay with Ori. Starting a session never selects another CLI through Ori.
+
+The OR marker identifies sessions started by t. Ori keeps the conversation on
+the original host. After sending a prompt, resume in the same worktree with
+`t session resume`. Empty sessions may have no saved conversation. Missing IDs
+never start a replacement. Cross-host moves and transcript import are unavailable.
+t saves the session ID, worktree and available native title and model on close.
+Issue launches include workflow instructions in the initial prompt. For interactive
+sessions, use `t workflow context --tool ori` to read those instructions.
+
 ### OpenCode and Aider
 
 Choose either CLI in a registered repository. Replace `api` with its alias.
@@ -1946,23 +1969,23 @@ The source and destination retain their histories.
 The same table appears in `t help agents`.
 
 ```text
-  surface                                                     ✱ claude                                   ⬡ codex                                                       ◆ cursor                                           OC opencode    AD aider
-  ----------------------------------------------------------  -----------------------------------------  ------------------------------------------------------------  -------------------------------------------------  -------------  -------------
-  t agent install (login, update, reinstall)                  ✓                                          ✓                                                             ✓                                                  ✓ native auth  ✓ native auth
-  t session open / list / close / read                        ✓                                          ✓ t session open --codex or DEV_AGENT                         ✗ no slot. Use t cursor list                       ✓ --opencode   ✓ --aider
-  t session push / pop                                        ✓                                          ✓                                                             ✗ no slot                                          pop only       pop only
-  t session resume (saved conversations)                      ✓                                          ✓ (rollouts and thread index)                                 → t cursor resume                                  ✓ managed      ✓ managed
-  t session move / --from                                     ✓ (t)                                      ✓ (t)                                                         → t cursor send [id] --host / --from               ✓ managed      ✓ managed
-  SessionStart stamps (registry, opened, origin)              ✓ settings.json hook                       ✓ hooks.json (trust once at startup)                          ✗ no hook wired                                    t supervisor   t supervisor
-  t session view-plan                                         ✓                                          ✗ codex keeps no plan files (says so)                         ✗                                                  ✗              ✗
-  /tpush, /tpop slash commands                                ✓ ~/.claude/commands                       ✓ ~/.codex/prompts                                            ✗                                                  ✗              ✗
-  t session search (transcript search)                        ✓                                          ✗ claude transcripts only                                     ✗                                                  ✗              ✗
-  t system diagnose agent row (version, login, hook)          ✓                                          ✓                                                             ✓ version, login                                   ✓ version      ✓ version
-  t policy check (selected policy)                            ✓ ~/.claude/settings.json                  ✓ ~/.codex/rules/t.rules (argv prefixes), sandbox network on  ✓ ~/.cursor/cli-config.json (argv + env prefixes)  ✗              ✗
-  default permission mode (opt in with --defaults)            ✓ auto (permissions.defaultMode)           ✓ full access (approval never, danger-full-access)            ✗ left as cursor-agent set it                      native         native
-  default subagent model (seeded when the config names none)  ✓ sonnet (env.CLAUDE_CODE_SUBAGENT_MODEL)  ✓ gpt-6-sol ([agents] default_subagent_model)                 ✗ not seeded                                       native         native
-  t agent trust (folder trust, optional auto trust)           ✓ ~/.claude.json projects                  ✓ ~/.codex/config.toml [projects]                             ✓ ~/.cursor/projects/<slug> marker                 native         native
-  nosleep (hold sleep while an agent works)                   ✓ caffeinate child, net bytes              ✓ net bytes                                                   ✓ net bytes                                        ✗              ✗
+  surface                                                     ✱ claude                                   ⬡ codex                                                       ◆ cursor                                           OC opencode    AD aider       OR ori
+  ----------------------------------------------------------  -----------------------------------------  ------------------------------------------------------------  -------------------------------------------------  -------------  -------------  ----------------
+  t agent install (login, update, reinstall)                  ✓                                          ✓                                                             ✓                                                  ✓ native auth  ✓ native auth  ✓ native auth
+  t session open / list / close / read                        ✓                                          ✓ t session open --codex or DEV_AGENT                         ✗ no slot. Use t cursor list                       ✓ --opencode   ✓ --aider      ✓ --ori
+  t session push / pop                                        ✓                                          ✓                                                             ✗ no slot                                          pop only       pop only       pop only
+  t session resume (saved conversations)                      ✓                                          ✓ (rollouts and thread index)                                 → t cursor resume                                  ✓ managed      ✓ managed      ✓ same workspace
+  t session move / --from                                     ✓ (t)                                      ✓ (t)                                                         → t cursor send [id] --host / --from               ✓ managed      ✓ managed      ✗ same host only
+  SessionStart stamps (registry, opened, origin)              ✓ settings.json hook                       ✓ hooks.json (trust once at startup)                          ✗ no hook wired                                    t supervisor   t supervisor   t supervisor
+  t session view-plan                                         ✓                                          ✗ codex keeps no plan files (says so)                         ✗                                                  ✗              ✗              ✗
+  /tpush, /tpop slash commands                                ✓ ~/.claude/commands                       ✓ ~/.codex/prompts                                            ✗                                                  ✗              ✗              ✗
+  t session search (transcript search)                        ✓                                          ✗ claude transcripts only                                     ✗                                                  ✗              ✗              ✗
+  t system diagnose agent row (version, login, hook)          ✓                                          ✓                                                             ✓ version, login                                   ✓ version      ✓ version      ✓ version
+  t policy check (selected policy)                            ✓ ~/.claude/settings.json                  ✓ ~/.codex/rules/t.rules (argv prefixes), sandbox network on  ✓ ~/.cursor/cli-config.json (argv + env prefixes)  ✗              ✗              ✗
+  default permission mode (opt in with --defaults)            ✓ auto (permissions.defaultMode)           ✓ full access (approval never, danger-full-access)            ✗ left as cursor-agent set it                      native         native         native
+  default subagent model (seeded when the config names none)  ✓ sonnet (env.CLAUDE_CODE_SUBAGENT_MODEL)  ✓ gpt-6-sol ([agents] default_subagent_model)                 ✗ not seeded                                       native         native         native
+  t agent trust (folder trust, optional auto trust)           ✓ ~/.claude.json projects                  ✓ ~/.codex/config.toml [projects]                             ✓ ~/.cursor/projects/<slug> marker                 native         native         native
+  nosleep (hold sleep while an agent works)                   ✓ caffeinate child, net bytes              ✓ net bytes                                                   ✓ net bytes                                        ✗              ✗              ✗
 ```
 
 ## Coming soon

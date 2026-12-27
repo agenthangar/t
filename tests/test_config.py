@@ -55,7 +55,7 @@ def test_config_rejects_non_model_input(t_mod, model):
 
 
 def test_config_refuses_unknown_tool(t_mod):
-    with pytest.raises(ValueError, match="choose claude, codex, opencode or aider"):
+    with pytest.raises(ValueError, match="choose claude, codex, opencode, aider or ori"):
         t_mod._config_text("", defaults("cursor", {}))
 
 

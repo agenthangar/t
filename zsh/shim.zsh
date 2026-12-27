@@ -420,7 +420,7 @@ _t_open_impl() {
       --app) print -u2 -- "t: Codex Desktop support has been removed; use t session open --cli"; return 2 ;;
       --cli)             cli=1 ;;
       --fg)              cli_intent=1; a+=(-f) ;;
-      --claude|--opencode|--aider) cli_intent=1; a+=("$arg") ;;
+      --claude|--opencode|--aider|--ori) cli_intent=1; a+=("$arg") ;;
       -r|--remote)       remote=1; a+=(-r) ;;
       -l|--local|--here) local_only=1; a+=(--local) ;;
       --codex)           a+=("$arg") ;;
@@ -965,7 +965,7 @@ _t() {
       case $action in
         list) _values 'flag' --repo -a --all --state --json -h --help ;;
         status) _values 'flag' --repo --json -h --help ;;
-        start) _values 'flag' --repo --codex --claude --opencode --aider --allow-incomplete-check -h --help ;;
+        start) _values 'flag' --repo --codex --claude --opencode --aider --ori --allow-incomplete-check -h --help ;;
         open) _values 'flag' --repo -h --help ;;
       esac
     elif [[ ${words[CURRENT-1]} == --repo ]]; then
@@ -1064,7 +1064,7 @@ _t() {
   fi
   if [[ $group == runners ]]; then
     if [[ ${words[CURRENT-1]} == --tool ]]; then
-      _values 'CLI tool' codex claude cursor opencode aider
+      _values 'CLI tool' codex claude cursor opencode aider ori
     elif [[ ${words[CURRENT-1]} == --repo ]]; then
       _values 'repo' "${(@f)$(_dev_repo_selectors)}"
     elif [[ $action == runs ]] && (( CURRENT == first )); then
@@ -1093,7 +1093,7 @@ _t() {
     if (( CURRENT == first )); then
       _values 'workflow resource or verb' context list ls open delete add use exclude inherit edit instructions
     elif [[ ${words[CURRENT-1]} == --tool ]]; then
-      _values 'CLI tool' codex claude cursor opencode aider
+      _values 'CLI tool' codex claude cursor opencode aider ori
     elif [[ ${words[CURRENT-1]} == --repo ]]; then
       _values 'repo' "${(@f)$(_dev_repo_selectors)}"
     elif [[ ${words[first]} == instructions ]] && (( CURRENT == first + 1 )); then
@@ -1247,7 +1247,7 @@ _t() {
         local -a flags=(-h --help)
         [[ $action == (open|close|move|resume) ]] && flags+=(--repo --source -a --all)
         case $action in
-          open) flags+=(-w --wait --new --fg --cli -l --local --here -r --remote --host --codex --claude --opencode --aider --force -y --yes) ;;
+          open) flags+=(-w --wait --new --fg --cli -l --local --here -r --remote --host --codex --claude --opencode --aider --ori --force -y --yes) ;;
           close) flags+=(-y --yes -r --remote -w --wait) ;;
           read) flags+=(-d --dump -n --tail) ;;
           view-plan) flags+=(-a --all) ;;
@@ -1318,7 +1318,7 @@ _t() {
       else _values 'agent' claude codex cursor; fi ;;
     agent/install)
       if [[ ${words[CURRENT]} == -* ]]; then _values 'flag' --update --reinstall --no-login --headless --hosts --no-hosts -y --yes --dry-run -h --help
-      else _values 'agent' claude codex cursor opencode aider; fi ;;
+      else _values 'agent' claude codex cursor opencode aider ori; fi ;;
     agent/trust)
       if [[ ${words[CURRENT]} == -* ]]; then _values 'flag' -a --all --status -q --quiet -h --help
       else _files -/; fi ;;

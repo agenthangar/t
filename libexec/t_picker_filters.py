@@ -32,7 +32,7 @@ WORK_STATUS = {'unfinished': ('↻', 'Work in progress'), 'complete': ('✓', 'C
                'unknown': ('?', 'Unknown (no session work report)')}
 RESUME_MARK_ROLES = {'?': 'action', '●': 'primary', '✓': 'primary', '↶': 'heading', '↻': 'warning', '↗': 'progress'}
 RESUME_AGENTS = {'codex': ('>_', 'agent-codex'), 'claude': ('*', 'agent-claude'),
-                 'cursor': ('<>', 'key'), 'opencode': ('OC', 'progress'), 'aider': ('AD', 'primary')}
+                 'cursor': ('<>', 'key'), 'opencode': ('OC', 'progress'), 'aider': ('AD', 'primary'), 'ori': ('OR', 'heading')}
 
 
 def metadata(source, profile):
@@ -605,8 +605,15 @@ def resume_legend(width, short, color, *, attached=True):
     lines = []
     for label, entries, style in groups:
         prefix = f'{label:<6}  '
-        # Keep the focused row visible above the details panel when the
-        # agent legend fits on one line with a single space between entries.
+        # When the sixth agent wraps, save a line in the saved-only status
+        # legend so legacy fzf still has a focused row above the details pane.
+        if label == 'Status' and not attached and width < 64:
+            compact = [close, work, '✓ complete', '? unknown', '↗ preview']
+            if display_width(prefix + ' '.join(compact)) > width:
+                compact[0] = '↶ close'
+            if display_width(prefix + ' '.join(compact)) <= width:
+                lines.append(prefix + ' '.join(style(entry) if color else entry for entry in compact))
+                continue
         if (label == 'Agent'
                 and display_width(prefix + ' '.join(entries)) <= width < display_width(prefix + '  '.join(entries))):
             lines.append(prefix + ' '.join(style(entry) if color else entry for entry in entries))

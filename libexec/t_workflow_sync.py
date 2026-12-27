@@ -88,7 +88,7 @@ def scope_key(tool, repository):
 def scope_parts(scope):
     if isinstance(scope, str) and scope.startswith('tool:'):
         parts = scope.split(':', 2)
-        if parts[1] not in ('claude', 'cursor', 'opencode', 'aider') or (len(parts) == 3 and not os.path.isabs(parts[2])):
+        if parts[1] not in ('claude', 'cursor', 'opencode', 'aider', 'ori') or (len(parts) == 3 and not os.path.isabs(parts[2])):
             raise ValueError('invalid workflow tool scope')
         return parts[1], parts[2] if len(parts) == 3 else None
     return 'codex', scope
