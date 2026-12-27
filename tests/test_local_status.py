@@ -234,6 +234,7 @@ def test_http_stream_activity_and_failures(status, tmp_path):
 
 def test_migrated_idle_redraws_launch_no_renderer_on_eleven_attached_sessions(status, tmp_path):
     import pty
+    import select
     import shutil
     import shlex
     import tempfile
@@ -279,10 +280,24 @@ def test_migrated_idle_redraws_launch_no_renderer_on_eleven_attached_sessions(st
                 for side in ('left', 'right'):
                     fmt = tmux('show-options', '-v', '-t', session, 'status-' + side)
                     assert '#(' not in fmt and fmt.endswith(' custom')
-            time.sleep(.2)
+            # Migrating the format prevents new jobs, but tmux can still be
+            # running a renderer started by the last pre-migration redraw.
+            deadline = time.monotonic() + 5
+            while 't_local_status.py' in tmux('show-messages', '-J'):
+                assert time.monotonic() < deadline, 'status renderer did not drain'
+                time.sleep(.05)
             before = counter.read_bytes()
-            time.sleep(2.2)
+            # Read each terminal like a real client. A full PTY buffer can
+            # suppress redraws and hide a renderer that is still being run.
+            terminals = [master for _, master in clients]
+            deadline = time.monotonic() + 2.2
+            while (remaining := deadline - time.monotonic()) > 0:
+                readable, _, _ = select.select(terminals, [], [], remaining)
+                for master in readable:
+                    if not os.read(master, 65536):
+                        pytest.fail('tmux client disconnected during idle check')
             assert counter.read_bytes() == before
+            assert tmux('list-sessions', '-F', '#{session_attached}').splitlines() == ['1'] * 11
         finally:
             subprocess.run([*base, 'kill-server'], capture_output=True)
             for proc, master in clients:
