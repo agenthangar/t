@@ -374,7 +374,18 @@ exec /bin/zsh "$@"
         def keys(*values):
             return tmux('send-keys', *values)
         keys.capture = lambda: tmux('capture-pane', '-p').stdout
-        keys.has_pan_barrier = lambda: any(root.glob('t-picker.*/pan-sync-request'))
+        keys.has_pan_barrier = lambda: any(root.glob('t-picker.*/pan-sync-request-*'))
+        def drop_first_barrier():
+            cp = root / 'cp'
+            cp.write_text('#!/bin/sh\n'
+                          'case "$1" in */pan-sync-request-*)\n'
+                          '  if [ ! -f "$HOME/dropped" ]; then touch "$HOME/dropped"; exit 0; fi ;;\n'
+                          'esac\n'
+                          'exec ' + shlex.quote(shutil.which('cp')) + ' "$@"\n')
+            cp.chmod(0o700)
+            env['PATH'] = directory + os.pathsep + env['PATH']
+            return root / 'dropped'
+        keys.drop_first_barrier = drop_first_barrier
         keys.resize = lambda width, height: tmux('resize-window', '-x', str(width), '-y', str(height))
         keys.saved_resume_row = saved_resume_row
         keys.hold_collector = lambda: (root / 'hold-collector').touch()
@@ -1176,6 +1187,20 @@ def test_resume_table_wheel_pans_header_and_rows_preserving_focus_marks(picker, 
     assert len(selected[0].split('\t')) >= 3, selected
     assert selected[0].split('\t')[2] == 'sid1'
     assert selected[0].endswith('END-OF-TITLE')
+
+
+@pytest.mark.fzf_compat
+def test_resume_retries_dropped_barrier_without_replaying_input(picker):
+    start, wait, keys, finish = picker
+    dropped = keys.drop_first_barrier()
+    start(profile='resume-pan', mode='resume', width=120, height=30)
+    wait('[OPEN]')
+    assert not dropped.exists()
+    keys('-l', 'Older api\t')
+    wait('1/1 (1)', ordered=('> Older api', '1/1 (1)'), focused='api task')
+    assert dropped.exists()
+    selected = finish()
+    assert len(selected) == 1 and selected[0].split('\t')[2] == 'sid2'
 
 
 @pytest.mark.fzf_compat

@@ -429,7 +429,9 @@ Tab mark ✓"
       # shellcheck disable=SC2016
       _t_picker_start='execute-silent(printf "%s" "$FZF_PORT" > "$T_PICKER_VIEWS/pan-port")'
       # shellcheck disable=SC2016
-      set -- --disabled --listen=127.0.0.1:0 --bind='f11:execute-silent(cp "$T_PICKER_VIEWS/pan-sync-request" "$T_PICKER_VIEWS/pan-sync-ack")' --bind='change:execute-silent(sh "$T_PICKER_TOGGLE" search {q})+reload-sync(cat "$T_PICKER_CURRENT")+transform-header(cat "$T_PICKER_CURRENT_HEADER")' "$@"
+      set -- --disabled --listen=127.0.0.1:0 \
+        --bind='f11:execute-silent(cp "$T_PICKER_VIEWS/pan-sync-request-1" "$T_PICKER_VIEWS/pan-sync-ack"),f12:execute-silent(cp "$T_PICKER_VIEWS/pan-sync-request-0" "$T_PICKER_VIEWS/pan-sync-ack")' \
+        --bind='change:execute-silent(sh "$T_PICKER_TOGGLE" search {q})+reload-sync(cat "$T_PICKER_CURRENT")+transform-header(cat "$T_PICKER_CURRENT_HEADER")' "$@"
     fi
     if { [ "${T_PICKER_SESSION_FILTERS:-}" = resume ] || [ "${T_PICKER_SESSION_FILTERS:-}" = recovery ]; } && [ -n "$_t_picker_terminal" ] && [ "${_t_picker_size#* }" -gt 40 ] && [ "${_t_picker_size%% *}" -gt 14 ]; then
       case $_t_picker_fzf_help in

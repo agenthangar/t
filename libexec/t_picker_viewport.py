@@ -234,20 +234,30 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
         nonlocal sync_number
         sync_number += 1
         wanted = str(sync_number)
-        (directory / 'pan-sync-request').write_text(wanted)
-        to_child.extend(b'\x1b[23~')
+        # Alternate private keys so a late retry cannot acknowledge the next
+        # request before fzf has processed the intervening user input.
+        slot = sync_number % 2
+        key = b'\x1b[23~' if slot else b'\x1b[24~'
+        (directory / f'pan-sync-request-{slot}').write_text(wanted)
+        to_child.extend(key)
         deadline = time.monotonic() + 5
-        while to_child:
-            try:
-                written = os.write(master, to_child)
-                del to_child[:written]
-            except BlockingIOError:
-                if time.monotonic() >= deadline: raise TimeoutError('picker input timed out')
-                select.select([], [master], [], .01)
+        retry_at = time.monotonic() + .2
         ack = directory / 'pan-sync-ack'
-        while not ack.exists() or ack.read_text() != wanted:
+        while to_child or not ack.exists() or ack.read_text() != wanted:
             if process.poll() is not None: return False
-            if time.monotonic() >= deadline: raise TimeoutError('picker synchronization timed out')
+            now = time.monotonic()
+            if now >= deadline: raise TimeoutError('picker synchronization timed out')
+            if not to_child and now >= retry_at:
+                # A tracked reload can discard a key. Retry only the barrier.
+                to_child.extend(key)
+                retry_at = now + .2
+            if to_child:
+                try:
+                    written = os.write(master, to_child)
+                    del to_child[:written]
+                except BlockingIOError:
+                    select.select([], [master], [], .01)
+                continue
             time.sleep(.005)
         os.environ['FZF_PORT'] = (directory / 'pan-port').read_text().strip()
         picker = Picker(len((directory / 'all').read_text().splitlines()) + 1)
