@@ -338,10 +338,8 @@ def test_update_completion_includes_all_for_canonical_and_alias(tmp_path):
         words=(t update --) CURRENT=3; _t
     ''')
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == [
-        'values:--all,--dev,--local,--relink,--check,-h,--help',
-        'values:--all,--dev,--local,--relink,--check,-h,--help',
-    ]
+    expected = 'values:--all,--dev,--local,--relink,--check,--beta,--rollback,-h,--help'
+    assert result.stdout.splitlines() == [expected, expected]
 
 
 @pytest.mark.skipif(not shutil.which("zsh"), reason="zsh is required")
