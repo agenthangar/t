@@ -53,8 +53,17 @@ def main():
                 git config --global user.email test@example.invalid
             ''')
         public_keys = [docker('exec', name, 'cat', '/root/.ssh/id_ed25519.pub') for name in peers.values()]
-        known_hosts = [peer + ' ' + docker('exec', name, 'cat', '/etc/ssh/ssh_host_ed25519_key.pub')
-                       for peer, name in peers.items()]
+        # docker run -d can return well before ssh-keygen -A and sshd finish
+        # starting. Probe the listener, but trust only the container's own key.
+        known_hosts = []
+        for peer, name in peers.items():
+            key = docker('exec', name, 'sh', '-ec', '''
+                timeout 30 sh -c 'until ssh-keyscan -T 1 -t ed25519 127.0.0.1 >/dev/null 2>&1; do
+                    sleep 0.1
+                done' || { echo "Timed out waiting for sshd" >&2; exit 1; }
+                cat /etc/ssh/ssh_host_ed25519_key.pub
+            ''')
+            known_hosts.append(peer + ' ' + key)
         for peer, name in peers.items():
             def write(path, content):
                 docker('exec', '-i', name, 'sh', '-c', 'cat > "$1"', 'sh', path,
