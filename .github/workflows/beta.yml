@@ -1,11 +1,11 @@
 name: Isolated beta
 on:
   push:
-    branches: [cursor/beta-0.6.24]
+    branches: [cursor/beta-0.6.25]
 permissions:
   contents: read
 concurrency:
-  group: isolated-beta-0.6.24
+  group: isolated-beta-0.6.25
   cancel-in-progress: false
 jobs:
   validate:
@@ -16,7 +16,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       ref: ${{ github.sha }}
-      performance_baseline: dfafc827fafb6daeb6922b6d140b63c5e08af430
+      performance_baseline: 9707a606405cadacae46f7beeee7427f04f289b0
   desktop:
     uses: ./.github/workflows/desktop.yml
   package:
@@ -37,7 +37,7 @@ jobs:
           tests/test_offline_journeys.py::test_running_session_transfers_screenshot
       - name: Check the actual beta archive in a temporary home
         run: |
-          python3 scripts/build-release.py --beta v0.6.24-beta.1 --output payload
+          python3 scripts/build-release.py --beta v0.6.25-beta.1 --output payload
           scripts/check_beta.sh payload
       - uses: actions/upload-artifact@v7
         with:
@@ -49,9 +49,9 @@ jobs:
     needs: [validate, desktop, package]
     if: >-
       github.repository == 'agenthangar/t' &&
-      github.ref == 'refs/heads/cursor/beta-0.6.24' &&
+      github.ref == 'refs/heads/cursor/beta-0.6.25' &&
       needs.validate.outputs.sha == github.sha &&
-      startsWith(github.event.head_commit.message, 'Publish v0.6.24-beta.1 after full validation')
+      startsWith(github.event.head_commit.message, 'Publish v0.6.25-beta.1 after full validation')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -92,7 +92,7 @@ jobs:
       - name: Download public assets
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download v0.6.24-beta.1 --dir published --repo agenthangar/t
+        run: gh release download v0.6.25-beta.1 --dir published --repo agenthangar/t
       - name: Verify public asset bytes and rollback
         run: |
           diff -qr payload published

@@ -16,7 +16,7 @@ import termios
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-TAG = 'v0.6.24-beta.1'
+TAG = 'v0.6.25-beta.1'
 FIXTURE_SID = '12345678-1234-1234-1234-123456789abc'
 
 

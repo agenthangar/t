@@ -160,7 +160,7 @@ creates diagnostic state or reads agent conversation transcripts.
 ```sh
 t agent install            # choose and install agent CLIs; review their vendor commands
 t repo add ~/config/my-project  # register a checkout you already have
-t config setup             # select checkouts under ~/config and optional SSH hosts
+t config setup             # review local checkouts and optional SSH hosts
 t session open my-project  # start an isolated worktree + tmux slot
 t session list             # running sessions in the current scope
 ```
@@ -1627,7 +1627,8 @@ its alias; `--alias NAME` overrides it. Repeating the command reuses the existin
 registration. `--dry-run` previews it. Add changes only local registration; it
 preserves branches, files and remotes and does not clone onto other hosts.
 
-`t config setup` scans `~/config` by default; pass another folder explicitly,
+`t config setup` scans `~/config` by default. The beta scans your existing
+`~/code` and `~/config` folders. To choose another folder, run setup with its path,
 for example `t config setup ~/code`. In `t config open` → Repositories → Register
 repo, the path starts at `~/config` and the alias is suggested from the checkout.
 Changes in that menu stay pending until you review and save.

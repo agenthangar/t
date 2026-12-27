@@ -16,7 +16,7 @@ import pytest
 from _install_helpers import REPO_ROOT, _seed_worktree, git
 from test_release_install import builder, release
 
-TAG = 'v0.6.24-beta.1'
+TAG = 'v0.6.25-beta.1'
 
 
 @pytest.fixture(scope='module')
@@ -57,6 +57,25 @@ def isolated(home, *args, success=True):
                             cwd=home, env=env, timeout=35)
     assert (result.returncode == 0) == success, result
     return result
+
+
+def test_beta_setup_scans_user_checkouts_but_keeps_private_settings(package, tmp_path):
+    home = tmp_path / 'user home'
+    home.mkdir()
+    isolated(home, sys.executable, package.parent / 'install-beta.py', '--archive', package)
+    launcher = home / '.local/share/t-beta/bin/t-beta'
+    setup = [launcher, 'config', 'setup', '--dry-run']
+    assert 't config setup <directory>' in isolated(home, *setup, success=False).stderr
+    for name in ('code/t', 'config/scripts', 'other/app'):
+        repo = home / name
+        repo.mkdir(parents=True)
+        git('init', '-q', cwd=repo)
+    defaults = isolated(home, *setup)
+    assert 'DEV_REPOS[t]' in defaults.stdout and 'DEV_REPOS[scripts]' in defaults.stdout
+    assert 'DEV_REPOS[app]' not in defaults.stdout and 'skipping' not in defaults.stderr
+    explicit = isolated(home, *setup, home / 'other')
+    assert 'DEV_REPOS[app]' in explicit.stdout and 'DEV_REPOS[t]' not in explicit.stdout
+    assert not (home / 'real-local.zsh').exists()
 
 
 def test_beta_avoids_global_completion_prompt_before_zshrc(package, tmp_path, monkeypatch):

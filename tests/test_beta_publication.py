@@ -113,7 +113,7 @@ def test_publication_fails_closed_before_upload(channel, failure, monkeypatch):
     elif failure == 'tag':
         state.refs.append({'ref': beta.TAG})
     elif failure == 'latest':
-        state.stable['tag_name'] = 'v0.6.24'
+        state.stable['tag_name'] = 'v0.6.25'
     elif failure == 'attempt':
         evidence['run_attempt'] = '1'
     elif failure == 'commit':

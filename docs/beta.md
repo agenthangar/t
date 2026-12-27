@@ -1,49 +1,27 @@
-## Try t v0.6.24-beta.1
+## Try t v0.6.25-beta.1
 
 This integration prerelease brings together the open work on session discovery, saved conversation recovery, workflow stages, model selection, usage reporting, and terminal controls. OpenCode and Aider are opt-in. Only conversations started through t enter their history. Choose providers and models in the native clients. The command line package includes the Python CLI and zsh plugin. The desktop workspace is available as source in the tag.
 
-### Install alongside stable t
+### Set up repositories
 
-Use a fresh download directory with Python 3, zsh, Git, tmux, and fzf available.
+Use the normal `t` command. If a previous beta is active, run `t system update --rollback` and open a new zsh terminal first.
 
-```sh
-mkdir -p "$HOME/Downloads/t-v0.6.24-beta.1"
-cd "$HOME/Downloads/t-v0.6.24-beta.1"
-base=https://github.com/agenthangar/t/releases/download/v0.6.24-beta.1
-curl -fL "$base/install-beta.py" -o install-beta.py
-curl -fL "$base/t-beta.tar.gz" -o t-beta.tar.gz
-curl -fL "$base/SHA256SUMS" -o SHA256SUMS
-shasum -a 256 -c SHA256SUMS &&
-  python3 install-beta.py --archive t-beta.tar.gz
-beta="$HOME/.local/share/t-beta/bin/t-beta"
-"$beta" --version
-"$beta" --help
-```
+Use the [current checkout installer](https://github.com/agenthangar/t#try-the-beta) once it lists this version. For Homebrew, update the regular formula with `brew upgrade agenthangar/tap/t`, then run `t system update --beta`.
 
-Only the explicit `t-beta` path starts this build. It has its own home, settings, agent data, and tmux socket directory. It does not import stable credentials or modify the stable command, shell startup files, or login services. Expect an empty repository list at first. Use a disposable clone for experiments. Repositories, remote hosts, and external tools you explicitly select can still change real files or services. This separation is not a virtual machine.
-
-### Try session discovery
-
-Start the beta's private cache explicitly before using the session pickers or history search.
+Open a new zsh terminal and check that `t --version` reports `v0.6.25-beta.1`. Then register your checkouts.
 
 ```sh
-"$beta" agent background start cache
-"$beta" agent background status cache
-"$beta" session list
+t config setup
+t repo list
 ```
 
-The cache runs under the beta home. It never starts at login. To stop just this cache, run `"$beta" agent background stop cache`. Other system services remain unavailable in the beta.
+Setup now finds checkouts in your existing `~/code` and `~/config` directories, including when you run it from home. Press Space to select a checkout, Enter to review and y to save. To register just one checkout, use `t repo add "$HOME/code/t"`.
+
+Settings, sign-ins, history and tmux sockets stay private to this beta. Registrations start empty. Selected repositories and external tools can still change real files or services. The session cache is opt-in with `t agent background start cache`.
 
 ### Roll back
 
-If you started the cache, stop it first. Return to the original download directory and run
-
-```sh
-python3 install-beta.py --rollback
-t --version
-```
-
-Rollback removes this version's launcher link. It preserves the runtime and any work under `~/.local/share/t-beta/versions/v0.6.24-beta.1/`. Reinstall the same verified archive to reconnect to the same beta state.
+If you started the private cache, stop it with `t agent background stop cache`. Run `t system update --rollback` and open another zsh terminal. Your previous installation and beta data are preserved.
 
 ### Scope
 

@@ -2,7 +2,7 @@
 # Smoke-test the built or downloaded release in an empty environment.
 set -euo pipefail
 out="$(cd "$1" && pwd -P)"
-tag=v0.6.24-beta.1
+tag=v0.6.25-beta.1
 home=$(mktemp -d)
 cache_started=0
 cleanup() {
@@ -31,6 +31,10 @@ test "${version%%$'\n'*}" = "t $tag"
 test "$(sandbox "$beta" version)" = "$version"
 sandbox "$beta" --help | grep 'USAGE' >/dev/null
 sandbox "$beta" repo list
+git init -q "$home/code/t"
+sandbox "$beta" config setup --dry-run > "$home/proposals"
+grep -F 'DEV_REPOS[t]' "$home/proposals" >/dev/null
+test ! -e "$home/.config/t/local.zsh"
 sandbox "$beta" workflow list
 sandbox "$beta" models usage --json > "$home/models.json"
 sandbox python3 -c 'import json,sys; assert isinstance(json.load(open(sys.argv[1]))["models"], list)' "$home/models.json"

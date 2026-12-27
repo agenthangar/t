@@ -11,13 +11,10 @@ another machine over SSH.
 ### Try the isolated beta
 
 Follow the [beta install and rollback guide](docs/beta.md) for
-[v0.6.24-beta.1](https://github.com/agenthangar/t/releases/tag/v0.6.24-beta.1).
-The beta has its own launcher, settings, agent data, and tmux sockets.
-Your existing `t` stays on its current version.
-
-```sh
-"$HOME/.local/share/t-beta/bin/t-beta" --version
-```
+[v0.6.25-beta.1](https://github.com/agenthangar/t/releases/tag/v0.6.25-beta.1).
+Use the regular `t` command. The beta keeps separate settings, agent data and
+tmux sockets. Run `t config setup` to review checkouts under `~/code` and
+`~/config`. Roll back with `t system update --rollback`.
 
 ### Stable release
 

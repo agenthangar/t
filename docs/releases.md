@@ -16,12 +16,12 @@ when declaring 1.0.
 
 Use the [beta guide](beta.md) to install or roll back the integration build.
 The [beta workflow](../.github/workflows/beta.yml) runs on the dedicated
-`cursor/beta-0.6.24` branch. It validates the exact commit against v0.6.23,
+`cursor/beta-0.6.25` branch. It validates the exact commit against v0.6.24,
 including full Linux CI, the 90% coverage gate, both fzf versions, the desktop
 frontend and a real archive install and rollback.
 
 After preview approval, the release commit must begin with
-`Publish v0.6.24-beta.1 after full validation`. Other commits only validate.
+`Publish v0.6.25-beta.1 after full validation`. Other commits only validate.
 The publisher checks the release evidence, branch head and stable baseline,
 then verifies the uploaded draft before publishing it as a prerelease.
 The last job downloads the public assets and repeats the install checks.
