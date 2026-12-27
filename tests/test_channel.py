@@ -13,6 +13,7 @@ import pytest
 
 from _install_helpers import REPO_ROOT, _seed_worktree, git
 from conftest import load_script
+from pty_helpers import run_terminal
 
 
 @pytest.fixture
@@ -46,14 +47,19 @@ def channel(tmp_path, monkeypatch):
     launcher = b'''import os, sys
 from pathlib import Path
 root = Path(__file__).resolve().parents[1]
-env = dict(os.environ, HOME=str(root.parent / 'home'), ZDOTDIR=str(root.parent / 'home'),
-           T_BETA_ROOT=str(root))
+home = root.parent / 'home'
+env = dict(os.environ, HOME=str(home), ZDOTDIR=str(home), T_BETA_ROOT=str(root),
+           XDG_CONFIG_HOME=str(home / '.config'), XDG_CACHE_HOME=str(home / '.cache'),
+           XDG_DATA_HOME=str(home / '.local/share'), XDG_STATE_HOME=str(home / '.local/state'),
+           CODEX_HOME=str(home / '.codex'), CLAUDE_CONFIG_DIR=str(home / '.claude'))
+if sys.argv[1:3] == ['config', 'setup'] or sys.argv[1:2] == ['setup']:
+    env['T_BETA_SETUP_HOME'] = str(Path.home().resolve())
 os.execvpe('zsh', ['zsh', '-lic', 't "$@"', 't', *sys.argv[1:]], env)
 '''
     with tarfile.open(payload, "w:gz") as tar:
         for name, data in {
             ".t-release-version": mod.TAG.encode(), ".t-beta-channel": b"beta",
-            "libexec/t_onboarding.py": b"# Original package integration\n",
+            "libexec/t_onboarding.py": b"# Packaged private onboarding\n",
             "t.plugin.zsh": b't() { command t "$@"; }\n',
             "bin/t": f"#!/bin/sh\necho t {mod.TAG}\n".encode(), "bin/t-beta": launcher,
         }.items():
@@ -106,6 +112,7 @@ def test_single_t_command(channel):
     assert "--beta" in help_text and "--rollback" in help_text
     selected = zsh("t system update --beta")
     assert f"Selected t {c.m.TAG}" in selected and "t --version" in selected
+    assert (c.root / "runtime/libexec/t_onboarding.py").read_bytes() == b"# Packaged private onboarding\n"
     assert "t-beta" not in selected
     assert c.rc.read_bytes() == original + b"\n" + c.m.BLOCK
     assert c.rc.stat().st_mode & 0o777 == 0o640
@@ -123,6 +130,33 @@ def test_single_t_command(channel):
     assert c.rc.read_bytes() == original
     assert "t v0.6.23" in zsh("t --version")
     assert "already inactive" in zsh("t system update --rollback")
+
+
+@pytest.mark.parametrize(("cwd", "command"), [
+    pytest.param(".", "t config setup", id="home"),
+    pytest.param("code", "t config setup", id="code"),
+    pytest.param(".", 't config setup "$HOME/code"', id="explicit-root"),
+])
+def test_beta_setup_discovers_checkout_outside_private_home(channel, cwd, command):
+    c = channel
+    repo = c.home / "code/t"
+    repo.mkdir(parents=True)
+    git("init", "-q", cwd=repo)
+    assert c.m.change() == 0
+    # Keep the isolated launcher, but run the actual wizard in place of the version stub.
+    _seed_worktree(c.root / "runtime")
+    assert "t config setup" in run("zsh", "-lic", "t repo list")
+
+    status, screen = run_terminal(
+        ["zsh", "-lic", command], dict(os.environ, TERM="xterm-256color"),
+        c.home / cwd, (200, 32),
+        [("code/t", b" \r"), ("APPLY CHANGES", b"y"),
+         ("Create an editable instruction profile", b"n\r")],
+    )
+    assert status == 0, screen
+    assert run("zsh", "-lic", "t repo locate t").strip() == str(repo)
+    assert (c.root / "home/.config/t/local.zsh").is_file()
+    assert not (c.home / ".config/t/local.zsh").exists()
 
 
 def test_verification_failure(channel, capsys):

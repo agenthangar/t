@@ -52,9 +52,10 @@ for dependencies and shell setup details.
 
 ### Try the beta
 
-Both stable and beta use `t`. Install the regular Homebrew formula above, or
-run `brew upgrade agenthangar/tap/t` if you have an older formula. Then select
-the [verified beta](https://github.com/agenthangar/t/releases/tag/v0.6.24-beta.1):
+Both stable and beta use `t`. If an older beta is active, run
+`t system update --rollback` and open a new zsh terminal first.
+Install the regular Homebrew formula above, or run `brew upgrade agenthangar/tap/t` if you have an older formula. Then select
+the [verified beta](https://github.com/agenthangar/t/releases/tag/v0.6.25-beta.1):
 
 ```sh
 t system update --beta
@@ -69,14 +70,16 @@ cd t-src
 ./install.sh --beta
 ```
 
-Open a **new zsh terminal** and run `t --version`. Expect `t v0.6.24-beta.1`.
+Open a **new zsh terminal** and run `t --version`. Expect `t v0.6.25-beta.1`.
 The installer adds a managed entry to `${ZDOTDIR:-$HOME}/.zshrc` and preserves
 your previous installation. If the new flags are missing, use `type -a t` and
 `t --version` to check which copy your shell selected.
 
 The beta starts with separate settings, sign-ins, history and tmux sockets.
-Both install paths verify the pinned payload and supply the same setup helper
-so the beta can register repositories without installing host integrations.
+Run `t config setup` to review checkouts in your existing `~/code` and
+`~/config` folders. Press Space to select, Enter to review and y to save.
+Check the result with `t repo list`. To register just one checkout, use
+`t repo add "$HOME/code/t"`. Stable settings stay unchanged.
 Use a disposable clone for testing. Repositories and external services you
 choose can still be changed. For session search, start the private cache
 with `t agent background start cache`. It does not start at login.
@@ -235,7 +238,7 @@ creates diagnostic state or reads agent conversation transcripts.
 ```sh
 t agent install            # choose and install agent CLIs; review their vendor commands
 t repo add ~/config/my-project  # register a checkout you already have
-t config setup             # select checkouts under ~/config and optional SSH hosts
+t config setup             # review local checkouts and optional SSH hosts
 t session open my-project  # start an isolated worktree + tmux slot
 t session list             # running sessions in the current scope
 ```
@@ -1653,7 +1656,8 @@ its alias; `--alias NAME` overrides it. Repeating the command reuses the existin
 registration. `--dry-run` previews it. Add changes only local registration; it
 preserves branches, files and remotes and does not clone onto other hosts.
 
-`t config setup` scans `~/config` by default; pass another folder explicitly,
+`t config setup` scans `~/config` by default. The beta scans your existing
+`~/code` and `~/config` folders. To choose another folder, run setup with its path,
 for example `t config setup ~/code`. In `t config open` → Repositories → Register
 repo, the path starts at `~/config` and the alias is suggested from the checkout.
 Changes in that menu stay pending until you review and save.

@@ -18,11 +18,11 @@ import sys
 import tarfile
 import tempfile
 
-TAG = "v0.6.24-beta.1"
-COMMIT = "b1d2d1b29b751cbce44748af8620d9be37c869d1"
-ARCHIVE_SHA = "4b8a8e34bb7917910a2c77708dbd01a27a766a82f17b162d8ad6d4a14ef3197f"
+TAG = "v0.6.25-beta.1"
+COMMIT = "c325e5051088d25219a14bbcc47e9894adf9df42"
+ARCHIVE_SHA = "ac589a62552eec78b48ef163deb9366b877b1511d870418810b94dc399a2bf5d"
 # gzip output can differ between platforms. The normalized tar must match.
-TAR_SHA = "9872e8b960ecb84fa5592ad6f23e09a3904dd199403cdd091c2cf4f2e4d92b91"
+TAR_SHA = "6ee1735b876e56bb639391f17d6eda78ffdfbbbdf0cb0ed5031f15e06a675ff1"
 REPO = "https://github.com/agenthangar/t"
 ROOT = Path(__file__).resolve().parents[1]
 BASE = ".local/share/t/channels/beta"
@@ -104,10 +104,6 @@ def prepare(base, checkout):
         release["unpack_archive"](data, staged)
         if not ready(staged):
             raise ValueError("Invalid beta release. Nothing changed.")
-        # This tag and the original stable package share the same onboarding
-        # code. Ship our shell-aware setup helper alongside the channel entry:
-        # the frozen wizard would otherwise call the forbidden host installer.
-        shutil.copyfile(ROOT / "libexec/t_onboarding.py", staged / "libexec/t_onboarding.py")
         target = private(base / TAG)
         shell = private(target / "home") / ".zshrc"
         if not os.path.lexists(shell):
