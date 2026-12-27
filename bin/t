@@ -16409,7 +16409,8 @@ def _main(argv):
                 fresh_local='--open' in argv, roots=projection.get('local_roots', ()),
                 slot=projection.get('slot'), usable=lambda snapshot: bool(cache['rows'](snapshot, **projection)))
         except (OSError, ValueError) as error:
-            print(f't: {error}', file=sys.stderr)
+            command = 't open' if '--open' in argv else 't'
+            print(f'{command}: {error}', file=sys.stderr)
             return 1
         if '--notice-file' in argv:
             notice_path = Path(argv[argv.index('--notice-file') + 1])

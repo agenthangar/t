@@ -76,9 +76,21 @@ def test_open_offline_protocol_returns_error_without_empty_inventory(t_mod, adap
     assert t_mod.main(['__cache-rows', '--open']) == 1
     output = capsys.readouterr()
     assert not output.out
-    assert 'network unavailable' in output.err
+    assert output.err.startswith('t open: network unavailable or blocked')
     assert 't open --local' in output.err
     assert 'Refreshing sessions' not in output.err
+
+
+def test_non_open_discovery_keeps_generic_error(t_mod, monkeypatch, capsys):
+    def unavailable(*args, **kwargs):
+        raise OSError('discovery unavailable')
+
+    monkeypatch.setattr(t_mod, 'Config', lambda: SimpleNamespace(repos={}))
+    monkeypatch.setattr(t_mod, '_session_discovery', lambda: {'bounded_snapshot': unavailable})
+    assert t_mod.main(['__cache-rows']) == 1
+    output = capsys.readouterr()
+    assert not output.out
+    assert output.err == 't: discovery unavailable\n'
 
 
 def test_public_open_under_os_network_denial():
