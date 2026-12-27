@@ -32,7 +32,7 @@ WORK_STATUS = {'unfinished': ('↻', 'Work in progress'), 'complete': ('✓', 'C
                'unknown': ('?', 'Unknown (no session work report)')}
 RESUME_MARK_ROLES = {'?': 'action', '●': 'primary', '✓': 'primary', '↶': 'heading', '↻': 'warning', '↗': 'progress'}
 RESUME_AGENTS = {'codex': ('>_', 'agent-codex'), 'claude': ('*', 'agent-claude'),
-                 'cursor': ('<>', 'key'), 'opencode': ('OC', 'progress'), 'aider': ('AD', 'primary')}
+                 'cursor': ('<>', 'key'), 'opencode': ('OC', 'progress'), 'aider': ('AD', 'primary'), 'ori': ('OR', 'heading')}
 
 
 def metadata(source, profile):

@@ -99,7 +99,7 @@ class Recovery:
                        'restart-dead', '', owner['dead_identity'])
         else:
             agent = os.environ.get('T_OPEN_RECOVERY_AGENT', '')
-            if agent not in ('', 'codex', 'claude', 'opencode', 'aider'):
+            if agent not in ('', 'codex', 'claude', 'opencode', 'aider', 'ori'):
                 raise ValueError('unsupported recovery agent')
             self.shell('_t_dev', self.repo, self.slot, *(['--' + agent] if agent else []))
 
@@ -193,7 +193,7 @@ class Recovery:
             sid = record['sid'] if source_path else ''
             agent = (owner or {}).get('agent') or (record or {}).get('agent') or self.shell(
                 '_dev_agent_for', self.repo, os.environ.get('T_OPEN_RECOVERY_AGENT', '')).strip()
-            if agent not in ('codex', 'claude', 'opencode', 'aider'):
+            if agent not in ('codex', 'claude', 'opencode', 'aider', 'ori'):
                 raise ValueError('unsupported recovery agent')
             note = f'Reset t’s records for {self.repo} {self.slot}, reopen its worktree, and resume context if available.'
             if owner and owner['pid']:

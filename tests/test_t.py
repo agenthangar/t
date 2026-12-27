@@ -974,6 +974,7 @@ def test_slot_line_agent_glyph_keeps_the_status_width(t_mod):
     assert lines["codex"] == "● ✓    › cli     ⬡ -     ff-3    x"        # own agent glyph after the interface column
     assert lines["cursor"] == "● ✓    › cli     ◆ -     ff-3    x"
     assert lines["opencode"] == "● ✓    › cli     OC -    ff-3    x"
+    assert lines["ori"] == "● ✓    › cli     OR -    ff-3    x"
     assert lines["aider"] == "● ✓    › cli     AD -    ff-3    x"
     assert len({len(v) for v in lines.values()}) == 1
     for agent in lines:
@@ -1007,7 +1008,7 @@ def test_slot_line_highlights_a_merged_pr_still_in_progress(t_mod, monkeypatch):
 def test_header_lists_every_agent_always(t_mod):
     st = t_mod.Style(tty=False)
     legend = t_mod._agent_legend()
-    assert legend == "✱ claude · ⬡ codex · ◆ cursor · OC opencode · AD aider"
+    assert legend == "✱ claude · ⬡ codex · ◆ cursor · OC opencode · AD aider · OR ori"
     assert t_mod._header(st, "").endswith(" · " + legend)          # nothing on screen: still the full legend
     assert "↻ merged, still in progress" in t_mod._header(st, "")
     h = t_mod._header(st, "/code/ff")
@@ -1021,8 +1022,8 @@ def test_every_agent_has_a_distinct_compact_glyph(t_mod):
     for agent, spec in t_mod._INSTALL_AGENTS.items():
         g = spec.get("glyph")
         assert g and not g.isspace() and g != "?", agent
-        if agent in ("opencode", "aider"):
-            assert g == {"opencode": "OC", "aider": "AD"}[agent]
+        if agent in ("opencode", "aider", "ori"):
+            assert g == {"opencode": "OC", "aider": "AD", "ori": "OR"}[agent]
             assert t_mod._display_width(g) == 2
         else:
             assert len(g) == 1 and t_mod._display_width(g) == 1

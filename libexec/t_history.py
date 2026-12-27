@@ -43,7 +43,7 @@ _SORT = runpy.run_path(str(Path(__file__).with_name('t_session_sort.py')))
 SORT_MODES = tuple(_SORT['SAVED_SORTS'])
 _THEME = runpy.run_path(str(Path(__file__).with_name('t_picker_theme.py')))
 
-AGENT_GLYPHS = {'codex': '⬡', 'claude': '✱', 'opencode': 'OC', 'aider': 'AD', 'slot': '·', 'revision': '·'}
+AGENT_GLYPHS = {'codex': '⬡', 'claude': '✱', 'opencode': 'OC', 'aider': 'AD', 'ori': 'OR', 'slot': '·', 'revision': '·'}
 
 SID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,199}\Z')
 REPO_IDENTITY = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*\Z')
