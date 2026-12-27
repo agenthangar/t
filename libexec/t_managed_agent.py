@@ -304,10 +304,12 @@ def workflow(agent, cwd, path, env):
 
 def ori_summary(row):
     """Read only the matching native summary on close. Never copy the store."""
+    _spinner = runpy.run_path(str(HERE / 't_progress.py'))['spinner']
     try:
-        result = subprocess.run([executable('ori'), 'code', 'sessions', '--cwd', row['cwd']],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, timeout=5, text=True)
+        with _spinner('Reading Ori session details'):
+            result = subprocess.run([executable('ori'), 'code', 'sessions', '--cwd', row['cwd']],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, timeout=5, text=True)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return
     if result.returncode:
