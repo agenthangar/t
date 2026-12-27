@@ -1013,7 +1013,7 @@ class IssueCommand:
                     raise IssueError('published work changed during recovery; rerun to review it')
                 print('Continuing published work from ' + clean_text(selected.get('pr') or selected['url']))
                 print('Only pushed commits are available; unpushed changes and remote conversations are not recovered.')
-            override = next((a for a in ('codex', 'claude', 'opencode', 'aider') if getattr(args, a, False)), None)
+            override = next((a for a in ('codex', 'claude', 'opencode', 'aider', 'ori') if getattr(args, a, False)), None)
             row = self.retry(selected) if retry else self.launch(
                 issue, fresh, self.cfg.agent_for(issue['alias'], override), handoff)
         return self.attach(row) if attach else row

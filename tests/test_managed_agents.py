@@ -177,20 +177,21 @@ def test_managed_workflow_is_scoped_and_keeps_native_settings(managed, agent, mo
         assert args == ['--read', str(instructions)]
 
 
-@pytest.mark.parametrize('agent', AGENTS)
+@pytest.mark.parametrize('agent', (*AGENTS, 'ori'))
 def test_managed_commands_opt_in_and_native_auth(t_mod, managed, agent, monkeypatch):
     parser = t_mod.build_parser()
     for command in (['session', 'open', 'repo', '--new'], ['issue', 'start', 'repo', '12']):
         assert getattr(parser.parse_args(t_mod._canonical_argv(command + ['--' + agent])), agent)
         with pytest.raises(SystemExit):
             parser.parse_args(t_mod._canonical_argv(command + ['--' + agent, '--claude']))
-    assert t_mod._agent_glyph(agent) == ('OC' if agent == 'opencode' else 'AD')
+    assert t_mod._agent_glyph(agent) == {'opencode': 'OC', 'aider': 'AD', 'ori': 'OR'}[agent]
     calls = []
     monkeypatch.setattr(t_mod, '_install_agent_executable', lambda a: a)
     monkeypatch.setattr(t_mod, '_run', lambda argv, **kw: calls.append(argv) or
                         SimpleNamespace(stdout='2.5.1', returncode=0))
     probe = t_mod._install_probe([agent])[agent]
-    assert probe['logged_in'] is None and calls == [[agent, '--version']]
+    version = ['ori', '--human', '--version'] if agent == 'ori' else [agent, '--version']
+    assert probe['logged_in'] is None and calls == [version]
     monkeypatch.setattr(managed.shutil, 'which', lambda _: None)
     with pytest.raises(ValueError, match='t agent install ' + agent):
         managed.executable(agent)
@@ -229,9 +230,11 @@ def test_mcp_search_and_detail_only_managed_chats(t_mod, managed, agent, tmp_pat
     ('opencode', '/opt/homebrew/Cellar/opencode/2.5/bin/opencode', ['brew', 'upgrade', 'opencode']),
     ('opencode', '/usr/lib/node_modules/@opencode/cli/bin/opencode', ['npm', 'install', '-g', '@opencode/cli@latest']),
     ('aider', '/opt/homebrew/Cellar/aider/0.86/bin/aider', ['brew', 'upgrade', 'aider']),
+    ('ori', '/home/test/.local/bin/ori', ['ori', 'update']),
     ('aider', '/home/test/.local/share/uv/tools/aider-chat/bin/aider', ['uv', 'tool', 'upgrade', 'aider-chat']),
 ])
 def test_update_keeps_reviewed_package_manager(t_mod, managed, agent, location, command, monkeypatch):
+    monkeypatch.setattr(t_mod, '_install_agent_executable', lambda name: name)
     selection = dict(install=[], login=[], update=True, hosts=[])
     probed = {agent: dict(version='1', path=location)}
     steps = t_mod._install_plan(selection, probed, 'darwin', True, False, [])
@@ -255,3 +258,34 @@ def test_supervisor_requires_matching_process_birth_and_identity(managed, tmp_pa
     assert not managed.identified(dict(value, argv=['aider', '--help']))
     value['argv'][3] = 'opencode'
     assert not managed.identified(value)
+
+
+def test_ori_native_identity_stays_on_original_host_and_worktree(managed, tmp_path, monkeypatch):
+    row = dict(version=1, sid=SID, agent='ori', cwd='/original')
+    path = managed.path_for('ori', SID)
+    managed.write(path, json.dumps(row))
+    monkeypatch.setattr(managed.shutil, 'which', lambda _: '/fake/ori')
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match='original worktree'):
+        managed.launch('ori', SID, 'resume')
+    with pytest.raises(ValueError, match='original host'):
+        managed.install('ori', SID, json.dumps(row))
+    with pytest.raises(ValueError, match='metadata'):
+        managed.decode(json.dumps(dict(row, chat='untrusted')), 'ori', SID)
+    with managed.claim(path), pytest.raises(managed.Busy):
+        managed.launch('ori', SID, 'resume')
+    assert managed.read(path, 'ori', SID) == row
+
+
+def test_ori_summary_requires_matching_id_and_directory(managed, monkeypatch):
+    row = dict(version=1, sid=SID, agent='ori', cwd='/repo')
+    monkeypatch.setattr(managed.shutil, 'which', lambda _: '/fake/ori')
+    result = SimpleNamespace(returncode=0, stdout=(
+        f'{SID}\tupdated_at_ms=1\tactive_model=x\tcwd=/other\tWrong folder\n'
+        'other\tupdated_at_ms=2\tactive_model=y\tcwd=/repo\tWrong conversation\n'))
+    monkeypatch.setattr(managed.subprocess, 'run', lambda *args, **kwargs: result)
+    managed.ori_summary(row)
+    assert 'title' not in row
+    result.stdout += f'{SID}\tupdated_at_ms=3\tactive_model=provider/test\tcwd=/repo\tRight conversation\n'
+    managed.ori_summary(row)
+    assert managed.fields(row) == ('Right conversation', 'provider/test', '-', [])
