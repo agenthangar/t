@@ -110,7 +110,7 @@ def test_update_result_displays_revision_of_result_source(t_mod, monkeypatch, ca
 def test_update_all_alias_and_exclusive_modes(t_mod, prefix):
     parser = t_mod.build_parser()
     assert parser.parse_args(t_mod._canonical_argv([*prefix, "--all"])).all
-    for mode in ("--local", "--dev", "--relink", "--check"):
+    for mode in ("--local", "--dev", "--relink", "--check", "--beta", "--rollback"):
         with pytest.raises(SystemExit) as error:
             parser.parse_args(t_mod._canonical_argv([*prefix, "--all", mode]))
         assert error.value.code == 2

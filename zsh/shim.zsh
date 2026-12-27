@@ -247,7 +247,12 @@ _t_dispatch() {
     # about it (quitting setup is not an install failure, and most runs never open it).
     install) _t_install install "$@" ;;
     integrate) T_SETUP_SHIM=1 command t "$@" && _t_reload ;;
-    update) T_SETUP_SHIM=1 command t "$@" && _t_reload ;;
+    update)
+      if (( ${shell_args[(I)--beta]} || ${shell_args[(I)--rollback]} )); then
+        T_SETUP_SHIM=1 command t "$@"
+      else
+        T_SETUP_SHIM=1 command t "$@" && _t_reload
+      fi ;;
     *)      command t "$@" ;; # bin-owned canonical and legacy commands
   esac
 }
@@ -1337,7 +1342,7 @@ _t() {
     policy/show|agent/status|system/integrate)
       _values 'flag' -h --help ;;
     system/update)
-      _values 'flag' --all --dev --local --relink --check -h --help ;;
+      _values 'flag' --all --dev --local --relink --check --beta --rollback -h --help ;;
   esac
 }
 

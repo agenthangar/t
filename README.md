@@ -39,6 +39,8 @@ With Homebrew on macOS or Linux, run:
 brew install agenthangar/tap/t
 ```
 
+To try the [opt-in beta](#try-the-beta), use the same formula and command.
+
 To install the latest tagged release directly, run:
 
 ```sh
@@ -47,6 +49,50 @@ curl -fsSL https://raw.githubusercontent.com/agenthangar/t/main/scripts/install-
 
 Run `t` in a terminal to start guided setup. See [prerequisites and setup](#setup)
 for dependencies and shell setup details.
+
+### Try the beta
+
+Both stable and beta use `t`. Install the regular Homebrew formula above, or
+run `brew upgrade agenthangar/tap/t` if you have an older formula. Then select
+the [verified beta](https://github.com/agenthangar/t/releases/tag/v0.6.24-beta.1):
+
+```sh
+t system update --beta
+```
+
+Alternatively, use the installer on an updated `main` checkout. It builds the
+pinned tag in a temporary directory without switching branches or changing local edits.
+
+```sh
+git clone https://github.com/agenthangar/t.git t-src
+cd t-src
+./install.sh --beta
+```
+
+Open a **new zsh terminal** and run `t --version`. Expect `t v0.6.24-beta.1`.
+The installer adds a managed entry to `${ZDOTDIR:-$HOME}/.zshrc` and preserves
+your previous installation. If the new flags are missing, use `type -a t` and
+`t --version` to check which copy your shell selected.
+
+The beta starts with separate settings, sign-ins, history and tmux sockets.
+Both install paths verify the pinned payload and supply the same setup helper
+so the beta can register repositories without installing host integrations.
+Use a disposable clone for testing. Repositories and external services you
+choose can still be changed. For session search, start the private cache
+with `t agent background start cache`. It does not start at login.
+
+**Roll back from either installation** with the same command. If you started
+the private cache, run `t agent background stop cache` first.
+
+```sh
+t system update --rollback
+```
+
+Open another zsh terminal and check `t --version` again. Rollback works offline,
+removes the managed selection and keeps beta data under
+`~/.local/share/t/channels/beta/`. If you started without a previous installation,
+install the stable formula after rollback. The original prerelease archive
+installer has its own data directory and is left alone.
 
 ## Work from anywhere
 
@@ -1683,6 +1729,8 @@ patch when main has unreleased commits and passing Linux CI, then updates Homebr
 ```sh
 t --version       # version, active source path/branch, and current worktree
 t system update --check   # check now for a newer release
+t system update --beta    # choose the isolated beta in new zsh terminals
+t system update --rollback  # restore the previous installation and keep beta data
 t system update           # latest tagged release; Git installs update main instead
 t system update --all     # this machine, then every registered SSH host
 t system update --relink  # repair links from the selected source, without fetching

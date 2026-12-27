@@ -123,7 +123,7 @@ def validate_tree(root, expected_version=None):
     return version
 
 
-def extract_verified(archive, destination, expected_version=None):
+def unpack_archive(archive, destination):
     """Extract only regular files and directories beneath the single t/ prefix."""
     seen = set()
     total = 0
@@ -158,6 +158,10 @@ def extract_verified(archive, destination, expected_version=None):
             with target.open("xb") as output:
                 shutil.copyfileobj(source, output)
             target.chmod(0o755 if member.mode & 0o111 else 0o644)
+
+
+def extract_verified(archive, destination, expected_version=None):
+    unpack_archive(archive, destination)
     return validate_tree(destination, expected_version)
 
 

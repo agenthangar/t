@@ -516,7 +516,7 @@ def _scope_filter(rows, scope, wt_scope=""):
 
 # Every agent's ICON lives in _INSTALL_AGENTS (the one agent table, further down) as
 # its `glyph`; these two are how every view reads it. A future agent MUST carry one —
-# test_every_agent_has_a_distinct_single_column_glyph refuses the table without it —
+# test_every_agent_has_a_distinct_compact_glyph refuses the table without it —
 # and the legend lists EVERY agent, always, not just the non-default ones on screen
 # (a claude row used to carry no mark and the legend named only codex: "give an icon
 # and add every tool supported to the legend", 2026-09-14). The zsh twin
@@ -960,7 +960,9 @@ def _slot_line(r, st, name_w, avail, host_w=None, model_w=7):
     # Interface and agent/model are independent columns; a desktop keeps Codex's icon.
     gmark = _agent_glyph(r.get("agent", "claude"))
     interface = "▣ desktop" if r.get("state") == "app" else "› cli"
-    model = _truncate(str(r.get("model") or "-"), model_w - 2)
+    # The two-cell OC and AD labels share the model column with one-cell icons.
+    cell = _session_display_helpers()['clip_columns'](f"{gmark} {r.get('model') or '-'}", model_w)
+    agent_model = cell + ' ' * (model_w - _display_width(cell))
     # Use the spare status column: the mark survives a narrow/truncated summary,
     # and remains visible without colour (including slot pickers and remote rows).
     wmark = f"{st.w}↻{st.r}" if _PR_WIP_RE.search(r.get("summary") or "") else " "
@@ -973,7 +975,7 @@ def _slot_line(r, st, name_w, avail, host_w=None, model_w=7):
     # a merged PR the slot kept working past (zsh _pr_state_tag) stands out of the dim
     # summary — coloured AFTER truncation, so the width math never counts an escape
     summary = _PR_WIP_RE.sub(lambda m: f"{st.r}{st.w}{m.group(0)}{st.r}{st.y}", summary)
-    return (f"{amark} {cmark} {wmark}  {interface:<9} {gmark} {model:<{model_w - 2}} "
+    return (f"{amark} {cmark} {wmark}  {interface:<9} {agent_model} "
             f"{host}{r['slot']:<{name_w}} {st.y}{summary}{st.r}")
 
 
@@ -9567,6 +9569,9 @@ def cmd_apps(cfg, args):
 
 
 def cmd_update(cfg, args):
+    if getattr(args, "beta", False) or getattr(args, "rollback", False):
+        channel = runpy.run_path(str(Path(__file__).resolve().parents[1] / "libexec/t_channel.py"))
+        return channel["change"](rollback=getattr(args, "rollback", False))
     if getattr(args, "all", False):
         return _t_update_all(cfg, args)
     result = _cmd_update_t(cfg, args)
@@ -15827,15 +15832,20 @@ PERIODIC CHECKS
                     help="enable interval, 1–720 hours (default 24); errors retry hourly")
 
     sp = sub.add_parser("update", help="update the installed t via Homebrew, release, or Git checkout",
-        description='Update t from Homebrew, a published release, or canonical Git main. --local switches any '
-            'installation to a local checkout. --relink repeats the selected source; --dev selects the '
-            'current t worktree without changing shared installation links. --all updates this machine and registered SSH hosts, continuing after '
-            'failures. Current installs skip setup. Ctrl-C stops remaining updates.',
+        description='Update t from Homebrew, a published release, or canonical Git main. '
+            '--beta selects the isolated beta in new zsh terminals. --rollback restores the previous t. '
+            '--local switches to a checkout. --relink repairs links. --dev checks scoped development. '
+            '--all includes registered SSH hosts. Ctrl-C stops remaining updates.',
         help_details="""DETAILS
 
   For Homebrew, upgrade the formula and keep any existing user links.
 
   For a versioned release, install the latest published release.
+
+  t system update --beta selects the verified beta for new zsh terminals.
+  It adds a managed .zshrc entry and uses separate settings and sessions.
+  t system update --rollback removes the entry and keeps beta data.
+  Open a new terminal and run t --version after either change.
 
   For a Git checkout, fetch and fast-forward canonical main before relinking.
   Already-current installations skip setup. Routine Git and setup output is quiet;
@@ -15859,6 +15869,8 @@ PERIODIC CHECKS
     group.add_argument("--dev", action="store_true", help="use this t worktree for scoped development without changing shared links")
     group.add_argument("--relink", action="store_true", help="relink the currently selected source")
     group.add_argument("--check", action="store_true", help="check for a newer version without installing it")
+    group.add_argument("--beta", action="store_true", help="select the isolated beta for new zsh terminals")
+    group.add_argument("--rollback", action="store_true", help="restore the previous t and keep beta data")
     group.add_argument("--local", nargs="?", const="", metavar="PATH",
                        help="switch to local canonical main (registered t repo, current checkout, or PATH)")
 

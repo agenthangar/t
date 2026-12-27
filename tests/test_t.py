@@ -973,7 +973,13 @@ def test_slot_line_agent_glyph_keeps_the_status_width(t_mod):
     assert lines["claude"] == "● ✓    › cli     ✱ -     ff-3    x"       # every agent has its icon, claude too
     assert lines["codex"] == "● ✓    › cli     ⬡ -     ff-3    x"        # own agent glyph after the interface column
     assert lines["cursor"] == "● ✓    › cli     ◆ -     ff-3    x"
+    assert lines["opencode"] == "● ✓    › cli     OC -    ff-3    x"
+    assert lines["aider"] == "● ✓    › cli     AD -    ff-3    x"
     assert len({len(v) for v in lines.values()}) == 1
+    for agent in lines:
+        for model in ("long-model-name", "模型版本"):
+            rendered = t_mod._slot_line(dict(row, agent=agent, model=model), st, 7, 20)
+            assert t_mod._display_width(rendered.split("ff-3")[0]) == 25
     assert t_mod._slot_line(row, st, 7, 20) == lines["claude"]   # no agent key at all = claude
     assert t_mod._slot_line(dict(row, agent="gpt"), st, 7, 20) == "● ✓    › cli     ? -     ff-3    x"
 
@@ -1001,25 +1007,26 @@ def test_slot_line_highlights_a_merged_pr_still_in_progress(t_mod, monkeypatch):
 def test_header_lists_every_agent_always(t_mod):
     st = t_mod.Style(tty=False)
     legend = t_mod._agent_legend()
-    assert legend == "✱ claude · ⬡ codex · ◆ cursor"
+    assert legend == "✱ claude · ⬡ codex · ◆ cursor · OC opencode · AD aider"
     assert t_mod._header(st, "").endswith(" · " + legend)          # nothing on screen: still the full legend
     assert "↻ merged, still in progress" in t_mod._header(st, "")
     h = t_mod._header(st, "/code/ff")
     assert " · " + legend in h and "(repo: ff" in h
 
 
-def test_every_agent_has_a_distinct_single_column_glyph(t_mod):
-    """The rule a future agent must meet: an entry in _INSTALL_AGENTS carries a `glyph`
-    — one printable, single-column, non-wide character no other agent uses — and the
-    legend names every agent with it, in table order. Add an agent without one and
-    this refuses it; the zsh twin is pinned to this table in test_agent_seam.py."""
+def test_every_agent_has_a_distinct_compact_glyph(t_mod):
+    """Keep the Python and shell legends aligned with the approved Agent column."""
     import unicodedata
     glyphs = {}
     for agent, spec in t_mod._INSTALL_AGENTS.items():
         g = spec.get("glyph")
-        assert g and len(g) == 1 and not g.isspace() and g != "?", agent
-        assert unicodedata.east_asian_width(g) not in ("W", "F"), (agent, g)   # one terminal column
-        assert unicodedata.category(g)[0] not in ("C", "Z"), (agent, g)         # printable, not a control/space
+        assert g and not g.isspace() and g != "?", agent
+        if agent in ("opencode", "aider"):
+            assert g == {"opencode": "OC", "aider": "AD"}[agent]
+            assert t_mod._display_width(g) == 2
+        else:
+            assert len(g) == 1 and t_mod._display_width(g) == 1
+        assert all(unicodedata.category(char)[0] not in ("C", "Z") for char in g), (agent, g)
         glyphs[agent] = g
     assert len(set(glyphs.values())) == len(glyphs), glyphs
     assert tuple(t_mod._INSTALL_AGENTS) == t_mod.INSTALL_AGENTS

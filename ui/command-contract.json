@@ -4157,6 +4157,7 @@
       "scope": "local installation; --all includes registered SSH hosts",
       "confirmation": "when_interrupting",
       "tests": [
+        "tests/test_channel.py::test_single_t_command",
         "tests/test_update.py::test_current_git_update_skips_installer",
         "tests/test_update.py::test_failed_git_setup_retries_at_same_head",
         "tests/test_update.py::test_current_release_skips_updater_but_relink_still_repairs",
@@ -4249,6 +4250,38 @@
           "read_only": true,
           "tests": [
             "tests/test_dev_isolation.py::test_two_dev_installations_never_change_shared_files"
+          ],
+          "layout": "inherit"
+        },
+        "beta": {
+          "argv": [
+            "system",
+            "update",
+            "--beta"
+          ],
+          "patterns": [
+            "action"
+          ],
+          "read_only": false,
+          "tests": [
+            "tests/test_channel.py::test_single_t_command",
+            "tests/test_channel.py::test_verification_failure"
+          ],
+          "layout": "inherit"
+        },
+        "rollback": {
+          "argv": [
+            "system",
+            "update",
+            "--rollback"
+          ],
+          "patterns": [
+            "action"
+          ],
+          "read_only": false,
+          "tests": [
+            "tests/test_channel.py::test_single_t_command",
+            "tests/test_channel.py::test_protect_settings"
           ],
           "layout": "inherit"
         }
