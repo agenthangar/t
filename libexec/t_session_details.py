@@ -317,6 +317,7 @@ def enrich(lines, home, codex_home, *, lightweight=False):
     lines = list(lines)
     identifiers = [parts[0] for line in lines if len(parts := line.rstrip('\n').split('\t')) >= 7]
     helper = runpy.run_path(str(Path(__file__).with_name('t_session_cache.py')))
+    watcher_records = runpy.run_path(str(Path(__file__).with_name('t_watch.py')))['records']
     rollout_evidence = helper['request']('display-evidence', {'kind': 'rollout', 'sids': identifiers}).get('values', {})
     db = None
     legacy_paths = managed = None
@@ -441,7 +442,7 @@ def enrich(lines, home, codex_home, *, lightweight=False):
                     stages = _observed_stages(parent, stage_candidates.get(parent, ()), usage_module)
                     if stages:
                         usage['model_stages'] = stages
-            watches = runpy.run_path(str(Path(__file__).with_name('t_watch.py')))['records'](sid)
+            watches = watcher_records(sid, display=True)
             out.append('\t'.join(row[:7] + [clean(model), last_turn or transcript_last_turn(turn_transcript, agent)] +
                                  ([json.dumps(usage)] if usage else []) +
                                  ([json.dumps(watches, separators=(',', ':'))] if watches else [])))

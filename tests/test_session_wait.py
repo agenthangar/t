@@ -204,7 +204,12 @@ def test_scoped_list_wait_with_catalog_over_socket_limit(t_mod, adapter, cache, 
     def row(label, cwd):
         return f'{label}\t{cwd}\t{label}\tdetached\tactive\tTask {label}\tcodex\n'
 
-    local = dict(rows=row('api-1', '/work/api'), resume=[], scopes={'org/api': ['/work/api']},
+    # Older brokers retained the full runner result inside each live watcher.
+    watch = dict(id='watch-0123456789ab', active=True, state='running', run_id='fixture',
+                 snapshot={'files': 'x' * cache.LIMIT})
+    usage = json.dumps({'lead_model': 'example-model', 'local_cloud_percent': [25, 75]})
+    watched = row('api-1', '/work/api').rstrip() + '\tmodel\t-\t' + usage + '\t' + json.dumps([watch]) + '\n'
+    local = dict(rows=watched, resume=[], scopes={'org/api': ['/work/api']},
                  catalog={'repositories': [dict(repo='org/api', alias='api', path='/work/api')],
                           'conversations': []})
     # A legacy peer has no scope index. Keep its associated workspace and use
@@ -243,6 +248,8 @@ def test_scoped_list_wait_with_catalog_over_socket_limit(t_mod, adapter, cache, 
             assert t_mod.cmd_ls(cfg, args) == 0
             out, err = capsys.readouterr()
             assert 'api-1' in out and 'api-2' in out and 'api-3' not in out
+            assert 'active watch-0123456789ab' in out and 'Lead example-model' in out
+            assert '25/75' in out
             assert 'unavailable' not in err
             assert len(detail_reads) == 1
 
