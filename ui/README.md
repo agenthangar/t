@@ -604,6 +604,10 @@ lines consumed by remote updates.
 Already-current installations skip setup; failed setup is retried. `--relink`
 explicitly repairs links/integrations and reviews deferred instruction migration.
 `--local` still switches sources when another source is installed.
+Checkout updates, including already-current checkouts, warn on stderr when
+the current PATH or a noninteractive zsh login shell selects a different
+executable or cannot find `t`. Links to the same executable count as one copy.
+These diagnostics preserve the update result and leave shell settings alone.
 Successful updates and already-current results reconcile supported live runtime
 components: t-owned terminal hooks, compatible terminal observers, recovery
 watchers and obsolete discovery helpers. The newly installed binary dispatches

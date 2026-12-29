@@ -1,7 +1,7 @@
 name: Integration beta
 on:
   push:
-    branches: [cursor/beta-0.6.27]
+    branches: [cursor/beta-0.6.27-2]
 permissions:
   contents: read
 concurrency:
@@ -38,7 +38,7 @@ jobs:
           tests/test_offline_journeys.py::test_running_session_transfers_screenshot
       - name: Check the actual beta archive in a temporary home
         run: |
-          python3 scripts/build-release.py --beta v0.6.27-beta.1 --output payload
+          python3 scripts/build-release.py --beta v0.6.27-beta.2 --output payload
           scripts/check_beta.sh payload
       - uses: actions/upload-artifact@v7
         with:
@@ -50,9 +50,9 @@ jobs:
     needs: [validate, desktop, package]
     if: >-
       github.repository == 'agenthangar/t' &&
-      github.ref == 'refs/heads/cursor/beta-0.6.27' &&
+      github.ref == 'refs/heads/cursor/beta-0.6.27-2' &&
       needs.validate.outputs.sha == github.sha &&
-      startsWith(github.event.head_commit.message, 'Publish v0.6.27-beta.1 after full validation')
+      startsWith(github.event.head_commit.message, 'Publish v0.6.27-beta.2 after full validation')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -94,7 +94,7 @@ jobs:
       - name: Download public assets
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download v0.6.27-beta.1 --dir published --repo agenthangar/t
+        run: gh release download v0.6.27-beta.2 --dir published --repo agenthangar/t
       - name: Verify public asset bytes and rollback
         run: |
           diff -qr payload published

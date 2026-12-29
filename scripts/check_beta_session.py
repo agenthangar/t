@@ -18,7 +18,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE_SHA = "d3df3df5759aee48555cba41c2c390101ab8ad5f"
-TAG = 'v0.6.27-beta.1'
+TAG = 'v0.6.27-beta.2'
 FIXTURE_SID = '12345678-1234-1234-1234-123456789abc'
 
 

@@ -1,4 +1,4 @@
-## Try t v0.6.27-beta.1
+## Try t v0.6.27-beta.2
 
 This beta uses the account's existing repositories, settings, agent sign-ins,
 history, session cache and tmux server. Changes to shared settings and
@@ -30,7 +30,7 @@ t repo list
 t ls t -w
 ```
 
-Expect `t v0.6.27-beta.1`. Substitute any registered alias for `t` in the
+Expect `t v0.6.27-beta.2`. Substitute any registered alias for `t` in the
 last command. For the direct install, use the `t-beta` path above.
 A fresh account can run `t config setup ~/code`. If the session cache
 is stopped, use the regular background agent controls.
@@ -44,5 +44,9 @@ repository list again.
 ### Scope
 
 The integration build includes the work tracked in [#687](https://github.com/agenthangar/t/issues/687),
-the [session cache fix](https://github.com/agenthangar/t/issues/671), and
-[production account support](https://github.com/agenthangar/t/issues/705).
+the [session cache fix](https://github.com/agenthangar/t/issues/671), [production account support](https://github.com/agenthangar/t/issues/705), and
+[checkout PATH warnings](https://github.com/agenthangar/t/pull/708).
+
+Checkout updates now warn if the current PATH or a noninteractive zsh login
+shell selects another copy of t or cannot find it. Check the order with
+`type -a t` and `zsh -lc 'whence -pa t'`.

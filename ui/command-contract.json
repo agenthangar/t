@@ -4258,6 +4258,7 @@
       "confirmation": "when_interrupting",
       "tests": [
         "tests/test_update.py::test_current_git_update_skips_installer",
+        "tests/test_update.py::test_checkout_update_reports_path_conflicts",
         "tests/test_update.py::test_failed_git_setup_retries_at_same_head",
         "tests/test_update.py::test_current_release_skips_updater_but_relink_still_repairs",
         "tests/test_update.py::test_current_homebrew_skips_relink",
@@ -4300,7 +4301,7 @@
             "tests/test_update.py::test_update_local_switches_packaged_install_to_updated_main",
             "tests/test_data_migrations.py::test_upgrade_worker_election_and_completion"
           ],
-          "notes": "Successful setup and already-current upgrades queue pending local data migrations. Checkout updates also migrate legacy cache helpers and resume verified affected conversations in place.",
+          "notes": "Successful setup and already-current upgrades queue pending local data migrations. Checkout updates warn on stderr when PATH or a noninteractive zsh login shell misses the managed executable or resolves a different one. They also migrate legacy cache helpers and resume verified affected conversations in place.",
           "layout": "inherit"
         },
         "check": {

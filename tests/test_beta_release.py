@@ -16,7 +16,7 @@ import pytest
 from _install_helpers import REPO_ROOT, _seed_worktree, git
 from test_release_install import builder, release
 
-TAG = 'v0.6.27-beta.1'
+TAG = 'v0.6.27-beta.2'
 
 
 @pytest.fixture(scope='module')
