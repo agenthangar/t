@@ -22,14 +22,14 @@ TAG = 'v0.6.27-beta.1'
 FIXTURE_SID = '12345678-1234-1234-1234-123456789abc'
 
 
-def attach(launcher, env, folder, target):
+def attach(command, env, folder, target):
     pid, terminal = pty.fork()
     if pid == 0:
         try:
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 120, 0, 0))
             os.chdir(folder)
-            os.execve(launcher, [str(launcher), 'session', 'open', 'repo', target,
-                                 '--codex', '--cli'], env)
+            os.execvpe(command[0], [*command, 'session', 'open', 'repo', target,
+                                     '--codex', '--cli'], env)
         finally:
             os._exit(127)
     output = bytearray()
@@ -88,7 +88,7 @@ def check_sessions(fetch, expected, timeout=30):
         time.sleep(.2)
 
 
-def check(payload, work):
+def check(payload, work, stable_archive=None):
     outer = work / 'outer'
     outer.mkdir()
     base = outer / '.local/share/t-beta'
@@ -102,6 +102,8 @@ def check(payload, work):
     fixtures.mkdir()
     env = dict(PATH=str(fixtures) + os.pathsep + os.environ['PATH'], HOME=str(outer),
                ZDOTDIR=str(outer), TERM='xterm-256color', SHELL='/bin/zsh', TMUX_TMPDIR=str(control),
+               CODEX_HOME=str(outer / '.codex'), skip_global_compinit='1',
+               T_NO_UPDATE_CHECK='1', T_AUTO_TRUST='0', T_RECOVERY_DISABLE='1',
                GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
                XDG_CONFIG_HOME=str(outer / '.config'), XDG_STATE_HOME=str(outer / 'state'),
                XDG_DATA_HOME=str(outer / 'data'), XDG_CACHE_HOME=str(outer / 'cache'))
@@ -123,9 +125,10 @@ def check(payload, work):
     activate = (*installer, '--archive', payload / 't-beta.tar.gz')
     # Use the actual stable source at the validated baseline, including its
     # socket protocol, and keep the fixture out of the invoking account.
-    archive = work / 'stable.tar'
-    run('git', '-C', ROOT, 'archive', '--output', archive, BASE_SHA)
-    run('tar', '-xf', archive, '-C', stable)
+    if stable_archive is None:
+        stable_archive = work / 'stable.tar'
+        run('git', '-C', ROOT, 'archive', '--output', stable_archive, BASE_SHA)
+    run('tar', '-xf', stable_archive, '-C', stable)
     # Exercise the regular t selector with this exact candidate in the
     # disposable copy of the stable installation.
     staged_release = work / 'releases/download' / TAG
@@ -143,7 +146,8 @@ def check(payload, work):
     production = stable / 'bin/t'
     env['PATH'] = str(stable / 'bin') + os.pathsep + env['PATH']
     env['T_LOCAL_RC'] = str(outer / 'account.zsh')
-    (outer / '.zshrc').write_text('source ' + shlex.quote(str(stable / 't.plugin.zsh')) + '\n')
+    (outer / '.zshrc').write_text('export PATH=' + shlex.quote(env['PATH']) + '\n'
+                                 'source ' + shlex.quote(str(stable / 't.plugin.zsh')) + '\n')
     run('cc', ROOT / 'tests/ssh/session_agent.c', '-o', fixtures / 'codex')
     (fixtures / 'gh').write_text('#!/bin/sh\nexit 1\n')
     (fixtures / 'gh').chmod(0o700)
@@ -155,6 +159,8 @@ def check(payload, work):
         'commit', '-qm', 'initial')
     run('git', '-C', 'repo', 'push', '-q', 'origin', 'HEAD:main')
     run('git', '-C', 'repo', 'fetch', '-q', 'origin', 'main')
+    # This package test always owns the broker and never manages a login service.
+    cache = None
     try:
         original.parent.mkdir(mode=0o700)
         run('tmux', '-S', original, '-f', '/dev/null', 'new-session', '-d', '-s',
@@ -169,11 +175,18 @@ def check(payload, work):
             f'export T_TEST_AGENT_LOG={shlex.quote(str(work / "launches"))}\n'
             'export T_TEST_AGENT_SCREEN=BETA_FIXTURE_READY T_RECOVERY_DISABLE=1\n'
             f'export T_TEST_AGENT_SECONDS=180 T_TEST_FRESH_SID={FIXTURE_SID}\n')
-        run(production, 'agent', 'background', 'start', 'cache')
-        cache_status = run(production, 'agent', 'background', 'status', 'cache')
-        cache_pid = cache_status.split('PID ')[1].split(',')[0]
-        assert cache_pid.isdigit()
-        attach(production, env, work, '--new')
+        cache = subprocess.Popen([sys.executable, stable / 'libexec/t_session_cache.py', 'serve-managed'],
+                                 cwd=outer, env=env, stdin=subprocess.DEVNULL, start_new_session=True)
+        def cache_pid(runtime):
+            code = 'import runpy,sys; print(runpy.run_path(sys.argv[1])["request"]("service-status").get("pid"))'
+            return run(sys.executable, '-c', code, runtime / 'libexec/t_session_cache.py')
+
+        deadline = time.monotonic() + 8
+        while cache_pid(stable) != str(cache.pid):
+            if cache.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError('Production cache did not start')
+            time.sleep(.05)
+        attach(['zsh', '-lic', 't "$@"', 't'], env, work, '--new')
         existing = panes(original)
         assert 'dev-repo-1 ' in existing and sentinel in existing
         registered = run(production, 'repo', 'list')
@@ -192,11 +205,10 @@ def check(payload, work):
         assert config.read_bytes() == original_config
         assert run(launcher, 'repo', 'locate', 'repo') == str(work / 'repo')
         assert run(launcher, '--version').splitlines()[0] == 't ' + TAG
-        status = run(launcher, 'agent', 'background', 'status', 'cache')
-        assert 'Running' in status and f'PID {cache_pid}' in status
+        assert cache_pid(launcher.resolve().parents[1]) == str(cache.pid)
         listed = run(launcher, 'ls', 'repo', '-w')
         assert listed.count('repo-1') == 1 and 'sentinel' not in listed, listed
-        attach(launcher, env, work, '1')
+        attach([str(launcher)], env, work, '1')
         assert panes(original) == existing
         assert len((work / 'launches').read_text().splitlines()) == 1
         run(*installer, '--rollback')
@@ -204,13 +216,15 @@ def check(payload, work):
         assert panes(original) == existing
         assert run(production, 'repo', 'list') == registered
         assert 'repo-1' in run(production, 'ls', 'repo', '-w')
-        assert f'PID {cache_pid}' in run(production, 'agent', 'background', 'status', 'cache')
+        assert cache_pid(stable) == str(cache.pid)
         run(*activate)
         assert run(launcher, '--version').splitlines()[0] == 't ' + TAG
         assert panes(original) == existing
         print('Verified the existing repository, detached session and production cache across rollback.')
     finally:
-        run(production, 'agent', 'background', 'stop', 'cache', check=False)
+        if cache is not None:
+            cache.terminate()
+            cache.wait(timeout=15)
         if original.is_socket():
             run('tmux', '-S', original, 'kill-server', check=False)
 
