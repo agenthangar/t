@@ -65,7 +65,7 @@ def owner():
 
 
 def display_record(record):
-    """The fields used by session lists and picker details."""
+    """Only these fields appear in session tables and picker details."""
     return {key: record[key] for key in ('id', 'active', 'state', 'run_id') if key in record}
 
 

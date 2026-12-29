@@ -395,6 +395,7 @@ def enrich(lines, home, codex_home, *, lightweight=False):
     lines = list(lines)
     identifiers = [parts[0] for line in lines if len(parts := line.rstrip('\n').split('\t')) >= 7]
     helper = runpy.run_path(str(Path(__file__).with_name('t_session_cache.py')))
+    watcher_records = runpy.run_path(str(Path(__file__).with_name('t_watch.py')))['records']
     rollout_evidence = helper['request']('display-evidence', {'kind': 'rollout', 'sids': identifiers}).get('values', {})
     db = None
     legacy_paths = managed = None
@@ -423,7 +424,6 @@ def enrich(lines, home, codex_home, *, lightweight=False):
             columns = set()
         stage_candidates = _stage_candidates(db) if not lightweight and {'id', 'source', 'rollout_path', 'updated_at'} <= columns else {}
         usage_module = None
-        watcher_records = runpy.run_path(str(Path(__file__).with_name('t_watch.py')))['records']
         out = []
         for line in lines:
             row = line.rstrip('\n').split('\t')

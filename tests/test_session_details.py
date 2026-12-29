@@ -284,6 +284,20 @@ def test_format_last_turn_converts_to_viewer_timezone(details, monkeypatch):
     time.tzset()
 
 
+def test_live_details_project_watcher_results(details, monkeypatch):
+    module, home, codex = details
+    monkeypatch.setenv('XDG_STATE_HOME', str(home / 'state'))
+    watch = runpy.run_path(str(Path(__file__).parents[1] / 'libexec/t_watch.py'))
+    activity = watch['Activity']('fixture', 'local tests',
+                                 identity={'session_id': 'saved', 'host': watch['socket'].gethostname()})
+    activity.finish({'status': 'succeeded', 'snapshot': {'files': 'x' * 10000}})
+    row = 'saved\t/wt/3\tweb-3\tdetached\tactive\t-\tcodex'
+    fields = module['enrich']([row], home, codex, lightweight=True)[0].split('\t')
+    assert json.loads(fields[-1]) == [watch['display_record'](activity.data)]
+    assert len(fields[-1]) < 256
+    assert watch['records']('saved')[0]['snapshot']['files'] == 'x' * 10000
+
+
 def test_lightweight_details_use_verified_record_without_usage_scan(details, monkeypatch):
     module, home, codex = details
     monkeypatch.setenv('XDG_STATE_HOME', str(home / 'state'))

@@ -341,6 +341,23 @@ def test_restoration_does_not_win_over_lifecycle_event(engine, cache):
     assert restored.generations['local'] == 1
 
 
+def test_restoration_compacts_older_watcher_snapshots(engine, cache):
+    memory, now, jobs, _ = engine
+    discover(memory)
+    drain(jobs)
+    saved = memory.snapshot()
+    value = next(iter(saved['entries'].values()))['value']
+    watcher = dict(id='watch-0123456789ab', state='stale', active=False, run_id='run')
+    old = dict(watcher, snapshot={'files': 'x' * 10000})
+    prefix = value['rows'].rstrip() + '\tmodel\t-\t{"lead_model":"model"}\t'
+    value['rows'] = prefix + json.dumps([old]) + '\n'
+    restored = cache._Memory(clock=lambda: now[0], submit=lambda *args: None)
+    restored.restore(saved)
+    rows = discover(restored)['hosts'][0]['value']['rows']
+    assert rows.startswith(prefix) and rows.endswith('\n')
+    assert json.loads(rows[len(prefix):]) == [watcher]
+
+
 def test_restoration_preserves_age_clears_worker_and_handles_future(engine, cache):
     memory, now, jobs, _ = engine
     discover(memory); drain(jobs)
