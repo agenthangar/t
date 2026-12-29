@@ -622,8 +622,6 @@ def setup_note():
 
 
 def configure(value, expected, *, enroll_live=True, launch=True):
-    if os.environ.get('T_BETA_ROOT'):
-        raise ValueError('System recovery services are unavailable in the isolated beta.')
     if read(settings_path()).get('enabled', False) != expected:
         raise ValueError('recovery configuration changed while editing; reopen t config')
     if value and activation_error():
@@ -667,7 +665,7 @@ def configure(value, expected, *, enroll_live=True, launch=True):
 
 def migrate():
     """Repoint an enabled service after installation without resetting its journal."""
-    if os.environ.get('T_BETA_ROOT') or sys.platform != 'darwin' or (ROOT/'.git').is_file() or not enabled():
+    if sys.platform != 'darwin' or (ROOT/'.git').is_file() or not enabled():
         return 0
     current = read(settings_path())
     heartbeat = read(root()/'heartbeat.json')

@@ -391,7 +391,7 @@ def beta_main(argv=None):
     tag, digest = BETA_PIN
     if not BETA_VERSION.fullmatch(tag) or not re.fullmatch('[0-9a-f]{64}', digest):
         raise ValueError('invalid beta release pin')
-    parser = argparse.ArgumentParser(description='Install or unlink the isolated t beta ' + tag)
+    parser = argparse.ArgumentParser(description='Install or unlink the t beta ' + tag)
     options = parser.add_mutually_exclusive_group()
     options.add_argument('--archive', type=Path, help='use an already downloaded t-beta.tar.gz')
     options.add_argument('--rollback', action='store_true', help='unlink this beta and preserve all sessions and data')
@@ -420,7 +420,7 @@ def beta_main(argv=None):
                 if old != target:
                     raise ValueError('another beta is active, leaving it in place')
                 link.unlink()
-            print('Stable t is unchanged. Beta sessions and data are preserved in ' + str(dest))
+            print('Removed the beta command. Kept the build at ' + str(dest))
             return 0
         if args.archive:
             with args.archive.open('rb') as stream:
@@ -430,7 +430,6 @@ def beta_main(argv=None):
         if len(archive) > MAX_ARCHIVE or hashlib.sha256(archive).hexdigest() != digest:
             raise ValueError('beta archive checksum mismatch')
         beta_directory(dest)
-        home = beta_directory(dest / 'home')
         with tempfile.TemporaryDirectory(dir=dest) as workspace:
             stage = Path(workspace) / 'runtime'
             stage.mkdir(mode=0o700)
@@ -441,13 +440,6 @@ def beta_main(argv=None):
                 raise ValueError('installed beta differs, refusing to overwrite it')
             if not root.exists():
                 stage.rename(root)
-            entry = home / '.zshrc'
-            shell = 'export PATH="$T_BETA_ROOT/bin:$PATH"\nsource "$T_BETA_ROOT/t.plugin.zsh"\n'
-            if entry.is_symlink() or (entry.exists() and entry.read_text() != shell):
-                raise ValueError('unexpected beta shell configuration')
-            if not entry.exists():
-                with entry.open('x') as file:
-                    file.write(shell)
             temp = Path(workspace) / 'activate'
             temp.symlink_to(target)
             temp.replace(link)

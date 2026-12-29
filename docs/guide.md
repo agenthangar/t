@@ -1,10 +1,6 @@
 # t user guide
 
-[Install the stable release](../README.md#install) / [Isolated beta and rollback](beta.md)
-
-Commands in this guide use the stable executable name. For the beta, use the
-`t-beta` path in the [beta guide](beta.md). The isolated install leaves shared
-services and global updates to stable `t`.
+[Install the stable release](../README.md#install) / [Beta and rollback](beta.md)
 
 ## Work from anywhere
 
@@ -1627,8 +1623,7 @@ its alias; `--alias NAME` overrides it. Repeating the command reuses the existin
 registration. `--dry-run` previews it. Add changes only local registration; it
 preserves branches, files and remotes and does not clone onto other hosts.
 
-`t config setup` scans `~/config` by default. The beta scans your existing
-`~/code` and `~/config` folders. To choose another folder, run setup with its path,
+`t config setup` scans `~/config` by default. To choose another folder, run setup with its path,
 for example `t config setup ~/code`. In `t config open` → Repositories → Register
 repo, the path starts at `~/config` and the alias is suggested from the checkout.
 Changes in that menu stay pending until you review and save.

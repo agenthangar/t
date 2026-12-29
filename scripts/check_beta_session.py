@@ -1,4 +1,4 @@
-"""Prove isolation and rollback with two private tmux servers and a fixture client."""
+"""Exercise the beta against an existing production registry, cache and tmux owner."""
 import fcntl
 import hashlib
 import json
@@ -15,8 +15,10 @@ import tempfile
 import termios
 import time
 
+
 ROOT = Path(__file__).resolve().parents[1]
-TAG = 'v0.6.25-beta.1'
+BASE_SHA = "d3df3df5759aee48555cba41c2c390101ab8ad5f"
+TAG = 'v0.6.27-beta.1'
 FIXTURE_SID = '12345678-1234-1234-1234-123456789abc'
 
 
@@ -91,16 +93,11 @@ def check(payload, work):
     outer.mkdir()
     base = outer / '.local/share/t-beta'
     launcher = base / 'bin/t-beta'
-    version = base / 'versions' / TAG
-    home = version / 'home'
+    stable = work / 'stable'
+    stable.mkdir()
     control = work / 'control'
     control.mkdir()
-    suffix = hashlib.sha256(os.fsencode(version / 'runtime')).hexdigest()[:20]
-    sockets = Path('/tmp') / f't-beta-{os.getuid()}-{suffix}'
-    if os.path.lexists(sockets):
-        raise RuntimeError('Expected a new temporary beta socket directory')
-    default = f'tmux-{os.getuid()}/default'
-    original, isolated = control / default, sockets / default
+    original = control / f'tmux-{os.getuid()}/default'
     fixtures = work / 'fixture'
     fixtures.mkdir()
     env = dict(PATH=str(fixtures) + os.pathsep + os.environ['PATH'], HOME=str(outer),
@@ -115,15 +112,38 @@ def check(payload, work):
             raise RuntimeError(f'{args[0]} failed: {result.stdout[-500:]} {result.stderr[-500:]}')
         return result.stdout.strip()
 
+    def shell(command):
+        return run('zsh', '-lic', command)
+
     def panes(socket):
         return run('tmux', '-S', socket, 'list-panes', '-a', '-F',
                    '#{session_name} #{pid} #{pane_id} #{pane_pid} #{pane_dead}')
 
-    def sessions():
-        return json.loads(run(launcher, 'mcp', '--call', 'list_sessions', '{}'))
-
     installer = (sys.executable, payload / 'install-beta.py')
     activate = (*installer, '--archive', payload / 't-beta.tar.gz')
+    # Use the actual stable source at the validated baseline, including its
+    # socket protocol, and keep the fixture out of the invoking account.
+    archive = work / 'stable.tar'
+    run('git', '-C', ROOT, 'archive', '--output', archive, BASE_SHA)
+    run('tar', '-xf', archive, '-C', stable)
+    # Exercise the regular t selector with this exact candidate in the
+    # disposable copy of the stable installation.
+    staged_release = work / 'releases/download' / TAG
+    staged_release.mkdir(parents=True)
+    package = (payload / 't-beta.tar.gz').read_bytes()
+    (staged_release / 't-beta.tar.gz').write_bytes(package)
+    channel = stable / 'libexec/t_channel.py'
+    lines = channel.read_text().splitlines(keepends=True)
+    pins = {'TAG': TAG, 'REPO': work.as_uri(), 'ARCHIVE_SHA': hashlib.sha256(package).hexdigest()}
+    for i, line in enumerate(lines):
+        key, sep, _ = line.partition(' = ')
+        if sep and key in pins:
+            lines[i] = f'{key} = {pins[key]!r}\n'
+    channel.write_text(''.join(lines))
+    production = stable / 'bin/t'
+    env['PATH'] = str(stable / 'bin') + os.pathsep + env['PATH']
+    env['T_LOCAL_RC'] = str(outer / 'account.zsh')
+    (outer / '.zshrc').write_text('source ' + shlex.quote(str(stable / 't.plugin.zsh')) + '\n')
     run('cc', ROOT / 'tests/ssh/session_agent.c', '-o', fixtures / 'codex')
     (fixtures / 'gh').write_text('#!/bin/sh\nexit 1\n')
     (fixtures / 'gh').chmod(0o700)
@@ -140,11 +160,8 @@ def check(payload, work):
         run('tmux', '-S', original, '-f', '/dev/null', 'new-session', '-d', '-s',
             'dev-sentinel-8', 'exec sleep 300')
         sentinel = panes(original)
-        env.update(TMUX=f'{original},999,1', TMUX_PANE='%99')
-        run(*activate)
-        (home / '.codex').mkdir(exist_ok=True)
-        config = home / '.config/t/local.zsh'
-        config.parent.mkdir(parents=True, exist_ok=True)
+        (outer / '.codex').mkdir(exist_ok=True)
+        config = Path(env['T_LOCAL_RC'])
         config.write_text(
             f'export PATH={shlex.quote(str(fixtures))}:"$PATH"\n'
             f'DEV_REPOS[repo]={shlex.quote(str(work / "repo"))}\n'
@@ -152,32 +169,50 @@ def check(payload, work):
             f'export T_TEST_AGENT_LOG={shlex.quote(str(work / "launches"))}\n'
             'export T_TEST_AGENT_SCREEN=BETA_FIXTURE_READY T_RECOVERY_DISABLE=1\n'
             f'export T_TEST_AGENT_SECONDS=180 T_TEST_FRESH_SID={FIXTURE_SID}\n')
-        assert str(work / 'repo') in run(launcher, 'repo', 'list')
-        run(launcher, 'agent', 'background', 'start', 'cache')
-        check_sessions(sessions, [])
-        attach(launcher, env, work, '--new')
-        first = panes(isolated)
-        assert first.startswith('dev-repo-1 ') and first.endswith(' 0') and '\n' not in first
+        run(production, 'agent', 'background', 'start', 'cache')
+        cache_status = run(production, 'agent', 'background', 'status', 'cache')
+        cache_pid = cache_status.split('PID ')[1].split(',')[0]
+        assert cache_pid.isdigit()
+        attach(production, env, work, '--new')
+        existing = panes(original)
+        assert 'dev-repo-1 ' in existing and sentinel in existing
+        registered = run(production, 'repo', 'list')
+        assert str(work / 'repo') in registered
+        original_config = config.read_bytes()
+        shell('t system update --beta')
+        assert shell('t --version').splitlines()[0] == 't ' + TAG
+        assert shell('t repo list') == registered
+        listed = shell('t ls repo -w')
+        assert listed.count('repo-1') == 1 and 'sentinel' not in listed, listed
+        shell('t system update --rollback')
+        assert shell('t repo list') == registered
+        assert panes(original) == existing
+        run(*activate)
+        assert run(launcher, 'repo', 'list') == registered
+        assert config.read_bytes() == original_config
+        assert run(launcher, 'repo', 'locate', 'repo') == str(work / 'repo')
+        assert run(launcher, '--version').splitlines()[0] == 't ' + TAG
+        status = run(launcher, 'agent', 'background', 'status', 'cache')
+        assert 'Running' in status and f'PID {cache_pid}' in status
+        listed = run(launcher, 'ls', 'repo', '-w')
+        assert listed.count('repo-1') == 1 and 'sentinel' not in listed, listed
         attach(launcher, env, work, '1')
-        assert panes(isolated) == first
+        assert panes(original) == existing
         assert len((work / 'launches').read_text().splitlines()) == 1
-        listed = run(launcher, 'session', 'list', '--wait')
-        assert 'repo-1' in listed and 'sentinel' not in listed, listed
-        check_sessions(sessions, ['repo-1'])
-        run(launcher, 'agent', 'background', 'stop', 'cache')
         run(*installer, '--rollback')
         assert not os.path.lexists(launcher)
-        assert panes(original) == sentinel and panes(isolated) == first
+        assert panes(original) == existing
+        assert run(production, 'repo', 'list') == registered
+        assert 'repo-1' in run(production, 'ls', 'repo', '-w')
+        assert f'PID {cache_pid}' in run(production, 'agent', 'background', 'status', 'cache')
         run(*activate)
         assert run(launcher, '--version').splitlines()[0] == 't ' + TAG
-        assert panes(original) == sentinel and panes(isolated) == first
-        print('Verified one live agent, session discovery and both servers across rollback and reinstall.')
+        assert panes(original) == existing
+        print('Verified the existing repository, detached session and production cache across rollback.')
     finally:
-        if launcher.exists():
-            run(launcher, 'agent', 'background', 'stop', 'cache', check=False)
-        for socket in (original, isolated):
-            if socket.is_socket():
-                run('tmux', '-S', socket, 'kill-server', check=False)
+        run(production, 'agent', 'background', 'stop', 'cache', check=False)
+        if original.is_socket():
+            run('tmux', '-S', original, 'kill-server', check=False)
 
 
 if __name__ == '__main__':

@@ -1957,20 +1957,6 @@ def _fg_world(zsh, tmp_path, *, panes=None, registered=None, siblings=()):
     return env
 
 
-def test_beta_foreground_actions_ignore_unrelated_agents_but_ownership_checks_see_them(zsh, tmp_path):
-    own = zsh.home / 'code' / 'api'
-    env = _fg_world(zsh, tmp_path, registered=('own-thread', str(own)))
-    env['T_BETA_ROOT'] = str(REPO_ROOT)
-    for command in ('_dev_fg_rows', '_dev_fg_pids'):
-        result = zsh(command, **env)
-        assert result.returncode == 0 and 'own-thread' in result.stdout, result
-        assert PR_WATCH_CWD not in result.stdout and '4242' not in result.stdout
-    check = zsh('_dev_fg_rows --ownership', **env)
-    assert PR_WATCH_CWD in check.stdout and 'own-thread' in check.stdout
-    match = zsh('_dev_fg_match dotfiles-pr136:p4242', **env)
-    assert match.returncode != 0 and not match.stdout
-
-
 def test_zsh_fg_pids_labels_a_claude_with_no_registry_entry(zsh, tmp_path):
     """A send-keys-launched claude is in no registry, so its row carries sid `-` and the
     `<repo>:p<pid>` label — `<repo>` being the cwd's basename, since this worktree is no

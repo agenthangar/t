@@ -16,7 +16,7 @@ import pytest
 from _install_helpers import REPO_ROOT, _seed_worktree, git
 from test_release_install import builder, release
 
-TAG = 'v0.6.25-beta.1'
+TAG = 'v0.6.27-beta.1'
 
 
 @pytest.fixture(scope='module')
@@ -59,37 +59,28 @@ def isolated(home, *args, success=True):
     return result
 
 
-def test_beta_setup_scans_user_checkouts_but_keeps_private_settings(package, tmp_path):
+def test_beta_setup_uses_existing_account_settings(package, tmp_path):
     home = tmp_path / 'user home'
     home.mkdir()
+    repo = home / 'code/t'
+    repo.mkdir(parents=True)
+    git('init', '-q', cwd=repo)
+    # Login startup may select the production runtime first.
+    (home / '.zshrc').write_text('export T_HOME="$HOME/stable"\n')
+    registration = home / 'real-local.zsh'
+    registration.write_text(f'DEV_REPOS[project]={str(repo)!r}\n')
+    original = registration.read_bytes()
     isolated(home, sys.executable, package.parent / 'install-beta.py', '--archive', package)
     launcher = home / '.local/share/t-beta/bin/t-beta'
-    setup = [launcher, 'config', 'setup', '--dry-run']
-    assert 't config setup <directory>' in isolated(home, *setup, success=False).stderr
-    for name in ('code/t', 'config/scripts', 'other/app'):
-        repo = home / name
-        repo.mkdir(parents=True)
-        git('init', '-q', cwd=repo)
-    defaults = isolated(home, *setup)
-    assert 'DEV_REPOS[t]' in defaults.stdout and 'DEV_REPOS[scripts]' in defaults.stdout
-    assert 'DEV_REPOS[app]' not in defaults.stdout and 'skipping' not in defaults.stderr
-    explicit = isolated(home, *setup, home / 'other')
-    assert 'DEV_REPOS[app]' in explicit.stdout and 'DEV_REPOS[t]' not in explicit.stdout
-    assert not (home / 'real-local.zsh').exists()
-
-
-def test_beta_avoids_global_completion_prompt_before_zshrc(package, tmp_path, monkeypatch):
-    isolated(tmp_path, sys.executable, package.parent / 'install-beta.py', '--archive', package)
-    base = tmp_path / '.local/share/t-beta'
-    private = base / 'versions' / TAG / 'home'
-    # Ubuntu may start compinit before the private .zshrc loads the plugin.
-    # Check the startup environment even on hosts without that system zshrc.
-    monkeypatch.delenv('skip_global_compinit', raising=False)
-    (private / '.zshenv').write_text(
-        '[[ $skip_global_compinit == 1 ]] || { print -u2 "global compinit enabled"; exit 91; }\n')
-    result = isolated(tmp_path, base / 'bin/t-beta', '--version')
-    assert result.stdout.startswith('t ' + TAG + '\n')
-    assert 'compinit:' not in result.stderr
+    assert isolated(home, launcher, '--version').stdout.startswith('t ' + TAG + '\n')
+    assert 'project  ~/code/t' in isolated(home, launcher, 'repo', 'list').stdout
+    assert isolated(home, launcher, 'repo', 'locate', 'project').stdout.strip() == str(repo)
+    other = home / 'config/scripts'
+    other.mkdir(parents=True)
+    git('init', '-q', cwd=other)
+    defaults = isolated(home, launcher, 'config', 'setup', '--dry-run')
+    assert 'DEV_REPOS[scripts]' in defaults.stdout and 'DEV_REPOS[t]' not in defaults.stdout
+    assert registration.read_bytes() == original
 
 
 def session_snapshot(*slots, refreshing=False, **health):
@@ -179,14 +170,14 @@ def test_ssh_move_uses_a_stable_install_fixture(tmp_path):
     assert all(builder.runtime_file(name) or name.startswith('tests/ssh/') for name in files)
 
 
-def test_beta_isolation_and_rollback(package, tmp_path):
+def test_beta_install_and_rollback(package, tmp_path):
     home = tmp_path / 'Home with spaces'
     home.mkdir()
     (home / 'bin').mkdir()
     stable = home / 'bin/t'
     stable.write_text('existing t')
-    (home / '.zshrc').write_text('exit 95')
-    (home / 'real-local.zsh').write_text('exit 96')
+    (home / '.zshrc').write_text('export T_ACCOUNT_FIXTURE=1\n')
+    (home / 'real-local.zsh').write_text('# Existing account settings\n')
     installer = [sys.executable, package.parent / 'install-beta.py']
     args = [*installer, '--archive', package]
     isolated(home, *args)
@@ -204,13 +195,11 @@ def test_beta_isolation_and_rollback(package, tmp_path):
     assert 'install-beta.py' in isolated(home, sys.executable, runtime / 'scripts/install-release.py', success=False).stderr
     assert 'install-beta.py' in isolated(home, launcher, 'system', 'update', success=False).stderr
     assert 'install-beta.py' in isolated(home, launcher, 'system', 'integrate', success=False).stderr
-    assert 'isolated beta' in isolated(home, launcher, 'agent', 'background', 'stop', 'all', success=False).stderr
-    result = isolated(home, launcher, 'repo', 'list')
-    assert 'real-local.zsh' not in result.stdout
-    private = runtime.parent / 'home'
-    assert (private / '.zshrc').is_file()
-    sentry = private / 'session'
-    sentry.write_text('retain')
+    assert 'real-local.zsh' not in isolated(home, launcher, 'repo', 'list').stdout
+    assert not (runtime.parent / 'home').exists()
+    legacy = base / 'versions/v0.6.25-beta.1/home/session'
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text('retain')
     isolated(home, *args)
     tampered = tmp_path / 'tampered'
     tampered.write_bytes(package.read_bytes() + b'x')
@@ -220,9 +209,8 @@ def test_beta_isolation_and_rollback(package, tmp_path):
     isolated(home, *installer, '--rollback')
     assert not os.path.lexists(launcher)
     assert stable.read_text() == 'existing t'
-    assert (home / '.zshrc').read_text() == 'exit 95'
-    assert {p.name for p in home.iterdir()} == {'.local', 'bin', '.zshrc', 'real-local.zsh'}
-    assert sentry.read_text() == 'retain'
+    assert (home / '.zshrc').read_text() == 'export T_ACCOUNT_FIXTURE=1\n'
+    assert legacy.read_text() == 'retain'
     assert runtime.is_dir()
     (runtime / 'libexec/t_dev.py').unlink()
     assert 'differs' in isolated(home, *args, success=False).stderr
@@ -248,23 +236,21 @@ def test_beta_preserves_other_commands(package, tmp_path, symlink):
         assert link.read_text() == 'keep'
 
 
-def test_beta_cache_is_private_and_discovers_managed_history(package, tmp_path):
+@pytest.mark.skipif(sys.platform == 'darwin', reason='portable cache service runs on Linux')
+def test_beta_cache_discovers_existing_managed_history(package, tmp_path):
     home = tmp_path / 'private launch test'
     home.mkdir()
     installer = [sys.executable, package.parent / 'install-beta.py']
     isolated(home, *installer, '--archive', package)
     base = home / '.local/share/t-beta'
     launcher = base / 'bin/t-beta'
-    private = base / 'versions' / TAG / 'home'
     cache = [launcher, 'agent', 'background']
     assert 'Stopped' in isolated(home, *cache, 'status', 'cache').stdout
-    for action, target in [('install', 'cache'), ('start', 'all'), ('stop', 'cleanup'), ('restart', 'recovery')]:
-        assert 'isolated beta' in isolated(home, *cache, action, target, success=False).stderr
     sid = 'deadbeef-1111-4222-8333-abcdef123456'
-    for directory, title in ((home, 'Outside fixture'), (private, 'Private fixture')):
-        source = directory / '.local/state/t/agents/aider' / (sid + '.json')
+    for directory, title in ((home / 'real-state', 'Account fixture'), (home / 'other-state', 'Outside fixture')):
+        source = directory / 't/agents/aider' / (sid + '.json')
         source.parent.mkdir(mode=0o700, parents=True)
-        source.write_text(json.dumps(dict(version=1, agent='aider', cwd=str(private), sid=sid,
+        source.write_text(json.dumps(dict(version=1, agent='aider', cwd=str(home), sid=sid,
                                           chat='#### ' + title + '\n\nReply here.\n')))
         source.chmod(0o600)
     try:
@@ -282,12 +268,11 @@ def test_beta_cache_is_private_and_discovers_managed_history(package, tmp_path):
             assert [r['sid'] for r in found['results']] == [sid], found
             detail = json.loads(isolated(home, launcher, 'mcp', '--call', 'session_detail',
                                          json.dumps({'session': sid})).stdout)
-            assert detail['title'] == 'Private fixture' and detail['agent'] == 'aider'
+            assert detail['title'] == 'Account fixture' and detail['agent'] == 'aider'
             assert 'Outside fixture' not in json.dumps([found, detail])
     finally:
         isolated(home, *cache, 'stop', 'cache')
     assert 'Stopped' in isolated(home, *cache, 'status', 'cache').stdout
-    assert not (private / 'Library/LaunchAgents').exists()
     isolated(home, *installer, '--rollback')
     assert not os.path.lexists(launcher)
-    assert (private / '.local/state/t/agents/aider' / (sid + '.json')).is_file()
+    assert (home / 'real-state/t/agents/aider' / (sid + '.json')).is_file()

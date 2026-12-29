@@ -1991,8 +1991,7 @@ def _serve():
         if brew and Path(brew['opt']).resolve() != SOURCE:
             return  # A stale candidate must not claim the active opt namespace.
         # Only explicit management starts a listener or retires old workers.
-        if not os.environ.get('T_BETA_ROOT'):
-            retire_obsolete()
+        retire_obsolete()
         address = root / 'service.sock'
         address.unlink(missing_ok=True)
         with _Server(str(address), _Handler) as server:

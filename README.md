@@ -8,13 +8,10 @@ another machine over SSH.
 
 ## Install
 
-### Try the isolated beta
+### Try the beta
 
-Follow the [beta install and rollback guide](docs/beta.md) for
-[v0.6.25-beta.1](https://github.com/agenthangar/t/releases/tag/v0.6.25-beta.1).
-Use the regular `t` command. The beta keeps separate settings, agent data and
-tmux sockets. Run `t config setup` to review checkouts under `~/code` and
-`~/config`. Roll back with `t system update --rollback`.
+Follow the [beta install and rollback guide](docs/beta.md). The beta uses the
+same repositories, settings, agent data and tmux sessions as regular t.
 
 ### Stable release
 

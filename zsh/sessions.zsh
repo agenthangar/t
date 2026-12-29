@@ -640,10 +640,6 @@ _dev_fg_rows() {
   for pid in ${(@)claudes}; do
     live[$pid]=1
     [[ -n ${inslot[$pid]} || $pid == $me ]] && continue
-    # The host process table is shared across installs. Only foreground
-    # owners registered in this beta belong in its interactive session list.
-    # Keep all live processes in the read-only launch ownership check.
-    [[ -z ${T_BETA_ROOT:-} || $1 == --ownership* || -f $reg/$pid ]] || continue
     _dev_agent_nested "$pid" && continue          # part of another agent's session
     local process_comm="${_DEV_PS_COMM[$pid]:-}"
     [[ -n $process_comm && -z ${_DEV_PS_APP[$pid]:-} ]] || process_comm=$(ps -o comm= -p "$pid" 2>/dev/null)
@@ -1797,8 +1793,6 @@ _dev_fg_pids() {
   local pid cwd repo sid label agent
   for pid in ${(f)"$(ps -A -o pid,comm 2>/dev/null | awk '{n=$0; sub(/^[[:space:]]*[0-9]+[[:space:]]+/,"",n); sub(/.*\//,"",n)} n=="claude"||n=="codex"||n~/^codex-(aarch64|x86_64)-/{print $1}')"}; do
     [[ -n ${inslot[$pid]} || $pid == $me ]] && continue
-    # Never accept a foreground handle from another installation.
-    [[ -z ${T_BETA_ROOT:-} || -f $reg/$pid ]] || continue
     _dev_agent_nested "$pid" && continue          # part of another agent's session
     _dev_agent_is_client "$pid" "$(ps -o comm= -p "$pid" 2>/dev/null)" || continue
     sid= cwd=

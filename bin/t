@@ -675,11 +675,6 @@ if __name__ == "__main__":
     # Select before importing any repository helper, preserving one source for
     # this command and its login-shell children. Never change user-wide links.
     _dev_source = Path(__file__).resolve().parent.parent
-    if ((_dev_source / '.t-beta-channel').is_file() and (_dev_source / '.t-release-version').is_file()
-            and (os.environ.get('T_BETA_ROOT') != str(_dev_source)
-                 or Path.home() != _dev_source.parent / 'home')):
-        launcher = _dev_source / 'bin/t-beta'
-        os.execv(sys.executable, [sys.executable, str(launcher), *sys.argv[1:]])
     _dev = runpy.run_path(str(_dev_source / 'libexec/t_dev.py'))
     try:
         _dev_selected = (_dev_source if sys.argv[1:2] in (['__runtime-reconcile'], ['__data-migrate'])
@@ -8278,20 +8273,7 @@ def cmd_setup(cfg, args):
     host_keys = set(f_hosts) | set(cfg.hosts)
     host_targets = {_unquote(v) for v in f_hosts.values()} | set(cfg.hosts.values())
 
-    # The beta launcher keeps credentials, shell settings and registration
-    # private. Only discovery uses the invoking account's checkout folders.
-    scan_dirs = args.dirs
-    if not scan_dirs:
-        setup_home = os.environ.get("T_BETA_SETUP_HOME") if os.environ.get("T_BETA_ROOT") else None
-        if setup_home:
-            scan_dirs = [os.path.join(setup_home, name) for name in ("code", "config")
-                         if os.path.isdir(os.path.join(setup_home, name))]
-            if not scan_dirs:
-                print("t setup: no ~/code or ~/config directory. Run `t config setup <directory>`.",
-                      file=sys.stderr)
-                return 1
-        else:
-            scan_dirs = [os.path.join(HOME, "config")]
+    scan_dirs = args.dirs or [os.path.join(HOME, "config")]
     roots, wt_root = [], os.path.realpath(cfg.worktree_root)
     for d in scan_dirs:
         d = os.path.abspath(os.path.expanduser(d))
@@ -10551,8 +10533,15 @@ def _t_local_checkout(cfg, path, active):
                      "or register the t repository")
 
 
+def _is_beta_release():
+    source = Path(_t_source_root())
+    return (source / '.t-beta-channel').is_file() and (source / '.t-release-version').is_file()
+
+
 def _t_update_installation():
     """Identify only installed sources that the ordinary updater can advance."""
+    if _is_beta_release():
+        return None
     source = _t_source_root()
     try:
         brew = _t_homebrew(source)
@@ -10823,6 +10812,9 @@ def _t_check_update(force=False):
 
 def cmd_integrate(cfg, args):
     """Explicitly install t's user links and additive agent settings."""
+    if _is_beta_release():
+        print("Use install-beta.py to select the beta.", file=sys.stderr)
+        return 1
     active = _t_source_root()
     try:
         brew = _t_homebrew(active)
@@ -11060,7 +11052,7 @@ def cmd_apps(cfg, args):
 
 
 def cmd_update(cfg, args):
-    if os.environ.get('T_BETA_ROOT'):
+    if _is_beta_release():
         print("Use the new beta's install-beta.py asset to update t-beta.", file=sys.stderr)
         return 1
     if getattr(args, "all", False):
@@ -15710,7 +15702,7 @@ Run `t help issue <verb>` for flags and arguments.
                  "  t repo add    # use the current checkout, including from a subdirectory\n"
                  "\nCd and locate accept a registered alias, checkout basename or origin name.\n"
                  "Add infers the checkout directory name; --alias sets a short name.\n"
-                 "Use `t config setup [dirs ...]` to select several checkouts (default ~/config, beta ~/code and ~/config).\n")
+                 "Use `t config setup [dirs ...]` to select several checkouts (default ~/config).\n")
     if group == "remote":
         extra = ("\nTARGETS\n  t remote <family> <action> [host] [arguments] [flags]\n"
                  "  t remote session ls [host]\n"
@@ -17199,7 +17191,7 @@ EXAMPLES
     # Released workflow routes normalize in _runners_argv before parsing.
 
     sp = sub.add_parser("setup", help="register local repos and ssh hosts in T_LOCAL_RC",
-        description='Register local repositories and SSH hosts through a reviewed wizard. Scan ~/config by default. The beta scans your existing ~/code and ~/config folders. '
+        description='Register local repositories and SSH hosts through a reviewed wizard. Scan ~/config by default. '
             'Space marks entries; Enter reviews; y applies; n returns to editing; q aborts. Existing '
             'registrations are kept. Run from a shell so the plugin reloads settings. Setup never grants '
             'agent hook approval.',

@@ -98,8 +98,6 @@ def specification(agent):
 
 
 def run(*args):
-    if os.environ.get('T_BETA_ROOT'):
-        raise ValueError('System background services are unavailable in the isolated beta.')
     return subprocess.run(['launchctl', *args], capture_output=True, text=True, timeout=8)
 
 
@@ -167,7 +165,7 @@ def login_state(agent, document):
 
 
 def status(agent):
-    if sys.platform != 'darwin' or os.environ.get('T_BETA_ROOT'):
+    if sys.platform != 'darwin':
         if agent == 'cache':
             return ('Available', 'Running' if cache_request('service-status').get('pid') else 'Stopped', 'Disabled')
         return ('Unavailable', 'Unavailable', 'Unavailable')
@@ -329,14 +327,6 @@ def claim():
 
 
 def command(action, target, reinstall, interval):
-    beta = os.environ.get('T_BETA_ROOT')
-    if beta and action != 'status':
-        # The beta never registers launchd jobs. Only explicit management of
-        # its own HOME-scoped portable listener is available.
-        if (target != 'cache' or action not in ('start', 'stop', 'restart')
-                or ROOT != Path(beta) or not (ROOT / '.t-beta-channel').is_file()
-                or Path.home().resolve() != ROOT.parent / 'home'):
-            raise ValueError('System background services are unavailable in the isolated beta.')
     agents = NAMES if target in (None, 'all') else (target,)
     if action == 'status':
         with _spinner('Checking background agents'):
@@ -356,7 +346,7 @@ def command(action, target, reinstall, interval):
             if detail:
                 print('  ' + detail)
         return 0
-    if target == 'cache' and (beta or sys.platform != 'darwin'):
+    if target == 'cache' and sys.platform != 'darwin':
         with claim():
             portable_cache(action)
         return 0

@@ -1,11 +1,11 @@
-name: Isolated beta
+name: Integration beta
 on:
   push:
-    branches: [cursor/beta-0.6.25]
+    branches: [cursor/beta-0.6.27]
 permissions:
   contents: read
 concurrency:
-  group: isolated-beta-0.6.25
+  group: integration-beta-0.6.27
   cancel-in-progress: false
 jobs:
   validate:
@@ -16,7 +16,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       ref: ${{ github.sha }}
-      performance_baseline: 9707a606405cadacae46f7beeee7427f04f289b0
+      performance_baseline: d3df3df5759aee48555cba41c2c390101ab8ad5f
   desktop:
     uses: ./.github/workflows/desktop.yml
   package:
@@ -25,6 +25,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/test-runtime
         with:
@@ -37,7 +38,7 @@ jobs:
           tests/test_offline_journeys.py::test_running_session_transfers_screenshot
       - name: Check the actual beta archive in a temporary home
         run: |
-          python3 scripts/build-release.py --beta v0.6.25-beta.1 --output payload
+          python3 scripts/build-release.py --beta v0.6.27-beta.1 --output payload
           scripts/check_beta.sh payload
       - uses: actions/upload-artifact@v7
         with:
@@ -49,9 +50,9 @@ jobs:
     needs: [validate, desktop, package]
     if: >-
       github.repository == 'agenthangar/t' &&
-      github.ref == 'refs/heads/cursor/beta-0.6.25' &&
+      github.ref == 'refs/heads/cursor/beta-0.6.27' &&
       needs.validate.outputs.sha == github.sha &&
-      startsWith(github.event.head_commit.message, 'Publish v0.6.25-beta.1 after full validation')
+      startsWith(github.event.head_commit.message, 'Publish v0.6.27-beta.1 after full validation')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -81,6 +82,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/test-runtime
         with:
@@ -92,7 +94,7 @@ jobs:
       - name: Download public assets
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download v0.6.25-beta.1 --dir published --repo agenthangar/t
+        run: gh release download v0.6.27-beta.1 --dir published --repo agenthangar/t
       - name: Verify public asset bytes and rollback
         run: |
           diff -qr payload published

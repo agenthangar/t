@@ -10,10 +10,10 @@ import subprocess
 from scripts import release
 
 REPO = 'agenthangar/t'
-BRANCH = 'cursor/beta-0.6.25'
-BASE = 'v0.6.24'
-BASE_SHA = '9707a606405cadacae46f7beeee7427f04f289b0'
-TAG = 'v0.6.25-beta.1'
+BRANCH = 'cursor/beta-0.6.27'
+BASE = 'v0.6.26'
+BASE_SHA = 'd3df3df5759aee48555cba41c2c390101ab8ad5f'
+TAG = 'v0.6.27-beta.1'
 NAMES = ('t-beta.tar.gz', 'install-beta.py', 'SHA256SUMS')
 
 

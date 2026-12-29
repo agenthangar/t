@@ -4,7 +4,7 @@
   "profiles": {
     "rail": {
       "tests": [
-        "tests/test_channel.py::test_beta_setup_discovers_checkout_outside_private_home",
+        "tests/test_onboarding_pty.py::test_real_setup_review_is_required_before_install_and_registration",
         "tests/test_tui.py::test_air_unicode_check_gutter_and_physical_frame_budget",
         "tests/test_tui.py::test_shared_picker_keeps_focus_and_primary_action_visible",
         "tests/test_tui.py::test_picker_notice_keeps_focused_choice_visible",

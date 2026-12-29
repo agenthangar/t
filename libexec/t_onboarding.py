@@ -380,15 +380,14 @@ def _collect(cfg, api, dialog, discovery, state=None, *, back=False):
             "clones": clones, "aliases": proposals, "hosts": hosts}
 
 
-def _private_shell():
+def _beta_release():
     root = Path(__file__).resolve().parents[1]
-    return (os.environ.get("T_BETA_ROOT") == str(root) and (root / ".t-beta-channel").is_file()
-            and Path.home().resolve() == root.parent / "home")
+    return (root / ".t-beta-channel").is_file() and (root / ".t-release-version").is_file()
 
 
 def _review(plan, api):
-    if _private_shell():
-        lines = ["Use the private beta settings.",
+    if _beta_release():
+        lines = ["Use the existing account settings.",
                  "  Keep the existing shell links, agent hooks and instructions unchanged."]
     else:
         lines = ["Connect t to this account:",
@@ -449,7 +448,7 @@ def _apply(cfg, api, discovery, plan):
     _complete(plan["agent"], completed=False)
     if plan["steps"] and api["_install_walk"](plan["steps"]):
         return 1
-    if not _private_shell() and api["cmd_integrate"](cfg, argparse.Namespace()):
+    if not _beta_release() and api["cmd_integrate"](cfg, argparse.Namespace()):
         return 1
     api["_host_refresh_config"]()
     current = api["Config"]()

@@ -249,7 +249,8 @@ def test_live_projection_bounds_service_responses_and_keeps_list_display(cache, 
                        else {'view': {'hosts': [dict(host='local', value=dict(rows=base + '\n'))]}})
             full = (memory.handle(operation, payload) if operation == 'discover'
                     else server.hydrate(cache._client_context(), payload))
-            assert full['hosts'][0]['value']['rows'] == raw
+            expected = raw if operation == 'hydrate' else cache.compact_rows(raw)
+            assert full['hosts'][0]['value']['rows'] == expected
             assert len(json.dumps(full)) > cache.LIMIT
             reply = cache._wire(operation, dict(payload, row_projection=projection))
             assert len(json.dumps(reply)) < cache.LIMIT

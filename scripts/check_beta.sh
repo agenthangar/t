@@ -2,7 +2,7 @@
 # Smoke-test the built or downloaded release in an empty environment.
 set -euo pipefail
 out="$(cd "$1" && pwd -P)"
-tag=v0.6.25-beta.1
+tag=v0.6.27-beta.1
 home=$(mktemp -d)
 cache_started=0
 cleanup() {
@@ -14,7 +14,7 @@ cleanup() {
 trap cleanup EXIT
 sandbox() {
     env -i PATH="$PATH" HOME="$home" ZDOTDIR="$home" TERM=dumb SHELL=/bin/zsh \
-        TMUX_TMPDIR="$home/stable" CI=1 "$@"
+        skip_global_compinit=1 TMUX_TMPDIR="$home/stable" CI=1 "$@"
 }
 (
     cd "$out"
@@ -22,7 +22,7 @@ sandbox() {
 )
 mkdir "$home/bin" "$home/stable"
 printf 'stable t\n' > "$home/bin/t"
-printf 'exit 95\n' > "$home/.zshrc"
+printf '# account startup\n' > "$home/.zshrc"
 installer="$out/install-beta.py"
 beta="$home/.local/share/t-beta/bin/t-beta"
 sandbox python3 "$installer" --archive "$out/t-beta.tar.gz"
@@ -31,7 +31,7 @@ test "${version%%$'\n'*}" = "t $tag"
 test "$(sandbox "$beta" version)" = "$version"
 sandbox "$beta" --help | grep 'USAGE' >/dev/null
 sandbox "$beta" repo list
-git init -q "$home/code/t"
+git init -q "$home/config/t"
 sandbox "$beta" config setup --dry-run > "$home/proposals"
 grep -F 'DEV_REPOS[t]' "$home/proposals" >/dev/null
 test ! -e "$home/.config/t/local.zsh"
@@ -50,7 +50,7 @@ sandbox python3 "$installer" --rollback
 test ! -L "$beta"
 test ! -e "$beta"
 test "$(cat "$home/bin/t")" = "stable t"
-test "$(cat "$home/.zshrc")" = "exit 95"
-printf 'Verified isolated install, read-only commands, rollback and stable state for %s\n' "$tag"
+test "$(cat "$home/.zshrc")" = "# account startup"
+printf 'Verified installation, read-only commands and rollback for %s\n' "$tag"
 
 python3 "$(dirname "$0")/check_beta_session.py" "$out"

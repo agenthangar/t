@@ -16,12 +16,7 @@ _t_load_plugin() {
   local entry="${${(%):-%x}:A}" bin resolved common selected
   # %x in a function is its definition file; resolve that file, not a cached root.
   entry="${${(%):-%x}:A}"
-  if [[ -f ${entry:h}/.t-beta-channel && -f ${entry:h}/.t-release-version ]]; then
-    if [[ ${T_BETA_ROOT:-} != ${entry:h} || $HOME != ${entry:h:h}/home ]]; then
-      print -u2 -- 'Run the installed t-beta command to use the isolated beta.'
-      return 1
-    fi
-  elif [[ -r ${entry:h}/libexec/t_dev.py ]]; then
+  if [[ -r ${entry:h}/libexec/t_dev.py ]]; then
     bin=$(whence -p t 2>/dev/null)
     resolved="${bin:A:h:h}"
     if [[ -n $bin && -r $resolved/libexec/t_dev.py ]]; then
