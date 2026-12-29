@@ -2,7 +2,7 @@
 """Select a verified t prerelease without replacing the existing installation.
 
 Only the small, self-contained dispatcher is copied onto PATH. In particular,
-rollback runs in the original home, even if the beta payload has gone missing.
+rollback works even if the beta payload has gone missing.
 """
 import fcntl
 import gzip
@@ -18,17 +18,14 @@ import sys
 import tarfile
 import tempfile
 
-TAG = "v0.6.25-beta.1"
-COMMIT = "c325e5051088d25219a14bbcc47e9894adf9df42"
-ARCHIVE_SHA = "ac589a62552eec78b48ef163deb9366b877b1511d870418810b94dc399a2bf5d"
+TAG = "v0.6.27-beta.1"
+COMMIT = "3900c50e790fa680ccdd549edd8773d3e201aec9"
+ARCHIVE_SHA = "e71a1f77a62af7e009d4b6fa1765933b71779409ff07f23dde1bfeabe44d9a20"
 # gzip output can differ between platforms. The normalized tar must match.
-TAR_SHA = "6ee1735b876e56bb639391f17d6eda78ffdfbbbdf0cb0ed5031f15e06a675ff1"
+TAR_SHA = "87f6aa4ddb377e4a21560dcfd11e6f3050367ec1f6e4f38d7982e048f546f46e"
 REPO = "https://github.com/agenthangar/t"
 ROOT = Path(__file__).resolve().parents[1]
 BASE = ".local/share/t/channels/beta"
-# Login shells can put a system Homebrew prefix ahead of an inherited PATH.
-# Match the pinned release's private startup file after /etc/zprofile runs.
-PRIVATE_SHELL = b'export PATH="$T_BETA_ROOT/bin:$PATH"\nsource "$T_BETA_ROOT/t.plugin.zsh"\n'
 BEGIN = b"# >>> t beta >>>"
 END = b"# <<< t beta <<<"
 BLOCK = BEGIN + b'''
@@ -39,8 +36,11 @@ if [[ -x "$HOME/@base@/active/bin/t" ]]; then
     precmd_functions=("${(@)precmd_functions:#_t_reload_if_moved}")
   fi
   export PATH="$HOME/@base@/active/bin:$PATH"
+  if [[ -r "$HOME/@base@/@tag@/runtime/t.plugin.zsh" ]]; then
+    source "$HOME/@base@/@tag@/runtime/t.plugin.zsh"
+  fi
 fi
-'''.replace(b'@base@', BASE.encode()) + END + b"\n"
+'''.replace(b'@base@', BASE.encode()).replace(b'@tag@', TAG.encode()) + END + b"\n"
 NEXT = "Open a new terminal and run t --version."
 EDITED = "The beta entry in .zshrc was edited. Nothing changed.\nRestore the managed entry and retry."
 
@@ -105,12 +105,6 @@ def prepare(base, checkout):
         if not ready(staged):
             raise ValueError("Invalid beta release. Nothing changed.")
         target = private(base / TAG)
-        shell = private(target / "home") / ".zshrc"
-        if not os.path.lexists(shell):
-            with shell.open("xb") as stream:
-                stream.write(PRIVATE_SHELL)
-        if not shell_ready(target):
-            raise ValueError("The private beta .zshrc was edited. Nothing changed.")
         runtime = target / "runtime"
         if os.path.lexists(runtime):
             if (runtime.is_symlink() or not ready(runtime)
@@ -128,12 +122,6 @@ def ready(runtime):
             and (runtime / "t.plugin.zsh").is_file()
             and (runtime / ".t-release-version").read_text().strip() == TAG
             and all(os.access(runtime / name, os.X_OK) for name in ("bin/t", "bin/t-beta")))
-
-
-def shell_ready(target):
-    shell = target / "home/.zshrc"
-    return (not shell.parent.is_symlink() and not shell.is_symlink()
-            and shell.is_file() and shell.read_bytes() == PRIVATE_SHELL)
 
 
 def read_profile(path):
@@ -199,13 +187,13 @@ def select(base, profile, rollback, checkout):
     if os.path.lexists(active):
         state, remaining = checked_entry(active, profile, text)
         if not rollback:
-            if not ready(base / TAG / "runtime") or not shell_ready(base / TAG):
+            if not ready(base / TAG / "runtime"):
                 raise ValueError("Beta files are missing. Run t system update --rollback first.")
             print("This beta is already selected.")
             print(NEXT)
             return
         with tempfile.TemporaryDirectory(dir=base) as tmp:
-            # Keep both the runtime and the private home for running processes.
+            # Keep the runtime for running processes.
             retired = Path(tmp) / "retired"
             active.rename(retired)
             try:
@@ -278,9 +266,9 @@ def change(*, rollback=False, checkout=False):
 
 
 def dispatch(args):
-    """Handle the channel controls before the isolated launcher replaces HOME."""
+    """Keep channel controls available even without the selected runtime."""
     if args in (["system", "integrate"], ["integrate"]):
-        print("The beta uses a private shell. Run t system update --rollback before integrating stable t.",
+        print("Run t system update --rollback before integrating stable t.",
               file=sys.stderr)
         return 1
     if args[:2] == ["system", "update"] or args[:1] == ["update"]:
@@ -293,10 +281,12 @@ def dispatch(args):
             return 2 if flags else 1
     elif args not in (["help", "system", "update"], ["help", "update"]):
         runtime = ROOT.parent / TAG / "runtime"
-        if not ready(runtime) or not shell_ready(runtime.parent):
+        if not ready(runtime):
             print("Beta files are missing. Run t system update --rollback.", file=sys.stderr)
             return 1
-        os.execv(sys.executable, [sys.executable, str(runtime / "bin/t-beta"), *args])
+        # The login shell already loaded the beta plugin. Use its executable
+        # directly so shell commands such as t repo cd run in the caller.
+        os.execv(sys.executable, [sys.executable, str(runtime / "bin/t"), *args])
     print("USAGE\n  t system update --beta | --rollback\n\n"
           "  --beta      Keep the verified beta selected for new zsh terminals.\n"
           "  --rollback  Restore the previous t and keep beta data.")

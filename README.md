@@ -55,7 +55,7 @@ for dependencies and shell setup details.
 Both stable and beta use `t`. If an older beta is active, run
 `t system update --rollback` and open a new zsh terminal first.
 Install the regular Homebrew formula above, or run `brew upgrade agenthangar/tap/t` if you have an older formula. Then select
-the [verified beta](https://github.com/agenthangar/t/releases/tag/v0.6.25-beta.1):
+the [verified beta](https://github.com/agenthangar/t/releases/tag/v0.6.27-beta.1):
 
 ```sh
 t system update --beta
@@ -70,32 +70,24 @@ cd t-src
 ./install.sh --beta
 ```
 
-Open a **new zsh terminal** and run `t --version`. Expect `t v0.6.25-beta.1`.
+Open a **new zsh terminal** and run `t --version`. Expect `t v0.6.27-beta.1`.
 The installer adds a managed entry to `${ZDOTDIR:-$HOME}/.zshrc` and preserves
 your previous installation. If the new flags are missing, use `type -a t` and
 `t --version` to check which copy your shell selected.
 
-The beta starts with separate settings, sign-ins, history and tmux sockets.
-Run `t config setup` to review checkouts in your existing `~/code` and
-`~/config` folders. Press Space to select, Enter to review and y to save.
-Check the result with `t repo list`. To register just one checkout, use
-`t repo add "$HOME/code/t"`. Stable settings stay unchanged.
-Use a disposable clone for testing. Repositories and external services you
-choose can still be changed. For session search, start the private cache
-with `t agent background start cache`. It does not start at login.
+The beta uses your existing repositories, settings, sign-ins, history, cache and
+tmux sessions. Check them with `t repo list` and `t ls t -w`, substituting your
+repository alias. A fresh account can register checkouts with `t config setup ~/code`.
 
-**Roll back from either installation** with the same command. If you started
-the private cache, run `t agent background stop cache` first.
+**Roll back from either installation** with the same command.
 
 ```sh
 t system update --rollback
 ```
 
-Open another zsh terminal and check `t --version` again. Rollback works offline,
-removes the managed selection and keeps beta data under
-`~/.local/share/t/channels/beta/`. If you started without a previous installation,
-install the stable formula after rollback. The original prerelease archive
-installer has its own data directory and is left alone.
+Open a new zsh terminal and check `t --version`. Rollback works offline and
+restores your previous installation. Changes to shared settings and repositories
+persist. Earlier private beta homes remain under `~/.local/share/t/channels/beta/`.
 
 ## Work from anywhere
 
@@ -1656,8 +1648,7 @@ its alias; `--alias NAME` overrides it. Repeating the command reuses the existin
 registration. `--dry-run` previews it. Add changes only local registration; it
 preserves branches, files and remotes and does not clone onto other hosts.
 
-`t config setup` scans `~/config` by default. The beta scans your existing
-`~/code` and `~/config` folders. To choose another folder, run setup with its path,
+`t config setup` scans `~/config` by default. To choose another folder, run setup with its path,
 for example `t config setup ~/code`. In `t config open` → Repositories → Register
 repo, the path starts at `~/config` and the alias is suggested from the checkout.
 Changes in that menu stay pending until you review and save.
@@ -1733,7 +1724,7 @@ patch when main has unreleased commits and passing Linux CI, then updates Homebr
 ```sh
 t --version       # version, active source path/branch, and current worktree
 t system update --check   # check now for a newer release
-t system update --beta    # choose the isolated beta in new zsh terminals
+t system update --beta    # choose the beta in new zsh terminals
 t system update --rollback  # restore the previous installation and keep beta data
 t system update           # latest tagged release; Git installs update main instead
 t system update --all     # this machine, then every registered SSH host

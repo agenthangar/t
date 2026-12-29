@@ -466,7 +466,7 @@ to another target automatically.
 `t system update --beta` and `t system update --rollback` are explicit local
 actions. Print the selection, the managed startup change and the next command.
 Leave the calling shell, existing installations and live sessions alone.
-The private beta setup review omits host integrations. A failed download,
+The beta uses the account registry and session runtime. Setup review omits host integrations. A failed download,
 unexpected tag or altered startup entry must leave the previous selection intact.
 Try both directions with `python3 scripts/preview_channel.py` in a disposable
 home. Add `--checkout` to build the pinned Git tag instead of downloading the
@@ -1718,9 +1718,7 @@ a no-op. Linked/session worktrees and conflicting aliases or checkout directory
 names are rejected. The config repository menu asks for a path (default
 `~/config`), suggests its directory name as the alias, and retains review before
 save. `t config setup [dirs ...]` defaults to scanning `~/config`.
-The isolated beta scans the invoking account's existing `~/code` and `~/config`
-folders instead. Explicit directories take precedence. Setup still reads SSH
-hosts and writes registrations inside the private beta home.
+Explicit directories take precedence. Setup reads SSH hosts and writes registrations in the account configuration.
 Successful setup (including no-op and dry-run) prints CLI `/hooks` guidance
 when t's Codex hook is registered.
 This is informational output within the existing wizard/detail modes: no new
