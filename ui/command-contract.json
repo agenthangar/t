@@ -3242,7 +3242,7 @@
       "tests": [
         "tests/test_t.py::test_setup_items_full_structure",
         "tests/test_repo_add.py::test_setup_defaults_to_config",
-        "tests/test_channel.py::test_beta_setup_discovers_checkout_outside_private_home",
+        "tests/test_channel.py::test_beta_setup_uses_account_registry",
         "tests/test_checkout.py::test_setup_explains_cli_hook_review"
       ],
       "modes": {

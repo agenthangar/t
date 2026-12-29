@@ -42,26 +42,15 @@ def channel(tmp_path, monkeypatch):
     mod.REPO = tmp_path.as_uri()
     payload = tmp_path / "releases/download" / mod.TAG / "t-beta.tar.gz"
     payload.parent.mkdir(parents=True)
-    # A tiny stand-in for the published launcher. It exercises the same private
-    # login shell, including the possibility of a different t earlier on PATH.
-    launcher = b'''import os, sys
-from pathlib import Path
-root = Path(__file__).resolve().parents[1]
-home = root.parent / 'home'
-env = dict(os.environ, HOME=str(home), ZDOTDIR=str(home), T_BETA_ROOT=str(root),
-           XDG_CONFIG_HOME=str(home / '.config'), XDG_CACHE_HOME=str(home / '.cache'),
-           XDG_DATA_HOME=str(home / '.local/share'), XDG_STATE_HOME=str(home / '.local/state'),
-           CODEX_HOME=str(home / '.codex'), CLAUDE_CONFIG_DIR=str(home / '.claude'))
-if sys.argv[1:3] == ['config', 'setup'] or sys.argv[1:2] == ['setup']:
-    env['T_BETA_SETUP_HOME'] = str(Path.home().resolve())
-os.execvpe('zsh', ['zsh', '-lic', 't "$@"', 't', *sys.argv[1:]], env)
-'''
+    # A stub archive for the selector. The setup fixture below replaces
+    # the executable and plugin with the real worktree versions.
+    launcher = b'#!/bin/sh\nexec "$(dirname "$0")/t" "$@"\n'
     with tarfile.open(payload, "w:gz") as tar:
         for name, data in {
             ".t-release-version": mod.TAG.encode(), ".t-beta-channel": b"beta",
-            "libexec/t_onboarding.py": b"# Packaged private onboarding\n",
+            "libexec/t_onboarding.py": b"# Packaged onboarding\n",
             "t.plugin.zsh": b't() { command t "$@"; }\n',
-            "bin/t": f"#!/bin/sh\necho t {mod.TAG}\n".encode(), "bin/t-beta": launcher,
+            "bin/t": f"#!/usr/bin/env python3\nprint('t {mod.TAG}')\n".encode(), "bin/t-beta": launcher,
         }.items():
             info = tarfile.TarInfo("t/" + name)
             info.size = len(data)
@@ -112,7 +101,7 @@ def test_single_t_command(channel):
     assert "--beta" in help_text and "--rollback" in help_text
     selected = zsh("t system update --beta")
     assert f"Selected t {c.m.TAG}" in selected and "t --version" in selected
-    assert (c.root / "runtime/libexec/t_onboarding.py").read_bytes() == b"# Packaged private onboarding\n"
+    assert (c.root / "runtime/libexec/t_onboarding.py").read_bytes() == b"# Packaged onboarding\n"
     assert "t-beta" not in selected
     assert c.rc.read_bytes() == original + b"\n" + c.m.BLOCK
     assert c.rc.stat().st_mode & 0o777 == 0o640
@@ -121,7 +110,9 @@ def test_single_t_command(channel):
     assert zsh("t --version; command t --version").splitlines() == ["t " + c.m.TAG] * 2
     assert "already selected" in zsh("t system update --beta")
     assert "--rollback" in zsh("t system update --help")
-    marker = c.root / "home/preserved"
+    assert not (c.root / "home").exists()
+    marker = c.base / "v0.6.25-beta.1/home/preserved"
+    marker.parent.mkdir(parents=True)
     marker.write_text("beta data")
     c.payload.unlink()
     (c.root / "runtime").rename(c.root / "offline")
@@ -134,29 +125,38 @@ def test_single_t_command(channel):
 
 @pytest.mark.parametrize(("cwd", "command"), [
     pytest.param(".", "t config setup", id="home"),
-    pytest.param("code", "t config setup", id="code"),
-    pytest.param(".", 't config setup "$HOME/code"', id="explicit-root"),
+    pytest.param("config", "t config setup", id="config"),
+    pytest.param(".", 't config setup "$HOME/config"', id="explicit-root"),
 ])
-def test_beta_setup_discovers_checkout_outside_private_home(channel, cwd, command):
+def test_beta_setup_uses_account_registry(channel, cwd, command):
     c = channel
-    repo = c.home / "code/t"
+    repo = c.home / "config/t"
     repo.mkdir(parents=True)
     git("init", "-q", cwd=repo)
+    local = c.home / ".config/t/local.zsh"
+    local.parent.mkdir(parents=True)
+    existing = c.home / "existing"
+    existing.mkdir()
+    git("init", "-q", cwd=existing)
+    local.write_text(f'DEV_REPOS[existing]="{existing}"\n')
     assert c.m.change() == 0
-    # Keep the isolated launcher, but run the actual wizard in place of the version stub.
+    # Exercise the account registry and the actual setup wizard.
     _seed_worktree(c.root / "runtime")
-    assert "t config setup" in run("zsh", "-lic", "t repo list")
+    assert "existing" in run("zsh", "-lic", "t repo list")
 
     status, screen = run_terminal(
         ["zsh", "-lic", command], dict(os.environ, TERM="xterm-256color"),
         c.home / cwd, (200, 32),
-        [("code/t", b" \r"), ("APPLY CHANGES", b"y"),
+        [("config/t", b" \r"), ("APPLY CHANGES", b"y"),
          ("Create an editable instruction profile", b"n\r")],
     )
     assert status == 0, screen
     assert run("zsh", "-lic", "t repo locate t").strip() == str(repo)
-    assert (c.root / "home/.config/t/local.zsh").is_file()
-    assert not (c.home / ".config/t/local.zsh").exists()
+    assert (c.home / ".config/t/local.zsh").is_file()
+    assert not (c.root / "home").exists()
+    assert run("zsh", "-lic", "t repo cd t && pwd").strip() == str(repo)
+    assert c.m.change(rollback=True) == 0
+    assert (c.home / ".config/t/local.zsh").is_file()
 
 
 def test_verification_failure(channel, capsys):
@@ -274,13 +274,13 @@ def test_interrupted_profile_changes_restore_selection(channel, monkeypatch):
         assert (c.base / "active/bin/t").is_file() == rollback
 
 
-def test_private_shell_cannot_fall_through_to_stable(channel):
+def test_missing_runtime_cannot_fall_through_to_stable(channel):
     c = channel
     assert c.m.change() == 0
     entry = c.base / "active/bin/t"
     assert "--rollback" in run(entry, "system", "update", ok=False)
-    assert "private shell" in run(entry, "system", "integrate", ok=False)
-    (c.root / "home/.zshrc").write_text("# edited")
+    assert "--rollback" in run(entry, "system", "integrate", ok=False)
+    (c.root / "runtime/bin/t").unlink()
     assert "--rollback" in run(entry, "--version", ok=False)
     assert c.m.change() == 1
     assert c.m.change(rollback=True) == 0
