@@ -9535,6 +9535,36 @@ def _t_update_result(args, status, source=None, previous_sources=()):
     return runtime_result
 
 
+def _t_check_checkout_path(root):
+    """Compare external commands without running another t or trusting shell functions."""
+    managed = os.path.join(HOME, "bin", "t")
+    expected = os.path.realpath(os.path.join(root, "bin", "t"))
+    paths = {"current PATH": shutil.which("t")}
+    zsh = shutil.which("zsh")
+    if zsh:
+        # Login profiles can prepend package-manager directories and print banners.
+        try:
+            with _spinner("Checking t on PATH"):
+                probe = subprocess.run(
+                    [zsh, "-lc", 'print -r -- "t-path:$(whence -p t)"'],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    timeout=3, check=True,
+                )
+            lines = probe.stdout.splitlines()
+            if lines and lines[-1].startswith(b"t-path:"):
+                paths["zsh login"] = os.fsdecode(lines[-1][len(b"t-path:"):]) or None
+            else:
+                print("t update: could not check zsh login PATH", file=sys.stderr)
+        except (OSError, subprocess.SubprocessError):
+            print("t update: could not check zsh login PATH", file=sys.stderr)
+    for scope, path in paths.items():
+        if path and os.path.realpath(path) == expected:
+            continue
+        actual = f"uses {path!r}" if path else "cannot find t"
+        print(f"t update: {scope} {actual}. Put {os.path.dirname(managed)!r} first on PATH.",
+              file=sys.stderr)
+
+
 def _t_update_linked(root):
     link = os.path.join(HOME, "bin", "t")
     return (os.path.islink(link) and
@@ -9762,6 +9792,7 @@ def _cmd_update_t(cfg, args):
     latest = _t_git(canonical, "rev-parse", "origin/main")
     pending = _t_update_pending(canonical)
     if before and before == latest and _t_update_linked(canonical) and not pending.exists():
+        _t_check_checkout_path(canonical)
         return _t_update_result(args, "up to date", canonical)
     # A failed/interrupted reconciliation must be retried even after HEAD moved.
     try:
@@ -9777,9 +9808,10 @@ def _cmd_update_t(cfg, args):
     result = _t_relink(canonical, quiet=True)
     if result == 0:
         pending.unlink(missing_ok=True)
+        _t_check_checkout_path(canonical)
         result = _t_update_result(args, "updated", canonical)
     if result == 0 and local is not None:
-        print(f"t now uses local checkout {canonical}; future t update calls update its main branch.")
+        print(f"Linked local checkout {canonical} at ~/bin/t.")
     return result
 
 
@@ -15898,7 +15930,9 @@ PERIODIC CHECKS
   hooks or settings. Each worktree automatically uses its own CLI and shell helpers;
   outside it, the normal installation is used. Child helpers retain their source.
   --local [PATH] switches any installation to a local t
-  checkout, updating canonical main and relinking user commands. --all updates this
+  checkout, updating canonical main and relinking user commands. Checkout updates
+  warn if PATH or a zsh login shell selects a different t or cannot find it.
+  --all updates this
   machine and every registered SSH host sequentially; failures are reported while
   other hosts continue.
 

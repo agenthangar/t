@@ -1742,6 +1742,11 @@ t system update --local   # switch to the registered/local t checkout and update
 t system update --local ~/code/t  # select a checkout explicitly, including from Homebrew
 ```
 
+After a checkout update, `t` warns if the current PATH or a noninteractive zsh
+login shell selects another executable or cannot find `t`. Check the order with
+`type -a t` and `zsh -lc 'whence -pa t'`. To prefer the checkout in login shells,
+put `export PATH="$HOME/bin:$PATH"` after package manager setup in `~/.zprofile`.
+
 If shell startup was interrupted and `t open` reports that it reached `bin/t`,
 reload the installed shell integration in your current zsh:
 
