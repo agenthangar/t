@@ -2565,7 +2565,7 @@ _t_push() {
   if [[ -n $self_sid && -z $pick ]]; then
     sid=$self_sid; cwd=$PWD                        # current-session mode (claude or codex)
     agent=$(_dev_self_agent); agent=${agent:-claude}
-    if [[ $agent == (opencode|aider) ]]; then
+    if [[ $agent == (opencode|aider|ori) ]]; then
       print -u2 't push: exit this agent first, then run t session resume'
       return 1
     fi
@@ -2794,7 +2794,7 @@ _t_pop() {
 # (you'd worked there more recently) it's preserved rather than clobbered.
 _tbeam_sync_transcript() {
   local cwd="$1" host="$2" agent="${3:-claude}" sid="${4:-}"
-  if [[ $agent == (opencode|aider) ]]; then
+  if [[ $agent == (opencode|aider|ori) ]]; then
     print -u2 't: use t session move for managed conversations'
     return 1
   fi
@@ -2823,7 +2823,7 @@ _tbeam_sync_transcript() {
 # beam flows.
 _tbeam_pull_transcript() {
   local cwd="$1" host="$2" agent="${3:-claude}" sid="${4:-}"
-  if [[ $agent == (opencode|aider) ]]; then
+  if [[ $agent == (opencode|aider|ori) ]]; then
     print -u2 't: use t session move for managed conversations'
     return 1
   fi
@@ -3252,7 +3252,7 @@ _t_beam() {
   if [[ -n ${T_MOVE_EXPECT_ROW:-} ]]; then
     local -a selected_fields=("${(@ps:\t:)T_MOVE_EXPECT_ROW}")
     sid=$selected_fields[1]; cwd=$selected_fields[2]; agent=$selected_fields[7]
-    [[ $sid_arg == "$sid" && $agent == (claude|codex|opencode|aider) ]] || {
+    [[ $sid_arg == "$sid" && $agent == (claude|codex|opencode|aider|ori) ]] || {
       print -u2 't session move: selected session changed or closed; select it again'; return 1;
     }
   elif [[ -n $repo_arg && -n $slot_arg && -z $pick ]]; then

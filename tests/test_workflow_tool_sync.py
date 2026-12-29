@@ -14,7 +14,7 @@ def tool_model(w, document, tool, model):
     return w['with_tool_document'](document, tool, scoped)
 
 
-@pytest.mark.parametrize('agent', ('opencode', 'aider'))
+@pytest.mark.parametrize('agent', ('opencode', 'aider', 'ori'))
 def test_managed_instructions_round_trip_uses_native_model(sync, tmp_path, agent):
     w = sync.workflow()
     before = w['defaults']()
@@ -31,7 +31,7 @@ def test_managed_instructions_round_trip_uses_native_model(sync, tmp_path, agent
     assert 'Use the checked-out repository' not in w['render'](document, 'codex')
     assert not sync.launch_settings(agent, str(tmp_path))
     assert not w['main_session_settings'](w['effective'](before), agent)
-    with pytest.raises(ValueError, match='inside OpenCode or Aider'):
+    with pytest.raises(ValueError, match='inside OpenCode, Aider or Ori'):
         tool_model(w, document, agent, 'not-supported')
 
 

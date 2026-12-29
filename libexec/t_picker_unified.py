@@ -20,7 +20,7 @@ MAX_TITLE_WIDTH = 72
 _TABLE_COLUMNS = (('PRS', 3, 28, 1), ('REPO', 5, 16, 1), ('SLOT', 5, 5, 2),
                   ('AGENT', 6, 6, 2), ('HOST', 5, 16, 2), ('LAST TURN', 16, 16, 2))
 RESUME_AGENTS = {'codex': ('>_', 'agent-codex'), 'claude': ('*', 'agent-claude'),
-                 'cursor': ('<>', 'key'), 'opencode': ('OC', 'progress'), 'aider': ('AD', 'positive')}
+                 'cursor': ('<>', 'key'), 'opencode': ('OC', 'progress'), 'aider': ('AD', 'positive'), 'ori': ('OR', 'heading')}
 PR_SYMBOLS = {'OPEN': '○', 'DRAFT': '◌', 'CONFLICT': '!', 'MERGED': '↴', 'CLOSED': '×', 'UNKNOWN': '?'}
 PR_PREVIEW = 'pr-preview-visible'
 _PR_REFERENCE = re.compile(r'([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+#[1-9][0-9]*):(' + '|'.join(PR_SYMBOLS) + ')')

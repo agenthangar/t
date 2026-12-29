@@ -46,7 +46,7 @@ _SORT = runpy.run_path(str(Path(__file__).with_name('t_session_sort.py')))
 SORT_MODES = tuple(_SORT['SAVED_SORTS'])
 _THEME = runpy.run_path(str(Path(__file__).with_name('t_picker_theme.py')))
 
-AGENT_GLYPHS = {'codex': '⬡', 'claude': '✱', 'opencode': 'OC', 'aider': 'AD', 'slot': '·', 'revision': '·'}
+AGENT_GLYPHS = {'codex': '⬡', 'claude': '✱', 'opencode': 'OC', 'aider': 'AD', 'ori': 'OR', 'slot': '·', 'revision': '·'}
 
 SID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,199}\Z')
 REPO_IDENTITY = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*\Z')
@@ -2522,6 +2522,13 @@ class HistoryCommand:
         after = source.lstat()
         if (before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns) or source.read_bytes() != original:
             raise HistoryError('selected transcript changed during verification; no session started')
+        if row['agent'] == 'ori':
+            # The original private marker is already in place. Never import a copy.
+            path = MANAGED['path_for']('ori', row['sid'])
+            if source.resolve() != path.resolve():
+                raise HistoryError('Resume Ori Code on its original host and worktree')
+            _LIFECYCLE['native_preflight']('ori', row['sid'], destination)
+            return path
         if row['agent'] in MANAGED['AGENTS']:
             try:
                 return Path(MANAGED['install'](row['agent'], row['sid'], data))
@@ -2693,6 +2700,8 @@ class HistoryCommand:
             raise HistoryError('repository identity changed before resume')
         association, revision = self.revision(row)
         original_tip, reason = self.original_workspace(alias, row, owners)
+        if row['agent'] == 'ori' and (not original_tip or row.get('_transfer')):
+            raise HistoryError('Resume Ori Code on its original host and worktree')
         if self.local_open and not original_tip:
             raise HistoryError(reason + ' Select the saved conversation with t session resume.')
         retry = row.get('_retry_destination') if fresh is None else None

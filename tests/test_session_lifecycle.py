@@ -522,10 +522,10 @@ def test_public_close_timeout_requires_separate_force_choice_on_original_termina
     assert recorded['reason'] == ('Explicit close or transfer' if force else 'Waiting for connection')
 
 
-@pytest.mark.parametrize("agent", ["codex", "claude", "opencode", "aider"])
+@pytest.mark.parametrize("agent", ["codex", "claude", "opencode", "aider", "ori"])
 def test_public_remote_open_uses_login_shell_and_reattaches(lifecycle, agent):
     base, env = lifecycle
-    if agent in ("opencode", "aider"):
+    if agent in ("opencode", "aider", "ori"):
         _managed_client(base, agent)
     config = base / "config" / "t" / "local.zsh"
     with config.open("a") as file:
@@ -711,7 +711,18 @@ if args[:2] == ['api','session.move']:
     native['info']['location'] = json.loads(args[args.index('--data') + 1])
     dest.write_text(json.dumps(native))
     sys.exit(0)
-if '--chat-history-file' in args:
+if args[:2] == ['code', 'sessions']:
+    print((root / 'ori-session').read_text(), 'updated_at_ms=1', 'active_model=openai/demo',
+          'cwd=' + os.getcwd(), 'Ori sample', sep=chr(9))
+    sys.exit(0)
+if args[:2] == ['code', '--']:
+    assert args[2] in ('--session', '--resume')
+    if args[2] == '--session':
+        (root / 'ori-session').write_text(args[3])
+    else:
+        assert (root / 'ori-session').read_text() == args[3]
+    assert args[3:6] == [os.environ['T_MANAGED_SID'], '--cwd', os.getcwd()]
+elif '--chat-history-file' in args:
     chat = Path(args[args.index('--chat-history-file')+1])
     if '--restore-chat-history' in args:
         assert 'review the sample' in chat.read_text()
@@ -727,7 +738,7 @@ if not os.environ.get('T_TEST_AGENT_SECONDS'):
     exe.chmod(0o755)
 
 
-@pytest.mark.parametrize('agent', ('opencode', 'aider'))
+@pytest.mark.parametrize('agent', ('opencode', 'aider', 'ori'))
 def test_managed_issue_brief_starts_a_turn_once(lifecycle, agent):
     base, env = lifecycle
     _managed_client(base, agent)
@@ -740,6 +751,8 @@ def test_managed_issue_brief_starts_a_turn_once(lifecycle, agent):
     _, sid, args = launches[0]
     if agent == 'opencode':
         assert len(launches) == 1 and args[args.index('--prompt') + 1] == brief.read_text()
+    elif agent == 'ori':
+        assert len(launches) == 1 and args[-2:] == ['--', brief.read_text()]
     else:
         assert args[args.index('--message-file') + 1] == str(brief)
         assert len(launches) == 2 and launches[1][1] == sid
@@ -749,7 +762,7 @@ def test_managed_issue_brief_starts_a_turn_once(lifecycle, agent):
             assert args[args.index(flag) + 1] == followup[followup.index(flag) + 1]
 
 
-@pytest.mark.parametrize('agent', ('opencode', 'aider'))
+@pytest.mark.parametrize('agent', ('opencode', 'aider', 'ori'))
 def test_public_managed_slot_exact_resume(lifecycle, agent):
     base, env = lifecycle
     _managed_client(base, agent)
@@ -780,6 +793,9 @@ def test_public_managed_slot_exact_resume(lifecycle, agent):
     row = json.loads(archive.read_text())
     if agent == 'opencode':
         assert row['native']['info']['id'] == args[args.index('--session')+1]
+    elif agent == 'ori':
+        assert row['title'] == 'Ori sample' and row['model'] == 'openai/demo'
+        assert 'chat' not in row and 'native' not in row
     else:
         assert 'review the sample' in row['chat']
         assert '--no-restore-chat-history' in args and '--no-auto-commits' not in args
@@ -787,8 +803,12 @@ def test_public_managed_slot_exact_resume(lifecycle, agent):
     _until(lambda: len(log.read_text().splitlines()) == 2)
     resumed, actual, new_args = json.loads(log.read_text().splitlines()[1])
     assert (resumed, actual) == (agent, sid)
-    flag = '--session' if agent == 'opencode' else '--chat-history-file'
-    assert args[args.index(flag)+1] == new_args[new_args.index(flag)+1]
+    if agent == 'ori':
+        assert args[:4] == ['code', '--', '--session', sid]
+        assert new_args[:4] == ['code', '--', '--resume', sid]
+    else:
+        flag = '--session' if agent == 'opencode' else '--chat-history-file'
+        assert args[args.index(flag)+1] == new_args[new_args.index(flag)+1]
     if agent == 'aider':
         assert '--restore-chat-history' in new_args
     command('t session restart repo 1')

@@ -102,7 +102,7 @@ _dev_ps_snapshot() {
   local -a registered=( "$managed_root"/<->(N.) )
   if (( $#registered )); then
     while IFS=$'\t' read -r pid managed_agent managed_sid; do
-      [[ $pid == <-> && -n ${_DEV_PS_COMM[$pid]:-} && $managed_agent == (opencode|aider) ]] || continue
+      [[ $pid == <-> && -n ${_DEV_PS_COMM[$pid]:-} && $managed_agent == (opencode|aider|ori) ]] || continue
       _DEV_PS_COMM[$pid]="t-$managed_agent"
       _DEV_MANAGED_SID[$pid]=$managed_sid
     done < <(python3 "$T_HOME/libexec/t_managed_agent.py" live)
@@ -420,7 +420,7 @@ for path in paths:
     except OSError:
         sys.stdout.write('%s\t\t\n' % path)
         continue
-    if path.endswith('.json') and Path(path).parent.name in ('opencode', 'aider'):
+    if path.endswith('.json') and Path(path).parent.name in ('opencode', 'aider', 'ori'):
         if managed is None:
             managed = runpy.run_path(str(Path(os.environ['T_CACHE_SOURCE']) / 'libexec/t_managed_agent.py'))
         p = Path(path)
@@ -538,14 +538,14 @@ _dev_session_sid() {
   reg="${XDG_CACHE_HOME:-$HOME/.cache}/claude-sessions/$cpid"
   if [[ -n $cpid && -r $reg ]]; then
     line="$(<"$reg")"; sid="${line%%$'\t'*}"; rcwd="${line#*$'\t'}"
-    if [[ $agent == (opencode|aider) ]]; then
+    if [[ $agent == (opencode|aider|ori) ]]; then
       [[ ${_DEV_PS_COMM[$cpid]:-} == "t-$agent" && ${_DEV_MANAGED_SID[$cpid]:-} == "$sid" ]] || return 0
     fi
     [[ -n $sid && -n $rcwd && -n $dir && ${rcwd:A} == ${dir:A} ]] && { print -r -- "$sid"; return 0; }
     sid=
   fi
   # A tmux stamp alone cannot prove a live managed client.
-  [[ $agent != (opencode|aider) ]] || return 0
+  [[ $agent != (opencode|aider|ori) ]] || return 0
   sid=$(tmux show-environment -t "=$session" CLAUDE_RESUME_ID 2>/dev/null | cut -d= -f2)
   # Claude's path is cwd-keyed; Codex needs an explicit cwd check because its
   # date-keyed rollout can exist even when the stamp belongs to another worktree.
@@ -588,7 +588,7 @@ _dev_session_summary() {
     [[ -n $tx ]] && _transcript_title "$tx"
     return 0
   fi
-  [[ $agent != (opencode|aider) ]] || return 0
+  [[ $agent != (opencode|aider|ori) ]] || return 0
   _dev_summary_for_pid "$dir" "$(_dev_session_claude_pid "$session")"
 }
 
@@ -651,7 +651,7 @@ _dev_fg_rows() {
     agent=$(_dev_agent_of_comm "${_DEV_PS_COMM[$pid]:-$(ps -o comm= -p $pid 2>/dev/null)}"); [[ -n $agent ]] || agent=claude
     sid= cwd=
     [[ -r $reg/$pid ]] && IFS=$'\t' read -r sid cwd < "$reg/$pid"
-    if [[ $agent == (opencode|aider) ]]; then
+    if [[ $agent == (opencode|aider|ori) ]]; then
       [[ -n $sid && ${_DEV_MANAGED_SID[$pid]:-} == "$sid" ]] || continue
     fi
     [[ -n $cwd ]] || cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null)   # Linux: no lsof needed
@@ -1395,7 +1395,7 @@ _dev_session_rows_cli() {
       # transcript locator.)
       if [[ $agent == claude ]]; then
         [[ $sid != - ]] && tx=( "$HOME/.claude/projects/${dir//[^A-Za-z0-9]/-}/$sid".jsonl(N) )
-      elif [[ $agent == (opencode|aider) ]]; then
+      elif [[ $agent == (opencode|aider|ori) ]]; then
         [[ $sid == - ]] || tx=( "$(_dev_agent_transcript "$agent" "$sid" "$dir" 2>/dev/null)" )
       elif [[ ${T_DISCOVERY_LIGHTWEIGHT:-0} != 1 ]]; then
         # A fallback title never upgrades the row's unknown targeting id.
@@ -1803,7 +1803,7 @@ _dev_fg_pids() {
     _dev_agent_is_client "$pid" "$(ps -o comm= -p "$pid" 2>/dev/null)" || continue
     sid= cwd=
     [[ -r $reg/$pid ]] && IFS=$'\t' read -r sid cwd < "$reg/$pid"
-    if [[ $agent == (opencode|aider) ]]; then
+    if [[ $agent == (opencode|aider|ori) ]]; then
       [[ -n $sid && ${_DEV_MANAGED_SID[$pid]:-} == "$sid" ]] || continue
     fi
     [[ -n $cwd ]] || cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null)   # Linux: no lsof needed
@@ -2416,12 +2416,12 @@ _t_terminal_processes_clear() {
 _dev_history_record() {
   local sid=$1 agent=$2 dir=$3 event=${4:-launch} interface=${5:-cli} tx mode=record
   [[ -n $sid && $sid != - ]] || return 0
-  [[ $event == (launch|resume) && $agent != (opencode|aider) ]] && mode=record-deferred
+  [[ $event == (launch|resume) && $agent != (opencode|aider|ori) ]] && mode=record-deferred
   # SessionStart supplies its known transcript independently. Initial history
   # must freeze the revision now, without waiting for transcript discovery.
   [[ $mode == record-deferred ]] || tx=$(_dev_agent_transcript "$agent" "$sid" "$dir" 2>/dev/null)
   python3 "$T_HOME/libexec/t_history.py" "$mode" "$sid" "$agent" "$dir" "$tx" "$event" "$interface" >/dev/null 2>&1 || true
-  if [[ $event == (close|handoff) && $agent != (opencode|aider) && -f $T_HOME/libexec/t_auto_recovery.py ]]; then
+  if [[ $event == (close|handoff) && $agent != (opencode|aider|ori) && -f $T_HOME/libexec/t_auto_recovery.py ]]; then
     python3 "$T_HOME/libexec/t_auto_recovery.py" retire "$agent" "$sid" || return 1
   fi
   return 0
@@ -2633,7 +2633,7 @@ _dev_new_session_effect() {
   if [[ -n $7 ]]; then
     tmux set-environment -t "=$session" T_ISSUE_TOKEN "$7" || { tmux kill-session -t "=$session:"; return 1; }
   fi
-  if [[ $agent == (claude|opencode|aider) ]]; then
+  if [[ $agent == (claude|opencode|aider|ori) ]]; then
     tmux set-environment -t "=$session" CLAUDE_RESUME_ID "$sid" || { tmux kill-session -t "=$session:"; return 1; }
   fi
   # Keep the pane quiet while logging and metadata are installed. Replace only
@@ -2820,14 +2820,14 @@ _t_dev() {
       -r|--remote)       remote=1 ;;
       -l|--local|--here) local_only=1 ;;
       -a|--all)          all=1 ;;
-      --codex|--claude|--opencode|--aider)
+      --codex|--claude|--opencode|--aider|--ori)
         [[ -z $agent_over || $agent_over == ${arg#--} ]] || { print -u2 't open: choose one agent'; return 2; }
         agent_over=${arg#--} ;;
       # An unknown flag is an error, never a positional: `t open dot --news` (a typo of
       # --new) once became slot "--news" — a real session dev-dot---news with its own
       # worktree .../dotfiles/--news and branch dev/dotfiles---news.
       -*)
-        echo "t open: unknown flag '$arg' (flags: --new --fg --here -r --host <h> --codex --claude --opencode --aider)" >&2
+        echo "t open: unknown flag '$arg' (flags: --new --fg --here -r --host <h> --codex --claude --opencode --aider --ori)" >&2
         return 2 ;;
       *)                 pos+=("$arg") ;;
     esac

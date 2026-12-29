@@ -11,7 +11,7 @@ import unicodedata
 
 SESSION_COLUMNS = ('STATUS', 'SESSION', 'WORKING ON')
 SESSION_STATUS_WIDTH = 7
-SESSION_AGENTS = {'claude': '✱', 'codex': '⬡', 'cursor': '◆', 'opencode': 'OC', 'aider': 'AD'}
+SESSION_AGENTS = {'claude': '✱', 'codex': '⬡', 'cursor': '◆', 'opencode': 'OC', 'aider': 'AD', 'ori': 'OR'}
 SESSION_STATUS_LEGEND = {
     '●': ('attached', '92'), '○': ('detached', '37'), '·': ('saved', '90'),
     '★': ('priority', '38;5;177'), '✓': ('active context', '36'),
@@ -239,7 +239,7 @@ def _turn_timestamp(value):
 
 def transcript_last_turn(path, agent):
     """Actual turn starts, never file mtime, assistant output, or tool replies."""
-    if agent in ('opencode', 'aider') and path:
+    if agent in ('opencode', 'aider', 'ori') and path:
         try:
             return runpy.run_path(str(Path(__file__).with_name('t_managed_agent.py')))['metadata'](Path(path), agent)['last_turn']
         except (OSError, ValueError):
@@ -492,7 +492,7 @@ def enrich(lines, home, codex_home, *, lightweight=False):
                 model = transcript_model(transcript)
                 turn_transcript = display_transcript or transcript
             last_turn = None
-            if agent in ('opencode', 'aider') and sid != '-':
+            if agent in ('opencode', 'aider', 'ori') and sid != '-':
                 managed = managed or runpy.run_path(str(Path(__file__).with_name('t_managed_agent.py')))
                 try:
                     turn_transcript = managed['path_for'](agent, sid)
@@ -550,7 +550,7 @@ def usage_preview(row, width=100):
     models = list(dict.fromkeys(safe(v['model']) for v in row['models'] if v.get('model')))
     if lead:
         models = ['★ ' + lead] + [v for v in models if v != lead]
-    glyph = {'codex': '⬡', 'claude': '✱', 'cursor': '◆', 'opencode': 'OC', 'aider': 'AD'}.get(row.get('agent'), '·')
+    glyph = {'codex': '⬡', 'claude': '✱', 'cursor': '◆', 'opencode': 'OC', 'aider': 'AD', 'ori': 'OR'}.get(row.get('agent'), '·')
     share = row.get('local_cloud_percent')
     percent = '/'.join(map(str, share)) if share is not None else '—'
     last = format_last_turn(meta.get('last_turn_started_at'))

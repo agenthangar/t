@@ -31,14 +31,17 @@ def _probed(**kw):
 # ─── the agent table ────────────────────────────────────────────────────────────
 
 def test_install_agents_table_is_complete(t_mod):
-    assert t_mod.INSTALL_AGENTS == ("claude", "codex", "cursor", "opencode", "aider")
+    assert t_mod.INSTALL_AGENTS == ("claude", "codex", "cursor", "opencode", "aider", "ori")
     for a in t_mod.INSTALL_AGENTS:
         spec = t_mod._INSTALL_AGENTS[a]
         assert spec["bin"] and spec["label"]
         assert {"darwin", "linux"} <= set(spec["install"])
-        if a in ("opencode", "aider"):
+        if a in ("opencode", "aider", "ori"):
             assert a not in t_mod.LOGIN_AGENTS and "login" not in spec
-            assert spec["install"]["darwin"] == "brew install " + a
+            if a == "ori":
+                assert set(spec["install"].values()) == {"curl -fsSL https://openrouter.ai/labs/ori/install.sh | bash"}
+            else:
+                assert spec["install"]["darwin"] == "brew install " + a
             continue
         for key in ("login", "login_headless", "status", "update"):
             assert isinstance(spec[key], list) and spec[key], (a, key)
@@ -116,8 +119,8 @@ def test_install_items_locks_present_and_premarks_missing(t_mod):
     agents = [(it["t"], it.get("kind"), it["alias"]) for it in items if it.get("sec") == "agents" and it["t"] != "header"]
     assert agents == [("locked", None, "claude"), ("toggle", "install", "codex"),
                       ("toggle", "install", "cursor"), ("toggle", "install", "opencode"),
-                      ("toggle", "install", "aider")]
-    assert not any(it.get("checked") for it in items if it.get("alias") in ("opencode", "aider"))
+                      ("toggle", "install", "aider"), ("toggle", "install", "ori")]
+    assert not any(it.get("checked") for it in items if it.get("alias") in ("opencode", "aider", "ori"))
     login = [(it["t"], it["alias"], it.get("checked")) for it in items
              if it.get("sec") == "login" and it["t"] in ("locked", "toggle")]
     assert login == [("locked", "claude", None), ("toggle", "codex", True), ("toggle", "cursor", True)]
@@ -131,7 +134,7 @@ def test_install_items_locks_present_and_premarks_missing(t_mod):
 def test_install_items_want_marks_only_the_named_agents(t_mod):
     items = t_mod._install_items(_probed(), ["codex"], [("mini", "me@mini")], update=True)
     marks = {it["alias"]: it["checked"] for it in items if it.get("kind") == "install"}
-    assert marks == {"claude": False, "codex": True, "cursor": False, "opencode": False, "aider": False}
+    assert marks == {"claude": False, "codex": True, "cursor": False, "opencode": False, "aider": False, "ori": False}
     logins = {it["alias"]: it["checked"] for it in items if it.get("kind") == "login"}
     assert logins == {"claude": False, "codex": True, "cursor": False}
     # nothing installed → no OPTIONS section even with update=True
@@ -147,7 +150,7 @@ def test_install_items_no_login_unmarks_logins(t_mod):
     assert any(it.get("kind") == "login" and it["alias"] == "codex" for it in items)
 
 
-@pytest.mark.parametrize('answer,expected,prompts', [('n', 0, 9), (None, 130, 1)])
+@pytest.mark.parametrize('answer,expected,prompts', [('n', 0, 10), (None, 130, 1)])
 def test_plain_install_fallback_distinguishes_empty_selection_from_eof(
         t_mod, monkeypatch, answer, expected, prompts):
     monkeypatch.setattr(t_mod.sys.stdin, 'isatty', lambda: True)

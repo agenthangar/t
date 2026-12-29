@@ -39,7 +39,7 @@ def tool_specs():
             props[key] = {'type': 'string', 'minLength': 1, 'maxLength': 32000}
             required.append(key)
         if name == 'open_session':
-            props['agent'] = {'type': 'string', 'enum': ['claude', 'codex', 'opencode', 'aider']}
+            props['agent'] = {'type': 'string', 'enum': ['claude', 'codex', 'opencode', 'aider', 'ori']}
         if name == 'resume_session':
             props['new_window'] = {'type': 'boolean', 'default': False,
                                    'description': 'Open the resumed session in a separate local Terminal/iTerm window using the CLI window helper'}
@@ -74,8 +74,8 @@ def validate(cfg, name, args):
         raise ValueError('repo must name a registered repository')
     if type(slot) is not int or slot < 1:
         raise ValueError('slot must be a positive integer')
-    if 'agent' in args and args['agent'] not in ('claude', 'codex', 'opencode', 'aider'):
-        raise ValueError('agent must be claude, codex, opencode or aider')
+    if 'agent' in args and args['agent'] not in ('claude', 'codex', 'opencode', 'aider', 'ori'):
+        raise ValueError('agent must be claude, codex, opencode, aider or ori')
     if 'new_window' in args and type(args['new_window']) is not bool:
         raise ValueError('new_window must be a boolean')
     if name == 'kill_session' and args['confirm'] is not True:
@@ -186,11 +186,11 @@ def session_command(cfg, args, api):
         if verb == 'open':
             if getattr(parsed, 'codex', False): params['agent'] = 'codex'
             if getattr(parsed, 'claude', False): params['agent'] = 'claude'
-            for agent in ('opencode', 'aider'):
+            for agent in ('opencode', 'aider', 'ori'):
                 if getattr(parsed, agent, False):
                     params['agent'] = agent
         # Preserve additional modes instead of silently dropping their flags.
-        allowed = {'--cli', '--codex', '--claude', '--opencode', '--aider'} if verb == 'open' else {'--cli'} if verb == 'resume' else {'-y', '--yes'} if verb == 'close' else set()
+        allowed = {'--cli', '--codex', '--claude', '--opencode', '--aider', '--ori'} if verb == 'open' else {'--cli'} if verb == 'resume' else {'-y', '--yes'} if verb == 'close' else set()
         if any(s.startswith('-') and s not in allowed for s in arguments):
             return {'status': 'terminal_required', 'command': command,
                     'reason': 'Run this conditional mode in a terminal; no action was started.'}

@@ -870,7 +870,7 @@ def test_resume_legend_matches_row_colors(filters, monkeypatch):
         assert f'\x1b[{code}m{symbol} {label}\x1b[0m' in legend
         assert re.search(rf'\x1b\[{code}m{re.escape(symbol)}(?: #\d+)?\x1b\[0m', display)
     assert '\x1b[94m>_ Codex\x1b[0m' in legend
-    for agent, label in [('opencode', 'OpenCode'), ('aider', 'Aider')]:
+    for agent, label in [('opencode', 'OpenCode'), ('aider', 'Aider'), ('ori', 'Ori')]:
         glyph, role = filters.RESUME_AGENTS[agent]
         raw = row(3, '-', '-', '-', f'-  api  3  {glyph}  Title').replace('\tcodex\t', f'\t{agent}\t')
         assert filters.paint(glyph, role) in filters.mark_resume(raw)
@@ -882,8 +882,11 @@ def test_resume_legend_matches_row_colors(filters, monkeypatch):
     assert plain(attached)[:filters.RESUME_STATUS_WIDTH] == '●   ?   '
     for width in (56, 59, 60):
         legend = [plain(line) for line in filters.resume_legend(width, False, True)]
-        agents = next(line for line in legend if line.startswith('Agent'))
-        assert 'OC OpenCode' in agents and 'AD Aider' in agents and filters.display_width(agents) <= width
+        agents = legend[next(i for i, line in enumerate(legend) if line.startswith('Agent')):]
+        assert all(filters.display_width(line) <= width for line in agents)
+        assert all(any(label in line for line in agents) for label in ('OC OpenCode', 'AD Aider', 'OR Ori'))
+        saved_only = filters.resume_legend(width, False, False, attached=False)
+        assert '↗ preview' in saved_only[0] and filters.display_width(saved_only[0]) <= width
 
 
 @pytest.mark.parametrize('platform,enter', [('darwin', 'Return'), ('linux', 'Enter')])

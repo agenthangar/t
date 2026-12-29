@@ -411,6 +411,7 @@ def test_installed_runtime_dispatch_migrates_for_older_updater(t_mod, monkeypatc
         raise ValueError('previous service restored')
 
     def reconcile(**request):
+        assert request['agent_catalog'] == t_mod._agent_catalog()
         calls.append(request['previous_sources'])
         return dict(protocol=1, results=[], failed=False)
 

@@ -735,7 +735,7 @@ def _current_local_rc():
     """Resolve the shell's selected local config, including a cached bridge path."""
     return _resolve_local_rc(config=CONFIG, fallback=ZSHRC_LOCAL)
 
-MANAGED_AGENTS = ("opencode", "aider")
+MANAGED_AGENTS = ("opencode", "aider", "ori")
 WORKFLOW_TOOLS = ("codex", "claude", "cursor", *MANAGED_AGENTS)
 CONFIGURABLE_AGENTS = ("claude", "codex")
 AGENTS = (*CONFIGURABLE_AGENTS, *MANAGED_AGENTS)   # the closed set a dev slot can run (the zsh _dev_agent_valid twin)
@@ -2948,7 +2948,7 @@ def _config_assignment(key, value):
     if key == "T_TERMINAL_CLOSE_RETRY_MINUTES" and not _cleanup_interval(value):
         raise ValueError("Enter whole minutes from 1 to 1,439.")
     if (key == "DEV_AGENT_DEFAULT" or key.startswith("DEV_AGENT[")) and value not in AGENTS:
-        raise ValueError("choose claude, codex, opencode or aider")
+        raise ValueError("choose claude, codex, opencode, aider or ori")
     if key.startswith("DEV_MODEL[") and value and not _MODEL_ID.fullmatch(value):
         raise ValueError("model IDs must contain no spaces or shell commands")
     if key.startswith("DEV_EFFORT[") and value and not _EFFORT_ID.fullmatch(value):
@@ -9567,9 +9567,30 @@ _INSTALL_AGENTS = {
                     "linux": "uv tool install --python 3.12 --with pip aider-chat"},
         "note": "Set up a provider in Aider. Aider commits changes automatically by default.",
     },
+    "ori": {
+        "glyph": "OR", "label": "Ori Code", "bin": "ori",
+        "install": dict.fromkeys(("darwin", "linux"), "curl -fsSL https://openrouter.ai/labs/ori/install.sh | bash"),
+        "note": "Run ori login to sign in to OpenRouter. Ori downloads Ori Code on first use.",
+    },
 }
 
 _INSTALL_STALE = "invalid choice: 'install'"
+
+
+def _agent_catalog():
+    """Publish only exact process names, never installation or login commands."""
+    names = {}
+    for agent, spec in _INSTALL_AGENTS.items():
+        aliases = [spec["bin"]]
+        if agent in MANAGED_AGENTS:
+            aliases.append("t-" + agent)
+        for name in aliases:
+            if not all(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", item) for item in (agent, name)):
+                raise ValueError("invalid agent catalog name")
+            if name in names:
+                raise ValueError("duplicate agent executable")
+            names[name] = agent
+    return "t-agents-v1\n" + "".join(f"{name}\t{agent}\n" for name, agent in sorted(names.items()))
 
 
 def _install_cmd(agent, os_name, has_brew=True):
@@ -9677,7 +9698,7 @@ def _install_probe(agents=INSTALL_AGENTS):
         if not exe:
             out[a] = {"bin": None, "path": None, "version": None, "logged_in": None}
             continue
-        r = _run([exe, "--version"], timeout=20)
+        r = _run([exe, "--human", "--version"] if a == "ori" else [exe, "--version"], timeout=20)
         ver = _install_version(r.stdout) if r.returncode == 0 else None
         if a in MANAGED_AGENTS:
             out[a] = {"bin": exe, "path": os.path.realpath(exe), "version": ver or "?", "logged_in": None}
@@ -10282,6 +10303,8 @@ def _install_plan(sel, probed, os_name, has_brew, headless, hosts):
             method = _install_method(p.get("path"))
             if method == 'brew':
                 command = ['brew', 'upgrade', a]
+            elif a == 'ori':
+                command = ['ori', 'update']
             elif a == 'opencode':
                 command = ['npm', 'install', '-g', '@opencode/cli@latest'] if method == 'npm' else ['opencode', 'upgrade']
             else:
@@ -11559,29 +11582,29 @@ def _install_then_setup(cfg, args, rc, chain=True):
 # ✗ not (with why), → the verb that does it instead.
 
 _AGENT_PARITY = [
-    ("surface", "claude", "codex", "cursor", "opencode", "aider"),
-    ("t agent install (login, update, reinstall)", "✓", "✓", "✓", "✓ native auth", "✓ native auth"),
-    ("t session open / list / close / read", "✓", "✓ t session open --codex or DEV_AGENT", "✗ no slot. Use t cursor list", "✓ --opencode", "✓ --aider"),
-    ("t session push / pop", "✓", "✓", "✗ no slot", "pop only", "pop only"),
-    ("t session resume (saved conversations)", "✓", "✓ (rollouts and thread index)", "→ t cursor resume", "✓ managed", "✓ managed"),
-    ("t session move / --from", "✓ (t)", "✓ (t)", "→ t cursor send [id] --host / --from", "✓ managed", "✓ managed"),
+    ("surface", "claude", "codex", "cursor", "opencode", "aider", "ori"),
+    ("t agent install (login, update, reinstall)", "✓", "✓", "✓", "✓ native auth", "✓ native auth", "✓ native auth"),
+    ("t session open / list / close / read", "✓", "✓ t session open --codex or DEV_AGENT", "✗ no slot. Use t cursor list", "✓ --opencode", "✓ --aider", "✓ --ori"),
+    ("t session push / pop", "✓", "✓", "✗ no slot", "pop only", "pop only", "pop only"),
+    ("t session resume (saved conversations)", "✓", "✓ (rollouts and thread index)", "→ t cursor resume", "✓ managed", "✓ managed", "✓ same workspace"),
+    ("t session move / --from", "✓ (t)", "✓ (t)", "→ t cursor send [id] --host / --from", "✓ managed", "✓ managed", "✗ same host only"),
     ("SessionStart stamps (registry, opened, origin)", "✓ settings.json hook",
-     "✓ hooks.json (trust once at startup)", "✗ no hook wired", "t supervisor", "t supervisor"),
-    ("t session view-plan", "✓", "✗ codex keeps no plan files (says so)", "✗", "✗", "✗"),
-    ("/tpush, /tpop slash commands", "✓ ~/.claude/commands", "✓ ~/.codex/prompts", "✗", "✗", "✗"),
-    ("t session search (transcript search)", "✓", "✗ claude transcripts only", "✗", "✗", "✗"),
-    ("t system diagnose agent row (version, login, hook)", "✓", "✓", "✓ version, login", "✓ version", "✓ version"),
+     "✓ hooks.json (trust once at startup)", "✗ no hook wired", "t supervisor", "t supervisor", "t supervisor"),
+    ("t session view-plan", "✓", "✗ codex keeps no plan files (says so)", "✗", "✗", "✗", "✗"),
+    ("/tpush, /tpop slash commands", "✓ ~/.claude/commands", "✓ ~/.codex/prompts", "✗", "✗", "✗", "✗"),
+    ("t session search (transcript search)", "✓", "✗ claude transcripts only", "✗", "✗", "✗", "✗"),
+    ("t system diagnose agent row (version, login, hook)", "✓", "✓", "✓ version, login", "✓ version", "✓ version", "✓ version"),
     ("t policy check (selected policy)", "✓ ~/.claude/settings.json",
      "✓ ~/.codex/rules/t.rules (argv prefixes), sandbox network on",
-     "✓ ~/.cursor/cli-config.json (argv + env prefixes)", "✗", "✗"),
+     "✓ ~/.cursor/cli-config.json (argv + env prefixes)", "✗", "✗", "✗"),
     ("default permission mode (opt in with --defaults)", "✓ auto (permissions.defaultMode)",
-     "✓ full access (approval never, danger-full-access)", "✗ left as cursor-agent set it", "native", "native"),
+     "✓ full access (approval never, danger-full-access)", "✗ left as cursor-agent set it", "native", "native", "native"),
     ("default subagent model (seeded when the config names none)",
      "✓ sonnet (env.CLAUDE_CODE_SUBAGENT_MODEL)", "✓ gpt-6-sol ([agents] default_subagent_model)",
-     "✗ not seeded", "native", "native"),
+     "✗ not seeded", "native", "native", "native"),
     ("t agent trust (folder trust, optional auto trust)", "✓ ~/.claude.json projects",
-     "✓ ~/.codex/config.toml [projects]", "✓ ~/.cursor/projects/<slug> marker", "native", "native"),
-    ("nosleep (hold sleep while an agent works)", "✓ caffeinate child, net bytes", "✓ net bytes", "✓ net bytes", "✗", "✗"),
+     "✓ ~/.codex/config.toml [projects]", "✓ ~/.cursor/projects/<slug> marker", "native", "native", "native"),
+    ("nosleep (hold sleep while an agent works)", "✓ caffeinate child, net bytes", "✓ net bytes", "✓ net bytes", "✗", "✗", "✗"),
 ]
 
 
@@ -15490,7 +15513,7 @@ COMMANDS
 
 SCOPE
   Omit NAME and --repo for the global default. NAME selects a shared definition.
-  --tool selects codex, claude, cursor, opencode or aider; otherwise use the repository tool
+  --tool selects codex, claude, cursor, opencode, aider or ori; otherwise use the repository tool
   override or account default.
   --repo explicitly selects a registered repository; it cannot combine with NAME.
   List reads local configuration without network access, prompts or writes.
@@ -15528,7 +15551,7 @@ COMMANDS
 SCOPE
   Start infers the registered canonical repository from the current checkout or
   linked worktree. --repo must match that checkout. No repository picker opens.
-  --tool selects codex, claude, cursor, opencode or aider runner preferences; otherwise use the
+  --tool selects codex, claude, cursor, opencode, aider or ori runner preferences; otherwise use the
   repository tool override or account default.
   --include PATH explicitly adds intended untracked files. Tracked edits are
   included without committing or pushing source. One snapshot serves all targets.
@@ -15555,7 +15578,7 @@ COMMANDS
 
 SCOPE
   Omit NAME and --repo for the global default. NAME edits a shared definition.
-  --tool selects codex, claude, cursor, opencode or aider; otherwise use the repository tool
+  --tool selects codex, claude, cursor, opencode, aider or ori; otherwise use the repository tool
   override or account default.
   --repo selects a registered repository explicitly, without checkout inference.
   NAME and --repo cannot be combined. Repository edits customize only that repo.
@@ -15593,7 +15616,7 @@ COMMANDS
   instructions  Show or edit human-written Markdown instructions
 
 SCOPE
-  --tool selects codex, claude, cursor, opencode or aider.
+  --tool selects codex, claude, cursor, opencode, aider or ori.
   Defaults to the repo or account tool. Omit --repo for its global workflow.
   --repo accepts a registered alias, basename or origin name.
   Context infers the current checkout; other explicit verbs do not.
@@ -15648,7 +15671,7 @@ SCOPE
   t issue <verb> [repo] [arguments] [flags]
   t issue list [repo] [-a|--all] [--state open|closed|all] [--json]
   t issue status [repo] <id> [--json]
-  t issue start [repo] [id ...] [--codex|--claude|--opencode|--aider]
+  t issue start [repo] [id ...] [--codex|--claude|--opencode|--aider|--ori]
   t issue open [repo] [id ...] [--repo REPO]
 
 List repository issues, inspect existing agent work, start agents, or open issues in a browser.
@@ -16066,6 +16089,7 @@ def build_parser():
     agents.add_argument("--codex", action="store_true", help="use Codex for new local sessions")
     agents.add_argument("--claude", action="store_true", help="use Claude for new local sessions")
     agents.add_argument("--opencode", action="store_true", help="use OpenCode for new local sessions")
+    agents.add_argument("--ori", action="store_true", help="use Ori Code for new local sessions")
     agents.add_argument("--aider", action="store_true", help="use Aider for new local sessions")
     issue_open = issue_sub.add_parser("open", help="open issues in your browser",
         usage="%(prog)s [repo] [id ...] [--repo REPO]",
@@ -16305,8 +16329,9 @@ OPENING DEFAULTS
   Known worktree owners and reservations still block. Reused workspaces and
   saved resumes retain stricter checks; unresolved IDs remain in the receipt.
   Legacy desktop opening defaults are ignored.
-  --codex, --claude, --opencode and --aider select the agent for a fresh slot.
-  OpenCode and Aider manage their own provider, model and permissions.
+  --codex, --claude, --opencode, --aider and --ori select the agent for a fresh slot.
+  Use --ori --new for Ori Code. Run ori login to connect to OpenRouter.
+  OpenCode, Aider and Ori manage their own provider, model and permissions.
   For these two agents, t tracks only sessions it starts.
   Without an explicit choice, DEV_AGENT[repo] overrides DEV_AGENT_DEFAULT (fallback: claude).
   Guarded Codex resume applies the latest applicable explicit main model/effort
@@ -16366,6 +16391,7 @@ REMOTE SESSIONS
     ag.add_argument("--codex", action="store_true", help="use Codex")
     ag.add_argument("--claude", action="store_true", help="use Claude Code")
     ag.add_argument("--opencode", action="store_true", help="use OpenCode")
+    ag.add_argument("--ori", action="store_true", help="use Ori Code")
     ag.add_argument("--aider", action="store_true", help="use Aider")
     location = sp.add_argument_group("location")
     location.add_argument("-l", "--local", "--here", dest="local", action="store_true", help="use this machine only")
@@ -17306,15 +17332,16 @@ EXAMPLES
     sp.add_argument("--dry-run", action="store_true", help="probe and display the plan without signing in")
     sp.add_argument("--status", action="store_true", help="probe and display the plan without signing in")
 
-    sp = sub.add_parser("install", help="install agent CLIs including opencode and aider",
-        description='Review agent installs and sign-ins. OpenCode and Aider are opt-in. '
+    sp = sub.add_parser("install", help="install agent CLIs including opencode, aider and ori",
+        description='Review agent installs and sign-ins. OpenCode, Aider and Ori are opt-in. '
             'Enter runs commands, n edits and q cancels. Registered SSH hosts are offered next unless --no-hosts. '
             '--yes skips review. Logins may open a browser. On macOS, the checklist offers optional Nightr setup.',
         help_details="""DETAILS
 
   Select agents to install, then review the exact commands. Enter runs them,
-  n goes back and q cancels. OpenCode and Aider are opt-in and manage their
+  n goes back and q cancels. OpenCode, Aider and Ori are opt-in and manage their
   own providers. Use /connect in OpenCode or configure Aider before opening it.
+  Run ori login for OpenRouter. Ori downloads Ori Code on first use.
   Aider commits edits automatically unless you change its native settings.
 
   Logins are interactive (browser, or a device code over ssh / --headless).
@@ -17337,14 +17364,14 @@ REMOTE INSTALLATION
 
 AFTER INSTALLATION
   Other agents sync supported hooks and selected policies after changes.
-  Installing only OpenCode or Aider skips that step.
+  Installing only OpenCode, Aider or Ori skips that step.
 
   A successful run also configures zsh startup without replacing existing settings.
 
   When ~/code holds git repos DEV_REPOS does not know yet, `t config setup` opens
   next (under -y it is only named).""")
     sp.add_argument("agents", nargs="*", metavar="agent",
-                    help=f"pre-mark only these ({', '.join(INSTALL_AGENTS)}); OpenCode and Aider are opt-in")
+                    help=f"pre-mark only these ({', '.join(INSTALL_AGENTS)}); OpenCode, Aider and Ori are opt-in")
     sp.add_argument("-y", "--yes", action="store_true", help="no list, no review: run the marks as they stand")
     sp.add_argument("--no-login", action="store_true", help="install only, skip the login steps")
     sp.add_argument("--update", action="store_true", help="also run each installed agent's updater")
@@ -17897,6 +17924,7 @@ def _main(argv):
                     helper()[operation]()
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     failures.append(dict(component=component, status='failed', reason=str(error)))
+            request['agent_catalog'] = _agent_catalog()
             value = runpy.run_path(os.path.join(_t_source_root(), 'libexec/t_runtime.py'))['reconcile'](**request)
             try:
                 _data_migrations()['queue'](_t_source_root(), _current_local_rc())

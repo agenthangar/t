@@ -1,4 +1,4 @@
-"""Private, per-conversation adapters for t-managed OpenCode and Aider clients.
+"""Private, per-conversation adapters for t-managed OpenCode, Aider and Ori clients.
 
 The t UUID is stable across hosts. Native data is scoped to a single conversation.
 Discovery reads snapshots only, never starts a provider or scans personal history.
@@ -20,7 +20,7 @@ import tempfile
 import time
 import uuid
 
-AGENTS = ('opencode', 'aider')
+AGENTS = ('opencode', 'aider', 'ori')
 HERE = Path(__file__).resolve().parent
 _progress = runpy.run_path(str(HERE / 't_progress.py'))
 _spinner = _progress['spinner']
@@ -109,6 +109,10 @@ def decode(data, agent, sid=None, workspace=None):
         native = validate_native(row.get('native'))
         if native['info']['location']['directory'] != row['cwd']:
             raise ValueError('OpenCode session belongs to another workspace')
+    elif agent == 'ori':
+        if set(row) - {'agent', 'sid', 'version', 'cwd', 'title', 'model'} or not all(
+                isinstance(row.get(k, ''), str) for k in ('title', 'model')):
+            raise ValueError('invalid Ori session metadata')
     elif agent != 'aider' or not isinstance(row.get('chat'), str):
         raise ValueError('invalid Aider conversation')
     return row
@@ -127,6 +131,8 @@ def clean(text):
 def fields(row):
     """Use native model announcements. Aider has no per-turn timestamps."""
     model, title, prompts, last = '-', '', [], '-'
+    if row['agent'] == 'ori':
+        return clean(row.get('title', ''))[:160], clean(row.get('model', '')) or '-', last, prompts
     if row['agent'] == 'opencode':
         native = row['native']
         title = clean(native['info'].get('title') or '')
@@ -233,6 +239,8 @@ def compatible(previous, current):
 
 def install(agent, sid, data, *, check_only=False):
     """Do not overwrite active, unrelated or diverged history on a destination."""
+    if agent == 'ori':
+        raise ValueError('Resume Ori Code on its original host and worktree')
     incoming = decode(data, agent, sid)
     path = path_for(agent, sid)
     with claim(path):
@@ -302,9 +310,31 @@ def workflow(agent, cwd, path, env):
     return []
 
 
+def ori_summary(row):
+    """Read only the matching native summary on close. Never copy the store."""
+    _spinner = runpy.run_path(str(HERE / 't_progress.py'))['spinner']
+    try:
+        with _spinner('Reading Ori session details'):
+            result = subprocess.run([executable('ori'), 'code', 'sessions', '--cwd', row['cwd']],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, timeout=5, text=True)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return
+    if result.returncode:
+        return
+    for line in result.stdout.splitlines():
+        parts = line.split('\t', 4)
+        if (len(parts) == 5 and parts[0] == row['sid'] and parts[3] == 'cwd=' + row['cwd']
+                and parts[2].startswith('active_model=')):
+            row.update(title=clean(parts[4])[:160], model=clean(parts[2].removeprefix('active_model='))[:160])
+            return
+
+
 def snapshot(path, row):
     if row['agent'] == 'opencode':
         row['native'] = export(row['native']['info']['id'])
+    elif row['agent'] == 'ori':
+        ori_summary(row)
     else:
         chat = path.with_suffix('.chat.md')
         if not safe_file(chat):
@@ -380,15 +410,27 @@ def launch(agent, sid, mode, task=''):
     with claim(path) as fd:
         if fresh and path.exists():
             raise ValueError('managed conversation already exists')
-        row = dict(agent=agent, sid=sid, version=1, cwd=cwd) if fresh else recover(path, agent, sid)
-        args = workflow(agent, cwd, path, env)
+        label = {'opencode': 'OpenCode', 'aider': 'Aider', 'ori': 'Ori Code'}[agent]
+        with _spinner(f'Preparing {label} session'):
+            row = dict(agent=agent, sid=sid, version=1, cwd=cwd) if fresh else recover(path, agent, sid)
+            if agent == 'ori':
+                if row['cwd'] != cwd:
+                    raise ValueError('Resume Ori Code in its original worktree')
+                # --session can create. Only --resume fails closed on a missing ID.
+                args = ['code', '--', '--session' if fresh else '--resume', sid, '--cwd', cwd]
+                if task:
+                    context = runpy.run_path(str(HERE / 't_workflow_context.py'))['context'](agent, cwd)
+                    prompt = Path(task).read_text()
+                    args += ['--', context + '\n\n' + prompt if context else prompt]
+            else:
+                args = workflow(agent, cwd, path, env)
         interactive = None
         if agent == 'opencode':
             native_id = prepare_opencode(row, cwd, fresh)
             args += ['--standalone', '--session', native_id]
             if task:
                 args += ['--prompt', Path(task).read_text()]
-        else:
+        elif agent == 'aider':
             chat, inputs = path.with_suffix('.chat.md'), path.with_suffix('.input')
             has_chat, has_inputs = safe_file(chat), safe_file(inputs)
             if fresh:
@@ -416,7 +458,7 @@ def launch(agent, sid, mode, task=''):
         birth = native(os.getpid())['birth']
         pending = path.with_suffix('.pending')
         write(pending, '')
-        watched = change_source(path, agent, binary)
+        watched = [] if agent == 'ori' else change_source(path, agent, binary)
         process = subprocess.Popen([binary, *args], env=env, pass_fds=(fd,))
         stopping = False
 
@@ -451,6 +493,8 @@ def launch(agent, sid, mode, task=''):
                         continue
                     break
                 except subprocess.TimeoutExpired:
+                    if agent == 'ori':
+                        continue
                     try:
                         current = stamps(watched)
                         if current and current == previous:
