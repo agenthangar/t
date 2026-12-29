@@ -9544,11 +9544,12 @@ def _t_check_checkout_path(root):
     if zsh:
         # Login profiles can prepend package-manager directories and print banners.
         try:
-            probe = subprocess.run(
-                [zsh, "-lc", 'print -r -- "t-path:$(whence -p t)"'],
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                timeout=3, check=True,
-            )
+            with _spinner("Checking t on PATH"):
+                probe = subprocess.run(
+                    [zsh, "-lc", 'print -r -- "t-path:$(whence -p t)"'],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    timeout=3, check=True,
+                )
             lines = probe.stdout.splitlines()
             if lines and lines[-1].startswith(b"t-path:"):
                 paths["zsh login"] = os.fsdecode(lines[-1][len(b"t-path:"):]) or None
