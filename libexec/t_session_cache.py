@@ -39,6 +39,7 @@ REMOTE_INTERVAL = 30
 LIMIT = 64 * 1024 * 1024
 SOURCE = Path(__file__).resolve().parents[1]
 _local_rc = runpy.run_path(str(SOURCE / 'libexec/t_config_path.py'))['local_rc']
+_watcher_display = runpy.run_path(str(SOURCE / 'libexec/t_watch.py'))['display_record']
 
 
 def _homebrew(source=None):
@@ -763,6 +764,27 @@ def _collect(spec, context=None, workers=None):
     return value
 
 
+def compact_rows(rows):
+    """Project watcher results from older snapshots and peers once, before serving rows."""
+    if '\t[' not in rows:
+        return rows
+    lines = []
+    for line in rows.splitlines(keepends=True):
+        fields = line.split('\t')
+        for index in range(9, len(fields)):
+            if not fields[index].startswith('['):
+                continue
+            try:
+                watchers = json.loads(fields[index])
+            except ValueError:
+                continue
+            if all(isinstance(watcher, dict) for watcher in watchers):
+                ending = '\n' if fields[index].endswith('\n') else ''
+                fields[index] = json.dumps([_watcher_display(w) for w in watchers], separators=(',', ':')) + ending
+        lines.append('\t'.join(fields))
+    return ''.join(lines)
+
+
 def _row_scope_catalog(catalog):
     """Keep repository identity and legacy workspace roots for live row matching."""
     repositories = [{key: repository[key] for key in ('repo', 'alias', 'path') if key in repository}
@@ -843,6 +865,9 @@ class _Memory:
                 entry.pop('force_refresh', None)
                 if entry['checked'] > self.clock() or entry['retry'] > self.clock() + TTL:
                     entry['checked'] = entry['retry'] = 0
+                value = entry.get('value', {})
+                if isinstance(value.get('rows'), str):
+                    value['rows'] = compact_rows(value['rows'])
                 self.entries[key] = entry
             for target, generation in saved.get('generations', {}).items():
                 if isinstance(target, str) and type(generation) is int and generation >= 0:
@@ -1177,6 +1202,8 @@ class _Memory:
         kind, diagnostic = '', ''
         try:
             value, error = self.collect(spec), ''
+            if isinstance(value.get('rows'), str):
+                value['rows'] = compact_rows(value['rows'])
             health = value.get('_remote_health') or {}
             if health.get('error'):
                 error, kind = health['error'], health.get('error_kind') or 'collector'
