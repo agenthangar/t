@@ -209,7 +209,7 @@ def local_checkout(tmp_path, monkeypatch):
     home.mkdir()
     for key, value in {"HOME": home, "XDG_CONFIG_HOME": home / ".config",
                        "XDG_CACHE_HOME": home / ".cache",
-                       "XDG_STATE_HOME": home / ".local/state"}.items():
+                       "XDG_STATE_HOME": home / ".local/state", "ZDOTDIR": home}.items():
         monkeypatch.setenv(key, str(value))
     monkeypatch.setattr("t_bin.HOME", str(home))
     remote = tmp_path / "remote.git"
@@ -223,6 +223,7 @@ def local_checkout(tmp_path, monkeypatch):
     (main / "t.plugin.zsh").write_text("# disposable\n")
     (main / "bin").mkdir()
     (main / "bin/t").write_text("#!/bin/sh\n")
+    (main / "bin/t").chmod(0o755)
     (main / "install.sh").write_text(
         '#!/bin/sh\n[ "$T_LINKS_ONLY" = 1 ] && [ -z "${T_LINK_DEV:-}" ] || exit 9\n'
         'mkdir -p "$HOME/bin"\nln -sfn "$(dirname "$0")/bin/t" "$HOME/bin/t"\n')
@@ -603,6 +604,40 @@ def test_current_git_update_skips_installer(t_mod, monkeypatch, local_checkout, 
     assert capfd.readouterr().out == "t: up to date\n"
     assert not (home / ".local/state/t/update").exists()
     assert discovery_retirements == [(str(main / 'bin/t'), [])]
+
+
+@pytest.mark.parametrize("scope", ["current PATH", "zsh login", "same executable"])
+def test_checkout_update_reports_path_conflicts(t_mod, monkeypatch, local_checkout, capfd, scope):
+    main, home = local_checkout
+    managed = home / "bin/t"
+    managed.parent.mkdir()
+    managed.symlink_to(main / "bin/t")
+    other = home / "brew bin/t"
+    other.parent.mkdir()
+    if scope == "same executable":
+        other.symlink_to(managed)
+    else:
+        other.write_text('#!/bin/sh\ntouch "$HOME/ran"\n')
+        other.chmod(0o755)
+    path = f"{managed.parent}:{os.environ['PATH']}"
+    if scope == "zsh login":
+        (home / ".zprofile").write_text(f'echo banner\nexport PATH={shlex.quote(str(other.parent))}:"$PATH"\n')
+    else:
+        path = f"{other.parent}:{path}"
+        (home / ".zprofile").write_text('export PATH="$HOME/bin:$PATH"\n')
+    monkeypatch.setenv("PATH", path)
+    monkeypatch.setattr(t_mod, "_t_source_root", lambda: str(main))
+    args = t_mod.build_parser().parse_args(["system", "update", "--local", str(main)])
+    assert t_mod.cmd_update(None, args) == 0
+    result = capfd.readouterr()
+    assert result.out == "t: up to date\n"
+    if scope == "same executable":
+        assert not result.err
+    else:
+        assert f"{scope} uses {str(other)!r}" in result.err
+        assert str(managed.parent) in result.err
+    assert not (home / "ran").exists()
+    assert managed.resolve() == main / "bin/t"
 
 
 def test_git_fetch_failure_keeps_diagnostics_and_skips_setup(t_mod, monkeypatch, local_checkout, capfd):
