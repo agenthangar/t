@@ -628,7 +628,7 @@ def receive(payload, repos, settings_writer=None):
         if not isinstance(incoming_payload, dict) or not isinstance(incoming_payload.get('repositories'), dict):
             raise ValueError('invalid workflow catalogue payload')
         incoming = w['validate']({'version': 3, 'default': incoming_payload['default'],
-                                 'workflows': incoming_payload['workflows'], 'repositories': {}})
+                                 'workflows': incoming_payload['workflows'], 'repositories': {}}, tool=tool)
         incoming_catalogues[tool] = incoming
         if incoming_payload.get('global'):
             selected = incoming['workflows'][incoming['default']]
