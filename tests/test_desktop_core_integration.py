@@ -87,6 +87,15 @@ def _tmux(base, env, *arguments):
     return _run([str(base / "bin" / "tmux"), *arguments], env=env, cwd=base)
 
 
+def _intercept_tmux(base):
+    # The bridge prepends its interpreter directory to PATH. If that directory
+    # also contains tmux, the launch and restart fault injections would be skipped.
+    wrapper = base / "bin" / "tmux"
+    with (base / "config" / "t" / "local.zsh").open("a") as config:
+        config.write('tmux() { ' + shlex.quote(str(wrapper)) + ' "$@"; }\n')
+    return wrapper
+
+
 def _communicate_all(processes):
     results = []
     try:
@@ -284,7 +293,7 @@ def test_lost_terminal_apply_response_reconciles_without_replay(lifecycle):
 def test_response_loss_after_real_launch_reconciles_unknown_and_blocks_replay(lifecycle):
     base, env = lifecycle
     operation = _prepare(base, env, repo="repo", slot=1, agent="codex")
-    wrapper = base / "bin" / "tmux"
+    wrapper = _intercept_tmux(base)
     lines = wrapper.read_text().splitlines()
     real_command = shlex.join(shlex.split(lines[-1])[1:-1])
     launched = base / "tmux-launched"
@@ -505,7 +514,7 @@ def test_prepared_restart_preserves_unchanged_conversation(lifecycle, clear_exit
         # Some tmux/platform combinations retain pane_pid after exit; macOS
         # clears it. Exercise the cleared format on every host, using real tmux
         # for the pane, process exit, atomic if-shell guard, and respawn.
-        wrapper = base / "bin" / "tmux"
+        wrapper = _intercept_tmux(base)
         source = wrapper.read_text()
         command = shlex.join(shlex.split(source.splitlines()[-1])[1:-1])
         source = source.rsplit("exec ", 1)[0] + (
@@ -547,7 +556,7 @@ def test_reviewed_restart_rejects_same_pane_respawn_after_stopping_owner(lifecyc
     original_identity, sid = _slot_identity(base, env)
     _save_claude_thread(base, sid)
     operation = _prepare(base, env, "sessions.restart", repo="repo", slot=1, sid=sid)
-    wrapper = base / "bin" / "tmux"
+    wrapper = _intercept_tmux(base)
     source = wrapper.read_text()
     command = shlex.join(shlex.split(source.splitlines()[-1])[1:-1])
     injected = base / "replacement-injected"
@@ -584,7 +593,7 @@ def test_reviewed_restart_without_generation_refuses_cleared_pid(lifecycle):
     _, sid = _slot_identity(base, env)
     _save_claude_thread(base, sid)
     operation = _prepare(base, env, "sessions.restart", repo="repo", slot=1, sid=sid)
-    wrapper = base / "bin" / "tmux"
+    wrapper = _intercept_tmux(base)
     source = wrapper.read_text()
     command = shlex.join(shlex.split(source.splitlines()[-1])[1:-1])
     source = source.rsplit("exec ", 1)[0] + (
