@@ -2489,7 +2489,8 @@ remain explicit in `nightr setup`; uninstalling t leaves Nightr installed.
 with an explicit run ID, no picker and no update prompt. Preserve execution
 status, identity and omission notices before bounded evidence. Lead with total
 time, then the command share and a separately scaled breakdown of time outside
-the command. Use green for execution, amber for waits, cyan for timings and
+the command. Separate link wait before upload from the runner's slot queue.
+Use green for execution, amber for waits, cyan for timings and
 dim for secondary details. Keep text labels and exact durations when color is
 disabled; never put color or graphs in JSON. Only draw bars for measured
 intervals. For multiple targets show each target's own time, not the sum of

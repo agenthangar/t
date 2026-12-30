@@ -56,6 +56,9 @@ def test_timing_graph_uses_two_scales_without_changing_evidence(inspection, t_mo
     assert '\033' not in m.render(report, style=t_mod.Style(True))
     report['targets'][0]['timings']['execute'] = .4
     assert 'Execute   0.40s · <1%' in m.render(report, width=36)
+    report['targets'][0]['timings']['upload_wait'] = 2.
+    plain = m.render(report, width=36)
+    assert 'Link wait    2.00s' in plain and 'Queue        4.00s' in plain
 
 
 def test_active_slots_fifo_color_and_historical_times(inspection, t_mod, monkeypatch):

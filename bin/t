@@ -14028,7 +14028,7 @@ COMMANDS
   list       Print durations or use --active for queue positions and free slots
   status     Inspect a local receipt without contacting providers
   watch      Wait for receipt changes or pinned GitHub checks
-  inspect    Show phase timings, queue wait, resource usage and test evidence
+  inspect    Show phase timings, upload and slot waits, resource use and evidence
   logs       Print retained local target logs
   artifacts  Extract bounded retained artifacts into a local directory
   cancel     Request cancellation and verify terminal provider state

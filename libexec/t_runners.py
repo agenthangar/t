@@ -467,20 +467,27 @@ def _save(receipt, directory):
         _write(directory / "receipt.json", receipt)
 
 
+def _try_lock(file):
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+
+
+def _lock_file(path):
+    return os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), 'r+b')
+
+
 @contextmanager
 def _receipt_lease(directory):
     """Only one controller may publish or reconcile this job, even during upload."""
     try:
-        fd = os.open(directory / 'controller.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        lease = _lock_file(directory / 'controller.lock')
     except FileNotFoundError as exc:
         raise RunnerError(f"unknown runner job: {directory.name}") from exc
-    with os.fdopen(fd, 'r+b') as lease:
-        try:
-            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            yield False
-        else:
-            yield True
+    with lease:
+        yield _try_lock(lease)
 
 
 def _ssh(host, command, timeout=60):
@@ -650,6 +657,38 @@ def _upload(target, directory, name):
     target['transfer_bytes'] = sum(f.stat().st_size for f in [archive, *files] if f.exists()) - target.get('reused_bytes', 0)
 
 
+@contextmanager
+def _upload_turn(receipt, target, directory):
+    """Pace large uploads from this controller account to one SSH destination.
+
+    The host FIFO only sees jobs after upload. Release the local link before
+    dispatch so the next transfer can overlap the first command.
+    """
+    if receipt['snapshot'].get('total_bytes', 0) < 1024 * 1024:
+        yield True
+        return
+    key = hashlib.sha256(target['host'].encode()).hexdigest()
+    with _lock_file(directory.parent / f'.upload-{key}.lock') as lane:
+        if not _try_lock(lane):
+            target['status'] = 'upload_wait'
+            _save(receipt, directory)
+            deadline = time.monotonic() + receipt['queue_timeout']
+            with _phase(target, 'upload_wait'):
+                while True:
+                    if (directory / 'cancel.requested').exists():
+                        target.update(status='cancelled', exit_code=130)
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        target.update(status='timed_out', exit_code=124, error='upload queue deadline exceeded')
+                        break
+                    if _try_lock(lane):
+                        target['status'] = 'uploading'
+                        break
+                    time.sleep(min(.2, remaining))
+        yield target['status'] == 'uploading'
+
+
 def _ssh_target(receipt, name, target, directory, timeout):
     remote = _remote_path(receipt, name, target)
     host = target["host"]
@@ -667,14 +706,19 @@ def _ssh_target(receipt, name, target, directory, timeout):
             raise RunnerError("SSH runner OS/architecture does not match target")
         _ssh(host, f"umask 077; mkdir -- {shlex.quote(remote)} && printf '%s\\n' {shlex.quote(target['token'])} > {shlex.quote(remote + '/token')}")
     target.update(resource_created=True, status='uploading')
-    _save(receipt, directory)
-    with _phase(target, 'upload'):
-        _upload(target, directory, name)
+    with _upload_turn(receipt, target, directory) as ready:
+        _save(receipt, directory)
+        if not ready:
+            return
+        with _phase(target, 'upload'):
+            _upload(target, directory, name)
     if (directory / "cancel.requested").exists():
         target.update(status="cancelled", exit_code=130)
         return
     spec = _read(directory / f"{name}.json")
-    queue_timeout = receipt.get('queue_timeout', 300)
+    # The two queues share a waiting budget. Transfer and execution have their
+    # own deadlines; the remote helper takes whole seconds, rounded up.
+    queue_timeout = max(1, receipt.get('queue_timeout', 300) - int(target['timings'].get('upload_wait', 0)))
     args = ["python3", f"{remote}/t_runner_host.py", "run", "--job-dir", remote, "--ssh-environment",
              "--archive", f"{remote}/snapshot.tar", "--manifest", f"{remote}/manifest.json",
              "--archive-sha256", receipt["snapshot"]["archive_sha256"],
@@ -1108,7 +1152,7 @@ def _request_cancel(receipt, directory, owned):
                                           error="provider terminated without a command result")
                 else:
                     target["status"] = "unknown"
-            elif target['status'] == 'uploading' and not target.get('dispatched'):
+            elif target['status'] in ('upload_wait', 'uploading') and not target.get('dispatched'):
                 # An incomplete helper cannot handle cancellation. An active
                 # controller checks the request before dispatching it.
                 if owned:
@@ -1172,7 +1216,7 @@ def _recover(job_id, state_dir):
                     if not target.get("resource_created"):
                         continue
                     _remote_path(receipt, name, target)
-                    if target['status'] == 'uploading' and not target.get('dispatched'):
+                    if target['status'] in ('upload_wait', 'uploading') and not target.get('dispatched'):
                         target.update(status='error', exit_code=1, error='controller stopped during upload')
                     else:
                         _download_ssh_result(target, name, directory)

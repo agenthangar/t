@@ -326,6 +326,51 @@ def test_cleanup_skips_live_upload_but_removes_abandoned_source(runners, tmp_pat
     assert not (directory / 'snapshot.tar').exists()
 
 
+@pytest.mark.parametrize('finish', ['resume', 'cancel', 'timeout'])
+def test_large_uploads_share_only_the_destination_link(runners, tmp_path, monkeypatch, finish):
+    import threading
+    r = runners
+    first, directory, target = receipt(r, tmp_path, status='uploading')
+    first['snapshot']['total_bytes'] = 2**20
+    waiting, sent, ids = threading.Event(), [], []
+    save = r._save
+
+    def observe(value, folder):
+        save(value, folder)
+        if value['targets']['worker']['status'] == 'upload_wait':
+            ids.append(value['id'])
+            waiting.set()
+
+    def upload(item, folder, name):
+        sent.append(item['host'])
+        (folder / 'cancel.requested').touch()  # Stop before the fake transport dispatches.
+
+    def snapshot(*args, **kwargs):
+        return dict(fake_snapshot(*args, **kwargs), total_bytes=2**20)
+
+    monkeypatch.setattr(r, '_helper', lambda: SimpleNamespace(create_snapshot=snapshot))
+    monkeypatch.setattr(r, '_ssh', lambda *args, **kw: 'Linux\nx86_64\n')
+    monkeypatch.setattr(r, '_upload', upload)
+    monkeypatch.setattr(r, '_save', observe)
+    with r.ThreadPoolExecutor(1) as pool:
+        with r._upload_turn(first, target, directory) as held:
+            assert held
+            future = pool.submit(r.start, tmp_path, config(), ['true'], queue_timeout=1 if finish == 'timeout' else 5)
+            assert waiting.wait(4) and not sent
+            if finish == 'resume':
+                other = config()
+                other['runners']['targets']['worker']['host'] = 'another'
+                r.start(tmp_path, other, ['true'])
+                assert sent == ['another']
+            else:
+                if finish == 'cancel':
+                    r.cancel(ids[0])
+                assert future.result(timeout=4)['exit_code'] == (130 if finish == 'cancel' else 124)
+        result = future.result(timeout=4)['targets']['worker']
+    assert result['timings']['upload_wait'] > 0 and result['cleaned']
+    assert (target['host'] in sent) == (finish == 'resume')
+
+
 def test_interrupted_evidence_download_is_recoverable(runners, tmp_path, monkeypatch):
     r = runners
     value, directory, target = receipt(r, tmp_path, status='running')

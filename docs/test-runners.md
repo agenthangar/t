@@ -88,8 +88,14 @@ not CPU limits; unrelated processes and older helpers don't participate.
 linters, two for ordinary commands, and the full pool for `smoke.py`,
 `local_smoke.py`, `design_check.py` and `check_design.sh`. To override
 classification, set `weight` to an integer from 1 to 4. A request larger
-than the host's capacity fails before running. `queue_timeout_seconds` starts
-at admission request, separately from the command's `timeout_seconds`.
+than the host's capacity fails before running.
+
+Worktrees sharing local runner state send one large snapshot (at least 1 MiB
+of source) at a time to each SSH destination. Smaller snapshots and other
+destinations can transfer concurrently. Uploads can overlap command execution.
+`Link wait` shows time waiting to upload; `Queue` shows time waiting for
+runner slots. Both waits share `queue_timeout_seconds`. The time spent
+transferring files and the command's `timeout_seconds` are separate.
 Cancelling a queued job prevents execution. The detached runner holds a
 kernel lock for each live ticket and reclaims abandoned tickets on the next
 scan. Disconnecting the controller does not release a running job's slots.

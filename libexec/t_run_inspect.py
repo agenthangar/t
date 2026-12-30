@@ -35,7 +35,7 @@ def _scheduler(data):
 
 
 def _metrics(record, details):
-    timings = _numbers(record.get('timings'), ('connect', 'upload', 'download', 'cleanup', 'elapsed'))
+    timings = _numbers(record.get('timings'), ('connect', 'upload_wait', 'upload', 'download', 'cleanup', 'elapsed'))
     timings.update(_numbers(details.get('timings'), ('queue', 'prepare', 'dependencies', 'execute',
                                                     'artifacts', 'workspace_cleanup')))
     result = _numbers(record, ('transfer_bytes', 'reused_bytes', 'observed_at'))
@@ -140,7 +140,8 @@ def inspect_run(job_id, target=None, state_dir=None):
             if not raw:
                 item['log_state'] = 'empty'
         except FileNotFoundError:
-            item['log_state'] = 'pending' if item['status'] in ('queued', 'running', 'pending', 'uploading', 'preparing') else 'missing'
+            pending = ('queued', 'running', 'pending', 'upload_wait', 'uploading', 'preparing')
+            item['log_state'] = 'pending' if item['status'] in pending else 'missing'
         except OSError as exc:
             item.update(log_state='unavailable', error=clean(exc))
         result['targets'].append(item)
@@ -155,7 +156,7 @@ def _paint(style, color, text, bold=False):
 
 def _status(style, value):
     color = 'g' if value in ('succeeded', 'running') else 'c' if value in ('uploading', 'preparing') else 'w'
-    return _paint(style, color, clean(value), True)
+    return _paint(style, color, 'upload wait' if value == 'upload_wait' else clean(value), True)
 
 
 def _capacity(info, style, observed):
@@ -181,7 +182,7 @@ def _colored_rows(lines, style):
         if line.startswith(('  TARGET  ', '  STATUS  ', '  ID  ')):
             yield _paint(style, 'c', line, True)
         else:
-            yield re.sub(r'(?<!\S)(?:running|uploading|preparing|queued(?: #\d+)?|succeeded|timed_out|failed|error|unknown|'
+            yield re.sub(r'(?<!\S)(?:running|uploading|upload_wait|preparing|queued(?: #\d+)?|succeeded|timed_out|failed|error|unknown|'
                          r'cancelled|\d+(?:\.\d+)?s)(?=\s|$)', paint, line)
 
 
@@ -202,9 +203,9 @@ def receipt_summary(receipt, style):
     if len(targets) == 1:
         target = next(iter(targets.values()))
         metrics = _metrics(target, target.get('result') or {})
-        for phase, color in (('execute', 'g'), ('queue', 'w')):
+        for phase, color in (('execute', 'g'), ('upload_wait', 'w'), ('queue', 'w')):
             if phase in metrics['timings']:
-                parts.append(_paint(style, color, f"{phase} {metrics['timings'][phase]:.2f}s"))
+                parts.append(_paint(style, color, f"{phase.replace('_', ' ')} {metrics['timings'][phase]:.2f}s"))
         queue = metrics['scheduler']
         if target.get('status') == 'queued' and queue and queue['position']:
             parts.append(_paint(style, 'w', f"queued #{queue['position']} of {queue['waiting']}"))
@@ -276,7 +277,7 @@ def _chart(total, timing, width, style, no_start):
              if not no_start else _paint(style, 'w', 'Command did not start')]
     if outside < .005:
         return lines
-    groups = [('Queue', 'w', ('queue',)), ('Transfer', 'c', ('upload', 'download')),
+    groups = [('Queue', 'w', ('queue',)), ('Link wait', 'w', ('upload_wait',)), ('Transfer', 'c', ('upload', 'download')),
               ('Setup', 'c', ('snapshot', 'connect', 'prepare', 'dependencies')),
               ('Results', 'c', ('artifacts', 'workspace_cleanup', 'cleanup'))]
     phases = [(name, color, sum(timing.get(key, 0) for key in keys))
@@ -299,6 +300,8 @@ def _performance(item, result, width, style):
     timing = {**result.get('timings', {}), **item.get('timings', {})}
     queue = item.get('scheduler')
     lines = []
+    if item['status'] == 'upload_wait':
+        lines.append('Transfer  ' + _paint(style, 'w', 'Waiting for another upload to this host'))
     if queue and item['status'] in ('queued', 'running'):
         position = queue['position']
         wait = queue.get('wait_seconds')
@@ -315,13 +318,15 @@ def _performance(item, result, width, style):
         if total is not None:
             total += timing.get('cleanup', 0)
         timing.pop('snapshot', None)
-    no_start = 'queue' in timing and 'execute' not in timing and item['status'] in ('timed_out', 'cancelled')
+    no_start = (('queue' in timing or 'upload_wait' in timing)
+                and 'execute' not in timing and item['status'] in ('timed_out', 'cancelled'))
     chart = _chart(total, timing, width, style, no_start)
     if chart:
         lines.extend([*chart, ''])
     else:
-        phases = [f"{key} " + _paint(style, 'w' if key == 'queue' else 'c', f'{timing[key]:.2f}s')
-                  for key in ('execute', 'queue', 'elapsed') if key in timing]
+        phases = [key.replace('_', ' ') + ' ' + _paint(style, 'w' if key in ('queue', 'upload_wait') else 'c',
+                                                       f'{timing[key]:.2f}s')
+                  for key in ('execute', 'upload_wait', 'queue', 'elapsed') if key in timing]
         if phases:
             lines.append('Timing    ' + ' · '.join(phases))
     for label, keys in [('Setup', ('snapshot', 'connect', 'upload')), ('Work', ('prepare', 'dependencies')),

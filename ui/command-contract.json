@@ -5951,7 +5951,7 @@
           "layout": "inherit"
         }
       },
-      "notes": "Snapshot the verified current repository; --tool overrides the repository or account tool. Record elapsed times. SSH uses runner-side weighted FIFO admission with independent queue and execution deadlines. Both caches require explicit scopes.",
+      "notes": "Snapshot the verified current repository; --tool overrides the repository or account tool. SSH paces large uploads per destination, then uses runner-side weighted FIFO admission. Both waits share the queue budget; command execution has a separate deadline. Both caches require explicit scopes.",
       "layout": "plain"
     },
     "runners runs list": {
@@ -6178,7 +6178,7 @@
         "action"
       ],
       "renderer": "plain",
-      "scope": "Recover a local run UUID or all jobs. Skip live controllers, remove abandoned SSH uploads, and keep remote evidence until download succeeds.",
+      "scope": "Recover an explicit local run UUID. Skip live controllers, remove abandoned SSH uploads, and keep remote evidence until download succeeds.",
       "confirmation": "none",
       "tests": [
         "tests/test_workflow_runners.py::test_runner_cli_contract",
