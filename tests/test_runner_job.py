@@ -483,3 +483,183 @@ def test_detached_ssh_job_restores_interrupts(repo, tmp_path):
                 'signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT}); os.execv(sys.argv[1], sys.argv[1:])')
     subprocess.run([sys.executable, '-c', launcher, *command], check=True)
     assert json.loads((folder / 'result.json').read_text())['status'] == 'succeeded'
+
+
+@pytest.fixture
+def host(monkeypatch, tmp_path):
+    monkeypatch.setenv('HOME', str(tmp_path / 'runner-home'))
+    monkeypatch.setitem(sys.modules, 't_runner_job', job)
+    return load_script(REPO_ROOT / 'libexec/t_runner_host.py', 'runner_host_test')
+
+
+@pytest.fixture
+def launch(host, repo, tmp_path):
+    """Independent SSH helper processes sharing only one disposable runner account."""
+    processes = {}
+    env = {k: v for k, v in os.environ.items() if not k.startswith('COV_CORE_')}
+
+    def start(weight, *, wait=15, code='print("started")'):
+        folder, archive, manifest, data = snapshot(repo, tmp_path)
+        token = str(uuid.uuid4())
+        (folder / 'token').write_text(token)
+        command = [sys.executable, host.__file__, 'run', '--job-dir', str(folder), '--ssh-environment',
+                   '--archive', str(archive), '--manifest', str(manifest),
+                   '--archive-sha256', hashlib.sha256(archive.read_bytes()).hexdigest(),
+                   '--manifest-sha256', hashlib.sha256(manifest.read_bytes()).hexdigest(),
+                   '--os', job.probe()['os'], '--arch', job.probe()['arch'], '--token', token,
+                   '--timeout', '15', '--queue-timeout', str(wait), '--weight', str(weight),
+                   '--', sys.executable, '-c', code]
+        processes[folder] = subprocess.Popen(command, env=env)
+        return folder
+
+    yield start, processes
+    for folder, process in processes.items():
+        if process.poll() is None:
+            job.cancel_job(folder, (folder / 'token').read_text())
+            process.wait(timeout=5)
+
+
+def observed(folder, filename='progress.json', state=None):
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        if (folder / filename).exists():
+            data = json.loads((folder / filename).read_text())
+            if state is None or data['status'] == state:
+                return data
+        time.sleep(.02)
+    pytest.fail(f'no {filename} for {folder.name} with state {state}')
+
+
+def test_shared_fifo_blocks_backfill_and_reclaims_crashed_waiter(launch):
+    start, processes = launch
+    first = start(3, code='import time; time.sleep(14)')
+    assert observed(first)['scheduler']['used'] == 3
+    heavy = start(4)
+    assert observed(heavy)['scheduler']['position'] == 1
+    light = start(1)
+    queued = observed(light)['scheduler']
+    assert (queued['position'], queued['running'], queued['waiting'], queued['used']) == (2, 1, 2, 3)
+    processes[heavy].kill()
+    processes[heavy].wait(timeout=5)
+    result = observed(light, 'result.json')
+    assert result['status'] == 'succeeded' and result['scheduler']['used'] == 4
+    assert result['timings']['queue'] > 0 and result['resources']['user_seconds'] >= 0
+    assert processes[first].poll() is None
+    job.cancel_job(first, (first / 'token').read_text())
+    assert observed(first, 'result.json')['status'] == 'cancelled'
+    assert not list((Path.home() / '.local/share/t/runners/queue').glob('*.ticket'))
+
+
+def test_queue_deadline_and_cancellation_never_execute(launch):
+    start, processes = launch
+    first = start(4, code='import time; time.sleep(14)')
+    assert observed(first)['status'] == 'running'
+    expired = start(1, wait=1)
+    cancelled = start(2)
+    assert observed(cancelled)['status'] == 'queued'
+    job.cancel_job(cancelled, (cancelled / 'token').read_text())
+    for folder, status, code in ((cancelled, 'cancelled', 130), (expired, 'timed_out', 124)):
+        result = observed(folder, 'result.json')
+        assert (result['status'], result['exit_code']) == (status, code)
+        assert 'execute' not in result['timings'] and result['timings']['queue'] > 0
+        assert not (folder / 'snapshot.tar').exists() and not (folder / 'output.log').exists()
+    assert processes[first].poll() is None
+
+
+def test_host_limits_weights_and_snapshot_integrity(host, repo, tmp_path):
+    from types import SimpleNamespace
+    policy = tmp_path / 'limits.json'
+    for invalid in ({'capacity': True}, {'capacity': 0}, {'cache_bytes': -1}, {'unknown': 1}):
+        policy.write_text(json.dumps(invalid))
+        with pytest.raises(ValueError, match='limits'):
+            host.limits(tmp_path)
+    policy.write_text('{"capacity":3}')
+    cap = host.limits(tmp_path)['capacity']
+    assert host.weight_for(['python3', 'scripts/smoke.py'], 'auto', cap) == 3
+    assert host.weight_for(['python3', '-m', 'pytest'], 'auto', cap) == 2
+    assert host.weight_for(['python3', 'scripts/lint_cli.py'], 'auto', cap) == 1
+    with pytest.raises(ValueError, match='capacity'):
+        host.weight_for(['true'], '4', cap)
+    folder, archive, manifest, data = snapshot(repo, tmp_path)
+    token = str(uuid.uuid4())
+    (folder / 'token').write_text(token)
+    args = SimpleNamespace(job_dir=folder, token=token, archive=archive, manifest=manifest,
+                           manifest_sha256='0'*64, ssh_environment=True, **job.probe())
+    failed = host.run(args, ['true'])
+    assert failed['status'] == 'error' and 'manifest digest' in failed['error']
+    assert not archive.exists() and not manifest.exists() and not (folder / 'output.log').exists()
+
+
+def test_scoped_cache_reuse_isolation_and_eviction(host, tmp_path):
+    root = tmp_path / 'state'
+    policy = dict(host.DEFAULTS, reserve_bytes=0)
+    scope = 'a' * 64
+    manifest = {'files': [{'path': 'requirements-dev.txt', 'sha256': '1' * 64}]}
+
+    def reuse(expected, *, key=scope, status='succeeded', write=False):
+        env = job.clean_environment(tmp_path / str(uuid.uuid4()))
+        result = dict(status=status)
+        with host.dependencies(root, policy, key, manifest, env, result):
+            assert result['cache']['state'] == expected
+            if expected not in ('warm', 'cold'):
+                assert not set(env).intersection(host.CACHE_DIRS)
+                return
+            store = Path(env['PIP_CACHE_DIR'])
+            assert (store / 'wheel').exists() == (expected == 'warm')
+            assert Path(env['PLAYWRIGHT_BROWSERS_PATH']).parent == store.parent
+            assert not Path(env['HOME']).is_relative_to(store.parent)
+            if write:
+                store.mkdir(exist_ok=True)
+                (store / 'wheel').write_text('downloaded')
+                reuse('busy')
+            return store
+
+    reuse('off', key=None)
+    assert not root.exists()
+    store = reuse('cold', write=True)
+    assert reuse('warm') == store
+    assert reuse('cold', key='b' * 64) != store
+    manifest['files'][0]['sha256'] = '2' * 64
+    assert reuse('cold', write=True, status='failed') != store
+    reuse('cold', write=True)
+    policy['cache_bytes'] = 1
+    reuse('cold')
+    assert not store.exists()
+    policy['reserve_bytes'] = 2**60
+    reuse('disk limit')
+
+
+def test_source_cache_is_separate_private_bounded_and_verified(host, tmp_path, repo):
+    from types import SimpleNamespace
+    root = Path.home() / '.local/share/t/runners'
+    root.mkdir(parents=True)
+    folder, archive, manifest, data = snapshot(repo, tmp_path)
+    token = str(uuid.uuid4())
+    (folder / 'token').write_text(token)
+    policy = dict(host.DEFAULTS, reserve_bytes=0, source_bytes=archive.stat().st_size)
+    (root / 'limits.json').write_text(json.dumps(policy))
+    key = 'a' * 64
+    args = SimpleNamespace(job_dir=folder, token=token, archive=archive, manifest=manifest,
+                           archive_sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),
+                           manifest_sha256=hashlib.sha256(manifest.read_bytes()).hexdigest(),
+                           timeout=5, weight='auto', queue_timeout=3, artifact=[], cache_key=None,
+                           source_key=key, ssh_environment=True, **job.probe())
+    assert host.source_copy(root, policy, key, archive, store=False) == 'cold'
+    result = host.run(args, [sys.executable, '-c', 'print("ok")'])
+    assert result['status'] == 'succeeded' and result['source_cache'] == 'stored'
+    assert not archive.exists() and not (root / 'cache').exists()
+    assert host.source_copy(root, policy, 'b'*64, archive, store=False) == 'cold'
+    assert host.source_copy(root, policy, key, archive, store=False) == 'warm'
+    original = archive.read_bytes()
+    assert hashlib.sha256(original).hexdigest() == args.archive_sha256
+    archive.write_bytes(b'incomplete transfer')
+    manifest.write_text(json.dumps(data, sort_keys=True) + '\n')
+    result = host.run(args, ['true'])
+    assert result['status'] == 'error' and 'archive digest' in result['error']
+    assert 'execute' not in result['timings']
+    assert host.source_copy(root, policy, key, archive, store=False) == 'warm'
+    assert archive.read_bytes() == original
+    assert host.source_copy(root, policy, 'b'*64, archive, store=True) == 'stored'
+    assert host.source_copy(root, policy, key, archive, store=False) == 'cold'
+    assert host.source_copy(root, dict(policy, source_hours=0), 'b'*64, archive, store=False) == 'off'
+    assert not list(root.rglob('*.tar'))

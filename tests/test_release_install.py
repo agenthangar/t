@@ -204,6 +204,8 @@ def test_build_archive_is_deterministic_and_runtime_only(tmp_path):
     assert "t/LICENSE" in names
     assert "t/libexec/t_runners.py" in names
     assert "t/libexec/t_runner_job.py" in names
+    assert "t/libexec/t_runner_host.py" in names
+    assert "t/libexec/t_run_inspect.py" in names
     assert "t/share/runners/broker.yml" in names
     assert "t/share/runners/sweeper.yml" in names
     assert "t/libexec/t_updates.py" in names

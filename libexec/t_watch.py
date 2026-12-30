@@ -13,6 +13,7 @@ import runpy
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -69,22 +70,44 @@ def display_record(record):
     return {key: record[key] for key in ('id', 'active', 'state', 'run_id') if key in record}
 
 
+def _valid_record(data):
+    return (isinstance(data, dict) and isinstance(data.get('id'), str)
+            and re.fullmatch(r'watch-[0-9a-f]{12}', data['id'])
+            and all(isinstance(data.get(key), (int, float)) for key in ('created', 'updated')))
+
+
+def _live_dir(directory):
+    return directory / ('.live-' + hashlib.sha256(socket.gethostname().encode()).hexdigest())
+
+
 def records(sid, folder=None, now=None, *, display=False):
     if not sid or sid == '-':
         return []
     now = time.time() if now is None else now
     found = []
     directory = (Path(folder) if folder else root()) / hashlib.sha256(sid.encode()).hexdigest()
+    live = _live_dir(directory)
+    if display and live.is_dir():
+        for index in live.glob('*.index'):
+            try:
+                visible, ready = _indexed_status(index, now)
+            except OSError:
+                continue
+            found.extend(visible)
+            if ready:
+                found.append(ready)
+        found.sort(key=lambda item: (not item['active'], item['created'], item['id']))
+        return [display_record(item) for item in found]
     for path in directory.glob('*.json'):
         try:
+            # Older writers only attach a snapshot when observation ends.
+            # Keep their small live records visible without loading bulky history.
+            if display and path.stat().st_size > 8192:
+                continue
             data = json.loads(path.read_text())
-            if not isinstance(data, dict):
+            if not _valid_record(data):
                 continue
             if data.get('session_id') != sid or data.get('host') != socket.gethostname():
-                continue
-            if not re.fullmatch(r'watch-[0-9a-f]{12}', data.get('id', '')):
-                continue
-            if any(not isinstance(data.get(key), (int, float)) for key in ('created', 'updated')):
                 continue
             if data.get('active') and not 0 <= now - data['updated'] <= TTL:
                 data = dict(data, state='stale', active=False)
@@ -123,6 +146,92 @@ def pane_label(visible, *, expired=False):
     return text + (f' +{len(visible)-1}' if len(visible) > 1 else '')
 
 
+def _write(path, data):
+    with tempfile.NamedTemporaryFile('w', dir=path.parent, encoding='utf-8', delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump(data, stream)
+            stream.flush()
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def _observer_alive(pid):
+    if type(pid) is not int or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except (OSError, OverflowError):
+        return False
+
+
+def pane_status(sid, transport, pane, pid, *, update=None, registered=False):
+    """Project only current observers and the latest result, never retained manifests.
+
+    Writers hold .status.lock through publication. Readers see an atomic snapshot.
+    A start and a bounded watch have independent lifetimes but describe one job.
+    """
+    folder = root() / hashlib.sha256(sid.encode()).hexdigest()
+    owner = json.dumps([transport, pane, pid])
+    index = _live_dir(folder) / (hashlib.sha256(owner.encode()).hexdigest() + '.index')
+    if update:
+        index.parent.mkdir(mode=0o700, exist_ok=True)
+    return _indexed_status(index, time.time(), update, registered)
+
+
+def _indexed_status(index, now, update=None, registered=False):
+    try:
+        items = json.loads(index.read_text())
+        if not isinstance(items, dict):
+            raise ValueError('invalid watcher index')
+    except (FileNotFoundError, ValueError):
+        items = {}
+        registered = False  # Rebuild a lost cache from live observers.
+    if update:
+        # Each observer registers once, under the writer lock. Completion removes
+        # the whole group. A retired ID cannot join a rerun or end it, even after
+        # the result notice expires. Stopping a bounded wait removes only itself.
+        if registered and update['id'] not in items:
+            return None
+        entry = {key: update[key] for key in
+                 ('id', 'kind', 'run_id', 'created', 'updated', 'state', 'active')}
+        items[entry['id']] = dict(entry, observer_pid=os.getpid())
+    retained, visible, ready = {}, [], None
+    for item in items.values():
+        if not _valid_record(item) or not isinstance(item.get('run_id'), str):
+            continue
+        if update and item['id'] != update['id'] and item['run_id'] == update['run_id']:
+            # A passive wait may have read "running" just before the owner
+            # finished. Don't let its first lease overwrite that newer result.
+            if update['active'] and item.get('state') == 'result ready' and update['created'] <= item['updated']:
+                return None
+            if update['state'] == 'result ready' or not item.get('active'):
+                continue
+        age = now - item['updated']
+        if item.get('active'):
+            # A suspended observer can renew after wake. Drop crashed peers.
+            if update and age > 2 * TTL and not _observer_alive(item.get('observer_pid')):
+                continue
+            retained[item['id']] = item
+            visible.append(item if 0 <= age <= TTL else dict(item, state='stale', active=False))
+        elif item.get('state') == 'result ready' and 0 <= age <= TTL:
+            if ready is None or item['updated'] >= ready['updated']:
+                ready = item
+    if update:
+        if ready:
+            retained[ready['id']] = ready
+        _write(index, retained)
+    # Keep a single publisher per run; a second observer takes over if the
+    # first one times out, crashes, or stops while the job is still running.
+    visible.sort(key=lambda item: (not item['active'], item['created'], item['id']))
+    jobs = {}
+    for item in visible:
+        jobs.setdefault(item['run_id'] or item['id'], item)
+    return list(jobs.values()), ready
+
+
 class Activity:
     def __init__(self, run_id, kind='runner', next_step='', identity=None):
         try:
@@ -132,7 +241,9 @@ class Activity:
         self.local = helper('t_local_status') if self.identity and self.identity.get('socket') else None
         self.stop = threading.Event()
         self.thread = None
+        self.last_check = None
         self.cache_warning = False
+        self.registered = False
         self.data = dict(self.identity or {}, id='watch-' + uuid.uuid4().hex[:12], run_id=run_id,
                          kind=kind, next_step=next_step, created=time.time(), active=True, state='waiting')
 
@@ -143,31 +254,56 @@ class Activity:
                 folder = root() / hashlib.sha256(self.data['session_id'].encode()).hexdigest()
                 folder.mkdir(parents=True, exist_ok=True, mode=0o700)
                 path = folder / (self.data['id'] + '.json')
-                temporary = path.with_suffix('.tmp')
-                with open(temporary, 'w', encoding='utf-8') as stream:
-                    os.chmod(temporary, 0o600)
-                    json.dump(self.data, stream)
-                os.replace(temporary, path)
-                if self.local:
-                    # Concurrent watches may finish together. Serialize the aggregate
-                    # read and publish so an older "active" label cannot win.
-                    fd = os.open(folder / '.status.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-                    try:
-                        fcntl.flock(fd, fcntl.LOCK_EX)
-                        self.publish_status()
-                    finally:
-                        os.close(fd)
+                _write(path, self.data)
+                if state == 'stopped' and not self.registered:
+                    return  # A passive wait owns no lease to release.
+                # Serialize the index update and publication so an older
+                # "active" label cannot win when multiple watches finish.
+                fd = os.open(folder / '.status.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                    self.publish_status()
+                finally:
+                    os.close(fd)
             except OSError as exc:
                 if not self.cache_warning:
                     print(f't watch: activity display unavailable: {exc}', file=sys.stderr)
                     self.cache_warning = True
 
+    def _pane(self, update=None):
+        return pane_status(self.data['session_id'], self.data.get('socket'), self.data.get('pane'),
+                           self.data.get('pane_pid'), update=update, registered=self.registered)
+
+    def follow(self):
+        """A receipt poll can renew its own lease, or follow a live publisher."""
+        if not self.identity or self.stop.is_set():
+            return
+        now = time.time()
+        if self.last_check is not None and 0 <= now - self.last_check < 2:
+            return
+        self.last_check = now
+        if 'updated' not in self.data:
+            try:
+                visible, _ = self._pane()
+                if any(item['active'] and item['run_id'] == self.data['run_id'] for item in visible):
+                    return
+            except OSError:
+                pass  # update handles unavailable displays without failing the wait.
+        self.update('watching ' + self.data['kind'])
+
     def publish_status(self):
-        items = [item for item in records(self.data['session_id'])
-                 if all(item.get(key) == self.data.get(key) for key in ('socket', 'pane', 'pane_pid'))]
-        visible = [item for item in items if item.get('active') or item.get('state') == 'stale']
-        ready = [item for item in items if item.get('state') == 'result ready']
-        first = visible[0] if visible else max(ready, key=lambda item: item['updated'], default=None)
+        status = self._pane(update=self.data)
+        if status is None:
+            self.stop.set()  # Superseded; keep the individual receipt only.
+            return
+        self.registered = True
+        if not self.local:
+            return
+        visible, ready = status
+        if self.data['active'] and any(item['run_id'] == self.data['run_id'] and item['id'] != self.data['id']
+                                       for item in visible):
+            return
+        first = visible[0] if visible else ready
         if first:
             self.local['publish'](self.data['socket'], self.data['pane'], {
                 '@t-watch-pid': self.data['pane_pid'], '@t-watch-sid': self.data['session_id'],
@@ -187,7 +323,7 @@ class Activity:
                     snapshot=(result or {}).get('snapshot'), head=(result or {}).get('head'))
 
     def start(self):
-        if self.thread is not None:
+        if self.thread is not None or not self.identity:
             return self
         self.update('watching ' + self.data['kind'])
         def heartbeat():
@@ -198,20 +334,25 @@ class Activity:
         return self
 
 
-def wait(read, timeout=60, progress=None, activity=None, interval=1):
+def wait(read, timeout=60, progress=None, activity=None, interval=1, *, receipt=False):
     if type(timeout) is not int or not 1 <= timeout <= 3600:
         raise ValueError('watch timeout must be 1..3600 seconds')
     deadline, previous = time.monotonic() + timeout, None
     result = None
     try:
-        if activity:
+        if activity and not receipt:
             activity.start()
         while True:
             result = read()
-            signature = json.dumps(result, sort_keys=True, default=str)
-            if signature != previous and progress:
-                progress(result)
-            previous = signature
+            if receipt and activity and result.get('status') not in TERMINAL:
+                activity.follow()
+            if progress:
+                # watch_reader returns the same immutable receipt until it
+                # changes. Don't serialize its manifest to compare progress.
+                signature = result if receipt else json.dumps(result, sort_keys=True, default=str)
+                if signature != previous:
+                    progress(result)
+                previous = signature
             if result.get('status') in TERMINAL:
                 return dict(result, wait_status='complete', watcher_id=activity.data['id'] if activity else None, next_step=activity.data['next_step'] if activity else '')
             remaining = deadline - time.monotonic()
@@ -233,10 +374,10 @@ def runner(job_id, timeout=60, progress=None, next_step=''):
     remote = PR_RUN.fullmatch(job_id)
     if remote:
         return github(remote[1], int(remote[2]), remote[3], timeout, progress, next_step)
-    runners = helper('t_runners')
-    receipt = runners['status'](job_id)
+    read = helper('t_runners')['watch_reader'](job_id)
+    receipt = read()
     kind = 'local tests' if all(target.get('type') == 'local' for target in receipt['targets'].values()) else 'remote checks'
-    return wait(lambda: runners['status'](job_id), timeout, progress, Activity(job_id, kind, next_step))
+    return wait(read, timeout, progress, Activity(job_id, kind, next_step), receipt=True)
 
 
 def github(repository, number, sha, timeout=60, progress=None, next_step=''):

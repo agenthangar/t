@@ -222,6 +222,8 @@ def test_start_concurrent_ssh_and_failure_cleanup(runners, monkeypatch, tmp_path
         calls.append(command)
         if command.startswith('uname'):
             return 'Linux\nx86_64\n'
+        if command.startswith('python3 -c'):
+            return 'result.json\noutput.log\n'
         return ''
     monkeypatch.setattr(r, '_ssh', ssh)
     def run(args, **kw):
@@ -229,7 +231,7 @@ def test_start_concurrent_ssh_and_failure_cleanup(runners, monkeypatch, tmp_path
         if args[0] == 'scp' and ':/' in args[-2]:
             path = Path(args[-1])
             if path.name == 'result.json':
-                current=r.status(path.parents[1].name)['targets'][path.parent.name]
+                current=r.status(path.parents[2].name)['targets'][path.parents[1].name]
                 path.write_text(json.dumps(command_result(current)))
             elif path.name == 'output.log':
                 path.write_text('test failed')
@@ -243,6 +245,9 @@ def test_start_concurrent_ssh_and_failure_cleanup(runners, monkeypatch, tmp_path
     value = r.start(tmp_path, data, ['printf', 'space;$(literal)'], artifacts=['extra.txt'])
     assert value['exit_code'] == 17 and value['status'] == 'failed'
     assert len(value['targets']) == 2
+    sockets = {arg for call in calls if isinstance(call, list) and call[0] == 'scp'
+               for arg in call if arg.startswith('ControlPath=')}
+    assert len(sockets) == 2 and all(not Path(option.split('=', 1)[1]).parent.exists() for option in sockets)
     directory = r._job_dir(value['id'])
     assert not (directory/'snapshot.tar').exists()
     assert all(t['cleaned'] for t in value['targets'].values())
@@ -258,6 +263,331 @@ def test_start_concurrent_ssh_and_failure_cleanup(runners, monkeypatch, tmp_path
     value = r.start(tmp_path, config(), ['true'])
     assert value['targets']['worker']['status'] == 'error'
     assert 'OS/architecture' in value['targets']['worker']['error']
+
+
+@pytest.mark.parametrize('failure,expected', [('upload', 'error'), ('startup-failed', 'error'), ('exited', 'unknown')])
+def test_ssh_failed_start_does_not_wait_for_command_deadline(runners, tmp_path, monkeypatch, failure, expected):
+    r = runners
+    monkeypatch.setattr(r, '_helper', lambda: SimpleNamespace(create_snapshot=fake_snapshot))
+    calls = []
+
+    def ssh(host, command, **kw):
+        calls.append(command)
+        if command.startswith('uname'):
+            return 'Linux\nx86_64\n'
+        if command.startswith('test -f'):
+            return failure
+        return ''
+
+    def scp(args, **kw):
+        if failure == 'upload':
+            raise r.RunnerError('upload failed')
+
+    monkeypatch.setattr(r, '_ssh', ssh)
+    monkeypatch.setattr(r, '_run', scp)
+    monkeypatch.setattr(r.time, 'sleep', lambda _: pytest.fail('helper already exited'))
+    value = r.start(tmp_path, config(), ['true'])
+    t = value['targets']['worker']
+    assert t['status'] == expected and t['exit_code'] == 1
+    assert bool(t.get('cleaned')) == (expected == 'error')
+    assert any(c.startswith('nohup') for c in calls) == (failure != 'upload')
+
+
+def test_cleanup_skips_live_upload_but_removes_abandoned_source(runners, tmp_path, monkeypatch):
+    r = runners
+    commands = []
+
+    def ssh(host, command, **kw):
+        commands.append(command)
+        return 'Linux\nx86_64\n' if command.startswith('uname') else ''
+
+    def upload(target, directory, name):
+        current = r.cleanup(directory.name)
+        assert current['targets'][name]['status'] == 'uploading'
+        assert (directory / 'snapshot.tar').is_file()
+        assert not any(c.startswith(('python3', 'rm -rf')) for c in commands)
+        r.cancel(directory.name)
+        assert not any(' cancel ' in c for c in commands)  # No helper is ready yet.
+
+    monkeypatch.setattr(r, '_ssh', ssh)
+    monkeypatch.setattr(r, '_helper', lambda: SimpleNamespace(create_snapshot=fake_snapshot))
+    monkeypatch.setattr(r, '_upload', upload)
+    result = r.start(tmp_path, config(), ['true'])
+    assert result['targets']['worker']['status'] == 'cancelled'
+    assert result['targets']['worker']['cleaned']
+    assert not any(c.startswith('nohup') for c in commands)
+
+    interrupted, directory, target = receipt(r, tmp_path, status='uploading')
+    (directory / 'snapshot.tar').write_bytes(b'uncommitted')
+    commands.clear()
+    recovered = r.cleanup(interrupted['id'])['targets']['worker']
+    assert recovered['status'] == 'error' and recovered['cleaned']
+    assert commands == ['rm -rf -- ' + target['remote_path']]
+    assert not (directory / 'snapshot.tar').exists()
+
+
+@pytest.mark.parametrize('finish', ['resume', 'cancel', 'timeout'])
+def test_large_uploads_share_only_the_destination_link(runners, tmp_path, monkeypatch, finish):
+    import threading
+    r = runners
+    first, directory, target = receipt(r, tmp_path, status='uploading')
+    first['snapshot']['total_bytes'] = 2**20
+    waiting, sent, ids = threading.Event(), [], []
+    save = r._save
+
+    def observe(value, folder):
+        save(value, folder)
+        if value['targets']['worker']['status'] == 'upload_wait':
+            ids.append(value['id'])
+            waiting.set()
+
+    def upload(item, folder, name):
+        sent.append(item['host'])
+        (folder / 'cancel.requested').touch()  # Stop before the fake transport dispatches.
+
+    def snapshot(*args, **kwargs):
+        return dict(fake_snapshot(*args, **kwargs), total_bytes=2**20)
+
+    monkeypatch.setattr(r, '_helper', lambda: SimpleNamespace(create_snapshot=snapshot))
+    monkeypatch.setattr(r, '_ssh', lambda *args, **kw: 'Linux\nx86_64\n')
+    monkeypatch.setattr(r, '_upload', upload)
+    monkeypatch.setattr(r, '_save', observe)
+    with r.ThreadPoolExecutor(1) as pool:
+        with r._upload_turn(first, target, directory) as held:
+            assert held
+            future = pool.submit(r.start, tmp_path, config(), ['true'], queue_timeout=1 if finish == 'timeout' else 5)
+            assert waiting.wait(4) and not sent
+            if finish == 'resume':
+                other = config()
+                other['runners']['targets']['worker']['host'] = 'another'
+                r.start(tmp_path, other, ['true'])
+                assert sent == ['another']
+            else:
+                if finish == 'cancel':
+                    r.cancel(ids[0])
+                assert future.result(timeout=4)['exit_code'] == (130 if finish == 'cancel' else 124)
+        result = future.result(timeout=4)['targets']['worker']
+    assert result['timings']['upload_wait'] > 0 and result['cleaned']
+    assert (target['host'] in sent) == (finish == 'resume')
+
+
+def test_interrupted_evidence_download_is_recoverable(runners, tmp_path, monkeypatch):
+    r = runners
+    value, directory, target = receipt(r, tmp_path, status='running')
+    target['dispatched'] = True
+    r._save(value, directory)
+    removed = []
+
+    def ssh(host, command, **kw):
+        if command.startswith('rm -rf'):
+            removed.append(command)
+        return 'result.json\noutput.log\n'
+
+    def download(argv, **kw):
+        path = Path(argv[-1])
+        if path.name == 'result.json':
+            r._write(path, command_result(target, 'succeeded', 0))
+        else:
+            path.write_text('partial' if disconnect else 'complete')
+            if disconnect:
+                raise r.RunnerError('connection lost')
+
+    monkeypatch.setattr(r, '_ssh', ssh)
+    monkeypatch.setattr(r, '_run', download)
+    disconnect = True
+    pending = r.cleanup(value['id'])['targets']['worker']
+    assert not removed and pending['status'] == 'running' and pending.get('cleanup_error')
+    assert not (directory / 'worker/output.log').exists()
+    disconnect = False
+    assert r.cleanup(value['id'])['status'] == 'succeeded'
+    assert len(removed) == 1 and r.logs(value['id'])['worker'] == 'complete'
+
+
+def test_ssh_progress_requires_matching_identity_and_capacity(runners, tmp_path, monkeypatch):
+    r = runners
+    value, directory, target = receipt(r, tmp_path, status='queued')
+    value.update(root=str(tmp_path), created_at=r.time.time(), command=['true'])
+    info = dict(weight=4, capacity=4, used=3, position=2, waiting=2, running=2, wait_seconds=4)
+    sample = dict(id=target['token'], snapshot_id=target['snapshot_id'], status='queued', scheduler=info)
+    for change in (dict(id='another'), dict(snapshot_id='other'), dict(status='running'),
+                   dict(scheduler={**info, 'used': 5}), dict(scheduler={**info, 'weight': 0})):
+        with pytest.raises(ValueError, match='invalid SSH'):
+            r._observe_ssh(target, json.dumps({**sample, **change}))
+    r._observe_ssh(target, json.dumps(sample))
+    r._save(value, directory)
+    monkeypatch.setattr(r, '_test_processes', lambda: ({}, {}, {}))
+    assert r.active_jobs({})[0]['scheduler'] == info
+    target['observed_at'] -= 86400
+    r._save(value, directory)
+    stale = r.active_jobs({})[0]
+    assert stale['status'] == 'unknown' and 'scheduler' not in stale
+
+
+def test_ssh_queue_saves_position_changes_and_periodic_samples(runners, tmp_path, monkeypatch):
+    r = runners
+    monkeypatch.setattr(r, '_helper', lambda: SimpleNamespace(create_snapshot=fake_snapshot))
+    monkeypatch.setattr(r, '_upload', lambda *args: None)
+    tick = 0
+    saved = []
+    save = r._save
+
+    def record(value, directory):
+        nonlocal target
+        target = value['targets']['worker']
+        if target['status'] == 'queued' and 'scheduler' in target:
+            saved.append((tick, target['scheduler']['position']))
+        save(value, directory)
+
+    def ssh(host, command, **kw):
+        nonlocal tick
+        if command.startswith('uname'):
+            return 'Linux\nx86_64\n'
+        if not command.startswith('test -f'):
+            return ''
+        tick += 1
+        if tick == 15:
+            return 'exited'
+        info = dict(weight=2, capacity=4, used=4, running=1, waiting=2,
+                    position=2 if tick < 3 else 1, wait_seconds=tick)
+        return json.dumps(dict(id=target['token'], snapshot_id=target['snapshot_id'],
+                               status='queued', scheduler=info))
+
+    target = None
+    monkeypatch.setattr(r.time, 'time', lambda: 100 + tick)
+    monkeypatch.setattr(r.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(r, '_save', record)
+    monkeypatch.setattr(r, '_ssh', ssh)
+    result = r.start(tmp_path, config(), ['true'])
+    assert result['targets']['worker']['status'] == 'unknown'
+    assert saved == [(1, 2), (3, 1), (13, 1)]
+
+
+def test_elapsed_time_includes_controller_sleep_during_remote_command(runners, tmp_path, monkeypatch):
+    r = runners
+    elapsed = 0
+    continuous = getattr(r.time, 'CLOCK_BOOTTIME', r.time.CLOCK_MONOTONIC)
+
+    def remote(receipt, name, target, directory, timeout):
+        nonlocal elapsed
+        elapsed += 120  # The laptop slept while the remote runner finished.
+        target.update(status='succeeded', exit_code=0, result={'timings': {'execute': 113}})
+
+    monkeypatch.setattr(r, '_helper', lambda: SimpleNamespace(create_snapshot=fake_snapshot))
+    monkeypatch.setattr(r, '_ssh_target', remote)
+    monkeypatch.setattr(r, '_cleanup_ssh', lambda *a: None)
+    monkeypatch.setattr(r.time, 'perf_counter', lambda: 0)
+    monkeypatch.setattr(r.time, 'clock_gettime', lambda clock: elapsed if clock == continuous else 0)
+    result = r.start(tmp_path, config(), ['true'])
+    assert result['timings']['total'] == result['targets']['worker']['timings']['elapsed'] == 120
+
+
+@pytest.mark.parametrize('local', [False, True])
+def test_watch_reuses_unchanged_receipt_but_not_detached_results(runners, tmp_path, monkeypatch, local):
+    r = runners
+    job, directory, target = receipt(r, tmp_path, status='running')
+    if local:
+        target['type'] = 'local'
+    job['snapshot']['files'] = [{'path': 'input', 'size': 42}] * 1000
+    r._save(job, directory)
+    watch = runpy.run_path(str(ROOT / 'libexec/t_watch.py'))
+    watch['runner'].__globals__['helper'] = lambda name: vars(r)
+    reads, pauses, updates = [], [], []
+    original = Path.open
+
+    def opened(path, mode='r', *args, **kwargs):
+        if path == directory / 'receipt.json' and 'r' in mode:
+            reads.append(path)
+        return original(path, mode, *args, **kwargs)
+
+    def advance(seconds):
+        pauses.append(seconds)
+        assert len(pauses) <= 5
+        if len(pauses) == 5:
+            if local:
+                r._write(directory / 'worker/result.json', command_result(target, 'succeeded', 0))
+            else:
+                target.update(status='succeeded', exit_code=0)
+                job.update(status='succeeded', exit_code=0)
+                r._save(job, directory)
+
+    monkeypatch.setattr(Path, 'open', opened)
+    monkeypatch.setattr(r.time, 'sleep', advance)
+    result = watch['runner'](job['id'], progress=lambda row: updates.append(row['status']))
+    assert result['wait_status'] == 'complete' and result['snapshot'] == job['snapshot']
+    assert updates == ['running', 'succeeded']
+    assert len(reads) == (1 if local else 2)
+
+
+def test_active_list_skips_historical_manifests_and_keeps_legacy_jobs(runners, tmp_path, monkeypatch):
+    r = runners
+    monkeypatch.setattr(r, '_test_processes', lambda: ({}, {}, {}))
+    finished, directory, _ = receipt(r, tmp_path, status='succeeded')
+    finished.update(command=['python3', '-c', 'x' * 100_000])
+    finished['snapshot']['files'] = [{'path': 'large historical manifest'}] * 3000
+    r._save(finished, directory)
+    running, live, _ = receipt(r, tmp_path, status='running')
+    running.update(command=['true'], root=str(tmp_path), snapshot=finished['snapshot'])
+    r._save(running, live)
+    legacy, older, _ = receipt(r, tmp_path, status='queued')
+    legacy.update(command=['true'], root=str(tmp_path))
+    (older / 'receipt.json').write_text(json.dumps(legacy))
+    loads = r.json.loads
+
+    def small_only(value, *args, **kwargs):
+        assert len(value) < 8192, 'active list decoded a full snapshot'
+        return loads(value, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(r.json, 'loads', small_only)
+        assert {row['id'] for row in r.active_jobs({})} == {running['id'], legacy['id']}
+    assert {row['id'] for row in r.list_jobs(summary=True)} == {running['id'], legacy['id'], finished['id']}
+    assert r.status(finished['id'])['snapshot'] == finished['snapshot']
+
+
+def test_delta_transport_uses_exact_snapshot_or_full_fallback(runners, tmp_path, monkeypatch):
+    r = runners
+    value, directory, target = receipt(r, tmp_path)
+    (directory / 'snapshot.tar').write_bytes(b'new archive data')
+    (directory / 'manifest.json').write_bytes(b'manifest')
+    (directory / 'worker.json').write_bytes(b'{}')
+    calls = []
+    monkeypatch.setattr(r.shutil, 'which', lambda _: '/usr/bin/rsync')
+    monkeypatch.setattr(r, '_ssh', lambda *args: 'warm')
+    def transfer(args, **kw):
+        calls.append(args)
+        if args[:2] == ['rsync', '--version']:
+            return 'openrsync: protocol version 29'
+        if args[0] == 'rsync':
+            assert 'zsh -lic' in args[-3] and '--ignore-times' in args
+            if fail:
+                raise r.RunnerError('rsync unavailable')
+            return 'Matched data: 7 B\n'
+
+    monkeypatch.setattr(r, '_run', transfer)
+    target['cache_key'] = 'a' * 64
+    r._upload(target, directory, 'worker')
+    assert len(calls) == 1 and calls[0][0] == 'scp'
+    for fail in (True, False):
+        calls.clear()
+        target['source_key'] = 'b' * 64
+        r._upload(target, directory, 'worker')
+        assert str(directory / 'snapshot.tar') not in calls[0]
+        assert calls[-1][0] == ('scp' if fail else 'rsync')
+        assert target['transfer'] == ('full' if fail else 'delta')
+        assert target.get('reused_bytes', 0) == (0 if fail else 7)
+
+
+def test_cache_scope_follows_linked_worktrees_only(runners, tmp_path):
+    root = local_repo(tmp_path)
+    second = tmp_path / 'linked'
+    subprocess.run(['git', '-C', str(root), 'worktree', 'add', '-q', '--detach', str(second)], check=True)
+    helper = runners._helper()
+    key = runners._cache_namespace(root, helper, 'test')
+    assert runners._cache_namespace(second, helper, 'test') == key
+    assert runners._cache_namespace(root, helper, 'other') != key
+    other = tmp_path / 'other'
+    subprocess.run(['git', 'init', '-q', str(other)], check=True)
+    assert runners._cache_namespace(other, helper, 'test') != key
 
 
 def test_start_snapshot_error_and_interrupt(runners, monkeypatch, tmp_path):
@@ -660,6 +990,12 @@ def test_real_helper_through_fake_ssh_preserves_argv(runners,tmp_path,monkeypatc
     output=r.artifacts(value['id'],destination=tmp_path/'out')
     assert (Path(output['worker'])/'report.txt').read_text()==literal
     assert value['targets']['worker']['cleaned']
+    target = value['targets']['worker']
+    assert {'connect', 'upload', 'download', 'cleanup'} <= target['timings'].keys()
+    assert {'queue', 'prepare', 'execute', 'artifacts', 'workspace_cleanup'} <= target['result']['timings'].keys()
+    assert target['result']['cache']['state'] == 'off'
+    assert not (home / '.local/share/t/runners/sources').exists()
+    assert value['timings']['total'] >= target['result']['timings']['execute']
 
 
 def test_partial_setup_retry_and_permission_diagnostic(runners,monkeypatch):
