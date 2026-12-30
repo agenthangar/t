@@ -360,6 +360,207 @@ def test_watcher_late_result_does_not_end_same_head_rerun(modules, monkeypatch):
         first.data['id']: 'failed', delayed.data['id']: 'failed', rerun.data['id']: 'succeeded'}
 
 
+@pytest.mark.parametrize('existing, crashed', [(False, False), (True, False), (False, True)])
+def test_github_rerun_starts_during_final_head_verification(modules, monkeypatch, existing, crashed):
+    watch = modules[2]
+    identity = dict(session_id='session', host=socket.gethostname(), socket='/isolated',
+                    pane='%1', pane_pid=123)
+    updates = []
+    monkeypatch.setattr(watch, 'owner', lambda: identity)
+    monkeypatch.setattr(watch, 'helper', lambda _: {'publish': lambda _, pane, opts: updates.append(opts)})
+    sha = 'a' * 40
+    rerun = None
+    if existing:
+        # Step the concurrent watcher manually, without a heartbeat in between.
+        with monkeypatch.context() as m:
+            m.setattr(watch, 'wait', lambda read, timeout, progress, activity, interval: (read, activity))
+            probe, rerun = watch.github('owner/repo', 7, sha)
+        rerun.update()
+
+    def gh(argv, **kwargs):
+        nonlocal rerun
+        if argv[-1] == 'headRefOid':
+            if existing:
+                pending = {'headRefOid': sha, 'statusCheckRollup': [{'status': 'IN_PROGRESS'}]}
+                with monkeypatch.context() as m:
+                    m.setattr(watch.subprocess, 'run', lambda *a, **kw: SimpleNamespace(
+                        returncode=0, stdout=json.dumps(pending)))
+                    assert probe()['status'] == 'running'
+            else:
+                rerun = watch.Activity('owner/repo#7@' + sha, 'remote checks')
+                rerun.update()
+                if crashed:
+                    # The new watcher died before obtaining any GitHub evidence.
+                    monkeypatch.setattr(watch, '_observer_alive', lambda pid: False)
+            data = {'headRefOid': sha}
+        elif argv[1] == 'api':
+            data = {'total_count': 0, 'workflow_runs': []}
+        else:
+            data = {'headRefOid': sha, 'statusCheckRollup': [{'status': 'COMPLETED', 'conclusion': 'FAILURE'}]}
+        return SimpleNamespace(returncode=0, stdout=json.dumps(data))
+
+    monkeypatch.setattr(watch.subprocess, 'run', gh)
+    assert watch.github('owner/repo', 7, sha)['status'] == 'failed'
+    if crashed:
+        assert updates[-1]['@t-watch-label'].strip() == 'Result ready'
+        assert [item['state'] for item in watch.records('session', display=True)] == ['result ready']
+        return
+    assert updates[-1]['@t-watch-label'].strip() == 'Checking PR #7'
+    rerun.update()
+    visible, ready = watch.pane_status('session', '/isolated', '%1', 123)
+    assert [item['id'] for item in visible] == [rerun.data['id']] and ready is None
+    rerun.finish({'status': 'succeeded'})
+    assert updates[-1]['@t-watch-label'].strip() == 'Result ready'
+
+
+@pytest.mark.parametrize('second', ['limited', 'empty', 'expired', 'rerun', 'rerun-then-limited'])
+@pytest.mark.parametrize('finish_first', [False, True])
+def test_overlapping_github_timeout_preserves_only_current_completion(
+        modules, monkeypatch, second, finish_first):
+    watch = modules[2]
+    identity = dict(session_id='session', host=socket.gethostname(), socket='/isolated',
+                    pane='%1', pane_pid=123)
+    updates = []
+    now = 100
+    monkeypatch.setattr(watch.time, 'time', lambda: now)
+    monkeypatch.setattr(watch, 'owner', lambda: identity)
+    monkeypatch.setattr(watch, 'helper', lambda _: {'publish': lambda _, pane, opts: updates.append(opts)})
+    monkeypatch.setattr(watch, 'wait', lambda read, timeout, progress, activity, interval: (read, activity))
+    sha = 'a' * 40
+    read, first = watch.github('owner/repo', 7, sha)
+    probe, other = watch.github('owner/repo', 7, sha)
+    first.update()
+    other.update()
+
+    def gh(argv, **kwargs):
+        if argv[1] == 'api':
+            data = {'total_count': 0, 'workflow_runs': []}
+        elif argv[-1] == 'headRefOid':
+            data = {'headRefOid': sha}
+        elif response == 'limited':
+            return SimpleNamespace(returncode=1, stderr='rate limit')
+        else:
+            data = {'headRefOid': sha, 'statusCheckRollup': response}
+        return SimpleNamespace(returncode=0, stdout=json.dumps(data))
+
+    monkeypatch.setattr(watch.subprocess, 'run', gh)
+    response = [{'status': 'COMPLETED', 'conclusion': 'SUCCESS'}]
+    completed = read()
+    assert completed['status'] == 'succeeded'
+    if second.startswith('rerun'):
+        response = [{'status': 'IN_PROGRESS'}]
+    else:
+        response = [] if second == 'empty' else 'limited'
+    pending = probe()
+    assert pending['status'] == 'running'
+    if finish_first:
+        first.finish(completed)
+        now += watch.TTL + 1 if second == 'expired' else 3
+        other.update()
+        assert watch.records('session', display=True) == [watch.display_record(other.data)]
+    if second == 'rerun-then-limited':
+        response = 'limited'
+        pending = probe()
+    other.finish(pending)
+    if not finish_first:
+        first.finish(completed)
+    keep = not second.startswith('rerun') and not (finish_first and second == 'expired')
+    assert watch.records('session', display=True) == ([watch.display_record(first.data)] if keep else [])
+    if keep:
+        assert updates[-1]['@t-watch-label'].strip() == 'Result ready'
+        assert updates[-1]['@t-watch-until'] == first.data['updated'] + watch.TTL
+    else:
+        assert updates[-1] == {'@t-watch-sid': ''}
+    assert len(watch.records('session')) == 2
+
+
+@pytest.mark.parametrize('damage', ['missing', 'corrupt'])
+@pytest.mark.parametrize('ending', [False, True])
+def test_active_and_ending_observers_after_cache_loss(modules, monkeypatch, damage, ending):
+    watch = modules[2]
+    identity = dict(session_id='session', host=socket.gethostname(), socket='/isolated',
+                    pane='%1', pane_pid=123)
+    updates = []
+    monkeypatch.setattr(watch, 'helper', lambda _: {'publish': lambda _, pane, opts: updates.append(opts)})
+    jobs = [watch.Activity(name, identity=identity) for name in (('one',) if ending else ('one', 'two'))]
+    for job in jobs:
+        job.update()
+    index = next(watch.root().glob('*/.live-*/*.index'))
+    if damage == 'missing':
+        index.unlink()
+    else:
+        index.write_text('{')
+    if ending:
+        jobs[0].finish({'status': 'running'})
+        assert updates[-1] == {'@t-watch-sid': ''}
+        assert watch.records('session', display=True) == []
+        return
+    for job in jobs:
+        job.update()
+    live, _ = watch.pane_status('session', '/isolated', '%1', 123)
+    assert {item['run_id'] for item in live} == {'one', 'two'}
+
+
+@pytest.mark.parametrize('order', ['before-workflows', 'after-workflows'])
+def test_github_observes_workflows_after_a_concurrent_wait(modules, monkeypatch, order):
+    watch = modules[2]
+    identity = dict(session_id='session', host=socket.gethostname(), socket='/isolated',
+                    pane='%1', pane_pid=123)
+    monkeypatch.setattr(watch, 'owner', lambda: identity)
+    monkeypatch.setattr(watch, 'helper', lambda _: {'publish': lambda *a: None})
+    monkeypatch.setattr(watch, 'wait', lambda read, timeout, progress, activity, interval: (read, activity))
+    sha = 'a' * 40
+    read, first = watch.github('owner/repo', 7, sha)
+    probe, other = watch.github('owner/repo', 7, sha)
+    first.update()
+    other.update()
+    workflow = dict(id=10, head_sha=sha, workflow_id=3, event='pull_request')
+    concurrent = False
+
+    def gh(argv, **kwargs):
+        nonlocal concurrent
+        if argv[1] == 'api':
+            run = dict(workflow, status='in_progress' if concurrent else 'completed',
+                       conclusion=None if concurrent else 'success')
+            data = {'total_count': 1, 'workflow_runs': [run]}
+        else:
+            data = {'headRefOid': sha, 'statusCheckRollup': [{'status': 'COMPLETED', 'conclusion': 'SUCCESS'}]}
+            if not concurrent and (argv[-1] == 'headRefOid') == (order == 'after-workflows'):
+                concurrent = True
+                pending = probe()
+                assert pending['status'] == 'running'
+                other.finish(pending)
+                concurrent = False
+        return SimpleNamespace(returncode=0, stdout=json.dumps(data))
+
+    monkeypatch.setattr(watch.subprocess, 'run', gh)
+    result = read()
+    assert result['status'] == 'succeeded'
+    first.finish(result)
+    expected = [watch.display_record(first.data)] if order == 'before-workflows' else []
+    assert watch.records('session', display=True) == expected
+
+
+def test_timeout_cannot_clear_completion_in_rebuilt_pane_cache(modules, monkeypatch):
+    watch = modules[2]
+    identity = dict(session_id='session', host=socket.gethostname(), socket='/isolated',
+                    pane='%1', pane_pid=123)
+    updates = []
+    monkeypatch.setattr(watch, 'helper', lambda _: {'publish': lambda _, pane, opts: updates.append(opts)})
+    waiter = watch.Activity('one', 'remote checks', identity=identity)
+    waiter.follow()
+    next(watch.root().glob('*/.live-*/*.index')).unlink()
+    controller = watch.Activity('one', 'remote checks', identity=identity)
+    controller.finish({'status': 'succeeded'})
+    # The wait budget expired after the controller rebuilt the index, with
+    # no opportunity for the waiter to read the final receipt.
+    waiter.finish({'status': 'running'})
+    assert watch.records('session', display=True) == [watch.display_record(controller.data)]
+    assert [item['@t-watch-label'].strip() for item in updates] == ['Checking job', 'Result ready']
+    assert {r['id']: r['state'] for r in watch.records('session')} == {
+        waiter.data['id']: 'stopped', controller.data['id']: 'result ready'}
+
+
 def test_watcher_resumes_after_sleep_with_another_job(modules, monkeypatch):
     watch = modules[2]
     identity = dict(session_id='session', host=socket.gethostname(), socket='/isolated',

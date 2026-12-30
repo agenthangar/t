@@ -13,6 +13,7 @@ import re
 import runpy
 import shutil
 import signal
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -96,7 +97,10 @@ def validate_native(native, native_id=None):
 
 
 def decode(data, agent, sid=None, workspace=None):
-    row = json.loads(data)
+    return validate(json.loads(data), agent, sid, workspace)
+
+
+def validate(row, agent, sid=None, workspace=None):
     if (not isinstance(row, dict) or row.get('version') != 1 or row.get('agent') != agent
             or not isinstance(row.get('sid'), str) or not SID.fullmatch(row['sid'])
             or sid is not None and row['sid'] != sid or not isinstance(row.get('cwd'), str)
@@ -341,14 +345,15 @@ def snapshot(path, row):
         if not safe_file(chat):
             raise ValueError('missing Aider history')
         row['chat'] = chat.read_text()
+    validate(row, row['agent'], row['sid'])
     encoded = json.dumps(row)
-    decode(encoded, row['agent'], row['sid'])
-    if not path.exists() or path.read_text() != encoded:
+    # The default ASCII encoding makes the character and byte counts equal.
+    if not path.exists() or path.stat().st_size != len(encoded) or path.read_text() != encoded:
         write(path, encoded)
 
 
 def change_source(path, agent, binary):
-    """Watch file stamps only. Native CLI exports remain the source of truth."""
+    """Locate change hints. Native CLI exports remain the source of truth."""
     if agent == 'aider':
         return [path.with_suffix('.chat.md')]
     try:
@@ -356,7 +361,7 @@ def change_source(path, agent, binary):
                               capture_output=True, text=True, timeout=3)
         db = info.stdout.strip()
         if info.returncode == 0 and os.path.isabs(db):
-            return [Path(db), Path(db + '-wal')]
+            return [Path(db)]
     except (OSError, ValueError, subprocess.TimeoutExpired):
         pass
     return []
@@ -371,6 +376,64 @@ def stamps(paths):
         except OSError:
             continue
     return values
+
+
+def opencode_revision(database, native_id):
+    """Read just this session's metadata, including the last streaming message.
+
+    OpenCode 2 shares the DB and WAL across standalone servers. Their mtimes
+    cannot distinguish this conversation from activity elsewhere. These indexed
+    lookups are optional hints; never read message bodies or hold a transaction
+    while the native export runs.
+    """
+    try:
+        if not database or not safe_file(database):
+            return None
+        with contextlib.closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=.05)) as db:
+            db.execute('PRAGMA trusted_schema=OFF')
+            # Fall back rather than scanning the database on an unfamiliar schema.
+            db.set_progress_handler(lambda: 1, 10000)
+            return db.execute('''
+                SELECT time_updated, (
+                    SELECT seq || ':' || time_updated FROM session_message
+                    WHERE session_id = s.id ORDER BY seq DESC LIMIT 1
+                ) FROM session_v2 AS s WHERE id = ?
+            ''', (native_id,)).fetchone()
+    except (OSError, ValueError, sqlite3.Error):
+        return None
+
+
+class OpenCodeSnapshots:
+    """Coalesce streaming edits without starving snapshots on a long turn."""
+    MIN_INTERVAL = 15
+    MAX_INTERVAL = 60
+    FALLBACK_INTERVAL = 120
+
+    def __init__(self, watched, native_id):
+        self.database = watched[0] if watched else None
+        self.native_id = native_id
+        self.saved = self.observed = opencode_revision(self.database, native_id)
+        self.last = time.monotonic()
+
+    def refresh(self, path, row):
+        now = time.monotonic()
+        elapsed = now - self.last
+        if elapsed < self.MIN_INTERVAL:
+            return
+        current = opencode_revision(self.database, self.native_id)
+        if current is None:
+            if elapsed < self.FALLBACK_INTERVAL:
+                return
+        else:
+            changed = current != self.observed
+            self.observed = current
+            if current == self.saved or (changed and elapsed < self.MAX_INTERVAL):
+                return
+        # Bound retries too. Only acknowledge a revision after a successful
+        # write, using the *pre*-export value so racing edits are not lost.
+        self.last = now
+        snapshot(path, row)
+        self.saved = current
 
 
 def recover(path, agent, sid):
@@ -430,6 +493,7 @@ def launch(agent, sid, mode, task=''):
                 if task:
                     args += ['--prompt', Path(task).read_text()]
             watched = [] if agent == 'ori' else change_source(path, agent, binary)
+            sync = OpenCodeSnapshots(watched, native_id) if agent == 'opencode' else None
         interactive = None
         if agent == 'aider':
             chat, inputs = path.with_suffix('.chat.md'), path.with_suffix('.input')
@@ -496,6 +560,9 @@ def launch(agent, sid, mode, task=''):
                     if agent == 'ori':
                         continue
                     try:
+                        if sync:
+                            sync.refresh(path, row)
+                            continue
                         current = stamps(watched)
                         if current and current == previous:
                             continue
