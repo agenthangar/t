@@ -44,16 +44,18 @@ def lifecycle(tmp_path):
     bindir = base / "bin"
     remote = base / "origin.git"
     repo = base / "repo"
-    for directory in (home, bindir, base / "tmux", base / "codex"):
+    for directory in (home, bindir, base / "codex"):
         directory.mkdir()
     # Pin the checkout under test; an installed t earlier on the developer's
     # PATH otherwise makes the plugin select canonical main in this sandbox.
     (bindir / "t").symlink_to(ROOT / "bin/t")
     real_tmux = shutil.which("tmux")
-    # Unix socket paths have a small kernel length limit on macOS. Use a unique
-    # short /tmp name while keeping all server contents in the isolated HOME.
+    # The bridge can select a tmux beside its Python ahead of this wrapper.
+    # Point both clients at the same short, private default socket on macOS.
     socket_directory = tempfile.TemporaryDirectory(prefix="t-life-", dir="/tmp")
-    socket = Path(socket_directory.name) / "server.sock"
+    runtime = Path(socket_directory.name).resolve()
+    socket = runtime / f"tmux-{os.getuid()}" / "default"
+    socket.parent.mkdir(mode=0o700)
     tmux = bindir / "tmux"
     tmux.write_text("#!/bin/sh\n" +
                     "case \"$1\" in attach-session) shift; exec " +
@@ -70,7 +72,7 @@ def lifecycle(tmp_path):
                XDG_CACHE_HOME=str(base / "cache"),
                XDG_STATE_HOME=str(base / "state"),
                XDG_DATA_HOME=str(base / "data"),
-               CODEX_HOME=str(base / "codex"), TMUX_TMPDIR=str(base / "tmux"),
+               CODEX_HOME=str(base / "codex"), TMUX_TMPDIR=str(runtime),
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                T_NO_AUTORELOAD="1", T_NO_UPDATE_CHECK="1",
                T_RECOVERY_DISABLE="1", T_AUTO_TRUST="0",

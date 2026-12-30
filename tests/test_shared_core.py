@@ -289,10 +289,14 @@ def test_real_bridge_allocate_attach_and_close(lifecycle):
     log = base / 'agents.log'
     _until(lambda: log.exists() and log.read_text())
     tmux = str(base / 'bin' / 'tmux')
-    pid_before = _run([tmux, 'display-message', '-p', '-t', '=' + session, '#{pane_pid}'], env=env, cwd=base).stdout
+    display = ['display-message', '-p', '-t', '=' + session + ':', '#{pane_pid}']
+    pid_before = _run([tmux, *display], env=env, cwd=base).stdout
+    # A runtime-provided tmux may precede the test wrapper in a helper shell.
+    direct = _run([shutil.which('tmux'), *display], env=env, cwd=base)
+    assert direct.returncode == 0 and direct.stdout.strip().isdigit() and direct.stdout == pid_before, direct
     attached = _bridge_call(base, env, 'sessions.attach', {'repo': 'repo', 'slot': '1'})
     assert attached['attachment']['validation']['session'] == session
-    pid_after = _run([tmux, 'display-message', '-p', '-t', '=' + session, '#{pane_pid}'], env=env, cwd=base).stdout
+    pid_after = _run([tmux, *display], env=env, cwd=base).stdout
     assert pid_before == pid_after
     assert _run([tmux, 'show-environment', '-g', 'T_CORE_DETACH'], env=env, cwd=base).returncode != 0
     assert _run([tmux, 'show-environment', '-g', 'T_CORE_RESULT'], env=env, cwd=base).returncode != 0
