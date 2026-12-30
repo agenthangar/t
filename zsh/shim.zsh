@@ -33,7 +33,7 @@ t() {
   for arg in "$@"; do
     case $arg in
       --json|--dump|-d|--statusline|--raw|--quiet) machine=1 ;;
-      --tail|--tail=*|-n*)
+      --t*|--d*|-n*|-d*)
         [[ $1 == read || ( $1 == session && $2 == read ) ]] && machine=1 ;;
     esac
   done

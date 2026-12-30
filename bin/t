@@ -1571,17 +1571,36 @@ def _try_remote_delegate(repo, slot, verb, extra=None, *, capture=False):
     for MCP). `extra` forwards verb flags
     (e.g. read's --dump/--tail) to the far-side `t <verb>`. rc 0 = handled (or a no-TTY
     hint was printed); rc 1 = no remote slot or zsh unavailable."""
-    toks = ["_dev_remote_delegate", shlex.quote(repo), shlex.quote(slot), shlex.quote(verb)]
-    toks += [shlex.quote(a) for a in (extra or [])]
-    snippet = " ".join(toks)
-    command = ["zsh", "-lic", ZSH_PRELUDE + snippet]
-    options = {}
-    if capture:
-        # No TTY: only the hint on stderr is meaningful, not shell startup output.
-        options = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.PIPE, start_new_session=True)
+    # A login shell may have no plugin, or a different installation on PATH.
+    # Reuse a matching plugin so account overrides survive. Never replace a
+    # cached registry with an empty one when there is no local config to load.
+    root = Path(_t_source_root())
+    plugin = shlex.quote(str(root / "t.plugin.zsh"))
+    setup = (ZSH_PRELUDE + f'if [[ ${{_T_LOADED_PLUGIN:-}} != {plugin} ]] || '
+             '(( ! $+functions[_dev_remote_delegate] )); then '
+             f'[[ -n ${{T_LOCAL_RC:-}} ]] || export T_LOCAL_RC={shlex.quote(_current_local_rc())}; '
+             '[[ -r $T_LOCAL_RC ]] || exit 1; '
+             f'export PATH={shlex.quote(str(root / "bin"))}:"$PATH"; source {plugin} || exit $?; fi; ')
+    if verb == "read" and extra:
+        setup += "T_TITLE_QUIET=$$; "  # The outer shell's title scope ends at Python.
+    command = ["zsh", "-lic", setup + shlex.join(["_dev_remote_delegate", repo, slot, verb, *(extra or [])])]
     try:
-        return subprocess.run(command, **options)
+        if not capture:
+            return subprocess.run(command)
+        # Capture only delegate diagnostics, never login-shell chatter or the
+        # MCP wire. Read one extra byte so _plain_tail can report a cut window.
+        with tempfile.TemporaryFile() as errors:
+            fd = errors.fileno()
+            command[-1] += f" 2>&{fd}"
+            result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, pass_fds=(fd,), start_new_session=True, timeout=30)
+            limit = _READ_WINDOW_BYTES + 1
+            size = errors.seek(0, os.SEEK_END)
+            errors.seek(max(0, size - limit))
+            result.stderr = errors.read(limit)
+            return result
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(command, 124, stderr=b"t read: remote session lookup timed out")
     except OSError:
         return subprocess.CompletedProcess(command, 1)
 
@@ -16953,7 +16972,8 @@ def _command_title(argv):
     if any(arg in {"--json", "--dump", "-d", "--statusline", "--raw", "--quiet"} for arg in argv):
         return None
     if argv[:2] == ["session", "read"] or argv[:1] == ["read"]:
-        if any(arg == "--tail" or arg.startswith(("--tail=", "-n")) for arg in argv):
+        # The read parser accepts abbreviated long flags and clustered -dnN.
+        if any(arg.startswith(("--t", "--d", "-n", "-d")) for arg in argv):
             return None
     if _workflow_argv(argv)[:3] == ["workflow", "instructions", "show"] or argv[:2] == ["share", "read"]:
         return None
