@@ -157,8 +157,18 @@ def _write(path, data):
             temporary.unlink(missing_ok=True)
 
 
-def pane_status(sid, transport, pane, pid, *, update=None):
-    """Project only live jobs and the last result, never the retained manifests.
+def _observer_alive(pid):
+    if type(pid) is not int or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except (OSError, OverflowError):
+        return False
+
+
+def pane_status(sid, transport, pane, pid, *, update=None, registered=False):
+    """Project only current observers and the latest result, never retained manifests.
 
     Writers hold .status.lock through publication. Readers see an atomic snapshot.
     A start and a bounded watch have independent lifetimes but describe one job.
@@ -168,43 +178,56 @@ def pane_status(sid, transport, pane, pid, *, update=None):
     index = _live_dir(folder) / (hashlib.sha256(owner.encode()).hexdigest() + '.index')
     if update:
         index.parent.mkdir(mode=0o700, exist_ok=True)
-    return _indexed_status(index, time.time(), update)
+    return _indexed_status(index, time.time(), update, registered)
 
 
-def _indexed_status(index, now, update=None):
+def _indexed_status(index, now, update=None, registered=False):
     try:
         items = json.loads(index.read_text())
         if not isinstance(items, dict):
-            items = {}
+            raise ValueError('invalid watcher index')
     except (FileNotFoundError, ValueError):
         items = {}
-    live, ready = [], None
+        registered = False  # Rebuild a lost cache from live observers.
     if update:
-        items[update['id']] = {key: update[key] for key in
-                               ('id', 'kind', 'run_id', 'created', 'updated', 'state', 'active')}
+        # Each observer registers once, under the writer lock. Completion removes
+        # the whole group. A retired ID cannot join a rerun or end it, even after
+        # the result notice expires. Stopping a bounded wait removes only itself.
+        if registered and update['id'] not in items:
+            return None
+        entry = {key: update[key] for key in
+                 ('id', 'kind', 'run_id', 'created', 'updated', 'state', 'active')}
+        items[entry['id']] = dict(entry, observer_pid=os.getpid())
+    retained, visible, ready = {}, [], None
     for item in items.values():
         if not _valid_record(item) or not isinstance(item.get('run_id'), str):
             continue
+        if update and item['id'] != update['id'] and item['run_id'] == update['run_id']:
+            # A passive wait may have read "running" just before the owner
+            # finished. Don't let its first lease overwrite that newer result.
+            if update['active'] and item.get('state') == 'result ready' and update['created'] <= item['updated']:
+                return None
+            if update['state'] == 'result ready' or not item.get('active'):
+                continue
         age = now - item['updated']
         if item.get('active'):
-            live.append(item)
-        elif (item.get('state') == 'result ready' and 0 <= age <= TTL and
-              (not ready or item['updated'] > ready['updated'])):
-            ready = item
+            # A suspended observer can renew after wake. Drop crashed peers.
+            if update and age > 2 * TTL and not _observer_alive(item.get('observer_pid')):
+                continue
+            retained[item['id']] = item
+            visible.append(item if 0 <= age <= TTL else dict(item, state='stale', active=False))
+        elif item.get('state') == 'result ready' and 0 <= age <= TTL:
+            if ready is None or item['updated'] >= ready['updated']:
+                ready = item
     if update:
-        # An abandoned observer can age out of the working set. The durable
-        # per-watcher record remains available in details, including stale state.
-        live = [item for item in live if 0 <= now - item['updated'] <= 2 * TTL]
-        _write(index, {item['id']: item for item in live + ([ready] if ready else [])})
-    visible = [item if 0 <= now - item['updated'] <= TTL else dict(item, state='stale', active=False)
-               for item in live]
+        if ready:
+            retained[ready['id']] = ready
+        _write(index, retained)
     # Keep a single publisher per run; a second observer takes over if the
     # first one times out, crashes, or stops while the job is still running.
     visible.sort(key=lambda item: (not item['active'], item['created'], item['id']))
     jobs = {}
     for item in visible:
-        if not item['active'] and ready and item['run_id'] == ready['run_id']:
-            continue
         jobs.setdefault(item['run_id'] or item['id'], item)
     return list(jobs.values()), ready
 
@@ -220,6 +243,7 @@ class Activity:
         self.thread = None
         self.last_check = None
         self.cache_warning = False
+        self.registered = False
         self.data = dict(self.identity or {}, id='watch-' + uuid.uuid4().hex[:12], run_id=run_id,
                          kind=kind, next_step=next_step, created=time.time(), active=True, state='waiting')
 
@@ -231,6 +255,8 @@ class Activity:
                 folder.mkdir(parents=True, exist_ok=True, mode=0o700)
                 path = folder / (self.data['id'] + '.json')
                 _write(path, self.data)
+                if state == 'stopped' and not self.registered:
+                    return  # A passive wait owns no lease to release.
                 # Serialize the index update and publication so an older
                 # "active" label cannot win when multiple watches finish.
                 fd = os.open(folder / '.status.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -246,11 +272,11 @@ class Activity:
 
     def _pane(self, update=None):
         return pane_status(self.data['session_id'], self.data.get('socket'), self.data.get('pane'),
-                           self.data.get('pane_pid'), update=update)
+                           self.data.get('pane_pid'), update=update, registered=self.registered)
 
     def follow(self):
         """A receipt poll can renew its own lease, or follow a live publisher."""
-        if not self.identity:
+        if not self.identity or self.stop.is_set():
             return
         now = time.time()
         if self.last_check is not None and 0 <= now - self.last_check < 2:
@@ -266,9 +292,14 @@ class Activity:
         self.update('watching ' + self.data['kind'])
 
     def publish_status(self):
-        visible, ready = self._pane(update=self.data)
+        status = self._pane(update=self.data)
+        if status is None:
+            self.stop.set()  # Superseded; keep the individual receipt only.
+            return
+        self.registered = True
         if not self.local:
             return
+        visible, ready = status
         if self.data['active'] and any(item['run_id'] == self.data['run_id'] and item['id'] != self.data['id']
                                        for item in visible):
             return

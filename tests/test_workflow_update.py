@@ -214,7 +214,8 @@ def test_watcher_heartbeat_skips_history_and_coalesces_one_run(modules, monkeypa
     assert len(watch.records('conversation')) == 104
 
 
-def test_watcher_pane_generation_and_takeover_after_crash(modules, monkeypatch):
+@pytest.mark.parametrize('expired', [False, True])
+def test_watcher_pane_generation_and_takeover_after_crash(modules, monkeypatch, expired):
     watch = modules[2]
     identity = dict(session_id='session', host=socket.gethostname(), socket='/isolated',
                     pane='%1', pane_pid=123)
@@ -228,20 +229,47 @@ def test_watcher_pane_generation_and_takeover_after_crash(modules, monkeypatch):
     replacement = watch.Activity('one', 'remote checks', identity=identity)
     replacement.update()
     assert len(updates) == 1
-    now += watch.TTL
-    replacement.update()
-    assert updates[-1]['@t-watch-until'] == now + watch.TTL
+    if expired:
+        now += watch.TTL
+        replacement.update()
+        assert updates[-1]['@t-watch-until'] == now + watch.TTL
     assert updates[-1]['@t-watch-label'].strip() == 'Checking job'
     assert watch.pane_status('session', '/isolated', '%1', 124) == ([], None)
     assert watch.pane_status('session', '/elsewhere', '%1', 123) == ([], None)
     replacement.finish({'status': 'cancelled'})
     assert updates[-1]['@t-watch-label'].strip() == 'Result ready'
+    lost.update()  # A delayed heartbeat must not undo a terminal result.
+    assert updates[-1]['@t-watch-label'].strip() == 'Result ready'
     now += watch.TTL + 1
+    lost.update()  # The observer may still be backing off after the notice expires.
+    assert watch.pane_status('session', '/isolated', '%1', 123) == ([], None)
     other = watch.Activity('two', 'local tests', identity=identity)
     other.update()
     assert updates[-1]['@t-watch-label'].strip() == 'Running tests'
     other.finish()
     assert updates[-1] == {'@t-watch-sid': ''}
+
+
+@pytest.mark.parametrize('late', [False, True])
+def test_pending_follower_does_not_clear_controller_completion(modules, monkeypatch, late):
+    watch = modules[2]
+    identity = dict(session_id='session', host=socket.gethostname(), socket='/isolated',
+                    pane='%1', pane_pid=123)
+    updates = []
+    monkeypatch.setattr(watch, 'helper', lambda _: {'publish': lambda _, pane, opts: updates.append(opts)})
+    controller = watch.Activity('one', 'remote checks', identity=identity)
+    controller.update()
+    follower = watch.Activity('one', 'remote checks', identity=identity)
+    if not late:
+        follower.follow()
+    controller.finish({'status': 'succeeded'})
+    # The last receipt read preceded completion, and the wait budget ran out.
+    if late:
+        follower.follow()
+    follower.finish({'status': 'running'})
+    assert [item['@t-watch-label'].strip() for item in updates] == ['Checking job', 'Result ready']
+    assert watch.records('session', display=True) == [watch.display_record(controller.data)]
+    assert len(watch.records('session')) == 2
 
 
 def test_receipt_wait_follows_controller_without_second_heartbeat(modules, monkeypatch):
@@ -299,6 +327,54 @@ def test_session_display_uses_live_index_not_archived_snapshots(modules, monkeyp
         assert display[0] == watch.display_record(current.data)
         assert all('snapshot' not in item for item in display)
     assert watch.records('long-lived')[1]['snapshot'] == previous.data['snapshot']
+
+
+def test_watcher_late_result_does_not_end_same_head_rerun(modules, monkeypatch):
+    watch = modules[2]
+    identity = dict(session_id='session', host=socket.gethostname(), socket='/isolated',
+                    pane='%1', pane_pid=123)
+    updates = []
+    monkeypatch.setattr(watch, 'helper', lambda _: {'publish': lambda _, pane, opts: updates.append(opts)})
+    now = 100
+    monkeypatch.setattr(watch.time, 'time', lambda: now)
+    head = 'owner/repo#7@' + 'a' * 40
+    first = watch.Activity(head, 'remote checks', identity=identity)
+    delayed = watch.Activity(head, 'remote checks', identity=identity)
+    first.update()
+    delayed.update()
+    first.finish({'status': 'failed'})
+    assert updates[-1]['@t-watch-label'].strip() == 'Result ready'
+    now += 1
+    rerun = watch.Activity(head, 'remote checks', identity=identity)
+    rerun.update()
+    assert updates[-1]['@t-watch-label'].strip() == 'Checking PR #7'
+    published = len(updates)
+    now += 30  # The first watch's rate-limited request finally returns.
+    delayed.finish({'status': 'failed'})
+    assert len(updates) == published
+    rerun.update()
+    assert updates[-1]['@t-watch-label'].strip() == 'Checking PR #7'
+    rerun.finish({'status': 'succeeded'})
+    assert updates[-1]['@t-watch-label'].strip() == 'Result ready'
+    assert {r['id']: r['outcome'] for r in watch.records('session')} == {
+        first.data['id']: 'failed', delayed.data['id']: 'failed', rerun.data['id']: 'succeeded'}
+
+
+def test_watcher_resumes_after_sleep_with_another_job(modules, monkeypatch):
+    watch = modules[2]
+    identity = dict(session_id='session', host=socket.gethostname(), socket='/isolated',
+                    pane='%1', pane_pid=123)
+    monkeypatch.setattr(watch, 'helper', lambda _: {'publish': lambda *args: None})
+    now = 100
+    monkeypatch.setattr(watch.time, 'time', lambda: now)
+    slow = watch.Activity('slow', identity=identity)
+    slow.update()
+    now += 4 * watch.TTL
+    other = watch.Activity('other', identity=identity)
+    other.update()
+    slow.update()
+    live, _ = watch.pane_status('session', '/isolated', '%1', 123)
+    assert {item['run_id'] for item in live if item['active']} == {'slow', 'other'}
 
 
 @pytest.mark.parametrize('kind,run_id,expected', [
