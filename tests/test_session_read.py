@@ -3,10 +3,13 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 
 import pytest
+
+from pty_helpers import _run_under_pty
 
 
 BIN = Path(__file__).resolve().parents[1] / "bin/t"
@@ -82,6 +85,58 @@ def test_mcp_read_uses_current_registration(capture, t_mod, monkeypatch):
     config.write_text(config.read_text() + f"DEV_REPOS[new]={cfg.repos['api']}\n")
     args = {"command": "read", "arguments": ["new", "1"]}
     assert t_mod._mcp_call(cfg, {}, "session_command", args)["output"] == "recent\n"
+
+
+def test_read_remote_handoff_without_shell_integration(tmp_path):
+    """Use the real plugin and resolver, with only the peer transport simulated."""
+    home = tmp_path
+    for folder in ("bin", "api", "tmux", ".config/t"):
+        (home / folder).mkdir(mode=0o700, parents=True)
+    env = dict(HOME=str(home), ZDOTDIR=str(home), XDG_CONFIG_HOME=str(home / ".config"),
+               XDG_STATE_HOME=str(home / "state"), XDG_CACHE_HOME=str(home / "cache"),
+               XDG_DATA_HOME=str(home / "data"), TMUX_TMPDIR=str(home / "tmux"),
+               PATH=str(home / "bin") + os.pathsep + os.environ["PATH"], TERM="xterm",
+               T_NO_UPDATE_CHECK="1", T_RECOVERY_DISABLE="1", SHELL_SESSIONS_DISABLE="1")
+    config = home / ".config/t"
+    registration = f"DEV_REPOS[api]={shlex.quote(str(home / 'api'))}\n"
+    (config / "config.sh").write_text(registration)
+    (config / "local.zsh").write_text(registration)
+    (home / ".zshrc").write_text('export PATH="$HOME/bin:$PATH"\necho startup-noise >&2\n')
+    ssh = home / "bin/ssh"
+    ssh.write_text(r'''#!/bin/sh
+if [ "$1" = -t ]; then
+    printf '%s\n' "$@" > "$HOME/forwarded"
+    echo remote-data
+else
+    printf 'id\t%s/api\tpeer-77\tdetached\tactive\tTask\n' "$HOME"
+fi
+''')
+    ssh.chmod(0o700)
+
+    def read():
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "session_command", "arguments": {"command": "read", "arguments": ["api", "77"]}}}
+        ping = {"jsonrpc": "2.0", "id": 2, "method": "ping"}
+        wire = json.dumps(request) + "\n" + json.dumps(ping) + "\n"
+        p = subprocess.run([sys.executable, BIN, "mcp"], env=env, cwd=home, input=wire, text=True,
+                           capture_output=True, timeout=20, check=True)
+        reply, pong = map(json.loads, p.stdout.splitlines())
+        assert pong["result"] == {} and "startup-noise" not in p.stdout
+        return reply["result"]["content"][0]["text"]
+
+    assert "No log found" in read()
+    (config / "local.zsh").write_text(registration + "REMOTE_HOSTS[node]=example.invalid\n")
+    response = json.loads(read())
+    assert not response["output"] and "dev-peer-77 is live on node" in response["stderr"]
+    assert not (home / "forwarded").exists()
+    for flags in (["--tail", "1"], ["-n0"], ["--dump"], []):
+        result = _run_under_pty([sys.executable, str(BIN), "session", "read", "api", "77", *flags], env)
+        assert result.returncode == 0 and "remote-data" in result.stdout
+        assert ("\x1b]0;" in result.stdout) == (not flags)
+        forwarded = (home / "forwarded").read_text()
+        suffix = "--tail 0" if flags == ["-n0"] else " ".join(flags)
+        assert ("t read peer 77 " + suffix).rstrip() in forwarded
+        (home / "forwarded").unlink()
 
 
 def test_read_tail_bounds_input_and_output_but_explicit_dump_is_complete(capture, t_mod, monkeypatch, capsys):
