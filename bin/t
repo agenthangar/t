@@ -2827,6 +2827,10 @@ def _workflow_pending(cfg):
                (cfg._workflow_activate or cfg._workflow_document != cfg._workflow_initial))
 
 
+def _workflow_tool_label(tool):
+    return 'OpenCode' if tool == 'opencode' else tool.title()
+
+
 def _workflow_tool_helper(helper, tool):
     scoped = dict(helper)
     scoped["TOOL"] = tool
@@ -3416,7 +3420,7 @@ def _workflow_policy_menu(ui, cfg, helper, repository=None, name=None, entry=())
                     rows.append(("main_effort", "Lead reasoning effort"))
             if not local_only and agent not in MANAGED_AGENTS:
                 rows.append(("main_speed", "Lead speed"))
-            if agent == "codex":
+            if agent in ("codex", "opencode"):
                 rows.append(("inference", "Inference & routing ›"))
             rows.append(("frontend_design", "Frontend design ›"))
             rows.append(("behaviors", "PRs, previews & tests ›"))
@@ -3437,7 +3441,8 @@ def _workflow_policy_menu(ui, cfg, helper, repository=None, name=None, entry=())
                 values["review"] = "Skipped before PR"
             if expanded_stage and ('stage_model', expanded_stage[2]) in dict(rows):
                 values['stage_model', expanded_stage[2]] = values[expanded_stage[2]]
-            values["inference"] = policy.get("inference", {}).get("mode", "manual")
+            values["inference"] = (helper['opencode_inference']()['label'](policy.get('opencode_inference'))
+                                   if agent == 'opencode' else policy.get("inference", {}).get("mode", "manual"))
             values["enabled"] = "enabled" if policy["enabled"] else "disabled"
             if name:
                 using = sum(item['using'] for item in _workflow_assignment_rows(cfg, helper, name))
@@ -3521,6 +3526,8 @@ def _workflow_policy_menu(ui, cfg, helper, repository=None, name=None, entry=())
                     changed["enabled"] = picked in ('', '1')
             elif choice in ("main_model", "main_effort"):
                 changed = _workflow_session_setting(ui, cfg, policy, agent, choice.removeprefix("main_"))
+            elif choice == "inference" and agent == "opencode":
+                changed = helper['opencode_inference']()['workflow_menu'](ui, cfg.hosts, policy, *child_entry)
             elif choice == "inference":
                 routing = helper["inference"]()
                 selected = routing["workflow_menu"](ui, policy.get("inference"), *child_entry)
@@ -3726,7 +3733,7 @@ def _config_runners(ui, cfg):
     _workflow_session(cfg)
     while True:
         tool = ui.pick("Test runners", [("all_hosts", "Use a registered host for all workflows ›"),
-                                       *((tool, ("OpenCode" if tool == "opencode" else tool.title()) + " ›") for tool in _workflow()["TOOLS"]), ("back", "Back")])
+                                       *((tool, _workflow_tool_label(tool) + " ›") for tool in _workflow()["TOOLS"]), ("back", "Back")])
         if tool == "all_hosts":
             action = _config_all_runner_hosts(ui, cfg)
             if action:
@@ -3779,7 +3786,7 @@ def _config_workflow(ui, cfg, repo=None):
     _workflow_session(cfg)
     last = getattr(cfg, "agents", {}).get(repo) or getattr(cfg, "agent_default", "codex")
     while True:
-        rows = [(tool, ("OpenCode" if tool == "opencode" else tool.title()) + " ›") for tool in _workflow()["TOOLS"]] + [("back", "Back")]
+        rows = [(tool, _workflow_tool_label(tool) + " ›") for tool in _workflow()["TOOLS"]] + [("back", "Back")]
         tool = ui.pick("Workflow tool" + (" · " + repo if repo else ""), rows,
                        default=next((i for i, row in enumerate(rows) if row[0] == last), 0))
         if tool in (None, "back"):
@@ -4282,7 +4289,7 @@ def _workflow_hub(ui, cfg, standalone=False, shell_pending=False):
     last = getattr(cfg, "agent_default", "codex")
     while True:
         pending = _workflow_pending(cfg) or shell_pending
-        rows = [(tool, ("OpenCode" if tool == "opencode" else tool.title()) + " ›") for tool in helper["TOOLS"]] + [("back", "Cancel" if standalone else "Back to config")]
+        rows = [(tool, _workflow_tool_label(tool) + " ›") for tool in helper["TOOLS"]] + [("back", "Cancel" if standalone else "Back to config")]
         values = {tool: _workflow_hub_scope_summary(helper, cfg._workflow_document, tool, repository,
                     configured=(cfg._workflow_before is not None or cfg._workflow_activate or
                                 helper["tool_document"](cfg._workflow_document, tool) !=
@@ -4332,7 +4339,7 @@ def _workflow_tool_hub(ui, cfg, standalone=False, shell_pending=False):
         values["repos"] = str(len(cfg.repos)) + " repositories"
         pending = _workflow_pending(cfg) or shell_pending
         values["save"] = "pending changes" if pending else "no changes"
-        choice = ui.pick(getattr(cfg, "_workflow_tool", "codex").title() + " workflows", rows, values=values,
+        choice = ui.pick(_workflow_tool_label(getattr(cfg, "_workflow_tool", "codex")) + " workflows", rows, values=values,
                          sections={rows[0][0]: "Select a workflow to edit", "choose": "Where it applies", "back": "Finish"},
                          accents={"add": "g", "back": "y"},
                          primary=("s", "SAVE CHANGES", values["save"]), shortcuts={"s": "save"},
@@ -4429,6 +4436,13 @@ def _workflow_changed_review(helper, document, before, activate=False):
     def fields(old, new, path=(), old_policy=None, new_policy=None):
         if old == new:
             return []
+        if path == ('opencode_inference',):
+            show = helper['opencode_inference']()['summary']
+            if (old is not missing and new is not missing and old['host'] == new['host']
+                    and old['target_id'] != new['target_id']):
+                return ['Managed inference   Confirm new SSH target for ' + show(new)]
+            return ['Managed inference   ' + show(None if old is missing else old) + ' → ' +
+                    show(None if new is missing else new)]
         if isinstance(old, dict) or isinstance(new, dict):
             old_dict, new_dict = old if isinstance(old, dict) else {}, new if isinstance(new, dict) else {}
             return [line for key in sorted(old_dict.keys() | new_dict.keys())
@@ -4515,7 +4529,7 @@ def _workflow_review(document, before=None, activate=False):
         changes = (_workflow_changed_review(tool_helper, scoped, previous) if previous is not None else
                    _workflow_scope_review(tool_helper, scoped))
         if changes:
-            lines.append(tool.title() + " workflows")
+            lines.append(_workflow_tool_label(tool) + " workflows")
             lines.extend("  " + line for line in changes)
     return lines
 
@@ -5476,6 +5490,8 @@ def _workflow_catalogue_summary(helper, policy):
     behaviors = helper["effective_behaviors"](policy.get("behaviors", {}))
     visible = helper["visible_behaviors"](behaviors)
     parts = []
+    if policy.get('opencode_inference'):
+        parts.append(helper['opencode_inference']()['summary'](policy['opencode_inference']))
     for section in ("design", *_WORKFLOW_SECTIONS):
         fields = set(_workflow_section_fields(section, behaviors))
         for child in _workflow_section_children(section, behaviors):
@@ -5541,6 +5557,8 @@ def _workflow_print(helper, result, catalogue=False):
         print("Workflow for " + scope + ".")
         print("Source: " + result["source"] + (" · " + result["workflow_name"] if result["workflow_name"] else ""))
         print("Enabled: " + ("yes" if policy["enabled"] else "no") + (" · repository excluded" if result["excluded"] else ""))
+        if policy.get('opencode_inference'):
+            print('Managed inference   ' + helper['opencode_inference']()['summary'](policy['opencode_inference']))
         if result.get('design_system'):
             print('Repository design-system source: ' + result['design_system'].get('path', 'Off'))
         text = policy.get("instructions", "")
@@ -5577,7 +5595,10 @@ def _workflow_print(helper, result, catalogue=False):
                                         [(*row, "—") for row in _workflow_model_rows(helper, policy)])))
             print("Benchmark: — no sourced result for native models")
         else:
-            print("Models: one model per session (saved stage choices retained)")
+            if policy.get('opencode_inference'):
+                print("Models   Switch with /models in OpenCode")
+            else:
+                print("Models: one model per session (saved stage choices retained)")
             defaults = policy.get("session_defaults", {})
             if not defaults:
                 print("  Use agent defaults")
@@ -14102,6 +14123,8 @@ SCOPE
   Models, Behavior and Manage group the editor; resets stay pending until Save.
   Permissions selects Codex and Claude access for new and resumed CLI sessions.
   Lead model and Lead reasoning effort configure the main conversation.
+  OpenCode supports managed MLX VLM on this machine or a registered SSH host.
+  Try t workflow open standard inference --tool opencode.
   Inference & routing: cloud retry limit (default 5m), then pause or local.
   Time limits: task 15m, maximum 30m, inactivity 5m, queue 5m; reset only these.
   Frontend design configures prototypes and repository design systems.
@@ -15588,6 +15611,9 @@ EXAMPLES
                                      initial_indent='  ', subsequent_indent='  ', break_on_hyphens=False)
             leaf.help_details = ('SECTIONS\n\n' + sections + '\n\n  Choices depend on the tool and workflow.\n'
                                  '  Try t workflow open standard text.\n\n'
+                                 'OPENCODE\n\n  t workflow open standard inference --tool opencode\n'
+                                 '  Choose a ready MLX VLM model here or on a registered SSH host.\n'
+                                 '  Use /models in OpenCode or ask for the t-local subagent.\n\n'
                                  'MODEL TESTS\n\n  Inference & routing → Local model → Test model checks shared runtime owners.\n'
                                  '  Choose Wait for a turn, Interrupt all sessions, or Back. Interruption acts\n'
                                  '  directly on the listed sessions, without a second confirmation. Progress\n'
@@ -16383,6 +16409,8 @@ def _main(argv):
             return _data_migrations()['run'](globals(), int(argv[1]))
         except (OSError, ValueError, sqlite3.Error):
             return 1
+    if argv == ['__opencode-inference']:
+        return runpy.run_path(str(Path(__file__).resolve().parents[1] / 'libexec/t_opencode_inference.py'))['peer']()
     if argv == ['__remote-protocol']:
         print(_REMOTE['PROTOCOL'])
         return 0
