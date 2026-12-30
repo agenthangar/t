@@ -358,7 +358,11 @@ def test_file_clients_repeat_uninstall_optout_and_inventory(setup_module_api, tm
         assert any(r['sessions'] and r['enabled'] for r in rows)
         assert 'private.example' not in json.dumps(rows)
     assert api.uninstall(cmd, tmp_path) == 0
-    assert 'user comment' in config.read_text() and 'https://private.example/' in config.read_text()
+    remaining = config.read_text()
+    assert '// user comment' in remaining
+    assert api.policy['server_document'](remaining, 'opencode') == {
+        'mcp': {'servers': {'other': {'type': 'remote', 'url': 'https://private.example/'}}}
+    }
     assert api.install_clients(cmd) == 0
     assert all('sessions' not in p.read_text() for p in files)
     assert len(calls) == 1
