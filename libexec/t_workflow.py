@@ -4,6 +4,7 @@ Saved settings select main-session launch defaults; stage delegation remains gui
 """
 import copy
 import fcntl
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -547,7 +548,7 @@ def reset_policy(policy, scope='workflow', tool='codex'):
             if key in default:
                 after[key] = copy.deepcopy(default[key])
     elif scope in ('runners', 'inference', 'mcp'):
-        after.pop(scope, None)
+        after.pop('opencode_inference' if scope == 'inference' and tool == 'opencode' else scope, None)
     elif scope == 'permissions':
         after = update_permission(after, tool, '')
     else:
@@ -627,6 +628,11 @@ def validate_runners(value):
     if len(set(paths)) != len(paths):
         raise ValueError('runner artifact paths must be unique')
     return value
+
+
+@lru_cache(maxsize=1)
+def opencode_inference():
+    return runpy.run_path(str(Path(__file__).with_name("t_opencode_workflow.py")))
 
 
 def inference():
@@ -736,6 +742,7 @@ def _shared_policy(policy, tool):
     validate_policy(policy)
     result = copy.deepcopy(policy)
     result.pop('inference', None)
+    result.pop('opencode_inference', None)
     result.pop('mcp', None)
     if tool in ('opencode', 'aider', 'ori'):
         result['stages_enabled'] = False
@@ -846,7 +853,7 @@ def tool_document(document, tool='codex'):
 def with_tool_document(document, tool, scoped):
     """Replace only the edited catalogue; inspection and no-ops retain raw data."""
     current = tool_document(document, tool)
-    selected = validate(scoped)
+    selected = validate(scoped, tool=tool)
     if 'tools' in selected:
         raise ValueError('a scoped tool catalogue cannot contain nested tools')
     if current == selected:
@@ -919,7 +926,7 @@ def _ensure_claude_catalogue(document, previous=None):
 
 
 def validate_policy(value):
-    if not isinstance(value, dict) or set(value) - {'instructions', 'stages_enabled', 'separate_stages', 'model_stages', 'behaviors', 'runners', 'session_defaults', 'permissions', 'inference', 'mcp', 'stage_plan', 'stage_inherit', 'implementation_worker', 'cli_preview_command', 'stage_backgrounds', 'short_name'} != set(DEFAULT):
+    if not isinstance(value, dict) or set(value) - {'instructions', 'stages_enabled', 'separate_stages', 'model_stages', 'behaviors', 'runners', 'session_defaults', 'permissions', 'inference', 'opencode_inference', 'mcp', 'stage_plan', 'stage_inherit', 'implementation_worker', 'cli_preview_command', 'stage_backgrounds', 'short_name'} != set(DEFAULT):
         raise ValueError('workflow requires enabled, planning, implementation and review')
     if 'short_name' in value:
         validate_short_name(value['short_name'])
@@ -937,6 +944,8 @@ def validate_policy(value):
         raise ValueError('workflow instructions must be Markdown text without managed workflow markers')
     if type(value['enabled']) is not bool:
         raise ValueError('workflow enabled must be true or false')
+    if 'opencode_inference' in value:
+        opencode_inference()['validate'](value['opencode_inference'])
     if 'inference' in value:
         inference()['policy'](value['inference'])
     if 'mcp' in value:
@@ -1003,10 +1012,11 @@ def validate_name(name):
     return name
 
 
-def validate(value, *, migrate=True):
+def validate(value, *, migrate=True, tool=None):
     """Validate and migrate in memory; read-only commands never rewrite preferences."""
     if not isinstance(value, dict) or type(value.get('version')) is not int:
         raise ValueError('workflow document requires version, default, workflows and repositories')
+    scope = tool or getattr(value, 'tool', 'codex')
     legacy = value['version'] == 1
     expected = {'version', 'global', 'repositories'} if legacy else {'version', 'default', 'workflows', 'repositories'}
     if set(value) - ({'tools', 'shared_catalogue'} if value['version'] == 3 else set()) != expected:
@@ -1028,9 +1038,9 @@ def validate(value, *, migrate=True):
                 if field in catalogue and not isinstance(catalogue[field], dict):
                     raise ValueError('tool catalogue workflows and repositories must be objects')
             if shared:
-                checked = validate(_shared_tool_document(value, tool), migrate=False)
+                checked = validate(_shared_tool_document(value, tool), migrate=False, tool=tool)
             else:
-                checked = validate({'version': 3, **catalogue}, migrate=False)
+                checked = validate({'version': 3, **catalogue}, migrate=False, tool=tool)
             policies = [*(policy for policy in checked['workflows'].values() if policy is not None),
                         *(entry['inline'] for entry in checked['repositories'].values()
                           if entry is not None and 'inline' in entry)]
@@ -1071,6 +1081,11 @@ def validate(value, *, migrate=True):
             validate_policy(entry['inline'])
         if 'design_system' in entry:
             design_system()['validate_source'](entry['design_system'])
+    if scope != 'opencode':
+        policies = ([value['global'], *value['repositories'].values()] if legacy else
+                    [*value['workflows'].values(), *(e['inline'] for e in value['repositories'].values() if 'inline' in e)])
+        if any('opencode_inference' in policy for policy in policies):
+            raise ValueError('Managed OpenCode models require an OpenCode workflow')
     if legacy:
         result = {'version': 3, 'default': 'standard', 'workflows': {'standard': copy.deepcopy(value['global'])},
                   'repositories': {path: {'inline': copy.deepcopy(policy)} for path, policy in value['repositories'].items()}}
@@ -1871,6 +1886,8 @@ def summary_lines(policy, tool='codex'):
         state = 'inactive (local-only inference)'
     lines = ['Model stages: ' + state]
     lines.append('MCP servers: ' + mcp()['summary'](policy))
+    if policy.get('opencode_inference'):
+        lines.append('Managed inference   ' + opencode_inference()['summary'](policy['opencode_inference']))
     if policy.get('inference'):
         routing = inference()['policy'](policy['inference'])
         lines += [f"Inference: {routing['mode']} · {routing['provider']} · {routing['model']}",
@@ -2152,6 +2169,8 @@ def _stage_text(policy, tool='codex', design_source=None):
              f'use the latest effective settings for this session. If the runtime has not supplied them, read '
              f'`t workflow context --tool {tool}` in the current worktree. A refreshed workflow applies to upcoming decisions. '
              'Launch-only settings apply on a supported launch or resume.']
+    if tool == 'opencode' and 'opencode_inference' in policy:
+        parts.append(opencode_inference()['instructions'](policy['opencode_inference']))
     if 'inference' in policy:
         parts.append(inference()['instructions'](policy['inference']) if tool == 'codex' else 'Local routing currently requires Codex; do not claim this tool uses it.')
     if policy.get('inference', {}).get('mode') == 'local-only':

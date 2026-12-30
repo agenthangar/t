@@ -163,7 +163,9 @@
         "tests/test_workflow_tui.py::test_build_and_deliver_are_described_and_expand_with_keyboard",
         "tests/test_workflow_tui.py::test_workflow_stage_picker_uses_real_checkboxes",
         "tests/test_session_appearance.py::test_workflow_line_uses_resolved_models_and_active_palette",
-        "tests/test_workflow_assignments.py::test_assignment_picker_keyboard_and_narrow_viewport"
+        "tests/test_workflow_assignments.py::test_assignment_picker_keyboard_and_narrow_viewport",
+        "tests/test_opencode_inference.py::test_workflow_keyboard_save",
+        "tests/test_opencode_inference.py::test_model_retry_back_reset_interrupt"
       ],
       "renderers": []
     },
@@ -251,6 +253,7 @@
     "managed.model-settings": "statusline",
     "managed.background-terminals": "statusline",
     "nightr.review": "nightr",
-    "nightr.config-handoff": "nightr"
+    "nightr.config-handoff": "nightr",
+    "workflow.opencode_inference": "workflow"
   }
 }

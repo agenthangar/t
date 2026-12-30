@@ -2,7 +2,7 @@
 # Smoke-test the built or downloaded release in an empty environment.
 set -euo pipefail
 out="$(cd "$1" && pwd -P)"
-tag=v0.6.27-beta.2
+tag=v0.6.27-beta.3
 home=$(mktemp -d)
 cache_started=0
 cleanup() {
@@ -36,6 +36,10 @@ sandbox "$beta" config setup --dry-run > "$home/proposals"
 grep -F 'DEV_REPOS[t]' "$home/proposals" >/dev/null
 test ! -e "$home/.config/t/local.zsh"
 sandbox "$beta" workflow list
+sandbox "$beta" workflow list --tool opencode --json > "$home/opencode.json"
+sandbox python3 -c 'import json,sys; assert "opencode_inference" not in json.load(open(sys.argv[1]))["workflow"]' "$home/opencode.json"
+sandbox "$beta" help workflow open | grep -F 't workflow open standard inference --tool opencode' >/dev/null
+sandbox "$beta" __opencode-inference </dev/null | grep '^T-OPENCODE-1 ' >/dev/null
 sandbox "$beta" models usage --json > "$home/models.json"
 sandbox python3 -c 'import json,sys; assert isinstance(json.load(open(sys.argv[1]))["models"], list)' "$home/models.json"
 cache_started=1

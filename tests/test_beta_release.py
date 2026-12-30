@@ -16,7 +16,7 @@ import pytest
 from _install_helpers import REPO_ROOT, _seed_worktree, git
 from test_release_install import builder, release
 
-TAG = 'v0.6.27-beta.2'
+TAG = 'v0.6.27-beta.3'
 
 
 @pytest.fixture(scope='module')
@@ -73,6 +73,10 @@ def test_beta_setup_uses_existing_account_settings(package, tmp_path):
     isolated(home, sys.executable, package.parent / 'install-beta.py', '--archive', package)
     launcher = home / '.local/share/t-beta/bin/t-beta'
     assert isolated(home, launcher, '--version').stdout.startswith('t ' + TAG + '\n')
+    status = isolated(home, launcher, 'workflow', 'list', '--tool', 'opencode', '--json')
+    assert 'opencode_inference' not in json.loads(status.stdout)['workflow']
+    assert 't workflow open standard inference --tool opencode' in isolated(home, launcher, 'help', 'workflow', 'open').stdout
+    assert isolated(home, launcher, '__opencode-inference').stdout.startswith('T-OPENCODE-1 ')
     assert 'project  ~/code/t' in isolated(home, launcher, 'repo', 'list').stdout
     assert isolated(home, launcher, 'repo', 'locate', 'project').stdout.strip() == str(repo)
     other = home / 'config/scripts'

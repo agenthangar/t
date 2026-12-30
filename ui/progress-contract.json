@@ -1031,6 +1031,22 @@
     "libexec/t_picker_navigation.py:NavigationPicker.request:time.sleep": {
       "kind": "background",
       "reason": "Picker-owned navigation waits while a native terminal handoff owns input; the enclosing picker owns process cleanup."
+    },
+    "libexec/t_opencode_inference.py:peer:select.select": {
+      "kind": "protocol",
+      "reason": "Private stdio handshake waits up to 15 seconds for a chat request or EOF. Terminal output would corrupt the protocol."
+    },
+    "libexec/t_opencode_inference.py:peer.disconnected:select.select": {
+      "kind": "background",
+      "reason": "The peer cancellation thread observes stdin EOF during a managed request. The native client owns feedback."
+    },
+    "libexec/t_opencode_inference.py:exchange:subprocess.Popen": {
+      "kind": "protocol",
+      "reason": "Launch a single local or SSH peer. The model chooser displays a spinner and OpenCode owns progress during requests."
+    },
+    "libexec/t_opencode_inference.py:exchange.monitor:select.select": {
+      "kind": "background",
+      "reason": "Observe the native HTTP client disconnect without interrupting OpenCode terminal output."
     }
   },
   "shell": [

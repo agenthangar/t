@@ -7,18 +7,26 @@ import sys
 
 
 def context(tool, cwd):
+    return resolved_context(tool, cwd)[0]
+
+
+def resolved_context(tool, cwd):
+    """Use one workflow snapshot for the native instructions and model selection."""
     w = runpy.run_path(str(Path(__file__).with_name('t_workflow.py')))
     document, saved = w['load']()
     if saved is None:
-        return ''
-    text = w['resolve_context'](document, cwd, tool)['text']
+        return '', None
+    resolved = w['resolve_context'](document, cwd, tool)
+    text = resolved['text']
     appearance = runpy.run_path(str(Path(__file__).with_name('t_session_appearance.py')))
     runtime = appearance['reporting_context'](tool, cwd)
     if runtime:
         text += '\n\n' + runtime
     # Native hook output has finite context limits. Never silently truncate a
     # safety rule or custom instruction: request the complete scoped read.
-    return text if len(text.encode('utf-8')) <= 8000 else w['fallback'](tool) + ('\n\n' + runtime if runtime else '')
+    if len(text.encode('utf-8')) > 8000:
+        text = w['fallback'](tool) + ('\n\n' + runtime if runtime else '')
+    return text, resolved['workflow'] if resolved['enabled'] else None
 
 
 def stage_guidance(appearance, tool, sid, cwd):

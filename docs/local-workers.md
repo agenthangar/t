@@ -1,5 +1,51 @@
 # Local inference and coding workers
 
+## OpenCode on this Mac or an SSH host
+
+OpenCode 2 can keep your cloud provider and add a managed model to `/models`.
+The feature is off by default. Only inference runs on the selected host.
+OpenCode, the worktree and tool execution stay on the launching machine.
+
+1. On the Apple Silicon Mac serving the model, install the runtime and verify
+   an artifact that fits. Skip this step for an existing ready model.
+
+   ```sh
+   t config models runtime install mlx-vlm
+   t config models list --provider mlx-vlm
+   t config models install mlx-community/Qwen3.8-27B-8bit --provider mlx-vlm --context 32768
+   ```
+
+2. For a remote Mac, update t on both machines. Verify the host key and
+   noninteractive SSH access, then register the destination on the launching
+   machine, for example `t hosts add studio studio.local`. The remote login
+   shell must find t. The serving Mac needs no OpenCode account or checkout.
+3. Run `t workflow open standard inference --tool opencode`. Use your workflow
+   name in place of `standard` if needed. Choose **Managed model**, the host
+   and a ready model. Confirm, go back to the workflow list and press **s**
+   to review and save. Browsing never downloads or loads a model.
+4. Start a session with `t session open api --new --opencode` using your
+   repository alias, or resume a stopped OpenCode session. Switch with
+   `/models` or ask the lead to use `t-local` for a specific task and checks.
+   Saving leaves live sessions unchanged.
+
+**On request** asks the lead to delegate only when asked. **Automatic** lets
+the lead decide. Both are instructions to the lead. Choose **Model switching
+only** to omit the managed subagent. Reserve the provider and agent name
+`t-local` for t. To remove both, choose **Turn off managed inference** and save.
+
+Use a host you trust. SSH carries model requests, which can include chat
+history, code and tool results. Subagent results go back to the lead, which
+may run in the cloud. Each managed request uses a private loopback connection
+and, for remote models, SSH standard input and output. No inbound inference
+port is required. The serving Mac checks the model, memory budget, queue and
+inference switches. Check `t config models requests list` on that Mac.
+
+If a host or model becomes unavailable, t stops the managed request. After
+changing a registered SSH destination, reselect the host and model and save
+before starting or resuming the session. You can still select a cloud model.
+
+## Codex routing
+
 `t workflow` → select Codex and a workflow → **Inference & routing** selects a
 local model and one of four modes. `t config workflow` remains a compatibility
 alias. Saving a workflow uses the normal staged review/save transaction.

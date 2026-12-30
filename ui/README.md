@@ -2146,6 +2146,16 @@ model, context and task budget. All settings use the shared review/save/discard
 transaction, including completed changes before interruption. Readiness checks,
 installation and verification remain explicit immediate machine actions.
 
+OpenCode **Inference & routing** starts with **Managed model** set to **Off**.
+Select **This machine** or a registered SSH host to check ready MLX VLM models
+at 32K. Use the shared model table, preserve focus on Back and offer **Retry**
+when discovery fails. Confirm the exact model and disclose remote prompt and
+tool data before staging it. **Delegation** offers **On request** by default,
+**Automatic** and **Model switching only**. Turning off the model also removes
+the managed subagent. Review changes by host alias, model and delegation mode.
+Lists never query a host. Saving applies to the next managed OpenCode launch
+or resume and preserves native providers, session history and other tools.
+
 The owned runtime supervisor observes native transport retries without replaying
 whole turns or replacing native backoff. The configured limit starts at the first
 typed connection failure; native exhaustion can end retries sooner. Recovery

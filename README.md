@@ -74,6 +74,7 @@ Run `t config` to manage agents, repositories, and hosts.
 
 Claude Code and Codex support tmux sessions, saved resumes, and SSH moves.
 Cursor has its own session listing, resume, and transfer commands.
+OpenCode 2 can [use a model on this Mac or an SSH host](docs/local-workers.md#opencode-on-this-mac-or-an-ssh-host).
 [Agent support matrix](docs/guide.md#agents)
 
 ## Development
