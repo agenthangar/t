@@ -360,8 +360,8 @@ def test_watcher_late_result_does_not_end_same_head_rerun(modules, monkeypatch):
         first.data['id']: 'failed', delayed.data['id']: 'failed', rerun.data['id']: 'succeeded'}
 
 
-@pytest.mark.parametrize('existing', [False, True])
-def test_github_rerun_starts_during_final_head_verification(modules, monkeypatch, existing):
+@pytest.mark.parametrize('existing, crashed', [(False, False), (True, False), (False, True)])
+def test_github_rerun_starts_during_final_head_verification(modules, monkeypatch, existing, crashed):
     watch = modules[2]
     identity = dict(session_id='session', host=socket.gethostname(), socket='/isolated',
                     pane='%1', pane_pid=123)
@@ -389,6 +389,9 @@ def test_github_rerun_starts_during_final_head_verification(modules, monkeypatch
             else:
                 rerun = watch.Activity('owner/repo#7@' + sha, 'remote checks')
                 rerun.update()
+                if crashed:
+                    # The new watcher died before obtaining any GitHub evidence.
+                    monkeypatch.setattr(watch, '_observer_alive', lambda pid: False)
             data = {'headRefOid': sha}
         elif argv[1] == 'api':
             data = {'total_count': 0, 'workflow_runs': []}
@@ -398,6 +401,10 @@ def test_github_rerun_starts_during_final_head_verification(modules, monkeypatch
 
     monkeypatch.setattr(watch.subprocess, 'run', gh)
     assert watch.github('owner/repo', 7, sha)['status'] == 'failed'
+    if crashed:
+        assert updates[-1]['@t-watch-label'].strip() == 'Result ready'
+        assert [item['state'] for item in watch.records('session', display=True)] == ['result ready']
+        return
     assert updates[-1]['@t-watch-label'].strip() == 'Checking PR #7'
     rerun.update()
     visible, ready = watch.pane_status('session', '/isolated', '%1', 123)

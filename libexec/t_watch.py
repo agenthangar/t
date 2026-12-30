@@ -266,8 +266,10 @@ def _indexed_status(index, now, observer=None):
             continue
         age = now - item['updated']
         if item.get('active'):
-            # A suspended observer can renew after wake. Drop crashed peers.
-            if observer and age > 2 * TTL and not _observer_alive(item.get('observer_pid')):
+            # A finish may be the last write. Don't let a recently crashed
+            # peer mask its result. Keep ordinary heartbeat checks age-gated.
+            if (observer and (not observer.data['active'] or age > 2 * TTL)
+                    and not _observer_alive(item.get('observer_pid'))):
                 continue
             retained[item['id']] = item
             visible.append(item if 0 <= age <= TTL else dict(item, state='stale', active=False))
