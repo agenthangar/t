@@ -2100,7 +2100,9 @@
       "scope": "explicit/inferred repository or all local/remote sessions",
       "confirmation": "external",
       "tests": [
-        "tests/test_command_groups_shell.py::test_grouped_bin_commands_and_help_keep_exact_arguments"
+        "tests/test_command_groups_shell.py::test_grouped_bin_commands_and_help_keep_exact_arguments",
+        "tests/test_session_read.py::test_mcp_read_wire_is_plain_and_bounded_for_all_read_modes",
+        "tests/test_mcp_controls.py::test_read_without_local_log_preserves_remote_hint"
       ],
       "modes": {
         "default": {
@@ -2134,6 +2136,29 @@
           "read_only": true,
           "tests": [
             "tests/test_command_groups_shell.py::test_grouped_bin_commands_and_help_keep_exact_arguments",
+            "tests/test_session_read.py::test_read_tail_bounds_input_and_output_but_explicit_dump_is_complete",
+            "tests/test_command_behavior.py::test_readonly_commands_never_offer_updates"
+          ],
+          "layout": "machine"
+        },
+        "tail": {
+          "argv": [
+            "session",
+            "read",
+            "api",
+            "1",
+            "--tail",
+            "20"
+          ],
+          "patterns": [
+            "machine"
+          ],
+          "read_only": true,
+          "tests": [
+            "tests/test_session_read.py::test_read_tail_tracks_rows_and_redraws",
+            "tests/test_session_read.py::test_read_remote_handoff_without_shell_integration",
+            "tests/test_terminal_titles.py::test_read_tail_has_no_terminal_title",
+            "tests/test_session_read.py::test_read_tail_bounds_input_and_output_but_explicit_dump_is_complete",
             "tests/test_command_behavior.py::test_readonly_commands_never_offer_updates"
           ],
           "layout": "machine"

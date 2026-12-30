@@ -425,7 +425,7 @@ on return, including failures and cancellation. Remote open/resume adds the host
 and public action before SSH starts. Existing session/tmux labels remain useful.
 Titles exclude delegated payloads, worker code and environment assignments; control
 characters are stripped and labels are bounded. Redirected output, dumb terminals,
-internal workers and JSON/raw/dump/statusline modes emit no title escapes. On
+internal workers, session read tails and JSON/raw/dump/statusline modes emit no title escapes. On
 Apple Terminal, set the dedicated tab title as well as the window title. Local
 numbered open and resume label the tab with the short session name while attached.
 Terminal profiles can append foreground arguments independently of these titles.
@@ -1392,6 +1392,13 @@ the exact tmux attach command, leaving the session available. Remote and foregro
 owners are refused before window dispatch. The default remains detached; this
 machine-only option adds no CLI flag or picker interaction.
 
+`session read REPO SLOT --tail N` emits plain-text repaint rows, with zero
+returning no text. It reads at most the newest 1 MiB and writes at most 64 KiB
+of UTF-8 to stdout, reporting byte truncation on stderr. The pager and explicit
+CLI `--dump` retain the full log. MCP `session_command` reads always use the
+bounded path, including default reads and `--dump`. They return `output`,
+`stderr` and `truncated` alongside `status`. The serialized JSON-RPC read reply,
+including escaping and the newline, is limited to 512 KiB.
 
 `session move` selects current CLI conversations through the shared multi picker
 when no exact slot or conversation ID is supplied, including inside an agent.

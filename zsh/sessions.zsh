@@ -2510,13 +2510,18 @@ _dev_start_session_command() {
   local stopped pane old_remain
   stopped=$(_dev_stop_session_placeholder "$1" "$4") || return 1
   IFS='|' read -r pane old_remain <<< "$stopped"
+  # Capture the owner in the same tmux command sequence as the fresh launch.
+  local -a receipt
+  if [[ ${_T_LIFECYCLE_VERIFY_READY:-} == 1 ]]; then
+    receipt=( \; display-message -p -t "$pane" '#{session_id}|#{session_path}|#{pane_id}|#{pane_pid}' )
+  fi
   # A normal pane exit closes its pipe, and pipe-pane refuses dead panes.
   # Queue respawn and logging in ONE tmux command sequence: both synchronous
   # commands complete before tmux returns to reading the new PTY's output.
   tmux respawn-pane -t "$pane" env SHELL_SESSIONS_DISABLE=1 \
     zsh -lic "setopt no_monitor no_notify; $2" \; \
     pipe-pane -t "$pane" -o "cat >> ${(q)3}" \; \
-    set-option -p -t "$pane" remain-on-exit "$old_remain" || {
+    set-option -p -t "$pane" remain-on-exit "$old_remain" "${receipt[@]}" || {
     print -u2 't: tmux could not launch the agent; keep the error above and run t doctor on this host'
     return 1
   }

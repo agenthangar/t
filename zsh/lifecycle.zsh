@@ -91,20 +91,34 @@ _t_lifecycle_effect() {
       if [[ -z $sid ]]; then
         # Fresh CLIs can wait for their first prompt before minting a thread ID.
         # Verify the requested agent or its owned recovery UI, never just a shell.
-        identity=$(tmux display-message -p -t "=$session:" '#{session_id}|#{session_path}|#{pane_id}|#{pane_pid}') || return 1
+        identity=$5
+        # Older launch receipts did not carry the pane identity.
+        if [[ -z $identity ]]; then
+          identity=$(tmux display-message -p -t "=$session:" '#{session_id}|#{session_path}|#{pane_id}|#{pane_pid}') || return 1
+        fi
         local -a owner_parts=("${(@s:|:)identity}")
         # Read pane fields from the right; workspace names may contain pipes.
         (( ${#owner_parts} >= 4 )) || return 1
         local owner_dir="${(j:|:)owner_parts[2,-3]}" pane=${owner_parts[-2]} pane_pid=${owner_parts[-1]}
+        [[ ${owner_parts[1]} == \$<-> && $pane == \%<-> && $pane_pid == <-> && ${owner_dir:A} == ${dir:A} ]] || {
+          print -u2 "t open: could not verify the launch identity for $session"; return 1
+        }
         local -F SECONDS=0
         while (( SECONDS < 15 )); do
           _DEV_PS_AT=0
           _dev_ps_snapshot
           pid=$(_dev_session_claude_pid "$session")
-          current=$(tmux display-message -p -t "=$session:" '#{session_id}|#{session_path}|#{pane_id}|#{pane_pid}') || {
-            print -u2 "t: $session exited during startup; inspect $HOME/.tmux-logs/$session.log"; return 1
+          current=$(tmux display-message -p -t "=$session:" '#{session_id}|#{session_path}|#{pane_id}|#{pane_pid}') || current=
+          if [[ -z $current ]]; then
+            tmux has-session -t "=$session:" 2>/dev/null || {
+              print -u2 "t: $session exited during startup; inspect $HOME/.tmux-logs/$session.log"; return 1
+            }
+            sleep 0.1
+            continue
+          fi
+          [[ $current == "$identity" ]] || {
+            print -u2 "t open: $session changed during startup"; return 1
           }
-          [[ $current == "$identity" && ${owner_dir:A} == ${dir:A} ]] || return 1
           if [[ -n $pid && $(_dev_agent_of_session "$session") == "$agent" ]]; then
             print -r -- "${owner_parts[1]}|$owner_dir"; return 0
           fi

@@ -31,7 +31,11 @@ t() {
   esac
   local machine=
   for arg in "$@"; do
-    case $arg in --json|--dump|-d|--statusline|--raw|--quiet) machine=1 ;; esac
+    case $arg in
+      --json|--dump|-d|--statusline|--raw|--quiet) machine=1 ;;
+      --t*|--d*|-n*|-d*)
+        [[ $1 == read || ( $1 == session && $2 == read ) ]] && machine=1 ;;
+    esac
   done
   [[ "$*" == 'config workflow instructions show'* || "$*" == 'workflow instructions show'* || "$*" == 'share read'* ]] && machine=1
   if [[ -t 1 && ${TERM:-dumb} != dumb && -z $machine && -z ${T_TITLE_ACTIVE:-} ]]; then
