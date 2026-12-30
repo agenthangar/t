@@ -1639,6 +1639,20 @@ def test_resume_table_wheel_pans_header_and_rows_preserving_focus_marks(picker, 
 
 
 @pytest.mark.fzf_compat
+def test_resume_retries_dropped_barrier_without_replaying_input(picker):
+    start, wait, keys, finish = picker
+    drop_ack = keys.enable_ack_drop()
+    start(profile='resume-pan', mode='resume', width=120, height=30)
+    wait('[OPEN]')
+    drop_ack.touch()
+    keys('-l', 'Older api\t')
+    wait('1/1 (1)', ordered=('> Older api', '1/1 (1)'), focused='api task')
+    assert not drop_ack.exists()
+    selected = finish()
+    assert len(selected) == 1 and selected[0].split('\t')[2] == 'sid2'
+
+
+@pytest.mark.fzf_compat
 def test_resume_pan_serializes_query_mark_wheel_and_accept_in_one_burst(picker):
     start, wait, keys, finish = picker
     start(profile='resume-pan', mode='resume', width=44, height=20)

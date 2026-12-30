@@ -128,7 +128,11 @@ def project(directory, rows, columns, width, fixed=0, title=None, *, canonical_p
         if fixed:
             return prefix[:-1] + left + window(body, offset, size) + right
         return left + window(body, offset, size) + right
-    return [row + '\t' + cell(row.rsplit('\t', 1)[-1]) for row in rows], cell(columns)
+    # The revision is private, like the projected display field. Without it,
+    # Tab can overtake a same-result search and legacy fzf clears the mark.
+    revision = directory / 'pan-revision'
+    suffix = '\t' + (revision.read_text() if revision.exists() else '0') + '\t'
+    return [row + suffix + cell(row.rsplit('\t', 1)[-1]) for row in rows], cell(columns)
 
 
 def search(rows, query):
@@ -601,7 +605,7 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
         to_child.extend(key)
         retry_at = time.monotonic() + .2
         ack = directory / 'pan-sync-ack'
-        while not ack.exists() or ack.read_text() != wanted:
+        while to_child or not ack.exists() or ack.read_text() != wanted:
             if process.poll() is not None: return False
             now = time.monotonic()
             if now >= deadline: raise TimeoutError('picker synchronization timed out')

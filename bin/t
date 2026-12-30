@@ -1311,8 +1311,9 @@ def _resume_picker_update(directory, picker, status, rebuild=None, *, preserve_m
         (snapshot / 'discovery-status').write_text(json.dumps(status))
         (snapshot / 'base').write_text(base)
         picker.deadline = time.monotonic() + 5
-        restore = reload_rows and (unified or enriched_ids or preserve_marks and os.environ.get('T_PICKER_CLEAR_MARKS'))
-        if restore:
+        tracking = '' if unified else os.environ.get('T_PICKER_TRACK', '')
+        wait_for_reload = reload_rows and (unified or tracking or preserve_marks and os.environ.get('T_PICKER_CLEAR_MARKS'))
+        if wait_for_reload:
             picker.count = len((directory / 'all').read_text().splitlines()) + 1
             before = picker.request()
         # Publish one complete frame in fzf's action loop. Separate requests let
@@ -1329,7 +1330,6 @@ def _resume_picker_update(directory, picker, status, rebuild=None, *, preserve_m
         if reload_rows:
             # Native track-current drops input during a reload. The shared
             # picker restores focus by verified identity on both fzf versions.
-            tracking = '' if unified else os.environ.get('T_PICKER_TRACK', '')
             preserve = 'deselect-all+' if enriched_ids else tracking + os.environ.get('T_PICKER_CLEAR_MARKS', '')
             reload = os.environ.get('T_PICKER_RELOAD', 'reload-sync(cat "$T_PICKER_CURRENT")')
             action += '+' + preserve + reload
@@ -1344,7 +1344,7 @@ def _resume_picker_update(directory, picker, status, rebuild=None, *, preserve_m
             # reload. A health-only redraw has no load event. Ask the existing
             # relay to reconcile visible marks once this publication completes.
             (directory / 'marks-reload').touch()
-        if restore:
+        if wait_for_reload:
             picker.count = len((directory / 'all').read_text().splitlines()) + 1
             if unified and (directory / 'marked.json').exists():
                 # The relay restores current marks, including changes since this
@@ -1353,13 +1353,13 @@ def _resume_picker_update(directory, picker, status, rebuild=None, *, preserve_m
             captured = snapshot / 'focus'
             focused_row = captured.read_text() if captured.exists() else None
             _resume_restore_marks(picker, before, (directory / 'current').read_text(), row_key, enriched_ids,
-                                  focused_row=focused_row)
+                                  focused_row=focused_row, native=bool(tracking))
     finally:
         shutil.rmtree(snapshot, ignore_errors=True)
 
 
-def _resume_restore_marks(picker, before, rendered, row_key, enriched_ids, *, focused_row=None):
-    """Restore marks and focus across a legacy reload or verified SID enrichment."""
+def _resume_restore_marks(picker, before, rendered, row_key, enriched_ids, *, focused_row=None, native=False):
+    """Wait for a complete reload. Native tracking handles its own marks and focus."""
     from t_picker_viewport import plain, wait_for_focus
 
     def key(item):
@@ -1367,14 +1367,19 @@ def _resume_restore_marks(picker, before, rendered, row_key, enriched_ids, *, fo
         return enriched_ids.get(current, current)
 
     expected = [plain(line) for line in rendered.splitlines()]
+    # Without the viewport helper fzf itself filters the rows by query.
+    filtered = native and before['query'] and not os.environ.get('T_PICKER_PAN')
     while True:
         after = picker.request()
         if after['query'] != before['query']:
             return
         if (not after['reading'] and after['totalCount'] == len(expected)
-                and [plain(item['text']) for item in after['matches']] == expected):
+                and after.get('progress', 100) == 100
+                and (filtered or [plain(item['text']) for item in after['matches']] == expected)):
             break
         time.sleep(.01)
+    if native:
+        return
     positions = {key(item): index for index, item in enumerate(after['matches'], 1)}
     marks = [positions[key(item)] for item in before['selected'] if key(item) in positions]
     actions = [f'pos({position})+select' for position in marks]
