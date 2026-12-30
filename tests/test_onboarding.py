@@ -157,7 +157,7 @@ def test_channel_setup_uses_existing_account(onboarding, account, monkeypatch, d
     root.mkdir()
     monkeypatch.setattr(onboarding, "__file__", str(root / "libexec/t_onboarding.py"))
     assert not onboarding._beta_release()
-    (root / ".t-release-version").write_text("v0.6.27-beta.3")
+    (root / ".t-release-version").write_text("v0.6.27-beta.4")
     (root / ".t-beta-channel").touch()
     project = str(account.home / "checkout")
     discovery["discover_local"] = lambda *_: [{"path": project, "identity": "example/project"}]
