@@ -233,10 +233,10 @@ def runner(job_id, timeout=60, progress=None, next_step=''):
     remote = PR_RUN.fullmatch(job_id)
     if remote:
         return github(remote[1], int(remote[2]), remote[3], timeout, progress, next_step)
-    runners = helper('t_runners')
-    receipt = runners['status'](job_id)
+    read = helper('t_runners')['watch_reader'](job_id)
+    receipt = read()
     kind = 'local tests' if all(target.get('type') == 'local' for target in receipt['targets'].values()) else 'remote checks'
-    return wait(lambda: runners['status'](job_id), timeout, progress, Activity(job_id, kind, next_step))
+    return wait(read, timeout, progress, Activity(job_id, kind, next_step))
 
 
 def github(repository, number, sha, timeout=60, progress=None, next_step=''):

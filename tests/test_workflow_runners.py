@@ -329,7 +329,7 @@ def test_runner_run_commands_and_target_scope(workflow, t_mod, monkeypatch, tmp_
     assert 'No test runs' in capsys.readouterr().out
     assert t_mod.main([*command, 'list', '--json']) == 0
     assert json.loads(capsys.readouterr().out) == []
-    fake['list_jobs'] = lambda: [{'id': 'fixture', 'status': 'succeeded', 'targets': {'linux': {}}}]
+    fake['list_jobs'] = lambda **kw: [{'id': 'fixture', 'status': 'succeeded', 'targets': {'linux': {}}}]
     assert t_mod.main([*command, 'list']) == 0
     assert 'fixture' in capsys.readouterr().out
     assert t_mod.main([*command, 'status', 'fixture']) == 0

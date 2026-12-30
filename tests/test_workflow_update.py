@@ -447,7 +447,8 @@ def test_watch_timeout_rate_limit_and_local_receipt(modules, monkeypatch):
     monkeypatch.setattr(watch.time, 'monotonic', lambda: next(ticks))
     assert watch.github('o/r', 1, sha, timeout=1)['wait_status'] == 'pending'
     monkeypatch.setattr(watch.time, 'monotonic', lambda: 0)
-    monkeypatch.setattr(watch, 'helper', lambda _: {'status': lambda _: {'id': 'run', 'status': 'succeeded', 'targets': {'local': {'type': 'local'}}}})
+    final = {'id': 'run', 'status': 'succeeded', 'targets': {'local': {'type': 'local'}}}
+    monkeypatch.setattr(watch, 'helper', lambda _: {'watch_reader': lambda _: lambda: final})
     assert watch.runner('run')['wait_status'] == 'complete'
 
 

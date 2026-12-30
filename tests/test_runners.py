@@ -423,6 +423,108 @@ def test_ssh_progress_requires_matching_identity_and_capacity(runners, tmp_path,
     assert stale['status'] == 'unknown' and 'scheduler' not in stale
 
 
+def test_ssh_queue_saves_position_changes_and_periodic_samples(runners, tmp_path, monkeypatch):
+    r = runners
+    monkeypatch.setattr(r, '_helper', lambda: SimpleNamespace(create_snapshot=fake_snapshot))
+    monkeypatch.setattr(r, '_upload', lambda *args: None)
+    tick = 0
+    saved = []
+    save = r._save
+
+    def record(value, directory):
+        nonlocal target
+        target = value['targets']['worker']
+        if target['status'] == 'queued' and 'scheduler' in target:
+            saved.append((tick, target['scheduler']['position']))
+        save(value, directory)
+
+    def ssh(host, command, **kw):
+        nonlocal tick
+        if command.startswith('uname'):
+            return 'Linux\nx86_64\n'
+        if not command.startswith('test -f'):
+            return ''
+        tick += 1
+        if tick == 15:
+            return 'exited'
+        info = dict(weight=2, capacity=4, used=4, running=1, waiting=2,
+                    position=2 if tick < 3 else 1, wait_seconds=tick)
+        return json.dumps(dict(id=target['token'], snapshot_id=target['snapshot_id'],
+                               status='queued', scheduler=info))
+
+    target = None
+    monkeypatch.setattr(r.time, 'time', lambda: 100 + tick)
+    monkeypatch.setattr(r.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(r, '_save', record)
+    monkeypatch.setattr(r, '_ssh', ssh)
+    result = r.start(tmp_path, config(), ['true'])
+    assert result['targets']['worker']['status'] == 'unknown'
+    assert saved == [(1, 2), (3, 1), (13, 1)]
+
+
+@pytest.mark.parametrize('local', [False, True])
+def test_watch_reuses_unchanged_receipt_but_not_detached_results(runners, tmp_path, monkeypatch, local):
+    r = runners
+    job, directory, target = receipt(r, tmp_path, status='running')
+    if local:
+        target['type'] = 'local'
+    job['snapshot']['files'] = [{'path': 'input', 'size': 42}] * 1000
+    r._save(job, directory)
+    watch = runpy.run_path(str(ROOT / 'libexec/t_watch.py'))
+    watch['runner'].__globals__['helper'] = lambda name: vars(r)
+    reads, pauses, updates = [], [], []
+    original = Path.open
+
+    def opened(path, mode='r', *args, **kwargs):
+        if path == directory / 'receipt.json' and 'r' in mode:
+            reads.append(path)
+        return original(path, mode, *args, **kwargs)
+
+    def advance(seconds):
+        pauses.append(seconds)
+        assert len(pauses) <= 5
+        if len(pauses) == 5:
+            if local:
+                r._write(directory / 'worker/result.json', command_result(target, 'succeeded', 0))
+            else:
+                target.update(status='succeeded', exit_code=0)
+                job.update(status='succeeded', exit_code=0)
+                r._save(job, directory)
+
+    monkeypatch.setattr(Path, 'open', opened)
+    monkeypatch.setattr(r.time, 'sleep', advance)
+    result = watch['runner'](job['id'], progress=lambda row: updates.append(row['status']))
+    assert result['wait_status'] == 'complete' and result['snapshot'] == job['snapshot']
+    assert updates == ['running', 'succeeded']
+    assert len(reads) == (1 if local else 2)
+
+
+def test_active_list_skips_historical_manifests_and_keeps_legacy_jobs(runners, tmp_path, monkeypatch):
+    r = runners
+    monkeypatch.setattr(r, '_test_processes', lambda: ({}, {}, {}))
+    finished, directory, _ = receipt(r, tmp_path, status='succeeded')
+    finished.update(command=['python3', '-c', 'x' * 100_000])
+    finished['snapshot']['files'] = [{'path': 'large historical manifest'}] * 3000
+    r._save(finished, directory)
+    running, live, _ = receipt(r, tmp_path, status='running')
+    running.update(command=['true'], root=str(tmp_path), snapshot=finished['snapshot'])
+    r._save(running, live)
+    legacy, older, _ = receipt(r, tmp_path, status='queued')
+    legacy.update(command=['true'], root=str(tmp_path))
+    (older / 'receipt.json').write_text(json.dumps(legacy))
+    loads = r.json.loads
+
+    def small_only(value, *args, **kwargs):
+        assert len(value) < 8192, 'active list decoded a full snapshot'
+        return loads(value, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(r.json, 'loads', small_only)
+        assert {row['id'] for row in r.active_jobs({})} == {running['id'], legacy['id']}
+    assert {row['id'] for row in r.list_jobs(summary=True)} == {running['id'], legacy['id'], finished['id']}
+    assert r.status(finished['id'])['snapshot'] == finished['snapshot']
+
+
 def test_delta_transport_uses_exact_snapshot_or_full_fallback(runners, tmp_path, monkeypatch):
     r = runners
     value, directory, target = receipt(r, tmp_path)

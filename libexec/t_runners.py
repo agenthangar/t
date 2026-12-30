@@ -282,11 +282,35 @@ def _job_dir(job_id, state_dir=None):
 
 def status(job_id, state_dir=None):
     directory = _job_dir(job_id, state_dir)
-    receipt = _read(directory / "receipt.json")
+    return _observe_local(_read(directory / "receipt.json"), directory)
+
+
+def watch_reader(job_id, state_dir=None):
+    """Reuse a parsed receipt only within one wait. Writers replace it atomically."""
+    directory = _job_dir(job_id, state_dir)
+    path = directory / 'receipt.json'
+    version = receipt = None
+
+    def read():
+        nonlocal version, receipt
+        try:
+            info = path.stat()
+        except FileNotFoundError as exc:
+            raise RunnerError(f'unknown runner job: {job_id}') from exc
+        current = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        if current != version:
+            receipt = _read(path)
+            version = current
+        return _observe_local(receipt, directory)
+
+    return read
+
+
+def _observe_local(receipt, directory):
     if not receipt:
-        raise RunnerError(f"unknown runner job: {job_id}")
+        raise RunnerError(f"unknown runner job: {directory.name}")
     # The detached local child can finish after its controller exits. Observe
-    # its identity-checked result without rewriting receipts or calling a host.
+    # it on every tick, independently of the cached controller receipt.
     observed = False
     for name, target in receipt.get('targets', {}).items():
         if target.get('type') != 'local' or target['status'] in TERMINAL:
@@ -295,6 +319,9 @@ def status(job_id, state_dir=None):
             raise RunnerError('invalid target name in local receipt')
         result = directory / name / 'result.json'
         if result.exists():
+            if not observed:
+                receipt = dict(receipt, targets=receipt['targets'].copy())
+            target = receipt['targets'][name] = target.copy()
             _result(target, result)
             observed = True
     if observed and all(t['status'] in TERMINAL for t in receipt['targets'].values()):
@@ -304,9 +331,51 @@ def status(job_id, state_dir=None):
     return receipt
 
 
-def list_jobs(state_dir=None):
+def _list_fields(stream, active_only):
+    """Leave the manifest out of list views, including receipts from older installs.
+
+    _write uses sorted, two-space-indented JSON. The status and targets
+    follow the top-level snapshot, even for jobs with large command lines.
+    Only use this projection for display; other layouts fall back to JSON.
+    """
+    window = 4096
+    if stream.seek(0, os.SEEK_END) <= 2 * window:
+        return None
+    stream.seek(-window, os.SEEK_END)
+    _, end, suffix = stream.read(window).rpartition(b'\n  },\n  "status": ')
+    if not end:
+        return None
+    fields = json.loads(b'{"status": ' + suffix)
+    if active_only and fields['status'] in TERMINAL:
+        return fields
+    stream.seek(0)
+    prefix = bytearray()
+    for line in stream:
+        if line == b'  "snapshot": {\n':
+            return json.loads(prefix + b'  "status": ' + suffix)
+        prefix.extend(line)
+        if len(prefix) > 256 * 1024:
+            break
+    return None
+
+
+def _summary(path, *, active_only=False):
+    try:
+        with path.open('rb') as stream:
+            with suppress(ValueError):
+                fields = _list_fields(stream, active_only)
+                if fields is not None:
+                    return fields
+            stream.seek(0)
+            return json.load(stream)
+    except FileNotFoundError:
+        return None
+
+
+def list_jobs(state_dir=None, *, summary=False):
     root = state_path(state_dir) / "jobs"
-    return sorted((_read(path) for path in root.glob("*/receipt.json")),
+    read = _summary if summary else _read
+    return sorted((item for path in root.glob("*/receipt.json") if (item := read(path))),
                   key=lambda item: item["created_at"], reverse=True)
 
 
@@ -367,10 +436,12 @@ def active_jobs(repositories, state_dir=None):
     jobs = []
     root = state_path(state_dir) / 'jobs'
     for receipt_file in root.glob('*/receipt.json'):
-        receipt = _read(receipt_file)
+        receipt = _summary(receipt_file, active_only=True)
         if not receipt or receipt['status'] in TERMINAL:
             continue
-        receipt = status(receipt['id'], state_dir)
+        if receipt_file.parent != _job_dir(receipt['id'], state_dir):
+            raise RunnerError('receipt does not match the job directory')
+        receipt = _observe_local(receipt, receipt_file.parent)
         for name, target in receipt['targets'].items():
             state = target['status']
             if state in TERMINAL:
@@ -596,7 +667,12 @@ def _observe_ssh(target, raw):
             or bool(info['position']) != (data['status'] == 'queued')
             or type(info.get('wait_seconds')) not in (float, int) or not 0 <= info['wait_seconds'] <= 86400):
         raise RunnerError('invalid SSH queue observation')
+    # The queue clock advances on every poll. Persist real transitions immediately
+    # and let the periodic freshness sample carry elapsed time between them.
+    previous = target.get('scheduler') or {}
+    changed = target['status'] != data['status'] or any(info[k] != previous.get(k) for k in fields)
     target.update(status=data['status'], scheduler={k: info[k] for k in (*fields, 'wait_seconds')}, observed_at=time.time())
+    return changed
 
 
 def _cache_namespace(root, helper, scope):
@@ -772,9 +848,7 @@ def _ssh_target(receipt, name, target, directory, timeout):
                     _download_ssh_result(target, name, directory)
                 return
             if progress != 'pending':
-                previous = target.get('scheduler')
-                _observe_ssh(target, progress)
-                if target['scheduler'] != previous or target['observed_at'] - saved_at >= 10:
+                if _observe_ssh(target, progress) or target['observed_at'] - saved_at >= 10:
                     _save(receipt, directory)
                     saved_at = target['observed_at']
         except (RunnerError, json.JSONDecodeError) as exc:
