@@ -59,9 +59,6 @@ _dev_fresh_open() {
   while true; do
     fresh_slot=$(python3 "$T_HOME/libexec/t_fresh.py" reserve "${DEV_REPOS[$repo]}" "$DEV_WORKTREE_ROOT") || return $?
     fresh_dir="$DEV_WORKTREE_ROOT/${DEV_REPOS[$repo]:t}/${DEV_REPOS[$repo]:t}-$fresh_slot"
-    _T_OPEN_FAILED_REPO=$repo
-    _T_OPEN_FAILED_SLOT=$fresh_slot
-    _T_OPEN_FAILED_AGENT=$agent
     fresh_rc=0
     _dev_with_launch_locks "$fresh_dir" '' _dev_fresh_open_claimed "$repo" "$fresh_slot" "$agent" "$mode" || fresh_rc=$?
     (( fresh_rc == 3 )) && continue
@@ -89,7 +86,7 @@ _dev_fresh_open_claimed() {
     local fresh_command; fresh_command=$(_dev_agent_new_cmd "$agent" '' '' "$fresh_dir") || return 1
     eval "$fresh_command"
   else
-    print -r -- "Starting $session in $fresh_dir · $agent"
+    print -r -- "Starting $session in $fresh_dir with $agent (logging to $HOME/.tmux-logs/$session.log)"
     _dev_new_session_claimed "$session" "$fresh_dir" "$(_dev_branch_for "$repo")" 1 "$agent" '' '' '' "$fresh_identity"
   fi
 }
