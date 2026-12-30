@@ -212,7 +212,9 @@ def session_command(cfg, args, api):
         raise ValueError('MCP session actions require an explicit repository and slot')
     if verb == 'read':
         # Never launch a full dump into capture_output: even one repaint row
-        # can be larger than the transport's entire message budget.
+        # can be larger than the transport's entire message budget. As with
+        # the CLI, resolve aliases against the registration at read time.
+        cfg = api['Config']()
         repo = _resolve_repo(cfg.repos, parsed.repo, required=True)
         logfile = api['_read_logfile'](cfg, repo, parsed.slot)
         if os.path.isfile(logfile):
@@ -220,9 +222,11 @@ def session_command(cfg, args, api):
             return {'status': 'completed', 'output': text, 'stderr': '', 'truncated': truncated}
         # With no TTY the existing remote delegate only reports where to read.
         remote = api['_try_remote_delegate'](repo, parsed.slot, 'read', capture=True)
+        hint, truncated = api['_plain_tail'](remote.stderr or b'')
         if remote.returncode:
+            if hint:
+                raise ValueError(hint.rstrip())
             raise ValueError(f"No log found: {logfile}\n(start a session with 't open {repo} {parsed.slot}' first)")
-        hint, truncated = api['_plain_tail'](remote.stderr)
         return {'status': 'completed', 'output': '', 'stderr': hint, 'truncated': truncated}
     if verb == 'history' and '--json' not in arguments:
         argv.append('--json')

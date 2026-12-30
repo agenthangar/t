@@ -72,6 +72,18 @@ def test_mcp_read_prioritizes_recent_complete_rows(capture, t_mod, monkeypatch):
     assert read()["output"] == ""
 
 
+def test_mcp_read_uses_current_registration(capture, t_mod, monkeypatch):
+    log, _ = capture
+    config = log.parents[1] / "config/t/config.sh"
+    monkeypatch.setattr(t_mod, "HOME", str(log.parents[1]))
+    monkeypatch.setattr(t_mod, "CONFIG", str(config))
+    cfg = t_mod.Config()
+    log.write_bytes(b"recent\n")
+    config.write_text(config.read_text() + f"DEV_REPOS[new]={cfg.repos['api']}\n")
+    args = {"command": "read", "arguments": ["new", "1"]}
+    assert t_mod._mcp_call(cfg, {}, "session_command", args)["output"] == "recent\n"
+
+
 def test_read_tail_bounds_input_and_output_but_explicit_dump_is_complete(capture, t_mod, monkeypatch, capsys):
     log, run = capture
     log.write_bytes(b"start\n" + "界".encode() * 400_000 + b"end\n")

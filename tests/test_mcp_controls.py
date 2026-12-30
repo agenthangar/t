@@ -221,6 +221,8 @@ def test_all_public_session_verbs_are_exposed(controls, t_mod):
 
 def test_read_without_local_log_preserves_remote_hint(controls, cfg, t_mod, monkeypatch, tmp_path):
     monkeypatch.setattr(t_mod, 'HOME', str(tmp_path))
+    monkeypatch.setattr(t_mod, 'CONFIG', str(tmp_path / 'config.sh'))
+    (tmp_path / 'config.sh').write_text(f'DEV_REPOS[api]={tmp_path}\n')
     calls = []
     hint = 't read: dev-api-1 is live on remote — run it from a terminal.\n'
     monkeypatch.setattr(controls.subprocess, 'run', lambda a, **kw: calls.append((a, kw)) or result(stderr=hint.encode()))
@@ -233,6 +235,12 @@ def test_read_without_local_log_preserves_remote_hint(controls, cfg, t_mod, monk
     monkeypatch.setattr(controls.subprocess, 'run', lambda *a, **kw: result(code=1))
     with pytest.raises(ValueError, match='No log found'):
         controls.session_command(cfg, args, vars(t_mod))
+    for code, diagnostic in [(3, 'remote ownership could not be verified'), (1, 'live in more than one place')]:
+        stderr = b'x' * 70000 + b'\n\x1b[31m' + diagnostic.encode() + b'\x1b[0m\n'
+        monkeypatch.setattr(controls.subprocess, 'run', lambda *a, **kw: result(code=code, stderr=stderr))
+        with pytest.raises(ValueError, match=diagnostic) as error:
+            controls.session_command(cfg, args, vars(t_mod))
+        assert '\x1b' not in str(error.value) and len(str(error.value).encode()) <= 65536
 
 
 def test_generic_read_help_and_conditional_modes(controls, cfg, t_mod, monkeypatch):
