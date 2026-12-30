@@ -2215,7 +2215,10 @@ refreshes at least every two seconds.
 No prompts or credentials are stored. Outside tmux inference is unchanged.
 
 The session name and worktree sit at the left. The watcher shows a short task
-label such as `Checking PR #123`. Concurrent watchers add a count such as `+1`.
+label such as `Checking PR #123`. Distinct concurrent jobs add a count such as
+`+1`. A controller and a wait for the same job on that pane share one label.
+Refresh expiry without rewriting unchanged pane options. The session table
+and bar use current activity rather than parsing retained snapshot manifests.
 Session inventory and watcher details include the watcher IDs. The bar retains
 existing custom tmux content. Codex's native model, effort and context footer remains unchanged.
 Use the Field blocks presentation: a bold cyan name and active local activity,

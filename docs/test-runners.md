@@ -226,7 +226,21 @@ means three of four slots are occupied. Targets that resolve to the same SSH
 destination share a summary. It counts participating jobs observed on that
 account; the rows identify jobs known locally. `queued #1`
 is next in line. The report age shows how recently the controller observed
-the runner. `runs inspect` shows the selected job's wait time and slot request.
+the runner. Queue position and capacity changes are recorded immediately;
+when only the clock changes, the controller refreshes the sample about every
+ten seconds. `runs inspect` shows the selected job's wait time and slot request.
+
+`t runners runs watch ID --timeout 60 --json` observes the local receipt.
+It reuses the parsed receipt until it changes and still checks for a detached
+local job's result. In the same managed pane, `start` and `watch` share one
+status indicator per run. The wait follows the existing publisher and can
+take over if it stops refreshing. A wait timeout ends observation only.
+
+The pane and session list use a small activity index, separate from saved
+watcher results and file manifests. Renewing an unchanged label updates its
+expiry without redrawing other tmux clients. Each wait keeps its own ID,
+outcome and snapshot evidence. Read a full job receipt with
+`t runners runs status ID --json`.
 
 For completed snapshots, the first graph splits total time into execution and
 everything else. The second scales queue, transfer, setup, results and other

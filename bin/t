@@ -481,7 +481,7 @@ def _parse_rows(text, host_prefixed=False):
             except ValueError:
                 pass
         if host == 'local' and 'watchers' not in row:
-            watches = _watchers()['records'](sid)
+            watches = _watchers()['records'](sid, display=True)
             if watches:
                 row['watchers'] = watches
         rows.append(row)
@@ -14187,6 +14187,7 @@ SCOPE
   The default target is the local snapshot runner, even when remote targets are
   configured. Explicit workflow defaults or --target select remote execution.
   Watch accepts a run UUID or OWNER/REPO#PR@HEAD_SHA for pinned GitHub checks.
+  Start and watch share one status indicator per run in a managed pane.
   --next-step records the task step waiting on results. A wait timeout does not
   cancel the underlying job; exit 2 means results are still pending.
   --os linux|macos and --capability NAME filter configured targets. Windows

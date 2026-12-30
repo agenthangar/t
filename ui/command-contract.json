@@ -5987,7 +5987,7 @@
       "renderer": "plain",
       "scope": "start snapshots the registered current checkout; other verbs use local run UUID",
       "confirmation": "none",
-      "notes": "History shows measured elapsed time or a dash. --active shows the newest locally observed queue and slot use; never query providers. JSON remains structured and uncolored.",
+      "notes": "History shows measured elapsed time or a dash. --active shows the newest locally observed queue and slot use; never query providers. List summaries skip large snapshot manifests when possible. JSON history retains full receipts.",
       "tests": [
         "tests/test_workflow_runners.py::test_runner_cli_contract",
         "tests/test_run_inspect.py::test_active_slots_fifo_color_and_historical_times"
@@ -11649,10 +11649,14 @@
         "machine"
       ],
       "renderer": "plain",
-      "scope": "explicit durable run UUID; bounded observation only",
+      "scope": "Explicit durable run UUID or pinned GitHub PR head; bounded observation only. Receipt waits share an existing pane publisher for the same job and take over after expiry.",
       "confirmation": "none",
       "tests": [
-        "tests/test_workflow_update.py::test_command_contract"
+        "tests/test_workflow_update.py::test_command_contract",
+        "tests/test_workflow_update.py::test_receipt_wait_follows_controller_without_second_heartbeat",
+        "tests/test_workflow_update.py::test_session_display_uses_live_index_not_archived_snapshots",
+        "tests/test_session_appearance.py::test_watcher_renewal_does_not_set_redraw_options",
+        "tests/test_runners.py::test_watch_reuses_unchanged_receipt_but_not_detached_results"
       ],
       "modes": {
         "default": {
