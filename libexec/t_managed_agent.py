@@ -287,10 +287,15 @@ def prepare_opencode(row, cwd, fresh):
     return native_id
 
 
-def workflow(agent, cwd, path, env):
+def workflow(agent, cwd, path, env, stack=None):
     helper = runpy.run_path(str(HERE / 't_workflow_context.py'))
-    text = helper['context'](agent, cwd)
-    if not text:
+    route = None
+    if agent == 'opencode' and stack is not None:
+        text, policy = helper['resolved_context'](agent, cwd)
+        route = (policy or {}).get('opencode_inference')
+    else:
+        text = helper['context'](agent, cwd)
+    if not text and not route:
         return []
     instructions = path.with_suffix('.instructions.md')
     write(instructions, text + '\n')
@@ -298,6 +303,10 @@ def workflow(agent, cwd, path, env):
         return ['--read', str(instructions)]
     settings = json.loads(env.get('OPENCODE_CONFIG_CONTENT') or '{}')
     settings.setdefault('instructions', []).append(str(instructions))
+    if route:
+        hosts = runpy.run_path(str(HERE.parent / 'bin/t'))['Config']().hosts if route['host'] else {}
+        bridge = runpy.run_path(str(HERE / 't_opencode_inference.py'))['bridge']
+        stack.enter_context(bridge(settings, route, hosts))
     env['OPENCODE_CONFIG_CONTENT'] = json.dumps(settings)
     return []
 
@@ -397,7 +406,7 @@ def launch(agent, sid, mode, task=''):
     fresh = mode == 'new'
     env = dict(os.environ, T_MANAGED_AGENT=agent, T_MANAGED_SID=sid)
     binary = executable(agent)
-    with claim(path) as fd:
+    with claim(path) as fd, contextlib.ExitStack() as stack:
         if fresh and path.exists():
             raise ValueError('managed conversation already exists')
         _spinner = runpy.run_path(str(HERE / 't_progress.py'))['spinner']
@@ -414,7 +423,7 @@ def launch(agent, sid, mode, task=''):
                     prompt = Path(task).read_text()
                     args += ['--', context + '\n\n' + prompt if context else prompt]
             else:
-                args = workflow(agent, cwd, path, env)
+                args = workflow(agent, cwd, path, env, stack)
             if agent == 'opencode':
                 native_id = prepare_opencode(row, cwd, fresh)
                 args += ['--standalone', '--session', native_id]

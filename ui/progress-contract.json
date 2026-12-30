@@ -557,6 +557,22 @@
       "kind": "protocol",
       "reason": "Bounded native-writer readiness probe inside the lifecycle protocol worker; shell controller owns progress."
     },
+    "libexec/t_opencode_inference.py:peer:select.select": {
+      "kind": "protocol",
+      "reason": "Private stdio handshake waits up to 15 seconds for a chat request or EOF. Terminal output would corrupt the protocol."
+    },
+    "libexec/t_opencode_inference.py:peer.disconnected:select.select": {
+      "kind": "background",
+      "reason": "The peer cancellation thread observes stdin EOF during a managed request. The native client owns feedback."
+    },
+    "libexec/t_opencode_inference.py:exchange:subprocess.Popen": {
+      "kind": "protocol",
+      "reason": "Launch a single local or SSH peer. The model chooser displays a spinner and OpenCode owns progress during requests."
+    },
+    "libexec/t_opencode_inference.py:exchange.monitor:select.select": {
+      "kind": "background",
+      "reason": "Observe the native HTTP client disconnect without interrupting OpenCode terminal output."
+    },
     "libexec/t_managed_agent.py:opencode:subprocess.run": {
       "kind": "protocol",
       "reason": "Capture native session JSON for startup, transfer and periodic snapshots. Startup owns its spinner and snapshots must stay silent while OpenCode controls the terminal."

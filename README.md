@@ -1932,6 +1932,12 @@ In OpenCode 2, use `/connect` to choose OpenRouter, then `/models` to change
 models in the same chat. For Aider, configure the provider in the launching
 shell and pick a model with `/model openrouter/<provider>/<model>`.
 
+To add a [managed model on this Mac or an SSH host](docs/local-workers.md#opencode-on-this-mac-or-an-ssh-host),
+run `t workflow open standard inference --tool opencode`. Choose **Managed model**,
+select a ready MLX VLM model and save. In a new or resumed OpenCode session,
+use `/models` to switch or ask the lead to use the `t-local` subagent.
+OpenCode and the worktree stay on the machine where you launched the session.
+
 ```sh
 t agent install aider
 t session open api --new --aider
