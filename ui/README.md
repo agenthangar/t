@@ -425,7 +425,7 @@ on return, including failures and cancellation. Remote open/resume adds the host
 and public action before SSH starts. Existing session/tmux labels remain useful.
 Titles exclude delegated payloads, worker code and environment assignments; control
 characters are stripped and labels are bounded. Redirected output, dumb terminals,
-internal workers and JSON/raw/dump/statusline modes emit no title escapes. On
+internal workers, session read tails and JSON/raw/dump/statusline modes emit no title escapes. On
 Apple Terminal, set the dedicated tab title as well as the window title. Local
 numbered open and resume label the tab with the short session name while attached.
 Terminal profiles can append foreground arguments independently of these titles.
