@@ -414,7 +414,7 @@ def discard_fresh_resume(token):
 
 
 def native_preflight(agent, sid, workspace, rollout=None, *, retry='Retry: t session resume.',
-                     new_workspace=None, fresh_resume=None):
+                     new_workspace=None, fresh_resume=None, source_manifest=None):
     if fresh_resume and (agent != 'codex' or not sid):
         raise LifecycleError('fresh-resume proof requires the selected Codex conversation')
     if agent in MANAGED['AGENTS']:
@@ -425,7 +425,10 @@ def native_preflight(agent, sid, workspace, rollout=None, *, retry='Retry: t ses
                 source = Path(rollout)
                 if source.is_symlink() or not source.is_file() or source.stat().st_size > SOURCE['MAX_BUNDLE']:
                     raise LifecycleError('unsafe staged conversation')
-                MANAGED['install'](agent, sid, source.read_bytes(), check_only=True)
+                data = source.read_bytes()
+                if source_manifest:
+                    verify_transfer_checksum(data, source_manifest)
+                MANAGED['install'](agent, sid, data, check_only=True)
             else:
                 with MANAGED['claim'](path):
                     row = MANAGED['recover'](path, agent, sid)
@@ -949,6 +952,8 @@ def stage_import(token, manifest):
 
 
 def install_transfer(token, manifest, workspace):
+    if manifest.get('preflight_only'):
+        raise LifecycleError('transfer requires the final conversation after source release')
     validate_identity(manifest['agent'], manifest['sid'], workspace)
     with launch_claims(workspace, manifest['sid']):
         native_preflight(manifest['agent'], manifest['sid'], workspace, stage_import(token, manifest))
@@ -956,13 +961,17 @@ def install_transfer(token, manifest, workspace):
             return _install_transfer(token, manifest, workspace)
 
 
+def verify_transfer_checksum(data, manifest):
+    if len(data) != manifest['size'] or hashlib.sha256(data).hexdigest() != manifest['sha256']:
+        raise LifecycleError('transferred transcript checksum differs; no destination started')
+
+
 def _install_transfer(token, manifest, workspace):
     source = Path(stage_import(token, manifest))
     if source.is_symlink():
         raise LifecycleError('unsafe staged transcript')
     data = source.read_bytes()
-    if len(data) != manifest['size'] or hashlib.sha256(data).hexdigest() != manifest['sha256']:
-        raise LifecycleError('transferred transcript checksum differs; no destination started')
+    verify_transfer_checksum(data, manifest)
     agent, sid = manifest['agent'], manifest['sid']
     verify_transcript(agent, sid, manifest['workspace'], data)
     if agent in MANAGED['AGENTS']:
@@ -1031,7 +1040,7 @@ def peer_request(adapter, host, operation, stage, *args):
 def execute_peer(request, adapter):
     if (request.get('version') != PROTOCOL or request.get('stage') not in
         ('inspect', 'inspect-saved', 'reserve', 'prepare', 'stop', 'released', 'publish', 'manifest',
-         'stage', 'preflight', 'install', 'launch', 'ready', 'finish', 'release-source', 'status')):
+         'stage', 'preflight', 'discard-preflight', 'install', 'launch', 'ready', 'finish', 'release-source', 'status')):
         raise LifecycleError('unsupported lifecycle peer protocol; update t before moving')
     stage, arguments = request['stage'], request['args']
     workspace, sid, agent = request['identity']
@@ -1065,12 +1074,29 @@ def execute_peer(request, adapter):
                 if agent == 'codex':
                     STORE['rollout_integrity'](os.environ.get('CODEX_HOME') or str(Path.home() / '.codex'), sid)
                 filename = adapter.call('transcript', agent, sid, workspace)
+                if agent == 'opencode' and MANAGED['safe_file'](Path(filename).with_suffix('.pending')):
+                    if 'released' in operation.value['receipts']:
+                        raise LifecycleError('source has a live owner again; no destination started')
+                    # The supervisor owns the archive and may be coalescing edits.
+                    # Check the current native messages without touching its files.
+                    scratch = operation.path.with_suffix('.preflight')
+                    scratch.unlink(missing_ok=True)
+                    try:
+                        MANAGED['snapshot'](scratch, MANAGED['read'](Path(filename), agent, sid))
+                        return dict(transcript_manifest(agent, sid, workspace, scratch), preflight_only=True)
+                    except (OSError, ValueError):
+                        scratch.unlink(missing_ok=True)
+                        raise
                 return transcript_manifest(agent, sid, workspace, filename)
+            if stage == 'discard-preflight':
+                operation.path.with_suffix('.preflight').unlink(missing_ok=True)
+                return True
             if stage == 'stage':
                 return stage_import(operation.token, arguments[0])
             if stage == 'preflight':
                 manifest, workspace = arguments
-                native_preflight(manifest['agent'], manifest['sid'], workspace, stage_import(operation.token, manifest))
+                native_preflight(manifest['agent'], manifest['sid'], workspace, stage_import(operation.token, manifest),
+                                 source_manifest=manifest)
                 return True
             if stage == 'install':
                 manifest, workspace = arguments
@@ -1089,7 +1115,8 @@ def execute_peer(request, adapter):
                 return revision
             return adapter.call('peer-' + stage, operation.token, *arguments)
         # Inspection and readiness are observations, never cached as current truth.
-        return operation.step(stage, effect, repeat=stage in ('inspect', 'released', 'ready', 'preflight', 'manifest', 'stage'))
+        return operation.step(stage, effect, repeat=stage in (
+            'inspect', 'released', 'ready', 'preflight', 'manifest', 'stage', 'discard-preflight'))
 
 
 def move(operation, adapter):
@@ -1108,8 +1135,12 @@ def move(operation, adapter):
             reservation = operation.step('reserve', lambda: peer(destination, 'reserve', source_info['origin'], repo, slot, sid))
             operation.step('prepare', lambda: peer(source, 'prepare', workspace))
             preliminary = operation.step('preflight-manifest', lambda: peer(source, 'manifest', agent, sid, workspace), repeat=True)
-            staging = operation.step('preflight-stage', lambda: peer(destination, 'stage', preliminary), repeat=True)
-            operation.step('preflight-copy', lambda: transfer_copy(adapter, source, destination, preliminary, staging), repeat=True)
+            try:
+                staging = operation.step('preflight-stage', lambda: peer(destination, 'stage', preliminary), repeat=True)
+                operation.step('preflight-copy', lambda: transfer_copy(adapter, source, destination, preliminary, staging), repeat=True)
+            finally:
+                if preliminary.get('preflight_only'):
+                    peer(source, 'discard-preflight')
             operation.step('preflight', lambda: peer(destination, 'preflight', preliminary, reservation), repeat=True)
         operation.step('stop', lambda: True if saved else peer(source, 'stop', workspace, sid, agent))
     reservation, ref = receipts['reserve'], receipts['prepare']

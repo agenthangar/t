@@ -281,7 +281,8 @@ def test_watcher_late_result_does_not_end_same_head_rerun(modules, monkeypatch):
         first.data['id']: 'failed', delayed.data['id']: 'failed', rerun.data['id']: 'succeeded'}
 
 
-def test_github_rerun_starts_during_final_head_verification(modules, monkeypatch):
+@pytest.mark.parametrize('existing', [False, True])
+def test_github_rerun_starts_during_final_head_verification(modules, monkeypatch, existing):
     watch = modules[2]
     identity = dict(session_id='session', host=socket.gethostname(), socket='/isolated',
                     pane='%1', pane_pid=123)
@@ -290,12 +291,25 @@ def test_github_rerun_starts_during_final_head_verification(modules, monkeypatch
     monkeypatch.setattr(watch, 'helper', lambda _: {'publish': lambda _, pane, opts: updates.append(opts)})
     sha = 'a' * 40
     rerun = None
+    if existing:
+        # Step the concurrent watcher manually, without a heartbeat in between.
+        with monkeypatch.context() as m:
+            m.setattr(watch, 'wait', lambda read, timeout, progress, activity, interval: (read, activity))
+            probe, rerun = watch.github('owner/repo', 7, sha)
+        rerun.update()
 
     def gh(argv, **kwargs):
         nonlocal rerun
         if argv[-1] == 'headRefOid':
-            rerun = watch.Activity('owner/repo#7@' + sha, 'remote checks')
-            rerun.update()
+            if existing:
+                pending = {'headRefOid': sha, 'statusCheckRollup': [{'status': 'IN_PROGRESS'}]}
+                with monkeypatch.context() as m:
+                    m.setattr(watch.subprocess, 'run', lambda *a, **kw: SimpleNamespace(
+                        returncode=0, stdout=json.dumps(pending)))
+                    assert probe()['status'] == 'running'
+            else:
+                rerun = watch.Activity('owner/repo#7@' + sha, 'remote checks')
+                rerun.update()
             data = {'headRefOid': sha}
         elif argv[1] == 'api':
             data = {'total_count': 0, 'workflow_runs': []}

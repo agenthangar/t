@@ -232,21 +232,22 @@ class Activity:
         self.data = dict(self.identity or {}, id='watch-' + uuid.uuid4().hex[:12], run_id=run_id,
                          kind=kind, next_step=next_step, created=time.time(), active=True, state='waiting')
 
-    def update(self, state='waiting', **values):
-        self.data.update(values, state=state, updated=time.time())
+    def update(self, state='waiting', *, probe=False, **values):
+        if not probe:
+            self.data.update(values, state=state, updated=time.time())
         if self.identity:
             try:
                 folder = root() / hashlib.sha256(self.data['session_id'].encode()).hexdigest()
                 folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-                path = folder / (self.data['id'] + '.json')
-                _write(path, self.data)
+                if not probe:
+                    _write(folder / (self.data['id'] + '.json'), self.data)
                 if self.local:
                     # Concurrent watches may finish together. Serialize the aggregate
                     # read and publish so an older "active" label cannot win.
                     fd = os.open(folder / '.status.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
                     try:
                         fcntl.flock(fd, fcntl.LOCK_EX)
-                        self.publish_status()
+                        self.publish_status(probe=probe)
                     finally:
                         os.close(fd)
             except OSError as exc:
@@ -254,12 +255,18 @@ class Activity:
                     print(f't watch: activity display unavailable: {exc}', file=sys.stderr)
                     self.cache_warning = True
 
-    def publish_status(self):
+    def publish_status(self, *, probe=False):
+        if probe:
+            # Register the poll before sending it. A peer's older result can
+            # arrive before our next heartbeat, even after we see a rerun.
+            self.probe_ns = time.monotonic_ns()
         status = pane_status(self.data['session_id'], self.data['socket'], self.data['pane'],
                              self.data['pane_pid'], observer=self)
         if status is None:
             self.local = None  # Superseded; keep the individual receipt only.
             return
+        if probe:
+            return  # No change to the durable receipt, label or heartbeat deadline.
         visible, ready = status
         if self.data['active'] and any(item['run_id'] == self.data['run_id'] and item['id'] != self.data['id']
                                        for item in visible):
@@ -343,7 +350,7 @@ def github(repository, number, sha, timeout=60, progress=None, next_step=''):
     activity = Activity(f'{repository}#{number}@{sha}', 'remote checks', next_step)
 
     def read():
-        activity.probe_ns = time.monotonic_ns()
+        activity.update(probe=True)
         try:
             output = subprocess.run(['gh', 'pr', 'view', str(number), '--repo', repository,
                                      '--json', 'headRefOid,statusCheckRollup'], capture_output=True, text=True,
