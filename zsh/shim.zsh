@@ -29,12 +29,20 @@ t() {
   case ${1:-} in
     _*|session-rows|land|new-land|kill-owner|mcp|todo) _t_dispatch "$@"; return ;;
   esac
-  local machine=
+  local machine= read_mode=
+  if [[ $1 == read || ( $1 == session && $2 == read ) ]]; then
+    read_mode=1
+  elif [[ $1 == remote ]]; then
+    local -i read_index=2
+    [[ $2 == --host ]] && read_index=4
+    [[ $2 == --host=* ]] && read_index=3
+    [[ $argv[read_index] == session && $argv[read_index+1] == read ]] && read_mode=1
+  fi
   for arg in "$@"; do
     case $arg in
       --json|--dump|-d|--statusline|--raw|--quiet) machine=1 ;;
       --t*|--d*|-n*|-d*)
-        [[ $1 == read || ( $1 == session && $2 == read ) ]] && machine=1 ;;
+        [[ -n $read_mode ]] && machine=1 ;;
     esac
   done
   [[ "$*" == 'config workflow instructions show'* || "$*" == 'workflow instructions show'* || "$*" == 'share read'* ]] && machine=1

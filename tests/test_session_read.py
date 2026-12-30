@@ -88,7 +88,7 @@ def test_mcp_read_uses_current_registration(capture, t_mod, monkeypatch):
 
 
 def test_read_remote_handoff_without_shell_integration(tmp_path):
-    """Use the real plugin and resolver, with only the peer transport simulated."""
+    """Use the real plugin and resolver, with an empty tmux and a simulated peer."""
     home = tmp_path
     for folder in ("bin", "api", "tmux", ".config/t"):
         (home / folder).mkdir(mode=0o700, parents=True)
@@ -102,6 +102,9 @@ def test_read_remote_handoff_without_shell_integration(tmp_path):
     (config / "config.sh").write_text(registration)
     (config / "local.zsh").write_text(registration)
     (home / ".zshrc").write_text('export PATH="$HOME/bin:$PATH"\necho startup-noise >&2\n')
+    tmux = home / "bin/tmux"
+    tmux.write_text('#!/bin/sh\n[ "$1" = list-sessions ]\n')
+    tmux.chmod(0o700)
     ssh = home / "bin/ssh"
     ssh.write_text(r'''#!/bin/sh
 if [ "$1" = -t ]; then
@@ -113,9 +116,9 @@ fi
 ''')
     ssh.chmod(0o700)
 
-    def read():
+    def read(slot="77"):
         request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-            "name": "session_command", "arguments": {"command": "read", "arguments": ["api", "77"]}}}
+            "name": "session_command", "arguments": {"command": "read", "arguments": ["api", slot]}}}
         ping = {"jsonrpc": "2.0", "id": 2, "method": "ping"}
         wire = json.dumps(request) + "\n" + json.dumps(ping) + "\n"
         p = subprocess.run([sys.executable, BIN, "mcp"], env=env, cwd=home, input=wire, text=True,
@@ -128,6 +131,8 @@ fi
     (config / "local.zsh").write_text(registration + "REMOTE_HOSTS[node]=example.invalid\n")
     response = json.loads(read())
     assert not response["output"] and "dev-peer-77 is live on node" in response["stderr"]
+    missing = read("99")
+    assert "No log found" in missing and "t open api 99" in missing
     assert not (home / "forwarded").exists()
     for flags in (["--tail", "1"], ["-n0"], ["--dump"], []):
         result = _run_under_pty([sys.executable, str(BIN), "session", "read", "api", "77", *flags], env)
