@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 import runpy
+import sqlite3
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -110,6 +112,114 @@ def test_aider_interrupted_close_recovers_before_transfer(managed):
     assert 'Next task' in managed.read(path, 'aider', SID)['chat']
     with pytest.raises(ValueError, match='diverge'):
         managed.install('aider', SID, json.dumps(original))
+
+
+@pytest.mark.parametrize('schema', ['native', 'unavailable', 'linked'])
+def test_opencode_live_export_budget_and_final_flush(managed, tmp_path, monkeypatch, schema):
+    """Drive the actual launch loop without waiting or starting an installed client."""
+    path = managed.path_for('opencode', SID)
+    database = tmp_path / 'opencode.db'
+    db = sqlite3.connect(database, isolation_level=None)
+    db.execute('pragma journal_mode=wal')
+    db.execute('create table other (value integer)')
+    if schema != 'unavailable':
+        db.execute('create table session_v2(id text primary key, time_updated integer)')
+        db.execute('insert into session_v2 values (?, 0)', (NATIVE,))
+        db.execute('create table session_message(session_id text, seq integer, time_updated integer, '
+                   'primary key(session_id, seq))')
+    if schema == 'linked':
+        link = tmp_path / 'linked.db'
+        link.symlink_to(database)
+        database = link
+    now = 0
+    exports = []
+    exited = False
+    cwd = str(Path.cwd().resolve())
+
+    def export(native_id, **kwargs):
+        assert native_id == NATIVE
+        exports.append(now)
+        native = archive('opencode', cwd)['native']
+        native['info']['title'] = 'final' if exited else str(now)
+        return native
+
+    def wait(timeout):
+        nonlocal now, exited
+        now += timeout
+        if now >= 300:
+            exited = True
+            return 0
+        db.execute('insert into other values (?)', (now,))
+        if schema == 'native' and 150 <= now < 240:
+            db.execute('insert into session_message values (?, ?, ?)', (NATIVE, now, now))
+        raise subprocess.TimeoutExpired('opencode', timeout)
+
+    env = managed.launch.__globals__
+    monkeypatch.setenv('TMUX_PANE', '%1')
+    monkeypatch.setenv('CLAUDE_RESUME_ID', SID)
+    monkeypatch.setitem(env, 'executable', lambda _: 'opencode')
+    monkeypatch.setitem(env, 'workflow', lambda *a: [])
+    monkeypatch.setitem(env, 'change_source', lambda *a: [database])
+    monkeypatch.setitem(env, 'opencode', lambda *a: json.dumps({'data': {'id': NATIVE}}))
+    monkeypatch.setitem(env, 'export', export)
+    monkeypatch.setitem(env, 'time', SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setitem(env, 'signal', SimpleNamespace(SIGTERM=15, SIGHUP=1, SIGUSR1=10, SIGINT=2, signal=lambda *a: None))
+    monkeypatch.setitem(env, 'subprocess', SimpleNamespace(TimeoutExpired=subprocess.TimeoutExpired,
+                        Popen=lambda *a, **kw: SimpleNamespace(wait=wait, poll=lambda: 0)))
+    try:
+        assert managed.launch('opencode', SID, 'new') == 0
+    finally:
+        db.close()
+    assert exports[0] == 0 and exports[-1] == now
+    assert managed.read(path, 'opencode', SID)['native']['info']['title'] == 'final'
+    assert not path.with_suffix('.pending').exists()
+    if schema == 'native':
+        assert not [at for at in exports if 0 < at < 150]
+        assert any(150 <= at < 240 for at in exports)
+        assert 1 <= len(exports[1:-1]) <= 4
+    else:
+        assert 1 <= len(exports[1:-1]) <= 2
+
+
+def test_opencode_failed_and_racing_exports_retry_before_transfer(managed, monkeypatch):
+    path = managed.path_for('opencode', SID)
+    original = archive('opencode')
+    managed.write(path, json.dumps(original))
+    pending = path.with_suffix('.pending')
+    managed.write(pending, '')
+    env = managed.launch.__globals__
+    revision, now = 0, 0
+    monkeypatch.setitem(env, 'time', SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setitem(env, 'opencode_revision', lambda db, native_id: revision)
+    sync = managed.OpenCodeSnapshots([], NATIVE)
+    events = []
+
+    def export(native_id):
+        nonlocal revision
+        events.append(revision)
+        if len(events) == 1:
+            raise ValueError('busy')
+        result = archive('opencode')['native']
+        result['info']['title'] = str(revision)
+        if revision == 1:
+            revision = 2  # new edit between reading the change hint and saving
+        return result
+
+    monkeypatch.setitem(env, 'export', export)
+    revision = 1
+    now += sync.MAX_INTERVAL
+    with pytest.raises(ValueError, match='busy'):
+        sync.refresh(path, original)
+    sync.refresh(path, original)
+    assert events == [1]
+    for _ in range(2):
+        now += sync.MAX_INTERVAL
+        sync.refresh(path, original)
+    assert events == [1, 1, 2]
+    revision = 3
+    managed.wait_released('opencode', SID, 0)
+    assert managed.read(path, 'opencode', SID)['native']['info']['title'] == '3'
+    assert not pending.exists()
 
 
 def test_aider_model_uses_native_announcements_only(managed):

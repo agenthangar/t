@@ -30,6 +30,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
+      - name: Install zsh for the nosleep delegation test
+        run: sudo bash scripts/playground/install-deps.sh zsh
       - run: python3 -m pip install -r requirements-dev.txt
       - run: >-
           python3 -m pytest -o addopts=

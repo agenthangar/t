@@ -307,6 +307,86 @@ class MoveAdapter(Adapter):
         return json.dumps(values.get(stage, True))
 
 
+@pytest.mark.parametrize('failure', ['conflict', 'export', 'copy', 'stale', None])
+def test_live_opencode_move_checks_native_messages_before_stop(engine, tmp_path, monkeypatch, failure):
+    managed = engine.MANAGED
+    homes = {'source': tmp_path / 'source', 'peer': tmp_path / 'destination'}
+    monkeypatch.setenv('T_DISCOVERY_COLLECTOR', '1')
+    monkeypatch.setenv('XDG_STATE_HOME', str(homes['source']))
+    path = managed['path_for']('opencode', SID)
+    native = dict(info=dict(id='ses_test123', location=dict(directory='/source')), messages=[])
+    row = dict(version=1, agent='opencode', sid=SID, cwd='/source', native=native)
+    cached = json.dumps(row)
+    managed['write'](path, cached)
+    managed['write'](path.with_suffix('.pending'), '')
+    live = dict(native, messages=[dict(type='user', text='new since last snapshot')])
+    if failure == 'conflict':
+        # A previous host still has the old native conversation. The stale copy
+        # matches it, but installing the current conversation would fail.
+        with monkeypatch.context() as m:
+            m.setenv('XDG_STATE_HOME', str(homes['peer']))
+            managed['write'](managed['path_for']('opencode', SID), cached)
+
+    def export(native_id, **kwargs):
+        assert native_id == 'ses_test123'
+        if Path(os.environ['XDG_STATE_HOME']) == homes['peer']:
+            return native if failure == 'conflict' else None
+        if failure == 'export':
+            raise ValueError('export failed')
+        return live
+
+    monkeypatch.setitem(managed, 'executable', lambda _: 'fixture')
+    monkeypatch.setitem(managed['snapshot'].__globals__, 'export', export)
+    copied = []
+
+    class LiveMove(MoveAdapter):
+        def call(self, action, *args):
+            if action == 'transcript':
+                return str(path)
+            if action == 'copy':
+                src = Path(args[1])
+                copied.append(src)
+                if failure == 'copy':
+                    raise ValueError('copy failed')
+                Path(args[3]).write_bytes(cached.encode() if failure == 'stale' else src.read_bytes())
+                return ''
+            if action == 'peer':
+                host, encoded = args
+                request = json.loads(base64.b64decode(encoded))
+                if request['stage'] in ('manifest', 'stage', 'preflight', 'discard-preflight'):
+                    with monkeypatch.context() as m:
+                        m.setenv('XDG_STATE_HOME', str(homes[host]))
+                        return json.dumps(engine.execute_peer(request, self))
+            return super().call(action, *args)
+
+    adapter = LiveMove(fail='stop')  # Stop at this boundary even for a compatible destination.
+    args = ['source', 'peer', '/source', SID, 'opencode', 'repo', '1', '1']
+    error = {'conflict': 'different copy', 'export': 'export failed', 'copy': 'copy failed',
+             'stale': 'checksum differs', None: 'injected failure'}
+    with managed['claim'](path), pytest.raises(ValueError, match=error[failure]):
+        engine.execute('move', args, adapter, token=TOKEN)
+    assert any(action == 'stop' for action, _ in adapter.events) == (failure is None)
+    assert path.read_text() == cached and path.with_suffix('.pending').exists()
+    assert len(copied) == int(failure != 'export')
+    assert all(not src.exists() for src in copied)
+    if failure in ('conflict', None):
+        staged = homes['peer'] / 't/lifecycle/transfers' / TOKEN / 'rollout.jsonl'
+        assert json.loads(staged.read_bytes())['native'] == live
+    if failure is None:
+        # A v1 coordinator can request the preflight manifest without knowing
+        # about discard-preflight. Source release must clean up that export too.
+        request = dict(version=1, id=TOKEN, identity=args[2:5], stage='manifest',
+                       args=['opencode', SID, '/source'])
+        legacy = Path(engine.execute_peer(request, adapter)['path'])
+        assert legacy.exists() and legacy != path
+        live['messages'].append(dict(type='user', text='final edit before close'))
+        engine.execute_peer(dict(request, stage='released', args=['opencode', SID]), adapter)
+        assert not legacy.exists()
+        final = engine.execute_peer(request, adapter)
+        assert final['path'] == str(path) and not final.get('preflight_only')
+        assert json.loads(path.read_bytes())['native'] == live
+
+
 @pytest.mark.parametrize('failure', ['inspect', 'reserve', 'prepare', 'preflight', 'stop', 'released',
                                     'publish', 'manifest', 'stage', 'install', 'launch', 'ready', 'finish', None])
 def test_transfer_failure_boundary_retains_recoverable_receipts(engine, failure):
