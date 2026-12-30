@@ -19,6 +19,10 @@ t() {
   _t_reload_if_moved || return $?
   # Dynamic scope ends when this command returns; child helpers may change cwd
   # while retaining this invocation's source. The selector rejects tmux leaks.
+  local -a _t_launch_invocation=()
+  if [[ $1 == open || ( $1 == session && $2 == open ) ]]; then
+    _t_launch_invocation=(t "$@")
+  fi
   local -x T_DEV_CONTEXT="$T_HOME" T_DEV_CONTEXT_OWNER=$$
   local title_active= arg label=t
   # A tmux server may retain these variables long after this command returns.
@@ -1350,7 +1354,7 @@ _t() {
       elif [[ ${words[first]} == status ]]; then _values 'flag' --json -h --help
       else _values 'flag' --yes --dry-run -h --help; fi ;;
     system/diagnose)
-      _values 'flag' --repair -h --help ;;
+      _values 'flag' --repair --recent --debug --json -h --help ;;
     policy/show|agent/status|system/integrate)
       _values 'flag' -h --help ;;
     system/update)

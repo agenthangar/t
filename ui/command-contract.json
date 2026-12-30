@@ -4323,7 +4323,8 @@
     "system diagnose": {
       "patterns": [
         "detail",
-        "action"
+        "action",
+        "machine"
       ],
       "renderer": "plain",
       "scope": "local installation",
@@ -4349,7 +4350,8 @@
             "tests/test_launch_diagnostics.py::test_darwin_launch_evidence_distinguishes_limit_and_race",
             "tests/test_launch_diagnostics.py::test_darwin_unknown_evidence_is_not_a_healthy_diagnosis",
             "tests/test_recent_diagnostics.py::test_doctor_renders_recent_failure_and_accepts_count",
-            "tests/test_recent_diagnostics.py::test_real_shell_failure_is_retained_before_log_exists"
+            "tests/test_recent_diagnostics.py::test_real_shell_failure_is_retained_before_log_exists",
+            "tests/test_recent_diagnostics.py::test_doctor_summary_color_and_order"
           ],
           "layout": "inherit"
         },
@@ -4367,10 +4369,43 @@
             "tests/test_shell_setup.py::test_repair_dispatch"
           ],
           "layout": "inherit"
+        },
+        "debug": {
+          "argv": [
+            "system",
+            "diagnose",
+            "--debug"
+          ],
+          "patterns": [
+            "detail"
+          ],
+          "read_only": true,
+          "tests": [
+            "tests/test_recent_diagnostics.py::test_doctor_debug_latest_failure",
+            "tests/test_session_lifecycle.py::test_fresh_launch_rechecks_original_pane"
+          ],
+          "layout": "inherit"
+        },
+        "debug-json": {
+          "argv": [
+            "system",
+            "diagnose",
+            "--debug",
+            "--json"
+          ],
+          "patterns": [
+            "machine"
+          ],
+          "read_only": true,
+          "tests": [
+            "tests/test_recent_diagnostics.py::test_doctor_debug_latest_failure",
+            "tests/test_session_lifecycle.py::test_fresh_launch_rechecks_original_pane"
+          ],
+          "layout": "machine"
         }
       },
       "hook_review": "Explain Codex CLI /hooks; never grant hook trust.",
-      "notes": "Read-only launch resources include aggregate PTY/process evidence and bounded recent macOS kernel failure counts. No test PTYs, launch retries, raw kernel logs, or tmux restarts; unavailable evidence never implies health. Recent session attempts defaults to five; --recent N selects 1–20. Recorded failures retain stage, operation exit code and bounded stderr; log excerpts use attempt boundaries, with unknown, missing, rotated and unreadable evidence labeled. Diagnosis never writes records or reads transcripts. Session discovery compares the live tmux socket and numbered-slot count with private local observation summaries.",
+      "notes": "Terminal findings precede compact system, agent and session checks. Use --recent N for full details. --debug selects the latest recorded failed launch by failure time. --debug --json returns only the sanitized record. Read-only launch resources include aggregate PTY/process evidence and bounded recent macOS kernel failure counts. No test PTYs, launch retries, raw kernel logs, or tmux restarts; unavailable evidence never implies health. Recent session attempts defaults to five; --recent N selects 1–20. Recorded failures retain stage, operation exit code and bounded stderr; log excerpts use attempt boundaries, with unknown, missing, rotated and unreadable evidence labeled. Diagnosis never writes records or reads transcripts. Session discovery compares the live tmux socket and numbered-slot count with private local observation summaries.",
       "layout": "plain"
     },
     "repo add": {

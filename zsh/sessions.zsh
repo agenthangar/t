@@ -2372,6 +2372,8 @@ _dev_with_launch_locks() {
   key=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest())' "$dir") || return 1
   zmodload zsh/system || return 1
   : >> "$lockdir/$key.lock" || return 1
+  zmodload zsh/datetime 2>/dev/null || :
+  local -F 4 lock_started=${EPOCHREALTIME:-0} _t_lock_wait
   zsystem flock -t 15 -f cwd_fd "$lockdir/$key.lock" || {
     print -u2 -- "t: timed out waiting to open $dir"; return 1
   }
@@ -2383,6 +2385,7 @@ _dev_with_launch_locks() {
         print -u2 -- 't: timed out waiting for the saved conversation'; return 1
       }
     fi
+    _t_lock_wait=$(( ${EPOCHREALTIME:-0} - lock_started ))
     "$callback" "$@"
   } always {
     [[ -n $sid_fd ]] && zsystem flock -u "$sid_fd"

@@ -1799,6 +1799,18 @@ No diagnostic allocates test PTYs, retries an agent launch, or restarts tmux.
 Fresh/resumed launches stop their verified placeholder and wait for both process
 exit and a dead pane before respawning without force, retaining first-output logs.
 
+Show findings first, then System, Agents and Sessions with aligned labels.
+Use cyan headings, green checks, amber warnings and red failures with text
+and symbols that also work without color. Redirected output and explicit
+`--recent N` include the full diagnostic details.
+
+`t doctor --debug` and `t system diagnose --debug` read the most recent failed
+launch by failure time within the bounded receipt scan. Skip closes, incomplete
+operations and log-only entries. Use the failure's saved excerpt. Display the
+recorded launch context and the last six readiness probes. With `--json`, emit
+the versioned sanitized record with the full trace. Label absent evidence.
+Debug runs independently of live system checks and excludes repair.
+
 The same detail mode reports five recent lifecycle attempts by default;
 `--recent N` accepts 1–20. Include recorded failures before pane creation, stages,
 operation exit codes, timestamps and bounded diagnostic log excerpts. A completed

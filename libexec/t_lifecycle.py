@@ -9,7 +9,6 @@ import base64
 import fcntl
 import hashlib
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -521,6 +520,8 @@ def diagnostic_text(value, limit=4096):
     text = re.sub(r'(?i)(Bearer\s+)\S+', r'\1[redacted]', text)
     text = re.sub(r'''(?i)((?:api[_-]?key|access[_-]?token|token|password|secret)["']?\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)''', r'\1[redacted]', text)
     text = re.sub(r'\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]+)\b', '[redacted]', text)
+    text = re.sub(r'(?i)(--(?:api[_-]?key|access[_-]?token|token|password|secret)\s+)(?:"[^"]*"|\'[^\']*\'|\S+)', r'\1[redacted]', text)
+    text = re.sub(r'(://)[^/\s@]+@', r'\1[redacted]@', text)
     return text[:limit] + (' … [truncated]' if len(text) > limit else '')
 
 
@@ -653,7 +654,94 @@ def diagnostic_candidates(directory, suffix, notes):
     return sorted(candidates, key=lambda pair: (pair[0], pair[1].name), reverse=True)[:100]
 
 
-def recent_diagnostics(*, home=None, state=None, limit=5):
+def _elapsed(value):
+    if type(value) in (float, int) and 0 <= value < 1e12:
+        return round(value, 4)
+    return None
+
+
+def _pane_identity(raw):
+    if not isinstance(raw, str):
+        return None
+    match = re.fullmatch(r'(\$\d+)\|.*\|(%\d+)\|(\d+)', raw)
+    return dict(zip(('session', 'pane', 'pid'), match.groups())) if match else None
+
+
+# Only these fields cross the boundary from private lifecycle state to a report.
+# In particular, launch arguments may contain tasks, commands and environment data.
+TRACE_FIELDS = ('seconds', 'result', 'tmux_exit', 'session', 'pane', 'pid',
+                'agent_pid', 'agent', 'workspace', 'pane_dead', 'session_exit')
+CONTEXT_FIELDS = ('command', 'source', 'zsh', 'tmux', 'platform', 'model', 'effort',
+                  'speed', 'lock_seconds', 'agent_version', 'route', 'agent_binary', 'repair_enabled')
+
+
+def _trace_fields(values, fields):
+    if not isinstance(values, dict):
+        return {}
+    return {key: diagnostic_text(values[key], 320 if key == 'command' else 96)
+            for key in fields if isinstance(values.get(key), str)}
+
+
+def _read_trace(scratch):
+    trace = dict(context={}, probes=[])
+    if scratch is None:
+        return trace
+    try:
+        raw, _ = diagnostic_read(scratch / 'trace', 48 * 1024)
+    except OSError:
+        return trace
+    for line in raw.splitlines():
+        fields = line.split('\t')
+        if fields[0] == 'probe' and len(fields) == len(TRACE_FIELDS) + 1:
+            trace['probes'].append(_trace_fields(dict(zip(TRACE_FIELDS, fields[1:])), TRACE_FIELDS))
+        elif len(fields) == 2 and fields[0] in CONTEXT_FIELDS:
+            trace['context'][fields[0]] = diagnostic_text(fields[1], 320)
+    return trace
+
+
+def _failure_report(records):
+    failures = [r for r in records if r['phase'] == 'failed' and r['verb'] != 'close']
+    if not failures:
+        return None
+    def end(row):
+        return _elapsed(row.get('updated')) or row['timestamp']
+    row = max(failures, key=end)
+    def mapping(key):
+        value = row.get(key)
+        return value if isinstance(value, dict) else {}
+    timings = {key: _elapsed(value.get('seconds')) for key, value in mapping('timings').items()
+               if isinstance(value, dict) and re.fullmatch('[a-z-]{1,32}', key)}
+    trace = mapping('trace')
+    probes = trace.get('probes', [])
+    evidence = mapping('log_evidence')
+    lines = evidence.get('lines', [])
+    overlapping = [r['session'] for r in records if r is not row and r['verb'] != 'close'
+                   and r['timestamp'] <= end(row) and end(r) >= row['timestamp']]
+    report = {k: diagnostic_text(row[k], 512) for k in
+              ('session', 'agent', 'verb', 'workspace', 'pending', 'record', 'log_host', 'sid')
+              if isinstance(row.get(k), str)}
+    report.update(started=row['timestamp'], failed_at=end(row), timings=timings,
+                  error=diagnostic_error(row.get('error') or 'Error unavailable', 1000),
+                  error_code=row.get('error_code') if type(row.get('error_code')) is int else None,
+                  expected=_pane_identity(mapping('receipts').get('launch')),
+                  completed=[key for key in mapping('receipts') if re.fullmatch('[a-z-]{1,32}', key)],
+                  context=_trace_fields(trace.get('context'), CONTEXT_FIELDS),
+                  probes=[_trace_fields(p, TRACE_FIELDS) for p in probes[:160]] if isinstance(probes, list) else [],
+                  overlapping=overlapping, later_successes=sum(r['phase'] == 'complete' and r['verb'] != 'close'
+                                                            and end(r) > end(row) for r in records),
+                  log_note=diagnostic_text(evidence.get('note', 'No saved startup excerpt'), 300),
+                  log=[diagnostic_text(line, 300) for line in lines[-8:] if isinstance(line, str)]
+                      if isinstance(lines, list) else [])
+    report['adapter_disconnected'] = 'lifecycle adapter disconnected' in report['error']
+    if report['context'].get('repair_enabled') == 'yes' and report['error_code'] not in (None, 0, 2, 130):
+        report['repair_trigger'] = report.get('pending') or 'unknown'
+    ownership = mapping('receipts').get('ownership')
+    if isinstance(ownership, dict) and isinstance(ownership.get('unresolved_writers'), list):
+        report['unresolved_writers'] = len(ownership['unresolved_writers'])
+    return report
+
+
+def recent_diagnostics(*, home=None, state=None, limit=5, debug=False):
     home = Path(home or Path.home())
     folder = Path(state) if state else Path(os.environ.get('XDG_STATE_HOME') or home / '.local/state') / 't/lifecycle'
     notes, records, known = [], [], set()
@@ -668,8 +756,12 @@ def recent_diagnostics(*, home=None, state=None, limit=5):
             if not context:
                 continue
             timestamp = value.get('started', value.get('updated', mtime))
-            if not isinstance(timestamp, (int, float)) or not math.isfinite(timestamp):
-                raise ValueError('invalid time')
+            if isinstance(timestamp, int) and _elapsed(timestamp) is None and not debug:
+                # Retain older undated entries without sorting them ahead of valid attempts.
+                timestamp = 0
+                value['undated'] = True
+            if _elapsed(timestamp) is None or not isinstance(value.get('phase', ''), str):
+                raise ValueError('invalid time or phase')
             value.update(context, timestamp=timestamp, record=str(path))
             value.setdefault('phase', 'unknown')
             records.append(value)
@@ -677,6 +769,11 @@ def recent_diagnostics(*, home=None, state=None, limit=5):
                 known.add(context['session'])
         except (OSError, ValueError, TypeError, RecursionError, OverflowError):
             skipped += 1
+    failure = _failure_report([r for r in records if not r.get('undated')])
+    if debug:
+        if skipped:
+            notes.append(f'{skipped} malformed, oversized or unreadable receipt(s) skipped.')
+        return dict(version=1, failure=failure, notes=notes, scanned=len(records))
     # Old versions may have logs but no lifecycle receipt. Never invent outcomes.
     for mtime, path in diagnostic_candidates(home / '.tmux-logs', '.log', notes):
         if path.stem in known or not re.fullmatch(r'dev-[\w.-]+', path.stem):
@@ -703,7 +800,7 @@ def recent_diagnostics(*, home=None, state=None, limit=5):
         seen.add(identity)
     if skipped:
         notes.append(f'{skipped} malformed, oversized or unreadable receipt(s) skipped.')
-    return dict(records=records[:limit], notes=notes)
+    return dict(records=records[:limit], notes=notes, failure=failure)
 
 
 def recent_diagnostic_lines(report):
@@ -715,6 +812,8 @@ def recent_diagnostic_lines(report):
         outcome = ('FAILED' if phase == 'failed' else 'operation completed' if phase == 'complete'
                    else 'outcome unknown (log only)' if phase == 'log-only' else 'incomplete / outcome unknown')
         try:
+            if value.get('undated'):
+                raise ValueError('invalid timestamp')
             stamp = time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(value['timestamp']))
         except (ValueError, OverflowError, OSError):
             stamp = 'timestamp unavailable'
@@ -796,7 +895,15 @@ class ShellAdapter:
             print(json.dumps(dict(call=action, args=list(args))), flush=True)
         line = sys.stdin.readline(8 * 1024 * 1024)
         if not line or not line.endswith('\n'):
-            raise LifecycleError('lifecycle adapter disconnected; reconcile with t resume')
+            message = 'lifecycle adapter disconnected; reconcile with t resume'
+            if self.scratch is not None:
+                try:
+                    raw, _ = diagnostic_read(self.scratch / 'error', DIAGNOSTIC_BYTES, tail=True)
+                    if raw.strip():
+                        message += ': ' + diagnostic_error(raw.strip(), 1000)
+                except OSError:
+                    pass
+            raise LifecycleError(message)
         result = (shell_reply(int(line), self.scratch / 'output', self.scratch / 'error')
                   if self.scratch is not None else json.loads(line))
         if result['code']:
@@ -1186,6 +1293,8 @@ def execute(verb, arguments, adapter, *, token=None, directory=None):
             operation.save('complete', result=result, pending=None, error=None, error_code=0)
             return result
         except (ValueError, OSError, sqlite3.Error) as error:
+            if verb in ('new', 'resume', 'replace') and isinstance(adapter, ShellAdapter):
+                operation.value['trace'] = _read_trace(adapter.scratch)
             operation.save('failed', error=diagnostic_error(error), error_code=getattr(error, 'code', 1))
             if verb == 'resume' and operation.value.get('pending') in ('launch', 'ready'):
                 lines = operation.value.get('log_evidence', {}).get('lines', [])
