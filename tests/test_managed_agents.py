@@ -114,7 +114,7 @@ def test_aider_interrupted_close_recovers_before_transfer(managed):
         managed.install('aider', SID, json.dumps(original))
 
 
-@pytest.mark.parametrize('schema', ['native', 'unavailable'])
+@pytest.mark.parametrize('schema', ['native', 'unavailable', 'linked'])
 def test_opencode_live_export_budget_and_final_flush(managed, tmp_path, monkeypatch, schema):
     """Drive the actual launch loop without waiting or starting an installed client."""
     path = managed.path_for('opencode', SID)
@@ -122,11 +122,15 @@ def test_opencode_live_export_budget_and_final_flush(managed, tmp_path, monkeypa
     db = sqlite3.connect(database, isolation_level=None)
     db.execute('pragma journal_mode=wal')
     db.execute('create table other (value integer)')
-    if schema == 'native':
+    if schema != 'unavailable':
         db.execute('create table session_v2(id text primary key, time_updated integer)')
         db.execute('insert into session_v2 values (?, 0)', (NATIVE,))
         db.execute('create table session_message(session_id text, seq integer, time_updated integer, '
                    'primary key(session_id, seq))')
+    if schema == 'linked':
+        link = tmp_path / 'linked.db'
+        link.symlink_to(database)
+        database = link
     now = 0
     exports = []
     exited = False

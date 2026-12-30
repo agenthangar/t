@@ -386,9 +386,9 @@ def opencode_revision(database, native_id):
     lookups are optional hints; never read message bodies or hold a transaction
     while the native export runs.
     """
-    if not database or not safe_file(database):
-        return None
     try:
+        if not database or not safe_file(database):
+            return None
         with contextlib.closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=.05)) as db:
             db.execute('PRAGMA trusted_schema=OFF')
             # Fall back rather than scanning the database on an unfamiliar schema.

@@ -214,7 +214,8 @@ def test_watcher_heartbeat_skips_history_and_coalesces_one_run(modules, monkeypa
     assert len(watch.records('conversation')) == 104
 
 
-def test_watcher_pane_generation_and_takeover_after_crash(modules, monkeypatch):
+@pytest.mark.parametrize('expired', [False, True])
+def test_watcher_pane_generation_and_takeover_after_crash(modules, monkeypatch, expired):
     watch = modules[2]
     identity = dict(session_id='session', host=socket.gethostname(), socket='/isolated',
                     pane='%1', pane_pid=123)
@@ -228,15 +229,19 @@ def test_watcher_pane_generation_and_takeover_after_crash(modules, monkeypatch):
     replacement = watch.Activity('one', 'remote checks', identity=identity)
     replacement.update()
     assert len(updates) == 1
-    now += watch.TTL
-    replacement.update()
-    assert updates[-1]['@t-watch-until'] == now + watch.TTL
+    if expired:
+        now += watch.TTL
+        replacement.update()
+        assert updates[-1]['@t-watch-until'] == now + watch.TTL
     assert updates[-1]['@t-watch-label'].strip() == 'Checking job'
     assert watch.pane_status('session', '/isolated', '%1', 124) == ([], None)
     assert watch.pane_status('session', '/elsewhere', '%1', 123) == ([], None)
     replacement.finish({'status': 'cancelled'})
     assert updates[-1]['@t-watch-label'].strip() == 'Result ready'
+    lost.update()  # A delayed heartbeat must not undo a terminal result.
+    assert updates[-1]['@t-watch-label'].strip() == 'Result ready'
     now += watch.TTL + 1
+    assert watch.pane_status('session', '/isolated', '%1', 123) == ([], None)
     other = watch.Activity('two', 'local tests', identity=identity)
     other.update()
     assert updates[-1]['@t-watch-label'].strip() == 'Running tests'

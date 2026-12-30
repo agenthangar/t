@@ -138,7 +138,7 @@ def _write(path, data):
 
 
 def pane_status(sid, transport, pane, pid, *, update=None):
-    """Project only live jobs and the last result, never the retained manifests.
+    """Project only live jobs and unexpired results, never retained manifests.
 
     Writers hold .status.lock through publication. Readers see an atomic snapshot.
     A start and a bounded watch have independent lifetimes but describe one job.
@@ -153,7 +153,7 @@ def pane_status(sid, transport, pane, pid, *, update=None):
     except (FileNotFoundError, ValueError):
         items = {}
     now = time.time()
-    live, ready = [], None
+    live, completed = [], {}
     if update:
         items[update['id']] = {key: update[key] for key in
                                ('id', 'kind', 'run_id', 'created', 'updated', 'state', 'active')}
@@ -163,14 +163,19 @@ def pane_status(sid, transport, pane, pid, *, update=None):
         age = now - item['updated']
         if item.get('active'):
             live.append(item)
-        elif (item.get('state') == 'result ready' and 0 <= age <= TTL and
-              (not ready or item['updated'] > ready['updated'])):
-            ready = item
+        elif item.get('state') == 'result ready' and 0 <= age <= TTL:
+            previous = completed.get(item['run_id'])
+            if not previous or item['updated'] > previous['updated']:
+                completed[item['run_id']] = item
+    # A result from either observer retires the others, even before their
+    # heartbeats expire. A later watch (e.g. rerun of a PR) may start afresh.
+    live = [item for item in live if item['run_id'] not in completed
+            or item['created'] > completed[item['run_id']]['updated']]
     if update:
         # An abandoned observer can age out of the working set. The durable
         # per-watcher record remains available in details, including stale state.
         live = [item for item in live if 0 <= now - item['updated'] <= 2 * TTL]
-        _write(index, {item['id']: item for item in live + ([ready] if ready else [])})
+        _write(index, {item['id']: item for item in (*live, *completed.values())})
     visible = [item if 0 <= now - item['updated'] <= TTL else dict(item, state='stale', active=False)
                for item in live]
     # Keep a single publisher per run; a second observer takes over if the
@@ -178,10 +183,8 @@ def pane_status(sid, transport, pane, pid, *, update=None):
     visible.sort(key=lambda item: (not item['active'], item['created'], item['id']))
     jobs = {}
     for item in visible:
-        if not item['active'] and ready and item['run_id'] == ready['run_id']:
-            continue
         jobs.setdefault(item['run_id'] or item['id'], item)
-    return list(jobs.values()), ready
+    return list(jobs.values()), max(completed.values(), key=lambda item: item['updated'], default=None)
 
 
 class Activity:
