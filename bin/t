@@ -4840,7 +4840,11 @@ def _config_mcp(ui, pending):
 
 def _config_sessions_mcp(ui, pending, context=()):
     helper = runpy.run_path(os.path.join(_t_source_root(), "libexec", "t_mcp_setup.py"))
-    note = "Configuration status only; use the client to check its active connection."
+
+    def page_lines(lines):
+        width = max(1, ui.cols() - 6) if hasattr(ui, 'cols') else 74
+        return ['      ' + part for line in lines for part in textwrap.wrap(line, width, break_on_hyphens=False)]
+
     rows = [('status', 'Check setup'), ('register', 'Set up in agents'),
             ('uninstall', 'Remove from agents'), ('back', 'Back')]
     focus = 0
@@ -4856,13 +4860,12 @@ def _config_sessions_mcp(ui, pending, context=()):
         if choice == 'status':
             with _spinner('Checking MCP registration'):
                 states = helper['status'](HOME)
-            ui.page("t MCP · sessions · setup", [
-                *['      ' + _workflow_tool_label(client) + ': ' + state for client, state in states.items()],
-                "      " + note,
-                "      Provides session discovery and session controls via t mcp.",
-                "      Existing disabled or custom entries are preserved during registration.",
-                "      Enable disabled entries in the client's MCP settings.",
-                "      Reload the client after registration to load its tools."],
+            ui.page("t MCP · sessions · setup", page_lines([
+                *[_workflow_tool_label(client) + ': ' + state for client, state in states.items()],
+                "Check the active connection in the client.",
+                "t mcp provides session discovery and controls.",
+                "Setup preserves custom and disabled entries.",
+                "Enable disabled entries in the client's MCP settings."]),
                 {"enter", "q", "esc"}, "enter / q back")
         elif choice in ("register", "uninstall"):
             if pending:
@@ -4870,19 +4873,17 @@ def _config_sessions_mcp(ui, pending, context=()):
                 continue
             removing = choice == "uninstall"
             body = ([
-                "      Remove only t-owned sessions registrations from installed clients.",
-                "      Custom registrations and permissions are preserved.",
-                "      Automatic registration stays off until t mcp install.",
-                "      Applies immediately, separately from config Save.",
+                "Remove only t-owned sessions registrations from installed clients.",
+                "Keep custom and disabled entries and existing permissions.",
+                "Automatic registration stays off until t mcp install.",
             ] if removing else [
-                "      Register sessions in installed Codex, Claude, Cursor, OpenCode and Ori clients.",
-                "      Aider uses /run t mcp --call instead of native MCP.",
-                "      Applies immediately, separately from config Save.",
-                "      Existing registrations and disabled settings are preserved.",
-                "      Claude lookup permissions may be added; controls retain approval.",
-                "      Reload the client afterward to load its tools."])
-            body.append('      Command: t mcp ' + ('uninstall' if removing else 'install'))
-            answer = ui.page("Uninstall MCP registrations" if removing else "Register missing MCP clients", body,
+                "Register sessions in installed Codex, Claude, Cursor, OpenCode and Ori clients.",
+                "Aider uses /run t mcp --call instead of native MCP.",
+                "Keep custom and disabled entries.",
+                "Claude lookup permissions may be added; controls retain approval."])
+            body.extend(["Applies immediately, separately from config Save.",
+                         'Command: t mcp ' + ('uninstall' if removing else 'install')])
+            answer = ui.page("Uninstall MCP registrations" if removing else "Register missing MCP clients", page_lines(body),
                 {"enter", "q", "esc"}, "enter apply now · q back",
                 primary=("enter", "APPLY NOW", "applies immediately"))
             if answer != "enter":

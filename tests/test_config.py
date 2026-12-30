@@ -1246,6 +1246,7 @@ def test_config_mcp_narrow_navigation(t_mod, monkeypatch, width, height):
     assert any('▸ Set up in agents' in t_mod._ANSI_RE.sub('', line) for line in ui.frames[-1])
     for frame in ui.frames:
         assert sum(t_mod._term_rows(line, width) for line in frame) <= height
+        assert all(t_mod._vis_len(line) <= width for line in frame)
     assert not ui.restored
 
 

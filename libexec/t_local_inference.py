@@ -740,11 +740,11 @@ def coding_board(context, refresh=None):
     return helper('t_openevals')['report'](context, refresh)
 
 
-def board_label(board):
+def board_label(board, *, show_warning=True):
     if not board['rows']:
         return 'OpenEvals · ' + (board['warning'] or 'No saved results')
     status = 'stale' if board['stale'] else 'cached'
-    warning = ' · ' + board['warning'] if board['warning'] else ''
+    warning = ' · ' + board['warning'] if show_warning and board['warning'] else ''
     return f"OpenEvals {board['version']} · {board['updated']} · {status}{warning}"
 
 
@@ -757,14 +757,15 @@ def leaderboard_menu(ui, board, context):
         def details(key):
             run = runs[key]
             return [run['evaluated_model'], f"DeepSWE {run['deepswe']} · Terminal-Bench 2.1 {run['tb21']}"]
-        intro = [board_label(board)]
-        if runs:
-            intro.append(f'{context:,} tokens · GGUF comparison · Enter for source')
         # Refresh is below the table. Keep the outcome visible even when the
         # source date and cache status have scrolled out of the viewport.
-        notice = ''
-        if focus == '__refresh' and runs:
-            notice = board['warning'] or f"Refreshed · {len(runs)} results · {board['updated']}"
+        notice = board['warning'] if runs else ''
+        if focus == '__refresh' and runs and not notice:
+            notice = f"Refreshed · {len(runs)} results"
+        intro = [board_label(board, show_warning=False)]
+        if runs:
+            capacity = f'{context // 1024}K' if context % 1024 == 0 else f'{context:,}'
+            intro.append(f'{capacity} · Enter for source')
         focus = ui.pick('Coding leaderboard', rows, context=intro, notice=notice,
                         model_table=display['leaderboard'](board['rows']), benchmark_suite='openevals',
                         sections={'__refresh': 'Manage'}, details=details,

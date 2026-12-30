@@ -163,4 +163,4 @@ def test_empty_and_offline_keyboard_refresh(sample, t_mod, width, height):
     saved = s.local.leaderboard_menu(ui, board, 65536)
     assert saved['rows'] == [row] and saved['warning']
     frame = '\n'.join(t_mod._ANSI_RE.sub('', line) for line in ui.frames[-1])
-    assert 'Refresh failed' in frame and '▸ Refresh leaderboard' in frame
+    assert frame.count('Refresh failed') == 1 and '▸ Refresh leaderboard' in frame
