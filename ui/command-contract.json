@@ -7739,7 +7739,8 @@
       "confirmation": "external",
       "remote_policy": "single",
       "tests": [
-        "tests/test_remote_prefix.py::test_registry_policy_and_parser"
+        "tests/test_remote_prefix.py::test_registry_policy_and_parser",
+        "tests/test_terminal_titles.py::test_read_tail_has_no_terminal_title"
       ],
       "modes": {
         "default": {

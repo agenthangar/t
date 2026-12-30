@@ -314,7 +314,11 @@ _dev_remote_delegate() {
   # any `dev-<repo>-*`, which would block delegation whenever an unrelated slot of the
   # same repo happens to be live here.
   [[ -n $slot ]] && _dev_local_slot_live "$repo" "$slot" && return 1
-  local res; res=$(_dev_remote_resolve "$repo" "$slot") || return $?
+  # A clean miss falls back to the caller's missing-log guidance. Keep actual
+  # scan failures and ambiguous matches distinct from an empty result.
+  local res quiet_empty=
+  [[ $verb == read && ! -t 1 ]] && quiet_empty=1
+  res=$(_dev_remote_resolve "$repo" "$slot" '' "$quiet_empty") || return $?
   [[ -n $res ]] || return 1
   local host=${res%%$'\t'*} prepo=${${res#*$'\t'}%%$'\t'*} pslot=${res##*$'\t'}
   local target="${REMOTE_HOSTS[$host]:-$host}"
