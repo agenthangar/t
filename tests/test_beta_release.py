@@ -16,7 +16,7 @@ import pytest
 from _install_helpers import REPO_ROOT, _seed_worktree, git
 from test_release_install import builder, release
 
-TAG = 'v0.6.27-beta.3'
+TAG = 'v0.6.27-beta.4'
 
 
 @pytest.fixture(scope='module')
@@ -45,7 +45,7 @@ def package(tmp_path_factory):
     return archive
 
 
-def isolated(home, *args, success=True):
+def isolated(home, *args, success=True, stdin=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith('COV_CORE_')}
     env.update(HOME=str(home), ZDOTDIR=str(home), CODEX_HOME=str(home / 'real-codex'),
                T_LOCAL_RC=str(home / 'real-local.zsh'), T_HOME=str(home / 'unrelated'),
@@ -53,7 +53,7 @@ def isolated(home, *args, success=True):
                XDG_DATA_HOME=str(home / 'real-data'), XDG_CACHE_HOME=str(home / 'real-cache'),
                TMUX_TMPDIR=str(home / 'stable-socket'), TMUX='/unavailable/test,1,1',
                TMUX_PANE='%33', TERM='dumb', CI='1')
-    result = subprocess.run(args, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    result = subprocess.run(args, text=True, input=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             cwd=home, env=env, timeout=35)
     assert (result.returncode == 0) == success, result
     return result
@@ -85,6 +85,88 @@ def test_beta_setup_uses_existing_account_settings(package, tmp_path):
     defaults = isolated(home, launcher, 'config', 'setup', '--dry-run')
     assert 'DEV_REPOS[scripts]' in defaults.stdout and 'DEV_REPOS[t]' not in defaults.stdout
     assert registration.read_bytes() == original
+
+
+def test_beta_stdio_ignores_interactive_startup(package, tmp_path):
+    home = tmp_path / 'account'
+    home.mkdir()
+    isolated(home, sys.executable, package.parent / 'install-beta.py', '--archive', package)
+    launcher = home / '.local/share/t-beta/bin/t-beta'
+    (home / 'real-local.zsh').write_text(f'DEV_REPOS[api]={home}/api\n')
+    isolated(home, launcher, '--version')  # Populate the normal account config bridge.
+    (home / '.zshrc').write_text('echo welcome\necho startup-warning >&2\nread -r line\n')
+    log = home / '.tmux-logs/dev-api-1.log'
+    log.parent.mkdir(exist_ok=True)
+    log.write_bytes(b'\x1b[Hstale\x1b[Hready')
+    read = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {
+        'name': 'session_command', 'arguments': {'command': 'read', 'arguments': ['api', '1', '-n1']}}}
+    ping = {'jsonrpc': '2.0', 'id': 2, 'method': 'ping'}
+    result = isolated(home, launcher, 'mcp', stdin=json.dumps(read) + '\n' + json.dumps(ping) + '\n')
+    reply, pong = map(json.loads, result.stdout.splitlines())
+    assert reply['id'] == 1 and json.loads(reply['result']['content'][0]['text'])['output'] == 'ready\n'
+    assert pong == {'jsonrpc': '2.0', 'id': 2, 'result': {}}
+    log.unlink()
+    result = isolated(home, launcher, 'mcp', stdin=json.dumps(read) + '\n' + json.dumps(ping) + '\n')
+    missing, following = map(json.loads, result.stdout.splitlines())
+    assert missing['result']['isError'] and 'No log found' in missing['result']['content'][0]['text']
+    assert 'startup-warning' not in result.stdout and following == pong
+
+
+@pytest.mark.parametrize('login_plugin', [True, False])
+def test_beta_mcp_shell_helpers_follow_the_invoked_runtime(package, tmp_path, monkeypatch, login_plugin):
+    home = tmp_path / 'two installations'
+    home.mkdir()
+    isolated(home, sys.executable, package.parent / 'install-beta.py', '--archive', package)
+    launcher = home / '.local/share/t-beta/bin/t-beta'
+    runtime = launcher.resolve().parents[1]
+    stable = home / 'stable'
+    shutil.copytree(runtime, stable)
+    (stable / '.t-beta-channel').unlink()
+    (stable / '.t-release-version').write_text('v0.6.26\n')
+    (home / '.zshrc').write_text('export PATH="$HOME/stable/bin:$PATH"\n' +
+                                  ('source "$HOME/stable/t.plugin.zsh"\n' if login_plugin else ''))
+    (home / 'real-local.zsh').write_text('DEV_REPOS[api]="$HOME"\n')
+    # Observe which shell helpers actually reach tmux. No session can be changed.
+    tmux = stable / 'bin/tmux'
+    tmux.write_text(r'''#!/bin/sh
+case "$1" in
+    list-sessions)
+        case "$3" in
+            *socket_path*) printf '/unavailable/test|123|$1|dev-api-1|detached|codex|id|%s\n' "$HOME"; exit 0 ;;
+        esac ;;
+    display-message) echo /unavailable/test; exit 0 ;;
+    -S) [ "$3" = list-panes ] && printf 'dev-api-1|%%1|123|0||%s\n' "$HOME"; exit 0 ;;
+esac
+printf '%s\n' "$T_HOME" >> "$HOME/selected"
+[ "$1" = list-sessions ]
+''')
+    tmux.chmod(0o700)
+    monkeypatch.setenv('PATH', str(stable / 'bin') + os.pathsep + os.environ['PATH'])
+    isolated(home, launcher, '--version')
+    selected = home / 'selected'
+    for command, arguments in [('list', ['--all']), ('view-plan', ['api', '1']),
+                               ('restart', ['api', '1']), ('goal', ['api', '1', 'test']),
+                               ('pause_session', None)]:
+        selected.unlink(missing_ok=True)
+        params = {'name': 'session_command', 'arguments': {'command': command, 'arguments': arguments}}
+        if arguments is None:
+            params = {'name': command, 'arguments': {'repo': 'api', 'slot': 1,
+                      'session_id': '11111111-1111-4111-8111-111111111111'}}
+        request = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': params}
+        reply = isolated(home, launcher, 'mcp', stdin=json.dumps(request) + '\n')
+        assert json.loads(reply.stdout)['result']['isError'] == (command != 'list'), reply.stdout
+        assert 'command not found' not in reply.stdout
+        assert set(selected.read_text().splitlines()) == {str(runtime)}, command
+
+    # The service deliberately strips the invoking worktree's source pin.
+    for key in ('T_DEV_CONTEXT', 'T_DEV_CONTEXT_OWNER'):
+        monkeypatch.delenv(key, raising=False)
+    selected.unlink()
+    payload = {'view': {'hosts': [{'host': 'local'}]}, 'slot': '1'}
+    result = isolated(home, sys.executable, runtime / 'libexec/t_live_inventory.py', stdin=json.dumps(payload))
+    assert 'details_error' not in json.loads(result.stdout)['hosts'][0]
+    assert set(selected.read_text().splitlines()) == {str(runtime)}
+    assert isolated(home, 'zsh', '-lic', 't --version').stdout.startswith('t v0.6.26\n')
 
 
 def session_snapshot(*slots, refreshing=False, **health):

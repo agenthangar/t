@@ -1,7 +1,7 @@
 name: Integration beta
 on:
   push:
-    branches: [cursor/beta-0.6.27-3]
+    branches: [cursor/beta-0.6.27-4]
 permissions:
   contents: read
 concurrency:
@@ -32,13 +32,13 @@ jobs:
           fzf: '0.74.5'
       - name: Verify the beta channel and additional launch paths
         run: >-
-          python3 -m pytest -q tests/test_beta_release.py tests/test_beta_publication.py
+          python3 -m pytest -q tests/test_beta_release.py tests/test_beta_publication.py tests/test_session_read.py
           tests/test_workflow_hooks.py::test_t3_chrome_launch_uses_latest_policy_and_one_explicit_request
           tests/test_offline_journeys.py::test_running_session_offers_local_with_workers_disabled
           tests/test_offline_journeys.py::test_running_session_transfers_screenshot
       - name: Check the actual beta archive in a temporary home
         run: |
-          python3 scripts/build-release.py --beta v0.6.27-beta.3 --output payload
+          python3 scripts/build-release.py --beta v0.6.27-beta.4 --output payload
           scripts/check_beta.sh payload
       - uses: actions/upload-artifact@v7
         with:
@@ -50,9 +50,9 @@ jobs:
     needs: [validate, desktop, package]
     if: >-
       github.repository == 'agenthangar/t' &&
-      github.ref == 'refs/heads/cursor/beta-0.6.27-3' &&
+      github.ref == 'refs/heads/cursor/beta-0.6.27-4' &&
       needs.validate.outputs.sha == github.sha &&
-      startsWith(github.event.head_commit.message, 'Publish v0.6.27-beta.3 after full validation')
+      startsWith(github.event.head_commit.message, 'Publish v0.6.27-beta.4 after full validation')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -94,7 +94,7 @@ jobs:
       - name: Download public assets
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download v0.6.27-beta.3 --dir published --repo agenthangar/t
+        run: gh release download v0.6.27-beta.4 --dir published --repo agenthangar/t
       - name: Verify public asset bytes and rollback
         run: |
           diff -qr payload published

@@ -69,6 +69,25 @@ def test_machine_titles_are_quiet(t_mod, argv):
     assert t_mod._command_title(argv) is None
 
 
+@pytest.mark.parametrize('args', [
+    'session read api 1 --tail 20', 'session read api 1 -n1',
+    'read api 1 --tail=20', 'read api 1 -n 1', 'read api 1 --tail',
+    'read api 1 --tai 1', 'session read api 1 -dn1',
+    'remote session read lab api 1 --tail 1', 'remote --host lab session read api 1 -n1',
+    'remote --host=lab session read api 1 --tail=1',
+])
+def test_read_tail_has_no_terminal_title(zsh, t_mod, args):
+    assert t_mod._command_title(shlex.split(args)) is None
+    result = zsh('_t_dispatch() { _term_title nested; print DATA; }; t ' + args, _tty=True, TERM='xterm')
+    assert 'DATA' in result.stdout and '\x1b]0;' not in result.stdout + result.stderr
+
+
+def test_pager_and_unrelated_short_option_keep_titles(t_mod):
+    assert t_mod._command_title(['session', 'read', 'api', '1']) == 't session read'
+    assert t_mod._command_title(['remote', 'session', 'read', 'lab', 'api', '1']) == 't remote session read'
+    assert t_mod._command_title(['hosts', 'run', 'lab', 'head', '-n1']) == 't hosts run'
+
+
 @pytest.mark.parametrize('result', [0, 17, 130, 'interrupt'])
 def test_python_title_lifecycle_preserves_result(t_mod, monkeypatch, result):
     terminal = Terminal()

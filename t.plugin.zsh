@@ -16,6 +16,14 @@ _t_load_plugin() {
   local entry="${${(%):-%x}:A}" bin resolved common selected
   # %x in a function is its definition file; resolve that file, not a cached root.
   entry="${${(%):-%x}:A}"
+  # A login file may put stable back on PATH. Honor an explicit installed
+  # beta source in its child shell or its unpinned discovery worker.
+  if [[ -f ${entry:h}/.t-beta-channel && -f ${entry:h}/.t-release-version &&
+        ( ${T_DISCOVERY_COLLECTOR:-} == 1 ||
+          ( ${T_DEV_CONTEXT_OWNER:-} == $PPID && ${T_DEV_CONTEXT:-} == "${entry:h}" ) ) &&
+        ${path[1]} != "${entry:h}/bin" ]]; then
+    export PATH="${entry:h}/bin:$PATH"
+  fi
   if [[ -r ${entry:h}/libexec/t_dev.py ]]; then
     bin=$(whence -p t 2>/dev/null)
     resolved="${bin:A:h:h}"

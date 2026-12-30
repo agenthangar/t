@@ -20,6 +20,8 @@ import time
 import uuid
 
 ROOT = Path(__file__).resolve().parent.parent
+_SESSION_SETUP = (runpy.run_path(str(ROOT / "libexec/t_dev.py"))["beta_session_setup"](ROOT)
+                  if (ROOT / ".t-beta-channel").is_file() and (ROOT / ".t-release-version").is_file() else "")
 RUNTIME_PROTOCOL = 1
 UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\Z")
 BACKGROUND = "Cannot use the background server"
@@ -178,7 +180,7 @@ def owner(socket, pane, startup=False):
             's=%s; d=%s; print -r -- "$(_dev_agent_of_session "$s")"$\'\\t\''
             '"$(_dev_session_sid "$s" "$d")"$\'\\t\'"$(_dev_session_claude_pid "$s")"'
         ) % (shlex.quote(pane["session"]), shlex.quote(pane["cwd"]))
-        result = run(["zsh", "-lic", "export TMUX=" + shlex.quote(socket + ",0,0") + "; " + snippet])
+        result = run(["zsh", "-lic", _SESSION_SETUP + "export TMUX=" + shlex.quote(socket + ",0,0") + "; " + snippet])
         fields = result.stdout.rstrip("\r\n").split("\t")
         if result.returncode or len(fields) != 3 or fields[0] not in ("codex", "claude"):
             return {}

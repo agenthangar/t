@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 
@@ -14,6 +15,16 @@ def git(root, *args):
         return result.stdout.strip() if result.returncode == 0 else ''
     except (OSError, subprocess.TimeoutExpired):
         return ''
+
+
+def beta_session_setup(root):
+    """Select this installed beta after login, even for an exec'd shell."""
+    if not (root / '.t-beta-channel').is_file() or not (root / '.t-release-version').is_file():
+        return ''
+    plugin = shlex.quote(str(root / 't.plugin.zsh'))
+    return (f'if [[ ${{_T_LOADED_PLUGIN:-}} != {plugin} ]]; then '
+            f'export PATH={shlex.quote(str(root / "bin"))}:"$PATH"; '
+            f'source {plugin} || exit $?; fi; ')
 
 
 def canonical(root):

@@ -150,10 +150,21 @@ def test_installed_first_list_and_picker_have_metadata(installed):
         assert pending.read_text() == 'preserve these edits\n'
         assert installed['run']('tmux', 'has-session', '-t', '=dev-api-1:').returncode == 0
     run = installed['run']
-    hold = installed['root'] / 'hold-details'
+    # The unified picker reads lightweight details asynchronously, after
+    # the foreground spinner has stopped. Hold the actual foreground lookup
+    # until we see it repaint, then let the installed scanner run normally.
+    hold = installed['root'] / 'hold-discovery'
     hold.touch()
+    command = (
+        'functions[_fixture_history]=$functions[_t_resume_history_candidates]\n'
+        '_t_resume_history_candidates() {\n'
+        f'  while [[ -f {shlex.quote(str(hold))} ]]; do sleep 0.05; done\n'
+        '  _fixture_history "$@"\n'
+        '}\n'
+        't open api -w'
+    )
     launched = run('tmux', 'new-session', '-d', '-x', '180', '-y', '36', '-s', 'picker',
-                   installed['zsh'] + ' -lic ' + shlex.quote('t open api -w'))
+                   installed['zsh'] + ' -lic ' + shlex.quote(command))
     assert launched.returncode == 0, launched.stderr
     # Wait for actual repaint, including when the shell is capturing scanner stdout.
     frames = set()
@@ -161,7 +172,8 @@ def test_installed_first_list_and_picker_have_metadata(installed):
     try:
         while len(frames) < 2 and time.monotonic() < deadline:
             contents = run('tmux', 'capture-pane', '-p', '-t', 'picker:').stdout
-            frames.update(glyph for glyph in '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏' if glyph in contents)
+            if 'Reading session details' in contents:
+                frames.update(glyph for glyph in '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏' if glyph in contents)
             time.sleep(.05)
         assert len(frames) >= 2, contents
     finally:

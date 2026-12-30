@@ -18,7 +18,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE_SHA = "d3df3df5759aee48555cba41c2c390101ab8ad5f"
-TAG = 'v0.6.27-beta.3'
+TAG = 'v0.6.27-beta.4'
 FIXTURE_SID = '12345678-1234-1234-1234-123456789abc'
 
 
@@ -205,6 +205,16 @@ def check(payload, work, stable_archive=None):
         assert config.read_bytes() == original_config
         assert run(launcher, 'repo', 'locate', 'repo') == str(work / 'repo')
         assert run(launcher, '--version').splitlines()[0] == 't ' + TAG
+        # Check the installed CLI and gateway against a synthetic, inactive slot.
+        log = outer / '.tmux-logs/dev-repo-99.log'
+        log.parent.mkdir(exist_ok=True)
+        log.write_bytes(b'\x1b[Hstale' * 150_000 + b'\x1b[H\x1b[32mlatest\x1b[0m')
+        assert run(launcher, 'session', 'read', 'repo', '99', '--tail', '1') == 'latest'
+        request = json.dumps({'command': 'read', 'arguments': ['repo', '99', '--dump']})
+        reply = json.loads(run(launcher, 'mcp', '--call', 'session_command', request))
+        assert reply['truncated'] and len(reply['output'].encode()) <= 65536
+        assert reply['output'].endswith('latest\n') and '\x1b' not in reply['output']
+        print('Verified bounded plain-text session tails and MCP reads from the installed beta.')
         assert cache_pid(launcher.resolve().parents[1]) == str(cache.pid)
         listed = run(launcher, 'ls', 'repo', '-w')
         assert listed.count('repo-1') == 1 and 'sentinel' not in listed, listed

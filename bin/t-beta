@@ -16,6 +16,10 @@ def main():
     # The caller's HOME, configuration, agent data and tmux server are authoritative.
     os.environ['T_NO_UPDATE_CHECK'] = '1'
     os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
+    if sys.argv[1:2] == ['mcp']:
+        # Interactive startup files must not read or write the JSON-RPC stream.
+        os.environ['PATH'] = str(root / 'bin') + os.pathsep + os.environ.get('PATH', os.defpath)
+        os.execv(sys.executable, [sys.executable, str(root / 'bin/t'), *sys.argv[1:]])
     # A normal login shell can set T_HOME to the stable install. Select
     # the verified runtime after startup, keeping the original arguments.
     shell = 'export PATH="$1/bin:$PATH"; source "$1/t.plugin.zsh" && shift && t "$@"'

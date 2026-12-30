@@ -2,7 +2,7 @@
 # Smoke-test the built or downloaded release in an empty environment.
 set -euo pipefail
 out="$(cd "$1" && pwd -P)"
-tag=v0.6.27-beta.3
+tag=v0.6.27-beta.4
 home=$(mktemp -d)
 cache_started=0
 cleanup() {
