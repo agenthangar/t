@@ -103,6 +103,10 @@ requires a new selection.
 
 If the session picker fails to start, report a picker failure and stop the open.
 
+Fresh launch failures return directly with startup diagnostics. Tmux launches
+print the session log path. Repair applies to an explicitly numbered or
+already live session.
+
 Remote-inclusive browsing fails before discovery when the OS denies outbound
 networking or neither IP family has a usable route. Report the error on stderr
 and point to `t open --local`; do not show a refresh spinner, open a recovery
