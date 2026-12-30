@@ -192,11 +192,11 @@ def _indexed_status(index, now, observer=None):
     generation = items.pop('_generation', None)
     update = observer.data if observer else None
     if update:
-        # Only absence from the same cache means deliberate retirement. A
-        # replacement cache must accept every live observer on its next tick.
+        # Live observers can rejoin a replacement cache. A timed-out wait
+        # can only release its own lease, never displace a peer's result.
         if not isinstance(generation, str):
             generation = uuid.uuid4().hex
-        if observer.generation == generation and update['id'] not in items:
+        if update['id'] not in items and (observer.generation == generation or update['state'] == 'stopped'):
             return None
         entry = {key: update[key] for key in
                  ('id', 'kind', 'run_id', 'created', 'updated', 'state', 'active')}
@@ -206,7 +206,8 @@ def _indexed_status(index, now, observer=None):
     for item in items.values():
         if not _valid_record(item) or not isinstance(item.get('run_id'), str):
             continue
-        if update and item['id'] != update['id'] and item['run_id'] == update['run_id']:
+        if (update and update['state'] != 'stopped' and item['id'] != update['id']
+                and item['run_id'] == update['run_id']):
             # A passive wait may have read "running" just before the owner
             # finished. Don't let its first lease overwrite that newer result.
             if update['active'] and item.get('state') == 'result ready' and update['created'] <= item['updated']:

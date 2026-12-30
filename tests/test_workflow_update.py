@@ -426,6 +426,26 @@ def test_all_active_observers_rejoin_rebuilt_pane_cache(modules, monkeypatch, da
     assert {item['run_id'] for item in live} == {'one', 'two'}
 
 
+def test_timeout_cannot_clear_completion_in_rebuilt_pane_cache(modules, monkeypatch):
+    watch = modules[2]
+    identity = dict(session_id='session', host=socket.gethostname(), socket='/isolated',
+                    pane='%1', pane_pid=123)
+    updates = []
+    monkeypatch.setattr(watch, 'helper', lambda _: {'publish': lambda _, pane, opts: updates.append(opts)})
+    waiter = watch.Activity('one', 'remote checks', identity=identity)
+    waiter.follow()
+    next(watch.root().glob('*/.live-*/*.index')).unlink()
+    controller = watch.Activity('one', 'remote checks', identity=identity)
+    controller.finish({'status': 'succeeded'})
+    # The wait budget expired after the controller rebuilt the index, with
+    # no opportunity for the waiter to read the final receipt.
+    waiter.finish({'status': 'running'})
+    assert watch.records('session', display=True) == [watch.display_record(controller.data)]
+    assert [item['@t-watch-label'].strip() for item in updates] == ['Checking job', 'Result ready']
+    assert {r['id']: r['state'] for r in watch.records('session')} == {
+        waiter.data['id']: 'stopped', controller.data['id']: 'result ready'}
+
+
 def test_watcher_resumes_after_sleep_with_another_job(modules, monkeypatch):
     watch = modules[2]
     identity = dict(session_id='session', host=socket.gethostname(), socket='/isolated',
