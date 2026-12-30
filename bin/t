@@ -337,6 +337,7 @@ class Style:
         by len(), where an escape sequence would count as width."""
         tty = sys.stdout.isatty() if tty is None else tty
         tty = tty and "NO_COLOR" not in os.environ and os.environ.get("TERM") != "dumb"
+        self.red = "\033[31m" if tty else ""
         self.g = "\033[32m" if tty else ""
         self.c = "\033[36m" if tty else ""
         self.y = "\033[2m" if tty else ""
@@ -11874,12 +11875,147 @@ def _repair_shell_setup():
         return 1
 
 
-def cmd_doctor(cfg, args):
-    import json
-    import platform
+def _doctor_summary(facts, failure, st):
+    """Keep actionable findings above the normal checks in a terminal."""
+    def heading(title):
+        return f"{st.b}{st.c}{title}{st.r}"
 
-    repair_rc = _repair_shell_setup() if getattr(args, "repair", False) else 0
+    def check(label, description, ok):
+        mark = f"{st.g}✓" if ok else f"{st.w}?"
+        return f"  {mark}{st.r} {label:<16} {description}"
+
+    yield heading('Findings')
+    if failure:
+        yield f"  {st.red}× Last failed launch   {failure['session']}   {failure['agent']}{st.r}"
+        yield f"    {failure['verb']}   Stage {failure.get('pending') or 'unknown'}   {failure.get('later_successes', 0)} later successes"
+        yield f"    Inspect with {st.c}t doctor --debug{st.r}"
+    for line in _doctor_findings(facts):
+        if line.startswith('✓') and failure:
+            continue
+        color = st.g if line.startswith('✓') else st.w
+        yield f"  {color}{line.replace(' — ', '. ').replace('· ', '')}{st.r}"
+    yield ''
+    yield heading('System')
+    yield check('Installation', facts.get('revision') or 'Unknown source', facts.get('revision'))
+    if facts.get('os'):
+        yield check('Host', facts['os'], True)
+    yield check('Shell', facts.get('shell_setup', 'unknown'), facts.get('shell_setup') == 'configured')
+    tools = facts.get('tools', [])
+    yield check('Tools', '  '.join(tools), tools and not any('missing' in tool for tool in tools))
+    yield ''
+    yield heading('Agents')
+    for name, item in facts.get('agents', {}).items():
+        version = item.get('version')
+        login = item.get('logged_in')
+        status = {True: 'Signed in', False: 'Sign in required', None: 'Login unknown'}[login]
+        if name in MANAGED_AGENTS:
+            status = 'Native provider settings'
+        yield check(name, f'{version}  {status}' if version else 'Not installed', version and login is not False)
+    yield ''
+    yield heading('Sessions')
+    running = facts.get('tmux_running')
+    yield check('Tmux', f"{facts.get('numbered', 0)} local slots" if running else 'Server unavailable', running)
+    resources = facts.get('launch_resources', {})
+    count, maximum = resources.get('pty_count'), resources.get('pty_max')
+    available = count is not None and maximum is not None
+    yield check('Launch resources', f'{count} of {maximum} PTYs in use' if available else 'PTY count unavailable',
+                available and count < maximum and not any(line.startswith('⚠') for line in _doctor_launch_lines(resources)))
+    yield heading('Session discovery')
+    for line in facts.get('discovery', []):
+        yield '    ' + line
+
+
+def _doctor_debug_lines(report, st):
+    import collections
+    yield f"{st.b}{st.c}Latest failed session{st.r}"
+    for note in report['notes']:
+        yield f"  {st.w}! {note}{st.r}"
+    failure = report['failure']
+    if not failure:
+        yield f"  No failure found in {report['scanned']} readable session records."
+        return
+    stage = failure.get('pending') or 'unknown'
+    stamp = time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(failure['failed_at']))
+    yield f"  {failure['session']}   {failure['agent']}   {failure['verb']}   {failure.get('log_host') or 'local'}"
+    yield f"  {stamp}   Stage {stage}   Operation exit {failure['error_code']}"
+    yield f"  {st.red}× {failure['error']}{st.r}"
+    yield ''
+    yield f"{st.b}{st.c}Launch timeline{st.r}"
+    for step, seconds in failure['timings'].items():
+        if seconds is not None:
+            yield f"  {seconds:7.3f} s   {step}"
+    if failure.get('repair_trigger'):
+        yield f"  Repair eligible after {failure['repair_trigger']} failed"
+    if 'ownership' in failure['completed']:
+        yield "  Ownership check passed"
+    if 'unresolved_writers' in failure:
+        yield f"  Unresolved writers   {failure['unresolved_writers']}"
+    owner = failure['expected']
+    if owner:
+        yield f"  Expected session {owner['session']}, pane {owner['pane']}, PID {owner['pid']}"
+    probes = failure['probes']
+    if not probes:
+        yield f"  {st.w}No probe results recorded.{st.r}"
+    else:
+        yield f"  {len(probes)} readiness probes. Full trace in t doctor --debug --json"
+        for probe in probes[-6:]:
+            yield ('  +{seconds} s   {result}   tmux exit {tmux_exit}   {session}/{pane}   '
+                   'PID {pid}   agent {agent_pid}').format_map(collections.defaultdict(lambda: '?', probe))
+    yield ''
+    yield f"{st.b}{st.c}Launch context{st.r}"
+    for key, value in failure['context'].items():
+        yield f"  {key.replace('_', ' ').capitalize():<16} {value}"
+    if not failure['context']:
+        yield f"  {st.w}Launch settings unavailable for this record.{st.r}"
+    for key in ('workspace', 'sid', 'record'):
+        if failure.get(key):
+            yield f"  {key.capitalize():<16} {failure[key]}"
+    if failure['overlapping']:
+        yield '  Overlapping attempts   ' + ', '.join(failure['overlapping'])
+    yield f"  Startup log      {failure['log_note']}"
+    for line in failure['log']:
+        yield '    ' + line
+
+
+def cmd_doctor(cfg, args):
+    import contextlib
+    import io
+    diagnostic = runpy.run_path(str(Path(__file__).resolve().parent.parent / 'libexec/t_lifecycle.py'))
     st = Style()
+    if getattr(args, 'debug', False):
+        report = diagnostic['recent_diagnostics'](home=HOME, debug=True)
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False))
+        else:
+            print('\n'.join(_doctor_debug_lines(report, st)))
+        return 0
+    repair_rc = _repair_shell_setup() if getattr(args, "repair", False) else 0
+    stream = io.StringIO()
+    with contextlib.redirect_stdout(stream):
+        facts = _doctor_details(cfg, st)
+    recent = diagnostic['recent_diagnostics'](home=HOME, limit=getattr(args, 'recent', 5))
+    print(f"{st.b}t doctor{st.r}   agent session diagnostics\n")
+    print('\n'.join(_doctor_summary(facts, recent['failure'], st)))
+    detailed = not sys.stdout.isatty() or getattr(args, 'recent', None) is not None
+    if detailed:
+        print(stream.getvalue(), end='')
+    print(f"\n{st.b}{st.c}Recent session attempts{st.r}")
+    if detailed or not recent['records']:
+        for line in diagnostic['recent_diagnostic_lines'](recent):
+            print("  " + line)
+    else:
+        for row in recent['records']:
+            stamp = 'unknown' if row.get('undated') else time.strftime('%H:%M:%S', time.gmtime(row['timestamp']))
+            mark = {'complete': st.g + '✓', 'failed': st.red + '×'}.get(row['phase'], st.y + '?')
+            print(f"  {mark}{st.r} {stamp} UTC   {row['session']:<16} {row['agent']:<10} {row['verb']:<8} {row['phase']}")
+        for note in recent['notes']:
+            print(f"  {st.w}! {note}{st.r}")
+        print(f"\n  Full diagnostics with {st.c}t doctor --recent 5{st.r}")
+    return repair_rc
+
+
+def _doctor_details(cfg, st):
+    import platform
     probe_errors = {}
 
     @_spinner('Waiting for command')
@@ -11907,8 +12043,6 @@ def cmd_doctor(cfg, args):
 
     def section(title):
         print("\n%s%s%s" % (st.b, title, st.r))
-
-    print("%st doctor%s — t / tmux / agent session diagnostics" % (st.b, st.r))
 
     # host + terminal environment
     section("Host")
@@ -12137,24 +12271,11 @@ def cmd_doctor(cfg, args):
                 print("    %-*s  %-12s %-25s hist %d"
                       % (w, p["session"], p["cmd"], " ".join(flags) or "-", p["hist"]))
 
-    section("Session discovery")
     numbered = sum(bool(re.fullmatch(r'dev-.+-[0-9]+', name)) for name in session_names.splitlines()) if tmux_running else None
     observed_socket = server.rpartition('socket ')[2] if server else None
-    for line in _session_discovery()['_CACHE']['doctor_inventory'](numbered, observed_socket):
-        print("  " + line)
-
-    section("Recent session attempts")
-    diagnostic = runpy.run_path(str(Path(__file__).resolve().parent.parent / 'libexec/t_lifecycle.py'))
-    recent = diagnostic['recent_diagnostics'](home=HOME, limit=getattr(args, 'recent', 5))
-    for line in diagnostic['recent_diagnostic_lines'](recent):
-        print("  " + line)
-
-    section("Findings")
-    for line in _doctor_findings(facts):
-        print("  " + line)
-    if getattr(args, "repair", False):
-        print("  Repair covers zsh startup and its command link. Other findings require the listed actions.")
-    return repair_rc
+    facts['discovery'] = _session_discovery()['_CACHE']['doctor_inventory'](numbered, observed_socket)
+    facts.update(os=os_line, numbered=numbered, tools=vers, revision=release or (head.split()[0] if canonical else None))
+    return facts
 
 
 # ─── todo — retired ─────────────────────────────────────────────────────────────
@@ -16167,6 +16288,10 @@ PERIODIC CHECKS
   Session discovery shows live slot counts, collector socket, scan age, and retained failures.
   Compare these after running t ls --local -w on the affected host.
 
+  Use t doctor --debug for the last recorded failed launch, even after later
+  successes. Add --json for the sanitized record and full readiness trace.
+  Use t doctor --recent 5 for the full system details and session log excerpts.
+
   Recent session attempts shows the latest five lifecycle receipts or log-only
   sessions; --recent N selects 1–20. It includes stages, recorded operation exit
   codes, failure errors, and up to eight diagnostic log lines from a bounded tail.
@@ -16175,12 +16300,15 @@ PERIODIC CHECKS
   New shell failures are retained even when no agent log could be created.
   Common credentials and terminal controls are removed from diagnostic excerpts.
 
-  Ends with findings + suggested fixes.
+  Findings and suggested fixes appear first.
 
   Run it on another machine with `t hosts run <host> t system diagnose`.""")
-    sp.add_argument("--repair", action="store_true",
+    modes = sp.add_mutually_exclusive_group()
+    modes.add_argument("--debug", action="store_true", help="show the latest failed session launch and readiness trace")
+    sp.add_argument("--json", action="store_true", help="print the diagnostic record with --debug")
+    modes.add_argument("--repair", action="store_true",
                     help="repair zsh startup and its missing command link; preserve settings, trust and permissions")
-    sp.add_argument("--recent", type=int, choices=range(1, 21), default=5, metavar="N",
+    modes.add_argument("--recent", type=int, choices=range(1, 21), default=argparse.SUPPRESS, metavar="N",
                     help="show the latest N session attempts, including failures (1–20; default: 5)")
 
     # Machine-readable / internal: callable, with explicit help, but not advertised.
@@ -16954,6 +17082,11 @@ def _main(argv):
     if argv and argv[0] == "todo":
         return cmd_todo(Config(), argparse.Namespace(rest=argv[1:]))
     args = parser.parse_args(argv)
+    if args.verb == 'doctor':
+        if args.json and not args.debug:
+            parser.error('t doctor --json requires --debug')
+        if args.debug:
+            return cmd_doctor(None, args)
     if (args.verb == "config" and getattr(args, "workflow_action", None)
             and any(getattr(args, flag, False) for flag in ("show", "edit", "onboard", "workflow"))):
         parser.error("t workflow: compatibility mode flags cannot be combined with nested verbs")

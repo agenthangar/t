@@ -51,6 +51,8 @@
       "tests": [
         "tests/test_channel.py::test_single_t_command",
         "tests/test_onboarding.py::test_channel_setup_uses_existing_account",
+        "tests/test_recent_diagnostics.py::test_doctor_summary_color_and_order",
+        "tests/test_recent_diagnostics.py::test_doctor_debug_latest_failure",
         "tests/test_design_geometry.py::test_table_coordinates_and_narrow_stacking"
       ],
       "renderers": [

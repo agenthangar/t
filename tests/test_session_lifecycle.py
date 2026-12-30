@@ -216,6 +216,16 @@ t open repo --new --"$TEST_AGENT" --cli
     assert (base / "home/probed").exists(), result
     assert result.returncode == (71 if probe == "replaced" else 0), result
     assert ("REPAIR" in result.stdout) == (probe == "replaced")
+    if probe == "replaced":
+        report = _shell(base, env, "t doctor --debug --json")
+        failure = json.loads(report.stdout)['failure']
+        assert failure['context']['command'] == f't open repo --new --{agent} --cli'
+        assert failure['context']['lock_seconds']
+        assert failure['repair_trigger'] == 'ready'
+        assert failure['expected']['pane'] != '%999'
+        assert failure['probes'][-1]['result'] == 'identity-changed'
+        assert failure['probes'][-1]['pane'] == '%999'
+        assert failure['probes'][-1]['tmux_exit'] == '0'
     if probe != "replaced":
         log = base / "agents.log"
         launches = _until(lambda: log.read_text().splitlines() if log.exists() else None)

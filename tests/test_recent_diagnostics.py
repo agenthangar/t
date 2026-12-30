@@ -345,3 +345,64 @@ def test_remote_attempt_never_reads_same_named_local_log(engine, tmp_path):
     assert 'run t doctor on other-host' in remote['log_evidence']['note']
     assert local['log_evidence']['lines'] == ['Error: local session only']
     assert 'destination host: other-host' in '\n'.join(engine.recent_diagnostic_lines(report))
+
+
+def test_doctor_debug_latest_failure(engine, tmp_path, t_mod, monkeypatch, capsys):
+    monkeypatch.setattr(t_mod, 'HOME', str(Path.home()))
+    parser = t_mod.build_parser()
+    args = parser.parse_args(['doctor', '--debug', '--json'])
+    assert t_mod.cmd_doctor(None, args) == 0
+    assert json.loads(capsys.readouterr().out)['failure'] is None
+    record(engine, tmp_path, updated=10, pending='ready', error='token=private',
+           timings={'ready': {'seconds': .409}}, receipts={'launch': '$2|/work|%7|913'},
+           arguments=['dev-example-1', '/work', 'branch', '1', 'codex', 'private brief'])
+    record(engine, tmp_path, 2, updated=9)
+    for number in range(11, 19):
+        record(engine, tmp_path, number, phase='complete')
+    log(engine, text='Error: unrelated later session')
+    assert t_mod.cmd_doctor(None, args) == 0
+    raw = capsys.readouterr().out
+    assert 'token=private' not in raw and 'private brief' not in raw and 'unrelated' not in raw and '\x1b' not in raw
+    failure = json.loads(raw)['failure']
+    assert failure['session'] == 'dev-example-1'
+    assert failure['timings']['ready'] == .409
+    assert failure['expected']['pane'] == '%7'
+    assert failure['probes'] == []
+    assert t_mod.main(['system', 'diagnose', '--debug']) == 0
+    output = capsys.readouterr().out
+    assert 'Latest failed session' in output and '0.409' in output
+    assert 'No probe' in output
+
+
+def test_doctor_summary_color_and_order(t_mod, monkeypatch):
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    monkeypatch.setenv('TERM', 'xterm-256color')
+    failed = dict(session='dev-api-2', agent='codex', pending='ready', verb='new')
+    facts = dict(shell_setup='missing', tmux_running=True, mouse='on')
+    def render():
+        return '\n'.join(t_mod._doctor_summary(facts, failed, t_mod.Style(tty=True)))
+    output = render()
+    assert output.index('dev-api-2') < output.index('System')
+    assert 't doctor --debug' in output and 't doctor --repair' in output
+    for color in ('31', '32', '33', '36'):
+        assert f'\x1b[{color}m' in output
+    monkeypatch.setenv('NO_COLOR', '1')
+    plain = render()
+    assert '\x1b' not in plain and '×' in plain and '✓' in plain
+
+
+def test_debug_disconnected_adapter(engine, tmp_path, monkeypatch):
+    import io
+    import sys
+    monkeypatch.setattr(sys, 'stdin', io.StringIO(''))
+    (tmp_path / 'error').write_text('tmux read failed --token private')
+    with pytest.raises(engine.LifecycleError) as caught:
+        engine.ShellAdapter(tmp_path).call('ready')
+    assert 'tmux read failed' in str(caught.value)
+    assert 'private' not in str(caught.value)
+    record(engine, tmp_path, error=str(caught.value))
+    record(engine, tmp_path, 2, started=1e25)
+    record(engine, tmp_path, 3, phase=[])
+    report = engine.recent_diagnostics(debug=True)
+    assert report['scanned'] == 1
+    assert report['failure']['adapter_disconnected']
