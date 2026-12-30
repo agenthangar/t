@@ -181,6 +181,61 @@ def pane_status(sid, transport, pane, pid, *, observer=None):
     return _indexed_status(index, time.time(), observer)
 
 
+def _stamp(item, key):
+    value = item.get(key)
+    return value if isinstance(value, int) else 0
+
+
+def _record_observation(items, generation, observer):
+    update = observer.data
+    key = update['id']
+    # Live observers can rejoin a replacement cache. A timed-out wait
+    # can only release its own lease, never displace a peer's result.
+    if key not in items and (observer.generation == generation or update['state'] == 'stopped'):
+        return False
+    if update['state'] == 'stopped':
+        del items[key]
+        return True
+
+    entry = {k: update[k] for k in ('id', 'kind', 'run_id', 'created', 'updated', 'state', 'active')}
+    entry['observer_pid'] = os.getpid()
+    peers = [item for item in items.values()
+             if _valid_record(item) and item.get('run_id') == entry['run_id']]
+    pr = PR_RUN.fullmatch(entry['run_id'])
+    if pr:
+        # Starting a request protects its lease, but only evidence of running
+        # checks supersedes a completion. Carry that evidence on in-flight
+        # peers so a shorter wait can expire before an older request returns.
+        observed = entry['observed_ns'] = observer.probe_ns or observer.created_ns
+        pending = max([observer.pending_ns] + [_stamp(item, 'pending_ns') for item in peers])
+        if not entry['active'] and observed < pending:
+            items.pop(key, None)
+            return True
+        entry['pending_ns'] = pending
+    for item in peers:
+        if item['id'] == key:
+            continue
+        if item.get('active'):
+            if pr:
+                item['pending_ns'] = pending
+                if observer.probe_ns and _stamp(item, 'observed_ns') > observed:
+                    continue  # An older result cannot retire a newer request.
+            if entry['active']:
+                continue
+        elif item.get('state') == 'result ready':
+            if pr:
+                completed = _stamp(item, 'observed_ns')
+                if observed < completed:
+                    return False
+                if entry['active'] and pending <= completed:
+                    continue  # Keep the original notice and its expiry until confirmed.
+            elif entry['active'] and entry['created'] <= item['updated']:
+                return False  # The receipt follower read "running" before completion.
+        items.pop(item['id'], None)
+    items[key] = entry
+    return True
+
+
 def _indexed_status(index, now, observer=None):
     try:
         items = json.loads(index.read_text())
@@ -190,52 +245,33 @@ def _indexed_status(index, now, observer=None):
         items = {}
     # Keep the flat record format readable by already-running older watchers.
     generation = items.pop('_generation', None)
-    update = observer.data if observer else None
-    if update:
-        # Live observers can rejoin a replacement cache. A timed-out wait
-        # can only release its own lease, never displace a peer's result.
+    if observer:
         if not isinstance(generation, str):
             generation = uuid.uuid4().hex
-        if update['id'] not in items and (observer.generation == generation or update['state'] == 'stopped'):
+        if not _record_observation(items, generation, observer):
             return None
-        entry = {key: update[key] for key in
-                 ('id', 'kind', 'run_id', 'created', 'updated', 'state', 'active')}
-        items[entry['id']] = dict(entry, observer_pid=os.getpid(),
-                                  observed_ns=observer.probe_ns or observer.created_ns)
     retained, visible, ready = {}, [], None
     for item in items.values():
         if not _valid_record(item) or not isinstance(item.get('run_id'), str):
             continue
-        if (update and update['state'] != 'stopped' and item['id'] != update['id']
-                and item['run_id'] == update['run_id']):
-            # A passive wait may have read "running" just before the owner
-            # finished. Don't let its first lease overwrite that newer result.
-            if update['active'] and item.get('state') == 'result ready' and update['created'] <= item['updated']:
-                return None
-            # A runner ID is immutable. A PR head can be rerun while an earlier
-            # GitHub request is in flight: its result cannot cover newer observers.
-            observed = item.get('observed_ns', 0)
-            covered = observer.probe_ns is None or (isinstance(observed, int) and observed <= observer.probe_ns)
-            if not item.get('active') or (update['state'] == 'result ready' and covered):
-                continue
         age = now - item['updated']
         if item.get('active'):
             # A suspended observer can renew after wake. Drop crashed peers.
-            if update and age > 2 * TTL and not _observer_alive(item.get('observer_pid')):
+            if observer and age > 2 * TTL and not _observer_alive(item.get('observer_pid')):
                 continue
             retained[item['id']] = item
             visible.append(item if 0 <= age <= TTL else dict(item, state='stale', active=False))
         elif item.get('state') == 'result ready' and 0 <= age <= TTL:
             if ready is None or item['updated'] >= ready['updated']:
                 ready = item
-    if update:
-        if ready and any(item['run_id'] == ready['run_id'] for item in visible):
-            ready = None
+    if observer:
         if ready:
             retained[ready['id']] = ready
         retained['_generation'] = generation
         _write(index, retained)
         observer.generation = generation
+    if ready and any(item['run_id'] == ready['run_id'] for item in visible):
+        ready = None
     # Keep a single publisher per run; a second observer takes over if the
     # first one times out, crashes, or stops while the job is still running.
     visible.sort(key=lambda item: (not item['active'], item['created'], item['id']))
@@ -257,11 +293,12 @@ class Activity:
         self.last_check = None
         self.cache_warning = False
         self.generation = self.probe_ns = None
+        self.pending_ns = 0
         self.created_ns = time.monotonic_ns()
         self.data = dict(self.identity or {}, id='watch-' + uuid.uuid4().hex[:12], run_id=run_id,
                          kind=kind, next_step=next_step, created=time.time(), active=True, state='waiting')
 
-    def update(self, state='waiting', *, probe=False, **values):
+    def update(self, state='waiting', *, probe=None, **values):
         if not probe:
             self.data.update(values, state=state, updated=time.time())
         if self.identity:
@@ -306,11 +343,13 @@ class Activity:
                 pass  # update handles unavailable displays without failing the wait.
         self.update('watching ' + self.data['kind'])
 
-    def publish_status(self, *, probe=False):
-        if probe:
+    def publish_status(self, *, probe=None):
+        if probe == 'start':
             # Register the poll before sending it. A peer's older result can
             # arrive before our next heartbeat, even after we see a rerun.
             self.probe_ns = time.monotonic_ns()
+        elif probe == 'pending' and self.probe_ns:
+            self.pending_ns = self.probe_ns
         status = self._pane(update=True)
         if status is None:
             self.stop.set()  # Superseded; keep the individual receipt only.
@@ -404,7 +443,7 @@ def github(repository, number, sha, timeout=60, progress=None, next_step=''):
     activity = Activity(f'{repository}#{number}@{sha}', 'remote checks', next_step)
 
     def read():
-        activity.update(probe=True)
+        activity.update(probe='start')
         try:
             output = subprocess.run(['gh', 'pr', 'view', str(number), '--repo', repository,
                                      '--json', 'headRefOid,statusCheckRollup'], capture_output=True, text=True,
@@ -464,6 +503,8 @@ def github(repository, number, sha, timeout=60, progress=None, next_step=''):
             if current_head != sha:
                 return {'id': f'{repository}#{number}@{sha}', 'status': 'error', 'exit_code': 1,
                         'error': 'PR head changed; restart validation', 'head': current_head}
+        if pending and checks:
+            activity.update(probe='pending')
         return {'id': f'{repository}#{number}@{sha}', 'status': 'running' if pending else 'failed' if failed else 'succeeded',
                 'exit_code': None if pending else 1 if failed else 0, 'head': sha, 'checks': checks, 'workflows': workflows}
     return wait(read, timeout, progress, activity, interval=10)

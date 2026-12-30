@@ -406,6 +406,64 @@ def test_github_rerun_starts_during_final_head_verification(modules, monkeypatch
     assert updates[-1]['@t-watch-label'].strip() == 'Result ready'
 
 
+@pytest.mark.parametrize('second', ['limited', 'empty', 'expired', 'rerun', 'rerun-then-limited'])
+@pytest.mark.parametrize('finish_first', [False, True])
+def test_overlapping_github_timeout_preserves_only_current_completion(
+        modules, monkeypatch, second, finish_first):
+    watch = modules[2]
+    identity = dict(session_id='session', host=socket.gethostname(), socket='/isolated',
+                    pane='%1', pane_pid=123)
+    updates = []
+    now = 100
+    monkeypatch.setattr(watch.time, 'time', lambda: now)
+    monkeypatch.setattr(watch, 'owner', lambda: identity)
+    monkeypatch.setattr(watch, 'helper', lambda _: {'publish': lambda _, pane, opts: updates.append(opts)})
+    monkeypatch.setattr(watch, 'wait', lambda read, timeout, progress, activity, interval: (read, activity))
+    sha = 'a' * 40
+    read, first = watch.github('owner/repo', 7, sha)
+    probe, other = watch.github('owner/repo', 7, sha)
+    first.update()
+    other.update()
+
+    def gh(argv, **kwargs):
+        if argv[1] == 'api':
+            data = {'total_count': 0, 'workflow_runs': []}
+        elif argv[-1] == 'headRefOid':
+            data = {'headRefOid': sha}
+        elif response == 'limited':
+            return SimpleNamespace(returncode=1, stderr='rate limit')
+        else:
+            data = {'headRefOid': sha, 'statusCheckRollup': response}
+        return SimpleNamespace(returncode=0, stdout=json.dumps(data))
+
+    monkeypatch.setattr(watch.subprocess, 'run', gh)
+    response = [{'status': 'COMPLETED', 'conclusion': 'SUCCESS'}]
+    completed = read()
+    assert completed['status'] == 'succeeded'
+    response = [{'status': 'IN_PROGRESS'}] if second.startswith('rerun') else [] if second == 'empty' else 'limited'
+    pending = probe()
+    assert pending['status'] == 'running'
+    if finish_first:
+        first.finish(completed)
+        now += watch.TTL + 1 if second == 'expired' else 3
+        other.update()
+        assert watch.records('session', display=True) == [watch.display_record(other.data)]
+    if second == 'rerun-then-limited':
+        response = 'limited'
+        pending = probe()
+    other.finish(pending)
+    if not finish_first:
+        first.finish(completed)
+    keep = not second.startswith('rerun') and not (finish_first and second == 'expired')
+    assert watch.records('session', display=True) == ([watch.display_record(first.data)] if keep else [])
+    if keep:
+        assert updates[-1]['@t-watch-label'].strip() == 'Result ready'
+        assert updates[-1]['@t-watch-until'] == first.data['updated'] + watch.TTL
+    else:
+        assert updates[-1] == {'@t-watch-sid': ''}
+    assert len(watch.records('session')) == 2
+
+
 @pytest.mark.parametrize('damage', ['missing', 'corrupt'])
 def test_all_active_observers_rejoin_rebuilt_pane_cache(modules, monkeypatch, damage):
     watch = modules[2]
