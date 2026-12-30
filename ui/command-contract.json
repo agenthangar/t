@@ -748,7 +748,6 @@
         "tests/test_session_cache.py::test_invalidation_detaches_without_cache_io_or_stale_live_rows",
         "tests/test_history_data.py::test_deferred_history_returns_while_database_is_locked",
         "tests/test_fresh_slot_allocation.py::test_new_uses_local_allocator_without_remote_probe",
-        "tests/test_fresh_slot_allocation.py::test_fresh_open_failure_returns_directly",
         "tests/test_fresh_slot_allocation.py::test_numbered_foreground_still_checks_actual_remote_cli",
         "tests/test_fresh_workspace.py::test_simultaneous_fresh_alias_opens_allocate_distinct_owners",
         "tests/test_fresh_slot_allocation.py::test_foreground_preflight_keeps_conflict_without_display_work",
@@ -852,10 +851,9 @@
           "read_only": false,
           "tests": [
             "tests/test_open_recovery.py::test_force_rechecks_owner_before_reset",
-            "tests/test_open_recovery.py::test_repair_retains_explicit_agent",
-            "tests/test_fresh_slot_allocation.py::test_failed_open_of_existing_numbered_session_still_offers_repair"
+            "tests/test_open_recovery.py::test_repair_retains_explicit_agent"
           ],
-          "notes": "On an interactive failed open of an explicitly numbered or already live session, offer Repair / Cancel, then Force open / Cancel only after repair fails. Use shared RailUI. Nonterminal recovery prints a recovery command without prompting. Fresh session allocation returns its startup failure directly and prints the session log path for tmux launches. Cancellation returns 130 and stops remaining batch actions. Repair retains an explicit agent selection.",
+          "notes": "On an interactive failed numbered open, offer Repair / Cancel, then Force open / Cancel only after repair fails. Use shared RailUI. Nonterminal failures print a recovery command without prompting. Cancellation returns 130 and stops remaining batch actions. Repair retains an explicit agent selection.",
           "layout": "inherit"
         },
         "force": {

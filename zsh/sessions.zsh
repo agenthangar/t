@@ -2510,13 +2510,18 @@ _dev_start_session_command() {
   local stopped pane old_remain
   stopped=$(_dev_stop_session_placeholder "$1" "$4") || return 1
   IFS='|' read -r pane old_remain <<< "$stopped"
+  # Capture the owner in the same tmux command sequence as the fresh launch.
+  local -a receipt
+  if [[ ${_T_LIFECYCLE_VERIFY_READY:-} == 1 ]]; then
+    receipt=( \; display-message -p -t "$pane" '#{session_id}|#{session_path}|#{pane_id}|#{pane_pid}' )
+  fi
   # A normal pane exit closes its pipe, and pipe-pane refuses dead panes.
   # Queue respawn and logging in ONE tmux command sequence: both synchronous
   # commands complete before tmux returns to reading the new PTY's output.
   tmux respawn-pane -t "$pane" env SHELL_SESSIONS_DISABLE=1 \
     zsh -lic "setopt no_monitor no_notify; $2" \; \
     pipe-pane -t "$pane" -o "cat >> ${(q)3}" \; \
-    set-option -p -t "$pane" remain-on-exit "$old_remain" || {
+    set-option -p -t "$pane" remain-on-exit "$old_remain" "${receipt[@]}" || {
     print -u2 't: tmux could not launch the agent; keep the error above and run t doctor on this host'
     return 1
   }
@@ -3082,15 +3087,17 @@ _t_dev() {
     return $?
   fi
 
-  # Shared checkouts still need a slot for a fresh tmux session.
-  local automatic_fresh=
+  # `dev <repo> new` — force the next never-used slot (skip reattaching to an
+  # existing unattached session); always spins up a fresh Claude. "Never-used" is
+  # _dev_slot_fresh's rule — no session, no worktree on disk, no lingering unmerged
+  # branch — the same one the auto-pick and --fg use.
   if [[ "$slot" == new ]]; then
-    automatic_fresh=1
     local n=1
     while ! _dev_slot_unused "$repo" "$n"; do (( n++ )); done
     slot=$n
   fi
 
+  local automatic_fresh=
   [[ -z $slot ]] && automatic_fresh=1
 
   # auto-pick slot: REATTACH to the lowest-numbered existing-but-unattached
@@ -3141,20 +3148,17 @@ _t_dev() {
   fi
 
   local session="dev-${repo}-${slot}"
+
+  # The public controller can recover this exact failed target after locks unwind.
+  _T_OPEN_FAILED_REPO=$repo
+  _T_OPEN_FAILED_SLOT=$slot
+  _T_OPEN_FAILED_AGENT=$agent
+
   local logdir="$HOME/.tmux-logs"
   local logfile="$logdir/${session}.log"
   mkdir -p "$logdir"
 
-  local existing_session=
-  tmux has-session -t "=$session:" 2>/dev/null && existing_session=1
-  # Repair can target an explicitly numbered or already live session.
-  if [[ -n $existing_session || -z $automatic_fresh ]]; then
-    _T_OPEN_FAILED_REPO=$repo
-    _T_OPEN_FAILED_SLOT=$slot
-    _T_OPEN_FAILED_AGENT=$agent
-  fi
-
-  if [[ -n $existing_session ]]; then
+  if tmux has-session -t "=$session:" 2>/dev/null; then
     local live_agent; live_agent=$(_dev_agent_of_session "$session")
     if [[ -n $agent_over && $agent_over != $live_agent ]]; then
       echo "Reattaching $session (it is live as $live_agent — --$agent_over applies to a fresh slot only)"

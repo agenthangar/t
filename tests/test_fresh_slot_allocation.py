@@ -20,54 +20,6 @@ _t_session_attach() { print -r -- "ATTACH $1"; }
     assert ('ATTACH dev-api-43' in result.stdout) == (mode == 'tmux')
 
 
-@pytest.mark.parametrize('args,tty,worktree,exit_code', [
-    ('api --new', True, '1', 42),
-    ('api --new --fg', True, '1', 42),
-    ('api --local', True, '1', 42),  # Ctrl-N in the open picker.
-    ('api --local', False, '1', 42),  # Automatic allocation without a picker.
-    ('api --new', True, '0', 1),  # Shared checkout, explicit fresh launch.
-    ('api --local', False, '0', 1),  # Shared checkout, automatic fresh launch.
-])
-def test_fresh_open_failure_returns_directly(zsh, args, tty, worktree, exit_code):
-    result = zsh(r'''
-mkdir -p "$HOME/code/api"
-git -C "$HOME/code/api" init -qb main &&
-  git -C "$HOME/code/api" -c user.name=Test -c user.email=test@example.invalid commit -q --allow-empty -m base || exit 91
-DEV_WORKTREE_ROOT="$HOME/worktrees"
-DEV_WORKTREE[api]=$TEST_WORKTREE
-DEV_AGENT[api]=claude
-REMOTE_HOSTS=()
-fzf() { return 91; }
-_t_open_picker() { return 3; }
-_dev_agent_check() { return 0; }
-_dev_agent_new_cmd() { print -r -- 'startup_failure'; }
-_dev_launch_preflight() { return 0; }
-_dev_auto_trust() { return 0; }
-_dev_new_session_claimed() { startup_failure; }
-startup_failure() { print -u2 -- 'Agent startup failed'; return 42; }
-_t_session_attach() { print UNEXPECTED_ATTACH; return 91; }
-_t_open_recover() { print UNEXPECTED_REPAIR; return 91; }
-t session open ''' + args, _tty=tty, TEST_WORKTREE=worktree)
-    output = result.stdout + result.stderr
-    assert result.returncode == exit_code, output
-    assert 'Agent startup failed' in output and 'UNEXPECTED' not in output
-    if '--fg' not in args:
-        assert '/.tmux-logs/dev-api-1.log' in output
-    if worktree == '1':
-        assert (zsh.home / 'worktrees/api/api-1/.git').is_file()
-
-
-def test_failed_open_of_existing_numbered_session_still_offers_repair(zsh):
-    (zsh.home / 'code/api').mkdir(parents=True)
-    result = zsh(r'''
-_t_session_attach() { return 1; }
-_t_open_recover() { print -r -- "RECOVERY $*"; return 130; }
-t session open api 3 --claude --local
-''', _tty=True, FAKE_HAS_SESSION='1')
-    assert result.returncode == 130, result.stdout + result.stderr
-    assert 'RECOVERY repair api 3 0 claude' in result.stdout
-
-
 @pytest.mark.parametrize('scan_rc,owner', [(3, ''), (0, 'mini\tapi-3')])
 def test_numbered_foreground_still_checks_actual_remote_cli(zsh, scan_rc, owner):
     (zsh.home / 'code/api').mkdir(parents=True)

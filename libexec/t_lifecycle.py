@@ -1161,6 +1161,8 @@ def execute(verb, arguments, adapter, *, token=None, directory=None):
                     operation.step('launch', lambda: adapter.call(verb, *arguments))
                 ready_args = [session, workspace, agent, sid]
                 launch = operation.value['receipts'].get('launch')
+                if verb == 'new' and launch:
+                    ready_args.append(launch)
                 if verb == 'resume' and isinstance(launch, str) and re.fullmatch(r'\$[0-9]+:%[0-9]+', launch):
                     ready_args.append(launch)
                 result = operation.step('ready', lambda: adapter.call('ready', *ready_args), repeat=True)
