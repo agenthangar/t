@@ -111,13 +111,15 @@ def test_installed_loaders_ship_session_discovery_policy(modules, upgrade):
     migration.install(vars(w), roots=[], confirm=lambda: pytest.fail('unchanged migration prompted'))
 
 
-@pytest.mark.parametrize('tool', ['codex', 'claude'])
+@pytest.mark.parametrize('tool', ['codex', 'claude', 'cursor', 'opencode', 'aider', 'ori'])
 def test_resolved_discovery_policy_respects_disabled_and_excluded_scopes(modules, tmp_path, tool):
     w = modules[0]
     doc = w.defaults()
     root = tmp_path / 'repo'
     subprocess.run(['git', 'init', '-q', str(root)], check=True)
-    assert w.SESSION_DISCOVERY_GUIDANCE in w.resolve_context(doc, root, tool)['text']
+    expected = '/run t mcp --call find_sessions' if tool == 'aider' else w.SESSION_DISCOVERY_GUIDANCE
+    assert expected in w.resolve_context(doc, root, tool)['text']
+    assert expected in w.fallback(tool)
     scoped = w.tool_document(doc, tool)
     scoped['repositories'][str(root.resolve())] = {'excluded': True}
     result = w.resolve_context(scoped, root, tool)

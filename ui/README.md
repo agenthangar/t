@@ -671,7 +671,11 @@ absent or changed evidence stays Not measured.
 
 `t mcp status [--json]` is read-only client configuration inspection.
 `t mcp install` adds missing registrations, preserving existing disabled/custom entries.
-`t mcp uninstall` removes only t-owned stdio registrations through client writers,
+The installer and agent sync cover Codex, Claude Code, Cursor CLI, OpenCode
+and Ori Code. Stock Aider receives `/run t mcp --call` guidance via `--read`.
+New installable agents require an explicit adapter and isolated installer test.
+`t mcp uninstall` removes only exact t-owned stdio registrations using client
+writers where available, or a guarded edit of the user configuration. It
 preserves permissions and custom entries, and persists an automatic-registration
 opt-out until explicit install. These commands never select or update remote hosts.
 Bare `t mcp` remains the stdio protocol; legacy flags including `--install` remain
@@ -1837,6 +1841,11 @@ Clear the hub's painted frame before handing off to setup. Keep the current
 delegation state, provider and exact configured model inside the local-worker
 menu, not in a completed-step notice. Model selection starts on that worker's
 provider/model identity. Browsing and cancelling never change worker settings.
+Choosing a local model checks the public OpenEvals comparison at most weekly
+after success. **Coding leaderboard** uses the shared table and opens source
+details, never an install action. `t config models list --suite openevals`
+is cache-only; `refresh --suite openevals` explicitly updates this comparison.
+Keep the last complete snapshot on failure and show its age and a retry action.
 `t config local --model NAME --yes` applies explicit setup without prompting;
 `--disable --yes` disables delegation while retaining models and registration.
 `t config local --show` is a read-only detail mode: no server startup, download,

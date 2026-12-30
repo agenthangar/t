@@ -136,6 +136,22 @@ def test_mcp_list_progress_clears_before_output(tmp_path, monkeypatch, mode):
             assert result.stdout == 'No MCP servers configured on this machine.\n'
 
 
+@pytest.mark.parametrize('action', ['install', 'uninstall'])
+def test_session_setup_clears_progress_before_client_result(tmp_path, action):
+    tools = tmp_path / 'bin'
+    tools.mkdir()
+    codex = tools / 'codex'
+    codex.write_text('#!/bin/sh\n/bin/sleep 0.45\nprintf \'[]\\n\'\n')
+    codex.chmod(0o755)
+    env = dict(HOME=str(tmp_path), PATH=f'{tools}:/usr/bin:/bin', TERM='xterm-256color', T_NO_UPDATE_CHECK='1',
+               XDG_CONFIG_HOME=str(tmp_path / 'config'), XDG_CACHE_HOME=str(tmp_path / 'cache'),
+               XDG_STATE_HOME=str(tmp_path / 'state'))
+    result = _run_under_pty([sys.executable, str(ROOT / 'bin/t'), 'mcp', action], env, timeout=15)
+    assert result.returncode == 0, result.stdout
+    message = "Registered Codex MCP server 'sessions'" if action == 'install' else 'Codex: not registered'
+    assert '\x1b[2K' + message in result.stdout, result.stdout
+
+
 def test_issue_list_shows_progress_for_cumulative_short_queries(monkeypatch):
     issue = runpy.run_path(str(ROOT / 'libexec/t_issue.py'))
     command = issue['IssueCommand'](None, {'_t_source_root': lambda: ROOT})

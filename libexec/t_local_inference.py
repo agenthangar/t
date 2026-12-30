@@ -736,7 +736,55 @@ def benchmark_source(ui, row, suite):
     model_page(ui, 'Benchmark source', lines)
 
 
+def coding_board(context, refresh=None):
+    return helper('t_openevals')['report'](context, refresh)
+
+
+def board_label(board, *, show_warning=True):
+    if not board['rows']:
+        return 'OpenEvals · ' + (board['warning'] or 'No saved results')
+    status = 'stale' if board['stale'] else 'cached'
+    warning = ' · ' + board['warning'] if show_warning and board['warning'] else ''
+    return f"OpenEvals {board['version']} · {board['updated']} · {status}{warning}"
+
+
+def leaderboard_menu(ui, board, context):
+    display = helper('t_model_display')
+    focus = None
+    while True:
+        runs = {r['key']: r for r in board['rows']}
+        rows = [(k, r['model']) for k, r in runs.items()] + [('__refresh', 'Refresh leaderboard'), ('__back', 'Back')]
+        def details(key):
+            run = runs[key]
+            return [run['evaluated_model'], f"DeepSWE {run['deepswe']} · Terminal-Bench 2.1 {run['tb21']}"]
+        # Refresh is below the table. Keep the outcome visible even when the
+        # source date and cache status have scrolled out of the viewport.
+        notice = board['warning'] if runs else ''
+        if focus == '__refresh' and runs and not notice:
+            notice = f"Refreshed · {len(runs)} results"
+        intro = [board_label(board, show_warning=False)]
+        if runs:
+            capacity = f'{context // 1024}K' if context % 1024 == 0 else f'{context:,}'
+            intro.append(f'{capacity} · Enter for source')
+        focus = ui.pick('Coding leaderboard', rows, context=intro, notice=notice,
+                        model_table=display['leaderboard'](board['rows']), benchmark_suite='openevals',
+                        sections={'__refresh': 'Manage'}, details=details,
+                        default=next((i for i, row in enumerate(rows) if row[0] == focus), 0))
+        if focus in (None, '__back'):
+            return board
+        if focus == '__refresh':
+            board = coding_board(context, 'force')
+            continue
+        run = runs[focus]
+        memory = f"{run['memory_bytes']/1024**3:.1f} GiB" if run['memory_bytes'] else 'unknown'
+        model_page(ui, 'Coding leaderboard · Source', [
+            *details(focus), f"Index {run['index']} · {run['effort']} effort · {run['serving']}",
+            f"Estimated memory at {context:,} tokens: {memory} · {display['MEMORY_STATES'][run['fit']]['label']}",
+            board_label(board), *display['legend']([], 'openevals')[-2:], board['source']])
+
+
 def select_model(ui, current=DEFAULT_MODEL, context=32768, provider=None, *, use_label='Use in workflow'):
+    board = coding_board(context, 'auto')
     focus = None
     while True:
         try:
@@ -749,7 +797,7 @@ def select_model(ui, current=DEFAULT_MODEL, context=32768, provider=None, *, use
         # Model identifiers can collide across providers; retain exact identity.
         candidates = {(r['provider']+'::'+r['model'] if sum(v['model'] == r['model'] for v in models) > 1 else r['model']): r for r in models}
         configured = next((key for key, r in candidates.items() if r['model'] == current and (provider is None or r['provider'] == provider)), None)
-        if focus not in candidates:
+        if focus not in candidates and focus != '__board':
             focus = configured
         suites = [suite for suite in BENCHMARK_LABELS if any(suite in r.get('benchmarks', {}) for r in models)]
         columns = [f'{i+1}:{BENCHMARK_LABELS[suite]}' for i, suite in enumerate(suites)] + ['Readiness']
@@ -761,8 +809,9 @@ def select_model(ui, current=DEFAULT_MODEL, context=32768, provider=None, *, use
             action = 'View compatibility' if preparation_block(r) else 'Use this model' if r.get('ready') else 'Verify & use' if r['installed'] else 'Download, verify & use'
             return [f"Files {r['bytes']/1e9:.1f} GB · "+('On disk' if r['installed'] else 'Download required'),
                     f"Context {context:,} tokens · Enter → {action}"]
-        rows = [('', 'Use default model')] + [(key, model_name(r)) for key, r in candidates.items()] + [('__refresh', 'Scan again'), ('__back', 'Back')]
-        intro = ['Publisher scores · Original models, not local quantizations.']
+        rows = [('', 'Use default model')] + [(key, model_name(r)) for key, r in candidates.items()] + [
+            ('__board', 'Coding leaderboard ›'), ('__refresh', 'Scan again'), ('__back', 'Back')]
+        intro = ['Publisher scores · Original models, not local quantizations.', board_label(board)]
         if not models:
             intro += ['No local models found.']
         elif configured is None:
@@ -771,17 +820,23 @@ def select_model(ui, current=DEFAULT_MODEL, context=32768, provider=None, *, use
         table = helper('t_model_display')['local_models'](models, suite, current)
         for item, (key, row) in zip(table, candidates.items()):
             item.update(key=key, selected=key == configured)
+        sections = {'__board': 'Manage'}
+        if candidates:
+            sections[next(iter(candidates))] = 'Compare models'
         choice = ui.pick('Choose a local model', rows, context=intro,
                          values={'': DEFAULT_MODEL.split('/')[-1]},
                          columns=columns, cells=cells, notes=notes, details=details,
-                         model_table=table, benchmark_suite=suite,
-                         sections={next(iter(candidates), '__refresh'): 'Compare models', '__refresh': 'Manage'},
+                         model_table=table, benchmark_suite=suite, sections=sections,
                          default=next((i for i, r in enumerate(rows) if r[0] == focus), 0),
                          focused_shortcuts={**{str(i+1): suite for i, suite in enumerate(suites)}, 'm': 'tools'})
         if choice in (None, '__back'):
             return None
         if choice == '':
             return {'provider': DEFAULT['provider'], 'model': DEFAULT_MODEL}
+        if choice == '__board':
+            focus = choice
+            board = leaderboard_menu(ui, board, context)
+            continue
         if choice == '__refresh':
             continue
         if isinstance(choice, tuple):
@@ -966,11 +1021,29 @@ def command(args):
     name = getattr(args, 'model_name', None)
     suite = getattr(args, 'suite', None) or ('livebench-coding' if getattr(args, 'benchmark', None) else 'swe-bench-pro')
     if action in ('list', 'refresh'):
-        if action == 'refresh':
-            helper('t_local_models')['refresh']()
         if getattr(args, 'benchmark', None) and suite != 'livebench-coding':
             raise ValueError('--benchmark DATE requires --suite livebench-coding')
+        if suite == 'openevals' and provider:
+            raise ValueError('OpenEvals compares external llama.cpp builds; omit --provider')
+        board = coding_board(context, 'force' if action == 'refresh' else None)
+        width = shutil.get_terminal_size((100, 24)).columns if sys.stdout.isatty() else 10000
+        if suite == 'openevals':
+            if getattr(args, 'json', False):
+                print(json.dumps(board, indent=2))
+            else:
+                print(f"Coding leaderboard · {board['accelerator']} · Context {context}")
+                print(board_label(board))
+                if board['rows']:
+                    display = helper('t_model_display')
+                    print('\n'.join(display['lines'](display['leaderboard'](board['rows']), suite, width)))
+                    print(board['source'])
+                if board['stale']:
+                    print('Update: t config models refresh --suite openevals')
+            return int(bool(board['warning']))
+        if action == 'refresh':
+            helper('t_local_models')['refresh']()
         view = catalogue(suite, context)
+        view['leaderboard'] = {k: v for k, v in board.items() if k != 'rows'}
         if getattr(args, 'benchmark', None):
             legacy = helper('t_local_models')['report'](benchmark=args.benchmark)
             scores = {r['model']: r for r in legacy['models']}
@@ -984,9 +1057,9 @@ def command(args):
         else:
             print(f"Local models · {view['hardware']['accelerator']} · Context {view['context_tokens']}\nBenchmark: {suite}")
             display = helper('t_model_display')
-            print('\n'.join(display['lines'](display['local_models'](view['models'], suite), suite,
-                                           shutil.get_terminal_size((100, 24)).columns if sys.stdout.isatty() else 10000)))
-        return 0
+            print('\n'.join(display['lines'](display['local_models'](view['models'], suite), suite, width)))
+            print(board_label(board) + ' · t config models list --suite openevals')
+        return int(bool(board['warning']))
     provider = provider or ('lmstudio' if any(r['model'] == name for r in artifacts()) else 'ollama')
     row = next((r for r in catalogue(context=context)['models'] if r['model'] == name and r['provider'] == provider), None)
     if row is None:

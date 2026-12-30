@@ -5,6 +5,7 @@
     "rail": {
       "tests": [
         "tests/test_channel.py::test_beta_setup_uses_account_registry",
+        "tests/test_config.py::test_config_mcp_narrow_navigation",
         "tests/test_tui.py::test_air_unicode_check_gutter_and_physical_frame_budget",
         "tests/test_tui.py::test_shared_picker_keeps_focus_and_primary_action_visible",
         "tests/test_tui.py::test_picker_notice_keeps_focused_choice_visible",
@@ -126,6 +127,8 @@
     },
     "models": {
       "tests": [
+        "tests/test_openevals.py::test_setup_keyboard_comparison_refresh_and_return",
+        "tests/test_openevals.py::test_empty_and_offline_keyboard_refresh",
         "tests/test_model_selection.py::test_comparison_picker_layout_navigation_and_source_keys",
         "tests/test_model_selection.py::test_context_and_actions_align",
         "tests/test_model_display.py::test_local_model_reference_states_and_memory_match_rows_and_legend"

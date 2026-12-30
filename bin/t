@@ -4724,7 +4724,7 @@ def _mcp_display_name(row):
 
 def _mcp_details(row):
     seconds = row.get('startup_seconds')
-    details = [row['client'].title() + ' · ' + _mcp_enabled(row),
+    details = [_workflow_tool_label(row['client']) + ' · ' + _mcp_enabled(row),
                'Source: ' + row['source'], 'Transport: ' + row['transport'],
                'Last observed connection: ' + (row.get('observed_status') or 'Not measured'),
                'Startup duration: ' + (f'{seconds:.3f}s' if isinstance(seconds, (float, int)) else 'Not measured')]
@@ -4816,7 +4816,7 @@ def _config_mcp(ui, pending):
             servers = []
         indexed = {f'server:{index}': row for index, row in enumerate(servers)}
         rows = [(key, _mcp_display_name(row)) for key, row in indexed.items()]
-        values = {key: row['client'].title() + ' · ' + _mcp_enabled(row) for key, row in indexed.items()}
+        values = {key: _workflow_tool_label(row['client']) + ' · ' + _mcp_enabled(row) for key, row in indexed.items()}
         rows += [('refresh', 'Refresh')]
         if not any(row['sessions'] for row in servers):
             rows.append(('register', 'Set up t MCP server ›'))
@@ -4840,27 +4840,32 @@ def _config_mcp(ui, pending):
 
 def _config_sessions_mcp(ui, pending, context=()):
     helper = runpy.run_path(os.path.join(_t_source_root(), "libexec", "t_mcp_setup.py"))
-    states = helper["status"](HOME)
-    note = "Configuration status only; use the client to check its active connection."
+
+    def page_lines(lines):
+        width = max(1, ui.cols() - 6) if hasattr(ui, 'cols') else 74
+        return ['      ' + part for line in lines for part in textwrap.wrap(line, width, break_on_hyphens=False)]
+
+    rows = [('status', 'Check setup'), ('register', 'Set up in agents'),
+            ('uninstall', 'Remove from agents'), ('back', 'Back')]
+    focus = 0
     while True:
-        choice = ui.pick("t MCP · sessions", [
-            ('status', 'Check setup'), ('register', 'Set up in agents'),
-            ('uninstall', 'Remove from agents'), ('back', 'Back')],
+        choice = ui.pick("t MCP · sessions", rows, default=focus,
             values={'status': 't mcp status', 'register': 't mcp install', 'uninstall': 't mcp uninstall'},
             accents={"register": "g", "uninstall": "w"},
             context=[*context, 'Find and control t sessions from your agent.',
                      'Agent server command: t mcp (stdio).'])
         if choice in (None, "back"):
             return
+        focus = next(i for i, row in enumerate(rows) if row[0] == choice)
         if choice == 'status':
-            states = helper['status'](HOME)
-            ui.page("t MCP · sessions · setup", [
-                *['      ' + client.title() + ': ' + state for client, state in states.items()],
-                "      " + note,
-                "      Provides session discovery and session controls via t mcp.",
-                "      Existing disabled or custom entries are preserved during registration.",
-                "      Enable disabled entries in the client's MCP settings.",
-                "      Reload the client after registration to load its tools."],
+            with _spinner('Checking MCP registration'):
+                states = helper['status'](HOME)
+            ui.page("t MCP · sessions · setup", page_lines([
+                *[_workflow_tool_label(client) + ': ' + state for client, state in states.items()],
+                "Check the active connection in the client.",
+                "t mcp provides session discovery and controls.",
+                "Setup preserves custom and disabled entries.",
+                "Enable disabled entries in the client's MCP settings."]),
                 {"enter", "q", "esc"}, "enter / q back")
         elif choice in ("register", "uninstall"):
             if pending:
@@ -4868,18 +4873,17 @@ def _config_sessions_mcp(ui, pending, context=()):
                 continue
             removing = choice == "uninstall"
             body = ([
-                "      Remove only t-owned sessions registrations from installed clients.",
-                "      Custom registrations and permissions are preserved.",
-                "      Automatic registration stays off until t mcp install.",
-                "      Applies immediately, separately from config Save.",
+                "Remove only t-owned sessions registrations from installed clients.",
+                "Keep custom and disabled entries and existing permissions.",
+                "Automatic registration stays off until t mcp install.",
             ] if removing else [
-                "      Register sessions for installed Codex and Claude clients on this machine.",
-                "      Applies immediately, separately from config Save.",
-                "      Existing registrations and disabled settings are preserved.",
-                "      Claude lookup permissions may be added; controls retain approval.",
-                "      Reload the client afterward to load its tools."])
-            body.append('      Command: t mcp ' + ('uninstall' if removing else 'install'))
-            answer = ui.page("Uninstall MCP registrations" if removing else "Register missing MCP clients", body,
+                "Register sessions in installed Codex, Claude, Cursor, OpenCode and Ori clients.",
+                "Aider uses /run t mcp --call instead of native MCP.",
+                "Keep custom and disabled entries.",
+                "Claude lookup permissions may be added; controls retain approval."])
+            body.extend(["Applies immediately, separately from config Save.",
+                         'Command: t mcp ' + ('uninstall' if removing else 'install')])
+            answer = ui.page("Uninstall MCP registrations" if removing else "Register missing MCP clients", page_lines(body),
                 {"enter", "q", "esc"}, "enter apply now · q back",
                 primary=("enter", "APPLY NOW", "applies immediately"))
             if answer != "enter":
@@ -4890,7 +4894,6 @@ def _config_sessions_mcp(ui, pending, context=()):
             finally:
                 ui.raw()
             ui.done("MCP", "MCP setup finished" if rc == 0 else "MCP setup incomplete; check client status")
-            states = helper["status"](HOME)
 
 
 def _automatic_recovery():
@@ -8897,8 +8900,10 @@ def _install_plan(sel, probed, os_name, has_brew, headless, hosts):
             rec("app:nightr", "run", "nightr update", nightr=nightr)
         else:
             rec("app:nightr", "error", "Nightr: repair the unrecognized installation before retrying")
-    # These clients have no global hooks or provider settings for t to sync.
-    if any(s["do"] == "run" and s["step"].partition(":")[2] not in MANAGED_AGENTS for s in steps):
+    # A managed CLI may still need sessions MCP even if it has no global hooks.
+    clients = _mcp_policy()['SESSION_CLIENTS']
+    if any(s["do"] == "run" and (s["step"].startswith("app:") or clients[s["step"].partition(":")[2]])
+           for s in steps):
         rec("sync", "run", "refresh t links, hooks, and selected agent integrations")
     if sel.get("shell"):
         rec("shell", "run", "configure zsh startup and its command link (preserve existing settings)")
@@ -13309,38 +13314,8 @@ def _mcp_uninstall():
 
 def _mcp_install():
     helper = runpy.run_path(os.path.join(_t_source_root(), "libexec", "t_mcp_setup.py"))
-    marker = helper["opt_out_path"](HOME)
-    if marker.exists():
-        marker.unlink()
-    codex_status = helper["install"](os.path.join(HOME, "bin", "t"))
-    if not shutil.which("claude"):
-        return codex_status
-    return max(codex_status, _mcp_install_claude())
-
-
-def _mcp_install_claude():
-    """Register with Claude Code at user scope, via `claude mcp add` (Claude's own
-    writer — never a hand edit of the stateful ~/.claude.json). The EXPANDED path:
-    the stdio spawn does not go through a shell, so `$HOME/bin/t` would be exec'd
-    literally (the SessionStart hook command, by contrast, is run through one)."""
-    cmd = ["claude", "mcp", "add", "sessions", "-s", "user", "--",
-           os.path.join(HOME, "bin", "t"), "mcp"]
-    settings = os.path.join(HOME, ".claude", "settings.json")
-    if _mcp_registered(os.path.join(HOME, ".claude.json")):
-        print("MCP server 'sessions' is already registered (user scope)")
-        _mcp_allow_announce(settings)
-        return 0
-    try:
-        r = subprocess.run(cmd, stdin=subprocess.DEVNULL)
-    except OSError:
-        r = None
-    if r is None or r.returncode:
-        print("could not register — run by hand: %s" % " ".join(shlex.quote(c) for c in cmd),
-              file=sys.stderr)
-        return 1
-    print("registered MCP server 'sessions' (user scope) → %s mcp" % cmd[-2])
-    _mcp_allow_announce(settings)
-    return 0
+    return helper["install_clients"](os.path.join(HOME, "bin", "t"), explicit=True,
+                                     allow_claude=_mcp_allow_announce)
 
 
 def _mcp_allow_announce(settings):
@@ -13390,7 +13365,7 @@ def cmd_mcp(cfg, args):
         else:
             print("t MCP · sessions · this machine")
             for client, state in states.items():
-                print(f"  {client.title()}: {state}")
+                print(f"  {_workflow_tool_label(client)}: {state}")
             print("Configuration status only; check the client for its active connection.")
         return 1 if "Status unavailable" in states.values() else 0
     if action == "uninstall":
@@ -13987,6 +13962,8 @@ SCOPE
   User-wide catalog for this machine; no repository inference or picker.
   Select local models in t workflow → Inference & routing.
   Use --suite to select an evaluation; unavailable scores show —.
+  Use --suite openevals for published GGUF results and estimated context fit.
+  Model setup checks weekly; refresh updates public data on demand.
   Lists align model, size, provider, memory fit, readiness and benchmark score.
 
 LEARN MORE
@@ -14195,6 +14172,7 @@ Run `t help issue <verb>` for flags and arguments.
         extra = ("\nSCOPE\n  List inspects configured MCP servers on this machine, including project settings from the current checkout.\n"
                  "  List and status are read-only; --json prints structured state. Status checks t session tools.\n"
                  "  Slow inspection shows progress in a terminal. Redirected output stays static.\n"
+                 "  Codex, Claude Code, Cursor, OpenCode and Ori use MCP. Aider uses /run t mcp --call.\n"
                  "  Install preserves custom and disabled entries; uninstall removes only t-owned entries.\n"
                  "  Bare t mcp remains the stdio protocol server used by agent clients.\n"
                  "\nEXAMPLES\n  t mcp list\n  t mcp status --json\n  t mcp install\n")
@@ -15552,13 +15530,14 @@ EXAMPLES
             description="User-wide local model catalog. Explicit model selection; no repository inference. "
                         "Memory fit is estimated. Publisher benchmarks are not local measurements." +
                         (" Install reuses downloaded files and verifies a response at the requested context." if verb == "install" else ""),
-            epilog=f"EXAMPLES\n  t config models {verb}" + (" mlx-community/Qwen3.8-27B-8bit" if verb not in ("list", "refresh") else ""))
+            epilog=f"EXAMPLES\n  t config models {verb}" + (" mlx-community/Qwen3.8-27B-8bit" if verb not in ("list", "refresh")
+                  else f"\n  t config models {verb} --suite openevals --context 131072"))
         leaf.add_argument("--provider", choices=("ollama", "lmstudio", "mlx-vlm"), help="filter or select the local runtime")
         leaf.add_argument("--context", type=int, default=32768, metavar="TOKENS", help="context capacity for fit and inference; default: 32768")
         leaf.add_argument("--json", action="store_true", help="print structured artifact metadata")
         if verb in ("list", "refresh"):
             leaf.add_argument("--benchmark", metavar="DATE", help="choose a LiveBench release (YYYY-MM-DD)")
-            leaf.add_argument("--suite", choices=("swe-bench-verified-bash-only", "swe-bench-pro", "deepswe", "gpqa", "terminal-bench", "livebench-coding"), help="select one evaluation suite; default: SWE-bench Verified bash-only")
+            leaf.add_argument("--suite", choices=("swe-bench-verified-bash-only", "swe-bench-pro", "deepswe", "gpqa", "terminal-bench", "livebench-coding", "openevals"), help="select an evaluation (default: SWE-bench Pro); openevals compares published GGUF builds")
         else:
             leaf.add_argument("model_name", metavar="MODEL", help="exact artifact ID from models list")
         if verb == "install":
@@ -16138,7 +16117,10 @@ PERIODIC CHECKS
     mcp_list.add_argument('--json', action='store_true', help='print structured inventory')
     mcp_status = mcp_sub.add_parser("status", help="Show client registration and enabled state")
     mcp_status.add_argument("--json", action="store_true", help="print structured state")
-    mcp_sub.add_parser("install", help="Register missing clients; preserve existing settings")
+    mcp_sub.add_parser("install", help="Register missing clients; preserve existing settings",
+                        description="Register sessions for Codex, Claude Code, Cursor, OpenCode and Ori on this machine. "
+                                    "Preserve existing entries. Aider uses /run t mcp --call.",
+                        epilog="EXAMPLES\n  t mcp install\n  t mcp status")
     mcp_sub.add_parser("uninstall", help="Remove t-owned registrations; preserve custom servers")
     rp = sub.add_parser("__resolve", hidden=True, help="(internal) resolve a shell action for the t() shim",
         description="Internal: resolve a shell action for the t() zsh shim. Not for direct use.")

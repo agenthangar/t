@@ -81,12 +81,33 @@ def native_models(rows, catalog, provider, selected=''):
     return result
 
 
+def leaderboard(rows):
+    """Published GGUF runs are inspectable, never available/ready artifacts."""
+    return [dict(key=r['key'], model=r['model'], quant=r['quant'], suite='openevals',
+                 size=f"{r['bytes']/1e9:.1f}" if r['bytes'] else '—',
+                 estimate=f"{r['memory_bytes']/1024**3:.1f}" if r['memory_bytes'] else '—',
+                 fit=MEMORY_STATES[r['fit']]['icon'], score=f"{r['index']:.1f}",
+                 deepswe=f"{r['deepswe']:.1f}", tb21=f"{r['tb21']:.1f}") for r in rows]
+
+
 def table(models, columns=92, *, color=False, focus=None):
     """Keep each row on one line; drop the same optional columns for all rows."""
     cloud = bool(models) and all(m['fit'] == '—' for m in models)
     gap = 2 if columns >= 32 else 1
     mark = [('mark', '', 1)] if columns >= 24 else []
-    if cloud and columns >= 52:
+    if models and models[0].get('suite') == 'openevals':
+        rest = [('fit', 'MEM' if columns >= 32 else 'M', 3 if columns >= 32 else 1),
+                ('score', 'INDEX', 5)]
+        if columns >= 55:
+            rest[1:1] = [('deepswe', 'DEEPSWE', 7), ('tb21', 'TB2.1', 5)]
+        if columns >= 64:
+            rest.insert(0, ('size', 'GB', 5))
+        if columns >= 80:
+            rest.insert(1, ('estimate', 'EST GiB', 7))
+        space = columns - sum(n + gap for _, _, n in rest)
+        quant = min(16, max(5, space // 2), max(len(m['quant']) for m in models))
+        specs = [('model', 'MODEL', max(1, space - gap - quant)), ('quant', 'QUANT', quant), *rest]
+    elif cloud and columns >= 52:
         specs = [*mark, ('model', 'MODEL', max(10, columns - 48)),
                  ('description', 'DETAILS', 18), ('provider', 'PROVIDER', 9), ('score', 'SCORE', 5)]
     elif columns >= 52:
@@ -117,7 +138,7 @@ def table(models, columns=92, *, color=False, focus=None):
             if markers and key in ('fit', 'ready') and value in MARKERS:
                 normal = 97 if record['key'] == focus else 39
                 value = f'\033[{MARKERS[value]}m{value}\033[{normal}m'
-            parts.append(pad + value if key in ('size', 'score') or key in BENCHMARK_COLUMNS else value + pad)
+            parts.append(pad + value if key in ('size', 'estimate', 'score', 'tb21') or key in BENCHMARK_COLUMNS else value + pad)
         return (' ' * gap).join(parts).rstrip()
     return (line({key: title for key, title, _ in specs}),
             {m['key']: line(dict(m, mark='★' if m.get('selected') else ''), color) for m in models})
@@ -143,6 +164,10 @@ def marker_legend(label, entries, columns, color=False):
 
 
 def legend(models, suite='', *, columns=120, color=False):
+    if suite == 'openevals':
+        return [*marker_legend('Memory', MEMORY_STATES, columns, color),
+                'Index: mean of DeepSWE-113 and Terminal-Bench 2.1 · Pi · llama.cpp',
+                'GGUF comparison only · Estimated memory fit, not local measurements.']
     if models and all(m['fit'] == '—' for m in models):
         return ['★ selected · — not applicable / no sourced benchmark']
     versions = list(dict.fromkeys(m.get('evidence', '') for m in models if m.get('evidence')))
@@ -155,7 +180,7 @@ def legend(models, suite='', *, columns=120, color=False):
 
 def lines(models, suite='', columns=100):
     header, rows = table(models, columns)
-    return [header, *rows.values(), '', *legend(models, suite)]
+    return [header, *rows.values(), '', *legend(models, suite, columns=columns)]
 
 
 def benchmark_summaries():

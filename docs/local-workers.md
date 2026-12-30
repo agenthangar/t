@@ -188,6 +188,8 @@ workflow selection remains staged until Save.
 ```sh
 t workflow
 t config models list --suite swe-bench-pro
+t config models refresh --suite openevals
+t config models list --suite openevals --context 131072
 t config models show mlx-community/Qwen3.8-27B-8bit
 t config models install mlx-community/Qwen3.8-27B-8bit --yes
 t config models measure mlx-community/Qwen3.8-27B-8bit
@@ -195,9 +197,27 @@ t config models measure mlx-community/Qwen3.8-27B-8bit
 
 `list` and `show` are read-only and never start inference or open a picker.
 `--provider lmstudio|ollama` filters or disambiguates artifacts. All commands
-accept `--json` and `--context TOKENS` (default 32768). `refresh` updates the existing public Ollama/LiveBench metadata
-cache; curated MLX identities and publisher scores ship with t and are not scraped
-or silently replaced. Model installation pins the current Hugging Face commit,
+accept `--json` and `--context TOKENS` (default 32768). `refresh` updates public
+Ollama/LiveBench and OpenEvals metadata. Curated MLX identities and publisher
+scores ship with t.
+
+Choose **Coding leaderboard** in the local model picker to compare published
+[OpenEvals](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard)
+llama.cpp builds. The picker checks on first use and after seven days. It
+fetches public metadata only, keeps the last good comparison offline, and waits
+an hour after a failed automatic check. **Refresh leaderboard** or
+`t config models refresh --suite openevals` retries immediately.
+
+The index averages DeepSWE-113 and Terminal-Bench 2.1 with Pi. Open a row
+to see the evaluated quantization, reasoning effort, serving hardware and
+source revision. These GGUF results are comparison-only; they never change
+the selected model or imply readiness of a managed MLX artifact. Memory
+fit uses a rough allowance of 1.2× file size plus 4 GiB per 32K tokens,
+with the tighter of 80% RAM and 90% accelerator memory as the budget.
+Try `--context 65536` or `--context 131072` to compare estimates. A fit
+does not establish native context support or measured performance.
+
+Model installation pins the current Hugging Face commit,
 resumes partial downloads and verifies published LFS SHA-256 checksums. A receipt
 is written only after every selected file is complete. Downloaded and inference
 verified are separate states. The workflow model overview shows status, file size,

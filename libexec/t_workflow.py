@@ -1567,13 +1567,25 @@ CONTEXT_USE_GUIDANCE = (
 )
 
 
+def discovery_guidance(tool):
+    if tool == 'aider':
+        return (
+            "Session discovery: Aider has no native MCP client. For session questions, ask the user to run "
+            "`/run t mcp --call find_sessions '{\"query\":\"TOPIC\"}'` and "
+            "`/run t mcp --call list_sessions '{\"all_hosts\":true}'`, then verify a candidate with "
+            "`/run t mcp --call session_detail '{\"session\":\"SLOT\"}'`. "
+            "Use the returned results, not guesses from branches. Discovery is read-only; "
+            "use session controls only for user-requested actions with explicit targets.")
+    return SESSION_DISCOVERY_GUIDANCE
+
+
 def _stage_text(policy, tool='codex', design_source=None):
     if not policy['enabled']:
         return ('The entire workflow is disabled for this scope. Do not require '
                 'these stages or delegation solely because of t preferences. Do not apply inherited '
                 't workflow instructions, behavior preferences or custom Markdown for this scope; '
                 'follow the task and repository rules.')
-    parts = [SESSION_DISCOVERY_GUIDANCE, CONTEXT_USE_GUIDANCE]
+    parts = [discovery_guidance(tool), CONTEXT_USE_GUIDANCE]
     if tool == 'opencode' and 'opencode_inference' in policy:
         parts.append(opencode_inference()['instructions'](policy['opencode_inference']))
     if 'inference' in policy:
@@ -1738,7 +1750,7 @@ def fallback(tool='codex'):
         'Load only that resolved workflow; do not enumerate other repository policies. '
         'If resolution fails, report it and follow the task and repository rules without guessing a scope.') + (
         '\n\nFor an enabled resolved workflow, follow this session-discovery guidance:\n'
-        + SESSION_DISCOVERY_GUIDANCE) + '\n' + END
+        + discovery_guidance(tool)) + '\n' + END
 
 
 def resolve_context(document, cwd=None, tool='codex', common_dir=None):

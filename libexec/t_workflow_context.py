@@ -15,6 +15,8 @@ def resolved_context(tool, cwd):
     w = runpy.run_path(str(Path(__file__).with_name('t_workflow.py')))
     document, saved = w['load']()
     if saved is None:
+        if tool == 'aider':
+            return w['discovery_guidance'](tool), None
         return '', None
     resolved = w['resolve_context'](document, cwd, tool)
     text = resolved['text']

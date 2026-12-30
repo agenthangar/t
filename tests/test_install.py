@@ -32,6 +32,7 @@ def _probed(**kw):
 
 def test_install_agents_table_is_complete(t_mod):
     assert t_mod.INSTALL_AGENTS == ("claude", "codex", "cursor", "opencode", "aider", "ori")
+    assert set(t_mod._mcp_policy()['SESSION_CLIENTS']) == set(t_mod.INSTALL_AGENTS) == set(t_mod.WORKFLOW_TOOLS)
     for a in t_mod.INSTALL_AGENTS:
         spec = t_mod._INSTALL_AGENTS[a]
         assert spec["bin"] and spec["label"]
@@ -190,6 +191,14 @@ def test_install_result_collects_checked_toggles(t_mod):
 
 
 # ─── the plan ──────────────────────────────────────────────────────────────────
+
+def test_installing_an_mcp_client_alone_schedules_registration(t_mod):
+    """Managed CLIs can be installed long after t's initial setup."""
+    for agent in set(t_mod.INSTALL_AGENTS) - {'aider'}:
+        sel = dict(install=[agent], login=[], update=False, hosts=[])
+        steps = t_mod._install_plan(sel, {}, 'linux', False, True, [])
+        assert [s['step'] for s in steps if s['do'] == 'run'] == ['install:' + agent, 'sync']
+
 
 def test_install_plan_full_matrix(t_mod):
     probed = _probed(claude=("2.1", True), codex=("0.15", False))
