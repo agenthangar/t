@@ -570,7 +570,8 @@ def validate_runners(value):
             raise ValueError('SSH runner weight must be auto or an integer from 1 to 4')
         for key in ('cache_scope', 'source_cache_scope'):
             if key in target:
-                validate_name(target[key])
+                if validate_name(target[key]).lower() == 'off':
+                    raise ValueError(f'omit {key} to disable reuse; off is reserved')
         capabilities = target['capabilities']
         if not isinstance(capabilities, list) or len(capabilities) > 32:
             raise ValueError('runner capabilities must be a list with at most 32 entries')

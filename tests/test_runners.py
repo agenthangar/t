@@ -222,6 +222,8 @@ def test_start_concurrent_ssh_and_failure_cleanup(runners, monkeypatch, tmp_path
         calls.append(command)
         if command.startswith('uname'):
             return 'Linux\nx86_64\n'
+        if command.startswith('python3 -c'):
+            return 'result.json\noutput.log\n'
         return ''
     monkeypatch.setattr(r, '_ssh', ssh)
     def run(args, **kw):
@@ -229,7 +231,7 @@ def test_start_concurrent_ssh_and_failure_cleanup(runners, monkeypatch, tmp_path
         if args[0] == 'scp' and ':/' in args[-2]:
             path = Path(args[-1])
             if path.name == 'result.json':
-                current=r.status(path.parents[1].name)['targets'][path.parent.name]
+                current=r.status(path.parents[2].name)['targets'][path.parents[1].name]
                 path.write_text(json.dumps(command_result(current)))
             elif path.name == 'output.log':
                 path.write_text('test failed')
@@ -289,6 +291,71 @@ def test_ssh_failed_start_does_not_wait_for_command_deadline(runners, tmp_path, 
     assert t['status'] == expected and t['exit_code'] == 1
     assert bool(t.get('cleaned')) == (expected == 'error')
     assert any(c.startswith('nohup') for c in calls) == (failure != 'upload')
+
+
+def test_cleanup_skips_live_upload_but_removes_abandoned_source(runners, tmp_path, monkeypatch):
+    r = runners
+    commands = []
+
+    def ssh(host, command, **kw):
+        commands.append(command)
+        return 'Linux\nx86_64\n' if command.startswith('uname') else ''
+
+    def upload(target, directory, name):
+        current = r.cleanup(directory.name)
+        assert current['targets'][name]['status'] == 'uploading'
+        assert (directory / 'snapshot.tar').is_file()
+        assert not any(c.startswith(('python3', 'rm -rf')) for c in commands)
+        r.cancel(directory.name)
+        assert not any(' cancel ' in c for c in commands)  # No helper is ready yet.
+
+    monkeypatch.setattr(r, '_ssh', ssh)
+    monkeypatch.setattr(r, '_helper', lambda: SimpleNamespace(create_snapshot=fake_snapshot))
+    monkeypatch.setattr(r, '_upload', upload)
+    result = r.start(tmp_path, config(), ['true'])
+    assert result['targets']['worker']['status'] == 'cancelled'
+    assert result['targets']['worker']['cleaned']
+    assert not any(c.startswith('nohup') for c in commands)
+
+    interrupted, directory, target = receipt(r, tmp_path, status='uploading')
+    (directory / 'snapshot.tar').write_bytes(b'uncommitted')
+    commands.clear()
+    recovered = r.cleanup(interrupted['id'])['targets']['worker']
+    assert recovered['status'] == 'error' and recovered['cleaned']
+    assert commands == ['rm -rf -- ' + target['remote_path']]
+    assert not (directory / 'snapshot.tar').exists()
+
+
+def test_interrupted_evidence_download_is_recoverable(runners, tmp_path, monkeypatch):
+    r = runners
+    value, directory, target = receipt(r, tmp_path, status='running')
+    target['dispatched'] = True
+    r._save(value, directory)
+    removed = []
+
+    def ssh(host, command, **kw):
+        if command.startswith('rm -rf'):
+            removed.append(command)
+        return 'result.json\noutput.log\n'
+
+    def download(argv, **kw):
+        path = Path(argv[-1])
+        if path.name == 'result.json':
+            r._write(path, command_result(target, 'succeeded', 0))
+        else:
+            path.write_text('partial' if disconnect else 'complete')
+            if disconnect:
+                raise r.RunnerError('connection lost')
+
+    monkeypatch.setattr(r, '_ssh', ssh)
+    monkeypatch.setattr(r, '_run', download)
+    disconnect = True
+    pending = r.cleanup(value['id'])['targets']['worker']
+    assert not removed and pending['status'] == 'running' and pending.get('cleanup_error')
+    assert not (directory / 'worker/output.log').exists()
+    disconnect = False
+    assert r.cleanup(value['id'])['status'] == 'succeeded'
+    assert len(removed) == 1 and r.logs(value['id'])['worker'] == 'complete'
 
 
 def test_ssh_progress_requires_matching_identity_and_capacity(runners, tmp_path, monkeypatch):

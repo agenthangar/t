@@ -54,6 +54,8 @@ def test_timing_graph_uses_two_scales_without_changing_evidence(inspection, t_mo
         assert 'CPU 7.00s' in plain and '1.0 MiB' in plain
     monkeypatch.setenv('NO_COLOR', '1')
     assert '\033' not in m.render(report, style=t_mod.Style(True))
+    report['targets'][0]['timings']['execute'] = .4
+    assert 'Execute   0.40s · <1%' in m.render(report, width=36)
 
 
 def test_active_slots_fifo_color_and_historical_times(inspection, t_mod, monkeypatch):
@@ -72,6 +74,14 @@ def test_active_slots_fifo_color_and_historical_times(inspection, t_mod, monkeyp
         assert '2 running · 2 waiting' in plain and '\033[33mqueued #1' in rendered
         assert plain.index('queued #1') < plain.index('queued #2')
         assert 'older' in plain and ID in plain
+    # Workflow aliases may share one SSH account, or use the same display
+    # name for different accounts. Keep their capacities and positions distinct.
+    accounts = [{**job, 'host': 'runner-a'}, {**older, 'host': 'runner-a', 'target': 'tools'},
+                {**older, 'host': 'runner-b'}]
+    text = '\n'.join(m.active_lines(accounts, t_mod._table_lines, t_mod.Style(False), 160))
+    assert 'tools, worker (runner-a) · ███░' in text
+    assert 'worker (runner-b) · ████' in text
+    assert text.count('slots free') == 2
     rows = '\n'.join(m.history_lines([receipt, {**receipt, 'timings': {'total': 3.75}}],
                                      t_mod._table_lines, t_mod.Style(False)))
     assert 'ELAPSED' in rows and '3.8s' in rows and '—' in rows

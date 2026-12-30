@@ -28,6 +28,7 @@ def test_ssh_weight_and_cache_scope_are_optional_and_ssh_only(workflow):
         assert workflow.validate_runners(value) == value
     for change in (dict(weight=True), dict(weight=0), dict(weight=5), dict(weight='2'),
                    dict(cache_scope='../shared'), dict(cache_scope=''), dict(cache_scope=None),
+                   dict(cache_scope='off'), dict(source_cache_scope='OFF'),
                    dict(source_cache_scope=True), dict(source_cache_scope=''), dict(source_cache_scope='a/b')):
         invalid = copy.deepcopy(value)
         invalid['targets']['mini'].update(change)

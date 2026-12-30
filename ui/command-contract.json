@@ -6178,10 +6178,12 @@
         "action"
       ],
       "renderer": "plain",
-      "scope": "start snapshots the registered current checkout; other verbs use local run UUID",
+      "scope": "Recover a local run UUID or all jobs. Skip live controllers, remove abandoned SSH uploads, and keep remote evidence until download succeeds.",
       "confirmation": "none",
       "tests": [
-        "tests/test_workflow_runners.py::test_runner_cli_contract"
+        "tests/test_workflow_runners.py::test_runner_cli_contract",
+        "tests/test_runners.py::test_cleanup_skips_live_upload_but_removes_abandoned_source",
+        "tests/test_runners.py::test_interrupted_evidence_download_is_recoverable"
       ],
       "modes": {
         "default": {

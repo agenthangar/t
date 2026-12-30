@@ -213,28 +213,37 @@ def receipt_summary(receipt, style):
 
 def active_lines(jobs, table, style, width=None):
     """Roll up the newest account-wide sample; individual rows are local observations."""
-    samples, rows = {}, []
+    samples, aliases, hosts, grouped = {}, {}, {}, []
     now = time.time()
     for item in jobs:
+        if item.get('host'):
+            hosts.setdefault(item['target'], set()).add(item['host'])
+    for item in jobs:
         name, state = item['target'], item['status']
+        account = item.get('host', name)
+        if len(hosts.get(name, ())) > 1 and 'host' in item:
+            name += f' ({account})'
         info = _scheduler(item.get('scheduler'))
         observed = item['observed_at']
         if info:
-            if name not in samples or observed > samples[name][0]:
-                samples[name] = observed, info
+            aliases.setdefault(account, set()).add(name)
+            if account not in samples or observed > samples[account][0]:
+                samples[account] = observed, info
             if state == 'queued' and info['position']:
                 state += f" #{info['position']}"
         elif item['provider'] in ('ssh', 'github'):
             state += f" (reported {max(0, int(now - observed))}s ago)"
         minutes, seconds = divmod(item['elapsed_seconds'], 60)
         age = f'{minutes}m {seconds:02d}s' if minutes else f'{seconds}s'
-        rows.append((name, state, str(info.get('weight', '—')), age,
-                     Path(item['worktree']).name, shlex.join(item['command']), item['id'] or str(item['pid'])))
-    lines = [f"{name} · {_capacity(info, style, observed)}" for name, (observed, info) in sorted(samples.items())]
+        row = (name, state, str(info.get('weight', '—')), age, Path(item['worktree']).name,
+               shlex.join(item['command']), item['id'] or str(item['pid']))
+        grouped.append(((account, item['status'] == 'queued', info.get('position', 0)), row))
+    lines = [f"{', '.join(sorted(aliases[account]))} · {_capacity(info, style, observed)}"
+             for account, (observed, info) in sorted(samples.items())]
     if lines:
         lines.append('')
-        rows.sort(key=lambda row: (row[0], row[1].startswith('queued'),
-                                   int(row[1][8:]) if row[1].startswith('queued #') else 0))
+        grouped.sort(key=lambda pair: pair[0])
+    rows = [row for _, row in grouped]
     headings = ('TARGET', 'STATUS', 'SLOTS', 'AGE', 'WORKTREE', 'COMMAND', 'ID / PID')
     formatted = table(headings, rows, width=width)
     if formatted and formatted[0].startswith('  TARGET:'):
@@ -256,9 +265,14 @@ def _chart(total, timing, width, style, no_start):
         return []
     outside = total - execute
     span = min(76, width)
-    filled = round(span * execute / total)
+    share = execute / total
+    filled = round(span * share)
+    percent = f'{share:.0%}'
+    if 0 < execute < total:
+        filled = min(span - 1, max(1, filled))
+        percent = '<1%' if share < .01 else '>99%' if share > .99 else percent
     lines = [_paint(style, 'g', '█' * filled) + _paint(style, 'c', '░' * (span - filled)),
-             _paint(style, 'g', f'Execute   {execute:.2f}s · {execute/total:.0%}', True)
+             _paint(style, 'g', f'Execute   {execute:.2f}s · {percent}', True)
              if not no_start else _paint(style, 'w', 'Command did not start')]
     if outside < .005:
         return lines
@@ -318,8 +332,8 @@ def _performance(item, result, width, style):
                 continue
             value = _paint(style, 'c', f'{timing[key]:.2f}s')
             if key == 'upload' and 'transfer_bytes' in item:
-                suffix = ' delta' if item.get('transfer') == 'delta' else ''
-                value += f" ({item['transfer_bytes']/2**20:.1f} MiB{suffix})"
+                mode = ' ' + item['transfer'] if item.get('transfer') else ''
+                value += f" ({item['transfer_bytes']/2**20:.1f} MiB{mode})"
             parts.append(f"{key.replace('_', ' ')} {value}")
         if label == 'Work' and queue and 'execute' in timing:
             parts.append(f"{queue['weight']}/{queue['capacity']} slots")

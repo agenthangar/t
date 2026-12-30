@@ -122,7 +122,8 @@ either or both keys on a trusted SSH target. For example:
   The helper verifies the expected archive and manifest hashes, paths, modes
   and file contents before execution. A mismatch fails the job.
 
-Scope names follow the target-name rules. Sharing is limited to linked
+Scope names follow the target-name rules, with `off` reserved. Omit the key
+to disable a cache. Sharing is limited to linked
 worktrees of the same repository on the same controller and the same runner
 account. Use separate scopes for separate trust groups. Removing a key stops
 future use; it does not erase prior data. To purge existing data, remove the
@@ -215,8 +216,9 @@ caches or test-created credentials.
 The active list reads receipts and the current user’s local process table. It groups test workers under their parent and shows direct pytest, smoke and design commands in registered checkouts and worktrees. Recognizable foreground Docker test clients appear under their worktree. Remote state is the last local observation. Unknown means execution could not be confirmed. Add `--json` for structured rows.
 
 `runs list` includes elapsed time for measured runs. With `--active`, `███░`
-means three of four slots are occupied. The summary counts all participating
-jobs observed on that account; the rows identify jobs known locally. `queued #1`
+means three of four slots are occupied. Targets that resolve to the same SSH
+destination share a summary. It counts participating jobs observed on that
+account; the rows identify jobs known locally. `queued #1`
 is next in line. The report age shows how recently the controller observed
 the runner. `runs inspect` shows the selected job's wait time and slot request.
 
@@ -242,10 +244,12 @@ can inspect or request cancellation while start is waiting. Ctrl-C requests
 cancellation for started targets and returns 130. If termination cannot be
 confirmed, the receipt reports unknown state rather than a false cancellation.
 
-After a controller exits unexpectedly, `runs cleanup RUN_UUID` recovers completed
-remote results while retaining active jobs. If preparation stopped before a target
-was dispatched, use `t runners runs cancel RUN_UUID` followed by
-`t runners runs cleanup RUN_UUID` to release its recorded source resources.
+After a controller exits unexpectedly, `t runners runs cleanup RUN_UUID`
+recovers completed remote results, skips live controllers and removes an
+abandoned SSH upload that never reached dispatch. An interrupted download
+retains the remote bundle for another cleanup attempt. For a job still in
+preparation, use `t runners runs cancel RUN_UUID` followed by
+`t runners runs cleanup RUN_UUID` to release recorded source resources.
 
 ## Privacy, lifecycle and provider choice
 
