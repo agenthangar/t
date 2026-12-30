@@ -76,14 +76,34 @@ def _valid_record(data):
             and all(isinstance(data.get(key), (int, float)) for key in ('created', 'updated')))
 
 
+def _live_dir(directory):
+    return directory / ('.live-' + hashlib.sha256(socket.gethostname().encode()).hexdigest())
+
+
 def records(sid, folder=None, now=None, *, display=False):
     if not sid or sid == '-':
         return []
     now = time.time() if now is None else now
     found = []
     directory = (Path(folder) if folder else root()) / hashlib.sha256(sid.encode()).hexdigest()
+    live = _live_dir(directory)
+    if display and live.is_dir():
+        for index in live.glob('*.index'):
+            try:
+                visible, ready = _indexed_status(index, now)
+            except OSError:
+                continue
+            found.extend(visible)
+            if ready:
+                found.append(ready)
+        found.sort(key=lambda item: (not item['active'], item['created'], item['id']))
+        return [display_record(item) for item in found]
     for path in directory.glob('*.json'):
         try:
+            # Older writers only attach a snapshot when observation ends.
+            # Keep their small live records visible without loading bulky history.
+            if display and path.stat().st_size > 8192:
+                continue
             data = json.loads(path.read_text())
             if not _valid_record(data):
                 continue
@@ -147,18 +167,6 @@ def _observer_alive(pid):
         return False
 
 
-def _read_index(index):
-    try:
-        data = json.loads(index.read_text())
-        if (isinstance(data, dict) and isinstance(data.get('generation'), str)
-                and isinstance(data.get('observers'), dict)):
-            return data['generation'], data['observers']
-    except (FileNotFoundError, ValueError):
-        pass
-    # A replacement cache must accept *all* existing observers on their next tick.
-    return uuid.uuid4().hex, {}
-
-
 def pane_status(sid, transport, pane, pid, *, observer=None):
     """Project only current observers and the latest result, never retained manifests.
 
@@ -166,29 +174,47 @@ def pane_status(sid, transport, pane, pid, *, observer=None):
     A start and a bounded watch have independent lifetimes but describe one job.
     """
     folder = root() / hashlib.sha256(sid.encode()).hexdigest()
-    owner = json.dumps([socket.gethostname(), transport, pane, pid])
-    index = folder / ('.pane-' + hashlib.sha256(owner.encode()).hexdigest())
-    generation, items = _read_index(index)
+    owner = json.dumps([transport, pane, pid])
+    index = _live_dir(folder) / (hashlib.sha256(owner.encode()).hexdigest() + '.index')
+    if observer:
+        index.parent.mkdir(mode=0o700, exist_ok=True)
+    return _indexed_status(index, time.time(), observer)
+
+
+def _indexed_status(index, now, observer=None):
+    try:
+        items = json.loads(index.read_text())
+        if not isinstance(items, dict):
+            raise ValueError('invalid watcher index')
+    except (FileNotFoundError, ValueError):
+        items = {}
+    # Keep the flat record format readable by already-running older watchers.
+    generation = items.pop('_generation', None)
     update = observer.data if observer else None
     if update:
-        # Only absence from the same cache means deliberate retirement. Keeping
-        # the registration on the observer avoids a growing list of retired IDs.
+        # Only absence from the same cache means deliberate retirement. A
+        # replacement cache must accept every live observer on its next tick.
+        if not isinstance(generation, str):
+            generation = uuid.uuid4().hex
         if observer.generation == generation and update['id'] not in items:
             return None
         entry = {key: update[key] for key in
                  ('id', 'kind', 'run_id', 'created', 'updated', 'state', 'active')}
         items[entry['id']] = dict(entry, observer_pid=os.getpid(),
                                   observed_ns=observer.probe_ns or observer.created_ns)
-    now = time.time()
     retained, visible, ready = {}, [], None
     for item in items.values():
-        if (not _valid_record(item) or not isinstance(item.get('run_id'), str)
-                or not isinstance(item.get('observed_ns'), int)):
+        if not _valid_record(item) or not isinstance(item.get('run_id'), str):
             continue
         if update and item['id'] != update['id'] and item['run_id'] == update['run_id']:
+            # A passive wait may have read "running" just before the owner
+            # finished. Don't let its first lease overwrite that newer result.
+            if update['active'] and item.get('state') == 'result ready' and update['created'] <= item['updated']:
+                return None
             # A runner ID is immutable. A PR head can be rerun while an earlier
             # GitHub request is in flight: its result cannot cover newer observers.
-            covered = observer.probe_ns is None or item['observed_ns'] <= observer.probe_ns
+            observed = item.get('observed_ns', 0)
+            covered = observer.probe_ns is None or (isinstance(observed, int) and observed <= observer.probe_ns)
             if not item.get('active') or (update['state'] == 'result ready' and covered):
                 continue
         age = now - item['updated']
@@ -206,7 +232,8 @@ def pane_status(sid, transport, pane, pid, *, observer=None):
             ready = None
         if ready:
             retained[ready['id']] = ready
-        _write(index, {'generation': generation, 'observers': retained})
+        retained['_generation'] = generation
+        _write(index, retained)
         observer.generation = generation
     # Keep a single publisher per run; a second observer takes over if the
     # first one times out, crashes, or stops while the job is still running.
@@ -226,6 +253,7 @@ class Activity:
         self.local = helper('t_local_status') if self.identity and self.identity.get('socket') else None
         self.stop = threading.Event()
         self.thread = None
+        self.last_check = None
         self.cache_warning = False
         self.generation = self.probe_ns = None
         self.created_ns = time.monotonic_ns()
@@ -241,32 +269,53 @@ class Activity:
                 folder.mkdir(parents=True, exist_ok=True, mode=0o700)
                 if not probe:
                     _write(folder / (self.data['id'] + '.json'), self.data)
-                if self.local:
-                    # Concurrent watches may finish together. Serialize the aggregate
-                    # read and publish so an older "active" label cannot win.
-                    fd = os.open(folder / '.status.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-                    try:
-                        fcntl.flock(fd, fcntl.LOCK_EX)
-                        self.publish_status(probe=probe)
-                    finally:
-                        os.close(fd)
+                if state == 'stopped' and self.generation is None:
+                    return  # A passive wait owns no lease to release.
+                # Serialize the index update and publication so an older
+                # "active" label cannot win when multiple watches finish.
+                fd = os.open(folder / '.status.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                    self.publish_status(probe=probe)
+                finally:
+                    os.close(fd)
             except OSError as exc:
                 if not self.cache_warning:
                     print(f't watch: activity display unavailable: {exc}', file=sys.stderr)
                     self.cache_warning = True
+
+    def _pane(self, *, update=False):
+        return pane_status(self.data['session_id'], self.data.get('socket'), self.data.get('pane'),
+                           self.data.get('pane_pid'), observer=self if update else None)
+
+    def follow(self):
+        """A receipt poll can renew its own lease, or follow a live publisher."""
+        if not self.identity or self.stop.is_set():
+            return
+        now = time.time()
+        if self.last_check is not None and 0 <= now - self.last_check < 2:
+            return
+        self.last_check = now
+        if 'updated' not in self.data:
+            try:
+                visible, _ = self._pane()
+                if any(item['active'] and item['run_id'] == self.data['run_id'] for item in visible):
+                    return
+            except OSError:
+                pass  # update handles unavailable displays without failing the wait.
+        self.update('watching ' + self.data['kind'])
 
     def publish_status(self, *, probe=False):
         if probe:
             # Register the poll before sending it. A peer's older result can
             # arrive before our next heartbeat, even after we see a rerun.
             self.probe_ns = time.monotonic_ns()
-        status = pane_status(self.data['session_id'], self.data['socket'], self.data['pane'],
-                             self.data['pane_pid'], observer=self)
+        status = self._pane(update=True)
         if status is None:
-            self.local = None  # Superseded; keep the individual receipt only.
+            self.stop.set()  # Superseded; keep the individual receipt only.
             return
-        if probe:
-            return  # No change to the durable receipt, label or heartbeat deadline.
+        if probe or not self.local:
+            return
         visible, ready = status
         if self.data['active'] and any(item['run_id'] == self.data['run_id'] and item['id'] != self.data['id']
                                        for item in visible):
@@ -291,7 +340,7 @@ class Activity:
                     snapshot=(result or {}).get('snapshot'), head=(result or {}).get('head'))
 
     def start(self):
-        if self.thread is not None:
+        if self.thread is not None or not self.identity:
             return self
         self.update('watching ' + self.data['kind'])
         def heartbeat():
@@ -302,18 +351,22 @@ class Activity:
         return self
 
 
-def wait(read, timeout=60, progress=None, activity=None, interval=1):
+def wait(read, timeout=60, progress=None, activity=None, interval=1, *, receipt=False):
     if type(timeout) is not int or not 1 <= timeout <= 3600:
         raise ValueError('watch timeout must be 1..3600 seconds')
     deadline, previous = time.monotonic() + timeout, None
     result = None
     try:
-        if activity:
+        if activity and not receipt:
             activity.start()
         while True:
             result = read()
+            if receipt and activity and result.get('status') not in TERMINAL:
+                activity.follow()
             if progress:
-                signature = json.dumps(result, sort_keys=True, default=str)
+                # watch_reader returns the same immutable receipt until it
+                # changes. Don't serialize its manifest to compare progress.
+                signature = result if receipt else json.dumps(result, sort_keys=True, default=str)
                 if signature != previous:
                     progress(result)
                 previous = signature
@@ -338,10 +391,10 @@ def runner(job_id, timeout=60, progress=None, next_step=''):
     remote = PR_RUN.fullmatch(job_id)
     if remote:
         return github(remote[1], int(remote[2]), remote[3], timeout, progress, next_step)
-    runners = helper('t_runners')
-    receipt = runners['status'](job_id)
+    read = helper('t_runners')['watch_reader'](job_id)
+    receipt = read()
     kind = 'local tests' if all(target.get('type') == 'local' for target in receipt['targets'].values()) else 'remote checks'
-    return wait(lambda: runners['status'](job_id), timeout, progress, Activity(job_id, kind, next_step))
+    return wait(read, timeout, progress, Activity(job_id, kind, next_step), receipt=True)
 
 
 def github(repository, number, sha, timeout=60, progress=None, next_step=''):

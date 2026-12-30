@@ -57,7 +57,7 @@ def check_evidence(receipt, current, expected=None):
         raise ValueError('missing, failed or stale smoke evidence; rerun scripts/local_smoke.py')
     for name, spec in expected.items():
         target = targets[name]
-        identity = ('type', 'host', 'repository', 'label')
+        identity = ('type', 'host', 'repository', 'label', 'cache_scope', 'source_cache_scope', 'weight')
         if (any(target.get(k) != spec.get(k) for k in identity)
                 or target.get('snapshot_id') != tested['id']
                 or target.get('status') != 'succeeded' or target.get('exit_code') != 0):
