@@ -671,7 +671,11 @@ absent or changed evidence stays Not measured.
 
 `t mcp status [--json]` is read-only client configuration inspection.
 `t mcp install` adds missing registrations, preserving existing disabled/custom entries.
-`t mcp uninstall` removes only t-owned stdio registrations through client writers,
+The installer and agent sync cover Codex, Claude Code, Cursor CLI, OpenCode
+and Ori Code. Stock Aider receives `/run t mcp --call` guidance via `--read`.
+New installable agents require an explicit adapter and isolated installer test.
+`t mcp uninstall` removes only exact t-owned stdio registrations using client
+writers where available, or a guarded edit of the user configuration. It
 preserves permissions and custom entries, and persists an automatic-registration
 opt-out until explicit install. These commands never select or update remote hosts.
 Bare `t mcp` remains the stdio protocol; legacy flags including `--install` remain

@@ -89,7 +89,7 @@ valid_source() {
         libexec/t_dev.py libexec/t_runtime.py libexec/t_runtime_dispatch.py libexec/t_progress.py libexec/t_shell_setup.py libexec/t_channel.py libexec/t_onboarding.py libexec/t_discovery.py \
         libexec/t_toml.py libexec/t_codex_socket.py libexec/vendor/SHA256SUMS libexec/vendor/tomli-LICENSE libexec/vendor/tomli/__init__.py libexec/vendor/tomli/_parser.py libexec/vendor/tomli/_re.py libexec/vendor/tomli/_types.py libexec/vendor/tomli/py.typed \
         libexec/t_workflow.py libexec/t_workflow_install.py libexec/t_workflow_context.py libexec/t_design_system.py libexec/t_workflow_sync.py libexec/t_issue.py libexec/t_issue_policy.txt libexec/t_resume_source.py libexec/t_lifecycle.py libexec/t_managed_agent.py libexec/t_opencode_workflow.py libexec/t_opencode_inference.py libexec/t_codex_store.py libexec/t_codex_ownership.py libexec/t_history.py libexec/t_candidates.py libexec/t_config_path.py libexec/t_session_cache.py libexec/t_cache_file.py libexec/t_cache_rollout.py libexec/t_cache_session_restart.py libexec/t_live_inventory.py libexec/t_session_scope.py libexec/t_session_discovery.py libexec/t_session_details.py libexec/t_picker_filters.py libexec/t_picker_viewport.py libexec/t_picker_theme.py libexec/t_repos.py \
-        libexec/t_local_worker.py libexec/t_local_setup.py libexec/t_local_models.py libexec/t_local_inference.py libexec/t_offline.py libexec/mlx-models.json libexec/local-models.json libexec/t_mcp_setup.py \
+        libexec/t_local_worker.py libexec/t_local_setup.py libexec/t_local_models.py libexec/t_local_inference.py libexec/t_offline.py libexec/mlx-models.json libexec/local-models.json libexec/t_mcp_setup.py libexec/t_mcp_policy.py \
         libexec/t_runners.py libexec/t_runner_job.py libexec/t_watch.py share/runners/broker.yml share/runners/sweeper.yml \
         libexec/t_share.py libexec/t_share_sessions.py \
         libexec/t_share_context.py libexec/t_share_flow.py libexec/t_share_launch.py libexec/t_share_ui.py zsh/share.zsh \
@@ -345,28 +345,6 @@ review_notice(registered or command)
 PY
 }
 
-install_claude_mcp() {
-    [[ -z "${T_NO_MCP:-}" && ! -e "${XDG_CONFIG_HOME:-$HOME/.config}/t/mcp-disabled" ]] || return 0
-    command -v claude >/dev/null 2>&1 || return 0
-    python3 - "$HOME/.claude.json" <<'PY' && return 0
-import json, sys
-try:
-    with open(sys.argv[1], encoding="utf-8") as file:
-        data = json.load(file)
-except OSError:
-    sys.exit(1)
-except ValueError:
-    sys.exit(0)
-servers = data.get("mcpServers") if isinstance(data, dict) else None
-sys.exit(0 if isinstance(servers, dict) and "sessions" in servers else 1)
-PY
-    if command claude mcp add sessions -s user -- "$HOME/bin/t" mcp >/dev/null 2>&1; then
-        echo "Registered Claude MCP server 'sessions'"
-    else
-        echo "t install: Claude MCP registration failed; run: claude mcp add sessions -s user -- $HOME/bin/t mcp" >&2
-    fi
-}
-
 retire_statusline
 install_codex_hooks
 if [[ -d "$HOME/.cursor" ]]; then
@@ -375,9 +353,8 @@ import runpy, sys
 runpy.run_path(sys.argv[1] + '/libexec/t_recovery.py')['install_cursor_hook']()
 PYTHON
 fi
-install_claude_mcp
 if [[ -z "${T_NO_MCP:-}" ]]; then
-    python3 "$T_LINK_SRC/libexec/t_mcp_setup.py" "$HOME/bin/t" || echo "t install: Codex MCP registration remains pending" >&2
+    python3 "$T_LINK_SRC/libexec/t_mcp_setup.py" "$HOME/bin/t" || echo "t install: sessions MCP registration remains pending; retry with t mcp install" >&2
 fi
 merge_claude_settings
 

@@ -774,9 +774,13 @@ Pause requests the default Escape interrupt key; it does not suspend processes,
 stop background subagents, or guarantee queued work remains paused. Goal is a
 conversational objective change, not an agent-native goal API. Delivery results
 report `acknowledged: false`; inspect subsequent agent output to verify the effect.
-Installation registers the `sessions` MCP server with installed Codex and Claude Code
-clients. `t mcp install` retries registration; existing registrations, including
-custom or disabled entries, are preserved. Set `T_NO_MCP=1` to skip installation.
+Installation registers the `sessions` MCP server with installed Codex, Claude Code,
+Cursor CLI, OpenCode and Ori Code clients. Installing a client later with
+`t agent install` also checks registration. Check with `t mcp status` and retry
+with `t mcp install`. Existing custom or disabled entries are preserved.
+Set `T_NO_MCP=1` to skip automatic registration. Stock Aider has no native MCP
+client: t supplies its read-only lookup instructions through `--read`. In Aider
+use `/run t mcp --call list_sessions '{"all_hosts":true}'` to list sessions.
 Search includes saved Claude transcripts, Codex active/archived rollouts under
 `CODEX_HOME` (default `~/.codex`), and OpenCode and Aider conversations started
 by t. Standalone OpenCode and Aider history stays outside the index.

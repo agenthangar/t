@@ -88,6 +88,12 @@ def run_install(cwd, home, **extra_env):
         "XDG_DATA_HOME": str(Path(home) / ".local" / "share"),
         "XDG_STATE_HOME": str(Path(home) / ".local" / "state"),
         "XDG_CACHE_HOME": str(Path(home) / ".cache"),
+        "CODEX_HOME": str(Path(home) / ".codex"),
+        "CLAUDE_CONFIG_DIR": "",
+        "CURSOR_CONFIG_DIR": str(Path(home) / ".cursor"),
+        "OPENCODE_CONFIG": "",
+        "OPENCODE_CONFIG_CONTENT": "",
+        "OPENCODE_CONFIG_DIR": "",
         "T_NO_MCP": "1",  # Never run the developer's actual Claude CLI.
         "T_NO_PERMISSIONS": "1",
         "T_NO_TRUST": "1",

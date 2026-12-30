@@ -177,6 +177,15 @@ def test_managed_workflow_is_scoped_and_keeps_native_settings(managed, agent, mo
         assert args == ['--read', str(instructions)]
 
 
+def test_aider_workflow_provides_executable_discovery_fallback(managed, tmp_path):
+    args = managed.workflow('aider', str(tmp_path), managed.path_for('aider', SID), {})
+    assert args[0] == '--read'
+    text = Path(args[1]).read_text()
+    for tool in ('find_sessions', 'list_sessions', 'session_detail'):
+        assert '/run t mcp --call ' + tool in text
+    assert 'no native MCP client' in text
+
+
 @pytest.mark.parametrize('agent', (*AGENTS, 'ori'))
 def test_managed_commands_opt_in_and_native_auth(t_mod, managed, agent, monkeypatch):
     parser = t_mod.build_parser()
@@ -238,11 +247,12 @@ def test_update_keeps_reviewed_package_manager(t_mod, managed, agent, location, 
     selection = dict(install=[], login=[], update=True, hosts=[])
     probed = {agent: dict(version='1', path=location)}
     steps = t_mod._install_plan(selection, probed, 'darwin', True, False, [])
-    assert [s['cmd'] for s in steps] == [command]
+    assert steps[0]['cmd'] == command
     calls = []
+    monkeypatch.setattr(t_mod, '_install_relink', lambda: calls.append('sync') or 0)
     monkeypatch.setattr(t_mod, '_run', lambda args, **kw: calls.append(args) or SimpleNamespace(returncode=0))
     assert t_mod._install_walk(steps) == 0
-    assert calls == [command]
+    assert calls == ([command] if agent == 'aider' else [command, 'sync'])
 
 
 def test_supervisor_requires_matching_process_birth_and_identity(managed, tmp_path):

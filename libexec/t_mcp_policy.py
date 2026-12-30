@@ -20,7 +20,11 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOLS = ('codex', 'claude', 'cursor')
+# Every installable agent needs an explicit discovery path. Stock Aider has
+# /run and --read, but no MCP client; never create an inert server file for it.
+SESSION_CLIENTS = {'codex': 'codex', 'claude': 'claude', 'cursor': 'cursor-agent',
+                   'opencode': 'opencode', 'ori': 'ori', 'aider': None}
+TOOLS = tuple(name for name, executable in SESSION_CLIENTS.items() if executable)
 MAX_BYTES = 2 * 1024 * 1024
 MAX_SERVERS = 256
 CODEX_SYSTEM_PATHS = (Path('/etc/codex/config.toml'), Path('/etc/codex/requirements.toml'))
@@ -53,6 +57,86 @@ def _json(path):
     return value
 
 
+def jsonc_text(text):
+    """Mask comments and trailing commas without changing JSON string contents or offsets."""
+    def mask(match):
+        v = match[0]
+        return v if v.startswith('"') else ' ' * len(v)
+    string = r'"(?:[^"\\]|\\.)*"'
+    text = re.sub(string + r'|//[^\r\n]*|/\*.*?\*/', mask, text, flags=re.S)
+    return re.sub(string + r'|,(?=\s*[}\]])', mask, text)
+
+
+def _unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError('Duplicate MCP configuration key')
+    return result
+
+
+def server_document(text, client):
+    if client == 'opencode':
+        text = jsonc_text(text)
+    value = json.loads(text, object_pairs_hook=_unique)
+    if not isinstance(value, dict):
+        raise ValueError('Invalid client configuration')
+    return value
+
+
+def server_map(document, client):
+    if client != 'opencode':
+        return _mapping(document, 'mcpServers')
+    mcp = _mapping(document, 'mcp')
+    return _mapping(mcp, 'servers') if 'servers' in mcp else mcp  # Native V1 entries.
+
+
+def client_paths(client, home):
+    """User registrations only; never install into a project's configuration."""
+    if client == 'claude':
+        return [_claude_user(home)]
+    if client == 'opencode':
+        directory = Path(os.environ.get('XDG_CONFIG_HOME') or Path(home) / '.config') / 'opencode'
+        return [directory / name for name in ('opencode.json', 'opencode.jsonc')]
+    if client == 'ori':
+        directory = Path(home) / '.ori/agent'
+        return [directory / 'mcp.json', directory / 'config.toml']
+    if client == 'cursor':
+        return [Path(os.environ.get('CURSOR_CONFIG_DIR') or Path(home) / '.cursor').expanduser() / 'mcp.json']
+    raise ValueError('No file-based MCP adapter for ' + client)
+
+
+def client_servers(client, paths, *, include_disabled=False):
+    """Return effective declarations with provenance, without connecting to any server."""
+    entries, disabled = {}, {}
+    for path in paths:
+        if path.suffix == '.toml':
+            document = _toml(path)
+            servers = _mapping(document, 'mcp_servers')
+        else:
+            text = _read(path)
+            if text is None:
+                continue
+            document = server_document(text, client)
+            servers = server_map(document, client)
+        disabled.update(dict.fromkeys(_disabled(document), path))
+        for name, entry in servers.items():
+            if client == 'opencode' and name == 'timeout' and servers is document.get('mcp'):
+                # Global timeouts can exist before the first V2 server is added.
+                continue
+            if not isinstance(entry, dict):
+                raise ValueError('Invalid MCP server configuration')
+            enabled = not entry.get('disabled') and entry.get('enabled', True)
+            entries[name] = (path, entry, bool(enabled))
+    # A later file can disable a server without redeclaring its transport. Even a
+    # disabled name alone is a user preference, not a missing registration.
+    for name, path in disabled.items():
+        if name in entries:
+            entries[name] = (*entries[name][:2], False)
+        elif include_disabled:
+            entries[name] = (path, {}, False)
+    return entries
+
+
 def _toml(path):
     text = _read(path)
     return {} if text is None else runpy.run_path(str(ROOT / 'libexec/t_toml.py'))['loads'](text)
@@ -64,9 +148,9 @@ def _home(agent):
     return Path(os.environ.get(name) or Path.home() / fallback).expanduser()
 
 
-def _claude_user():
+def _claude_user(home=None):
     custom = os.environ.get('CLAUDE_CONFIG_DIR')
-    return Path(custom).expanduser() / '.claude.json' if custom else Path.home() / '.claude.json'
+    return (Path(custom).expanduser() if custom else Path(home or Path.home())) / '.claude.json'
 
 
 def _root(cwd):
@@ -79,6 +163,12 @@ def _root(cwd):
 
 def _project_paths(agent, cwd):
     directory, root = Path(cwd or os.getcwd()).absolute(), _root(cwd)
+    if agent == 'ori':
+        return []
+    if agent == 'opencode':
+        return [p / subdir / name for subdir in ('', '.opencode')
+                for p in reversed([directory, *directory.parents])
+                for name in ('opencode.json', 'opencode.jsonc')]
     parents = [directory]
     while parents[-1] != root and parents[-1].parent != parents[-1]:
         parents.append(parents[-1].parent)
@@ -106,6 +196,8 @@ def dependency_paths(agent, cwd=None):
     """Lightweight local dependencies for the launch-policy cache; no clients run."""
     if agent not in TOOLS:
         return []
+    if agent in ('opencode', 'ori'):
+        return client_paths(agent, Path.home()) + _project_paths(agent, cwd)
     user = (_home(agent) / 'config.toml' if agent == 'codex' else
             _claude_user() if agent == 'claude' else _home(agent) / 'mcp.json')
     paths = [*(CODEX_SYSTEM_PATHS if agent == 'codex' else ()), user, *_project_paths(agent, cwd)]
@@ -360,18 +452,29 @@ def _codex_inventory(cwd):
 
 
 def _json_inventory(agent, cwd):
-    user = _claude_user() if agent == 'claude' else _home(agent) / 'mcp.json'
+    if agent != 'claude':
+        result = []
+        paths = client_paths(agent, Path.home()) + _project_paths(agent, cwd)
+        for name, (source, entry, enabled) in client_servers(agent, paths).items():
+            transport = entry.get('type', 'http' if entry.get('url') else 'stdio')
+            if agent == 'opencode' and transport == 'local' and isinstance(entry.get('command'), list):
+                argv = entry['command']
+                entry = dict(entry, command=argv[0] if argv else None, args=argv[1:])
+                transport = 'stdio'
+            result.append(_row(agent, name, source, enabled, transport=transport,
+                               sessions=name == 'sessions' and _session_server(entry)))
+        return result
+    user = _claude_user()
     document = _json(user)
     configured = {}
     sources = {}
     disabled = set(_disabled(document))
     documents = [(user, document), *((path, _json(path)) for path in _project_paths(agent, cwd))]
-    if agent == 'claude':
-        project = _mapping(document, 'projects').get(str(_root(cwd)), {})
-        if not isinstance(project, dict):
-            raise ValueError('Invalid Claude project configuration')
-        documents.append((user, project))
-        disabled.update(_disabled(project))
+    project = _mapping(document, 'projects').get(str(_root(cwd)), {})
+    if not isinstance(project, dict):
+        raise ValueError('Invalid Claude project configuration')
+    documents.append((user, project))
+    disabled.update(_disabled(project))
     for path, value in documents:
         for name, server in _mapping(value, 'mcpServers').items():
             if not isinstance(server, dict):

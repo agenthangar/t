@@ -1202,7 +1202,7 @@ def test_config_mcp_registration_review(t_mod, monkeypatch, pending, answer, exp
     monkeypatch.setattr(t_mod, '_mcp_install', lambda: installs.append(True) or 1)
     t_mod._config_sessions_mcp(ui, pending)
     assert len(installs) == expected
-    assert len(inspections) == 2 + expected
+    assert len(inspections) == 1  # Only Check setup probes native clients.
     assert ui.restored == bool(expected)
 
 
@@ -1229,16 +1229,24 @@ def test_config_mcp_uninstall_review(t_mod, monkeypatch, pending, answer, expect
 @pytest.mark.parametrize('width,height', [(80, 24), (44, 20), (32, 12)])
 def test_config_mcp_narrow_navigation(t_mod, monkeypatch, width, height):
     from test_tui import make_ui
-    ui = make_ui(t_mod, ['j'] * 5 + ['k'] * 5 + ['q'], width, height)
+    movement = ['j'] * 5 + ['k'] * 5
+    ui = make_ui(t_mod, movement + ['enter', 'j', 'j', 'q', 'j', 'enter', 'j', 'esc',
+                                    'down', 'enter', 'q', 'up', 'q'], width, height)
     real_run_path = t_mod.runpy.run_path
     monkeypatch.setattr(t_mod.runpy, 'run_path', lambda path:
-        {'status': lambda home: {'codex': 'Registered; enabled state unknown',
-                                 'claude': 'Registered (user scope)'}}
+        {'status': lambda home: {'opencode': 'Registered (user scope)', 'cursor': 'Disabled',
+                                 'ori': 'Not registered', 'aider': 'CLI fallback · /run t mcp --call TOOL JSON',
+                                 'codex': 'Registered; enabled state unknown', 'claude': 'Registered (user scope)'}}
         if str(path).endswith('t_mcp_setup.py') else real_run_path(path))
     t_mod._config_sessions_mcp(ui, 0)
+    for frame in ui.frames[:len(movement) + 1]:
+        assert any('▸' in line for line in frame)
+    text = '\n'.join(t_mod._ANSI_RE.sub('', line) for frame in ui.frames for line in frame)
+    assert 'OpenCode:' in text and 'Aider:' in text and 'Uninstall MCP' in text
+    assert any('▸ Set up in agents' in t_mod._ANSI_RE.sub('', line) for line in ui.frames[-1])
     for frame in ui.frames:
         assert sum(t_mod._term_rows(line, width) for line in frame) <= height
-        assert any('▸' in line for line in frame)
+    assert not ui.restored
 
 
 @pytest.fixture

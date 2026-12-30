@@ -942,6 +942,11 @@ def main():
     loader.exec_module(module)
     errors = check(module.build_parser(), module.COMMAND_GROUPS,
                    (ROOT / "AGENTS.md").read_text())
+    clients = module._mcp_policy()['SESSION_CLIENTS']
+    if (not set(clients) == set(module.INSTALL_AGENTS) == set(module.WORKFLOW_TOOLS) == set(module._workflow()['TOOLS']) or
+            not set(module.AGENTS) <= set(clients) or
+            clients != {k: spec['bin'] if k != 'aider' else None for k, spec in module._INSTALL_AGENTS.items()}):
+        errors.append("every installable agent must register sessions MCP or have a reviewed discovery fallback")
     errors.extend(check_listing_aliases(module))
     errors.extend(check_issue_help(module._group_help("issue")))
     errors.extend(check_group_help(module._group_help, module.COMMAND_GROUPS))

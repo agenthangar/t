@@ -393,7 +393,7 @@ def _review(plan, api):
         lines = ["Connect t to this account:",
                  "  Add t's zsh startup block and command/helper links; preserve existing settings.",
                  "  Add agent prompts, session hooks, and public-repository workflow instructions.",
-                 "  Register Claude sessions MCP when available; hook approval stays with the agent."]
+                 "  Register sessions MCP in supported clients; hook approval stays with the agent."]
     if plan.get("authenticated"):
         lines.insert(1, "Already logged in: " + ", ".join(plan["authenticated"]))
     if plan["agent"]:

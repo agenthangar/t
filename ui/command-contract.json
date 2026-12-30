@@ -3558,6 +3558,8 @@
       "scope": "local installed agents including opt-in Ori Code, optional macOS desktop app, and optional agent installation hosts",
       "confirmation": "enter",
       "tests": [
+        "tests/test_standalone_install.py::test_every_agent_gets_session_discovery_on_install",
+        "tests/test_install.py::test_installing_an_mcp_client_alone_schedules_registration",
         "tests/test_install.py::test_install_plan_full_matrix",
         "tests/test_install_codex_hooks.py::test_install_never_changes_hook_approval_records",
         "tests/test_managed_agents.py::test_managed_commands_opt_in_and_native_auth"
@@ -3621,7 +3623,7 @@
       },
       "hook_review": "Explain Codex CLI /hooks; never grant hook trust.",
       "layout": "rail",
-      "notes": "OpenCode, Aider and Ori installs are opt-in. The client handles sign-in."
+      "notes": "OpenCode, Aider and Ori installs are opt-in. The client handles sign-in. Sync registers sessions in every native MCP client. Aider uses --read guidance."
     },
     "agent background status": {
       "patterns": [
@@ -6211,7 +6213,7 @@
       "tests": [
         "tests/test_mcp_policy.py::test_inventory_command_contract"
       ],
-      "notes": "General configured-server inventory; never connects MCP servers, prompts, opens a picker or changes registrations. Status retains its sessions-only JSON shape.",
+      "notes": "General configured-server inventory including Cursor, OpenCode and Ori; never connects MCP servers, prompts, opens a picker or changes registrations. Status retains its sessions-only JSON shape.",
       "modes": {
         "default": {
           "argv": [
@@ -6255,7 +6257,7 @@
       "tests": [
         "tests/test_mcp_codex.py::test_mcp_management_routes"
       ],
-      "notes": "This-machine sessions registration. Bare t mcp remains stdio; legacy flags are compatible. Status does not start a server. Uninstall preserves custom entries and disables automatic registration until explicit install.",
+      "notes": "This-machine sessions registration and Aider CLI fallback. Status does not start a server. Bare t mcp remains stdio; legacy flags are compatible.",
       "renderer": "plain",
       "scope": "sessions server on this machine",
       "confirmation": "none",
@@ -6301,7 +6303,7 @@
       "tests": [
         "tests/test_mcp_codex.py::test_mcp_management_routes"
       ],
-      "notes": "This-machine sessions registration. Bare t mcp remains stdio; legacy flags are compatible. Status does not start a server. Uninstall preserves custom entries and disables automatic registration until explicit install.",
+      "notes": "Register missing Codex, Claude, Cursor, OpenCode and Ori sessions clients on this machine. Preserve custom and disabled registrations. Explicit install restores automatic registration.",
       "renderer": "plain",
       "scope": "sessions server on this machine",
       "confirmation": "none",
@@ -6332,7 +6334,7 @@
       "tests": [
         "tests/test_mcp_codex.py::test_mcp_management_routes"
       ],
-      "notes": "This-machine sessions registration. Bare t mcp remains stdio; legacy flags are compatible. Status does not start a server. Uninstall preserves custom entries and disables automatic registration until explicit install.",
+      "notes": "Remove t-owned client registrations on this machine. Preserve custom and disabled entries and disable automatic registration until explicit install.",
       "renderer": "plain",
       "scope": "sessions server on this machine",
       "confirmation": "none",

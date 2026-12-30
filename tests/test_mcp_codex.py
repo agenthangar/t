@@ -83,7 +83,12 @@ def test_codex_parser_invalid_shapes(t_mod):
 
 
 @pytest.fixture
-def setup_module_api():
+def setup_module_api(tmp_path, monkeypatch):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path / 'config'))
+    monkeypatch.setenv('CURSOR_CONFIG_DIR', str(tmp_path / '.cursor'))
+    monkeypatch.delenv('CLAUDE_CONFIG_DIR', raising=False)
+    monkeypatch.delenv('T_NO_MCP', raising=False)
     return load_script(Path(__file__).parents[1] / 'libexec/t_mcp_setup.py', 'mcp_setup_test')
 
 
@@ -173,7 +178,9 @@ def test_mcp_config_status(setup_module_api, tmp_path, monkeypatch, entries, exp
     path = tmp_path / '.claude.json'
     path.write_text(json.dumps({'mcpServers': {'sessions': {'command': '/custom'}}}))
     before = path.read_bytes()
-    assert api.status(tmp_path) == {'codex': expected, 'claude': 'Registered (user scope)'}
+    states = api.status(tmp_path)
+    assert states['codex'] == expected and states['claude'] == 'Registered (user scope)'
+    assert states['aider'].startswith('CLI fallback') and states['opencode'] == 'Not registered'
     assert path.read_bytes() == before
 
 
@@ -185,7 +192,9 @@ def test_mcp_claude_status(setup_module_api, tmp_path, monkeypatch, data, expect
     monkeypatch.setattr(api.shutil, 'which', lambda _: None)
     if data is not None:
         (tmp_path / '.claude.json').write_text(data)
-    assert api.status(tmp_path) == {'codex': 'Client not installed', 'claude': expected}
+    states = api.status(tmp_path)
+    assert states.pop('claude') == expected
+    assert set(states.values()) == {'Client not installed'}
 
 
 def test_mcp_status_timeout(setup_module_api, tmp_path, monkeypatch):
@@ -267,18 +276,134 @@ def test_mcp_uninstall_no_clients(setup_module_api, tmp_path, monkeypatch):
     assert api.uninstall('/t', tmp_path) == 0
 
 
-def test_mcp_install_clears_automatic_opt_out(t_mod, tmp_path, monkeypatch):
-    marker = tmp_path / 'mcp-disabled'
+def test_uninstall_keeps_disabled_native_entries(setup_module_api, tmp_path, monkeypatch):
+    api = setup_module_api
+    command = str(tmp_path / 'bin/t')
+    entry = {'command': command, 'args': ['mcp']}
+    (tmp_path / '.claude.json').write_text(json.dumps({'mcpServers': {'sessions': entry},
+                                                      'disabledMcpServers': ['sessions']}))
+    monkeypatch.setattr(api.shutil, 'which', lambda n: '/fake/' + n if n in ('claude', 'codex') else None)
+    def run(argv, **kwargs):
+        assert argv == ['/fake/codex', 'mcp', 'list', '--json']
+        return SimpleNamespace(returncode=0, stdout=json.dumps([dict(name='sessions', enabled=False, transport=entry)]))
+    monkeypatch.setattr(api.subprocess, 'run', run)
+    assert api.uninstall(command, tmp_path) == 0
+
+
+def test_mcp_install_clears_automatic_opt_out(t_mod, setup_module_api, tmp_path, monkeypatch):
+    monkeypatch.setattr(t_mod, 'HOME', str(tmp_path))
+    monkeypatch.setattr(t_mod.shutil, 'which', lambda name: '/test/ori' if name == 'ori' else None)
+    marker = setup_module_api.opt_out_path(tmp_path)
+    marker.parent.mkdir(parents=True)
     marker.touch()
-    monkeypatch.setattr(t_mod.runpy, 'run_path', lambda _: {'opt_out_path': lambda home: marker, 'install': lambda command: 0})
-    monkeypatch.setattr(t_mod.shutil, 'which', lambda _: None)
     assert t_mod._mcp_install() == 0
     assert not marker.exists()
+    assert setup_module_api.status(tmp_path)['ori'] == 'Registered (user scope)'
+
+
+def test_native_claude_custom_home_and_failure_isolation(setup_module_api, tmp_path, monkeypatch):
+    api = setup_module_api
+    cmd = str(tmp_path / 'bin/t')
+    custom = tmp_path / 'native'
+    custom.mkdir()
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(custom))
+    monkeypatch.setattr(api.shutil, 'which', lambda name: '/fake/' + name if name in ('claude', 'ori') else None)
+    calls, settings = [], []
+    def register(argv, **kw):
+        calls.append(argv)
+        assert kw['stdin'] == subprocess.DEVNULL
+        return SimpleNamespace(returncode=1)
+    monkeypatch.setattr(api.subprocess, 'run', register)
+    assert api.install_clients(cmd, allow_claude=settings.append) == 1
+    assert api.status(tmp_path)['ori'] == 'Registered (user scope)'
+    assert calls == [['/fake/claude', 'mcp', 'add', 'sessions', '-s', 'user', '--', cmd, 'mcp']]
+    assert not settings
+    config = custom / '.claude.json'
+    config.write_text(json.dumps({'mcpServers': {'sessions': {'type': 'stdio', 'command': cmd, 'args': ['mcp']}}}))
+    assert api.install_clients(cmd, allow_claude=settings.append) == 0
+    assert settings == [str(custom / 'settings.json')] and len(calls) == 1
 
 
 def test_mcp_empty_xdg_uses_home(setup_module_api, tmp_path, monkeypatch):
     monkeypatch.setenv('XDG_CONFIG_HOME', '')
     assert setup_module_api.opt_out_path(tmp_path) == tmp_path / '.config/t/mcp-disabled'
+
+
+def test_file_clients_repeat_uninstall_optout_and_inventory(setup_module_api, tmp_path, monkeypatch):
+    api = setup_module_api
+    cmd = str(tmp_path / 'bin/t')
+    monkeypatch.setattr(api.shutil, 'which', lambda n: '/bin/' + n if n in ('opencode', 'cursor-agent', 'ori') else None)
+    config = tmp_path / 'config/opencode/opencode.jsonc'
+    config.parent.mkdir(parents=True)
+    calls = []
+    def add(argv, **kw):
+        calls.append(argv)
+        config.write_text('''{ // user comment
+          "mcp": {"servers": {
+            "other": {"type": "remote", "url": "https://private.example/"},
+            "sessions": %s,
+          }},
+        }''' % json.dumps({'type': 'local', 'command': [cmd, 'mcp']}))
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(api.subprocess, 'run', add)
+    assert api.install_clients(cmd) == 0
+    files = [config, tmp_path / '.cursor/mcp.json', tmp_path / '.ori/agent/mcp.json']
+    before = [p.read_bytes() for p in files]
+    assert api.install_clients(cmd) == 0
+    assert len(calls) == 1 and before == [p.read_bytes() for p in files]
+    states = api.status(tmp_path)
+    for name in ('opencode', 'ori', 'cursor'):
+        assert states[name] == 'Registered (user scope)'
+        rows = api.policy['inventory'](name, tmp_path)
+        assert any(r['sessions'] and r['enabled'] for r in rows)
+        assert 'private.example' not in json.dumps(rows)
+    assert api.uninstall(cmd, tmp_path) == 0
+    assert 'user comment' in config.read_text() and 'https://private.example/' in config.read_text()
+    assert api.install_clients(cmd) == 0
+    assert all('sessions' not in p.read_text() for p in files)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('name,location,text,expected', [
+    ('claude', '.claude.json', '{"disabledMcpServers":["sessions"]}', 'Disabled'),
+    ('opencode', 'config/opencode/opencode.jsonc', '{"mcp":{"servers":{"sessions":{"disabled":true}}}}', 'Disabled'),
+    ('opencode', 'config/opencode/opencode.json', '{"mcp":{"sessions":{"enabled":false}}}', 'Disabled'),
+    ('cursor', '.cursor/mcp.json', '{"mcpServers":{"sessions":{"command":"custom"}}}', 'Custom registration'),
+    ('cursor', '.cursor/mcp.json', '{"disabledMcpServers":["sessions"]}', 'Disabled'),
+    ('ori', '.ori/agent/config.toml', '[mcp_servers.sessions]\nenabled = false\n', 'Disabled'),
+    ('ori', '.ori/agent/mcp.json', '{"mcpServers":{"sessions":{"url":"https://private.invalid"}}}', 'Custom registration'),
+    ('cursor', '.cursor/mcp.json', '{"mcpServers": []}', 'Status unavailable'),
+    ('opencode', 'config/opencode/opencode.json', '{"mcp": {}, "mcp": {}}', 'Status unavailable'),
+    ('ori', '.ori/agent/mcp.json', '{', 'Status unavailable'),
+])
+def test_preserve_file_registrations(setup_module_api, tmp_path, monkeypatch, name, location, text, expected):
+    api = setup_module_api
+    path = tmp_path / location
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    cmd = str(tmp_path / 'bin/t')
+    monkeypatch.setattr(api.shutil, 'which', lambda n: '/fake/' + n if n == api.policy['SESSION_CLIENTS'][name] else None)
+    monkeypatch.setattr(api.subprocess, 'run', lambda *a, **kw: pytest.fail('client launched'))
+    assert api.status(tmp_path)[name] == expected
+    assert api.install_clients(cmd) == int(expected == 'Status unavailable')
+    assert api.uninstall(cmd, tmp_path) == int(expected == 'Status unavailable')
+    assert path.read_text() == text
+    if path.suffix == '.toml':
+        assert not (path.parent / 'mcp.json').exists()
+
+
+def test_later_disabled_preference_keeps_earlier_server(setup_module_api, tmp_path, monkeypatch):
+    api = setup_module_api
+    monkeypatch.setattr(api.shutil, 'which', lambda name: '/fake/ori' if name == 'ori' else None)
+    command = str(tmp_path / 'bin/t')
+    primary, overrides = api.policy['client_paths']('ori', tmp_path)
+    primary.parent.mkdir(parents=True)
+    text = json.dumps({'mcpServers': {'sessions': {'command': command, 'args': ['mcp']}}})
+    primary.write_text(text)
+    overrides.write_text('disabledMcpServers = ["sessions"]\n')
+    assert api.status(tmp_path)['ori'] == 'Disabled'
+    assert api.policy['inventory']('ori', tmp_path)[0]['enabled'] is False
+    assert api.uninstall(command, tmp_path) == 0 and primary.read_text() == text
 
 
 def test_mcp_bare_stdio_survives_public_group(tmp_path):

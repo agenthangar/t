@@ -38,6 +38,7 @@ def test_install_migrates_mcp_blanket_to_read_tools(box, tmp_path):
     codex = bins / 'codex'
     codex.write_text("#!/bin/sh\nprintf '[]\\n'\n")
     codex.chmod(0o755)
+    (bins / 'opencode').symlink_to(claude)
     env = dict(T_NO_MCP='', PATH=f'{bins}:{os.environ["PATH"]}')
     outcome = run_install(checkout, home, **env)
     assert outcome.returncode == 0, outcome.stderr
@@ -344,6 +345,7 @@ elif sys.argv[1:5] == ['mcp', 'add', 'sessions', '--']:
     claude = bins / 'claude'
     claude.write_text('#!/bin/sh\nexit 0\n')
     claude.chmod(0o755)
+    (bins / 'opencode').symlink_to(claude)
     env = dict(T_NO_MCP='', CODEX_HOME=str(native), PATH=f'{bins}:{os.environ["PATH"]}')
     assert run_install(checkout, home, **env).returncode == 0
     assert run_install(checkout, home, **env).returncode == 0
@@ -352,6 +354,54 @@ elif sys.argv[1:5] == ['mcp', 'add', 'sessions', '--']:
     (native / 'registered').unlink()
     assert run_install(checkout, home, **{**env, 'T_NO_MCP': '1'}).returncode == 0
     assert not (native / 'registered').exists()
+
+
+@pytest.mark.parametrize('links_only', ['', '1'])
+def test_every_agent_gets_session_discovery_on_install(box, tmp_path, t_mod, links_only):
+    """Adding a CLI must also add a working registration or an explicit fallback."""
+    checkout, home = box
+    bins = tmp_path / 'client bins'
+    bins.mkdir()
+    # Stand-ins only for native client commands. Inspect the resulting files
+    # for clients configured via JSON, independently of t's status reader.
+    for spec in t_mod._INSTALL_AGENTS.values():
+        client = bins / spec['bin']
+        client.write_text('''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+name = Path(sys.argv[0]).name
+home = Path.home()
+args = sys.argv[1:]
+if not args or args[0] != 'mcp':
+    sys.exit(0)
+if name == 'codex' and args == ['mcp', 'list', '--json']:
+    print('[]')
+    sys.exit(0)
+flags = {'codex': [], 'claude': ['-s', 'user'], 'opencode': ['--global']}
+assert args == ['mcp', 'add', 'sessions', *flags[name], '--', str(home/'bin/t'), 'mcp']
+if name == 'opencode':
+    config = Path(os.environ['XDG_CONFIG_HOME']) / 'opencode/opencode.json'
+    config.parent.mkdir(exist_ok=True, parents=True)
+    config.write_text(json.dumps({'mcp': {'servers': {'sessions': {'type': 'local', 'command': args[-2:]}}}}))
+(home / (name + '.registered')).touch()
+''')
+        client.chmod(0o755)
+    env = dict(T_NO_MCP='', T_LINKS_ONLY=links_only, PATH=f'{bins}:{os.environ["PATH"]}',
+               CODEX_HOME=str(home / '.codex'), CURSOR_CONFIG_DIR=str(home / '.cursor'),
+               OPENCODE_CONFIG_CONTENT='', OPENCODE_CONFIG='', T_NO_CODEX_HOOKS='1')
+    result = run_install(checkout, home, **env)
+    assert result.returncode == 0, result.stderr
+    registered = {p.stem for p in home.glob('*.registered')}
+    for name, location in [('cursor', '.cursor/mcp.json'), ('ori', '.ori/agent/mcp.json')]:
+        path = home / location
+        if path.exists():
+            entry = json.loads(path.read_text())['mcpServers']['sessions']
+            assert entry['command'] == str(home / 'bin/t') and entry['args'] == ['mcp']
+            registered.add(name)
+    # Stock Aider has no MCP client. It must receive the CLI lookup instructions.
+    assert registered == set(t_mod._INSTALL_AGENTS) - {'aider'}, result.stdout + result.stderr
+    assert 'Aider: session lookup via /run t mcp --call' in result.stdout
+    assert 'registration remains pending' not in result.stderr
 
 
 def test_dev_setup_never_installs_mcp_or_mutates_home(box, tmp_path):
@@ -376,7 +426,7 @@ def test_install_preserves_mcp_uninstall_opt_out(box, tmp_path, xdg):
     bins = tmp_path / 'fake-bin'
     bins.mkdir()
     called = tmp_path / 'mcp-called'
-    for name in ('claude', 'codex'):
+    for name in ('claude', 'codex', 'cursor-agent', 'opencode', 'ori'):
         tool = bins / name
         tool.write_text('#!/bin/sh\nif [ "$1" = mcp ]; then touch "$MCP_CALLED"; exit 1; fi\nexit 0\n')
         tool.chmod(0o755)
@@ -384,3 +434,5 @@ def test_install_preserves_mcp_uninstall_opt_out(box, tmp_path, xdg):
                          PATH=f'{bins}:{os.environ["PATH"]}', MCP_CALLED=str(called))
     assert result.returncode == 0, result.stdout + result.stderr
     assert not called.exists() and marker.read_text() == 'disabled\n'
+    assert not (home / '.cursor/mcp.json').exists()
+    assert not (home / '.ori/agent/mcp.json').exists()
