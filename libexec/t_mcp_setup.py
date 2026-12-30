@@ -12,9 +12,13 @@ import sys
 import tempfile
 
 
-_spinner = runpy.run_path(str(Path(__file__).with_name("t_progress.py")))["spinner"]
+_progress = runpy.run_path(str(Path(__file__).with_name("t_progress.py")))
 policy = runpy.run_path(str(Path(__file__).with_name('t_mcp_policy.py')))
 FILE_CLIENTS = tuple(c for c in policy['TOOLS'] if c not in ('claude', 'codex'))
+
+
+def _spinner(message):
+    return _progress['spinner'](message, machine=bool(os.environ.get('T_UPDATE_QUIET')))
 
 
 def executable(client, home):
@@ -112,8 +116,9 @@ def setup_files(command, home, *, remove=False):
                 print(f'{client}: sessions registration removed')
             elif not remove:
                 if client == 'opencode':
-                    proc = subprocess.run([binary, 'mcp', 'add', 'sessions', '--global', '--', command, 'mcp'],
-                                          cwd=home, stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+                    with _spinner('Registering OpenCode session tools'):
+                        proc = subprocess.run([binary, 'mcp', 'add', 'sessions', '--global', '--', command, 'mcp'],
+                                              cwd=home, stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
                     if proc.returncode or not registration(client, home):
                         raise ValueError('could not register sessions with OpenCode')
                 else:
@@ -132,12 +137,7 @@ def status(home):
     binary = executable('codex', home)
     if binary:
         try:
-            result = subprocess.run([binary, 'mcp', 'list', '--json'], capture_output=True,
-                                    text=True, stdin=subprocess.DEVNULL, timeout=10)
-            entries = json.loads(result.stdout)
-            if result.returncode or not isinstance(entries, list) or any(not isinstance(e, dict) for e in entries):
-                raise ValueError('invalid client response')
-            entry = next((e for e in entries if e.get('name') == 'sessions'), None)
+            entry = _codex_entry(binary, timeout=10)
             states['codex'] = ('Not registered' if entry is None else
                                'Enabled' if entry.get('enabled') is True and not entry.get('disabled_reason') else
                                'Disabled' if entry.get('enabled') is False or entry.get('disabled_reason') else
@@ -172,7 +172,8 @@ def _registration_lock(home):
     directory = opt_out_path(home).parent
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (directory / 'mcp-install.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        with _spinner('Waiting for session MCP setup'):
+            fcntl.flock(lock, fcntl.LOCK_EX)
         yield opt_out_path(home)
 
 
@@ -187,7 +188,6 @@ def _owned(entry, command):
             and not any(transport.get(key) for key in ('env', 'env_vars', 'cwd')))
 
 
-@_spinner("Removing session MCP registrations")
 def uninstall(command, home):
     """Remove only our exact stdio registration, using client writers when available."""
     with _registration_lock(home) as marker:
@@ -203,34 +203,8 @@ def _remove_clients(command, home):
             print(client.title() + ': client not installed; registration unchanged')
             continue
         try:
-            if client == 'codex':
-                result = subprocess.run([binary, 'mcp', 'list', '--json'], capture_output=True,
-                                        text=True, stdin=subprocess.DEVNULL, timeout=20)
-                entries = json.loads(result.stdout)
-                if result.returncode or not isinstance(entries, list) or any(not isinstance(e, dict) for e in entries):
-                    raise ValueError('could not inspect registration')
-                entry = next((e for e in entries if e.get('name') == 'sessions'), None)
-                disabled = entry and (entry.get('enabled') is False or entry.get('disabled_reason'))
-            else:
-                found = registration(client, home)
-                entry = found[1] if found else None
-                disabled = found and not found[2]
-            if entry is None:
-                print(client.title() + ': not registered')
-                continue
-            if disabled:
-                print(client.title() + ': disabled registration preserved')
-                continue
-            if not _owned(entry, command):
-                raise ValueError('custom or unrecognized sessions registration preserved; manage it in the client')
-            argv = [binary, 'mcp', 'remove', 'sessions']
-            if client == 'claude':
-                argv += ['--scope', 'user']
-            result = subprocess.run(argv, capture_output=True, text=True,
-                                    stdin=subprocess.DEVNULL, timeout=20)
-            if result.returncode:
-                raise ValueError('client could not remove registration')
-            print(client.title() + ': sessions registration removed')
+            message = _remove_native(client, binary, command, home)
+            print(client.title() + ': ' + message)
         except (OSError, ValueError, subprocess.TimeoutExpired) as error:
             print(client.title() + ': ' + str(error), file=sys.stderr)
             failed = True
@@ -238,7 +212,30 @@ def _remove_clients(command, home):
     return int(failed)
 
 
-@_spinner("Registering session tools")
+def _remove_native(client, binary, command, home):
+    with _spinner(f'Removing {client.title()} session tools'):
+        if client == 'codex':
+            entry = _codex_entry(binary)
+            disabled = entry and (entry.get('enabled') is False or entry.get('disabled_reason'))
+        else:
+            found = registration(client, home)
+            entry = found[1] if found else None
+            disabled = found and not found[2]
+        if entry is None:
+            return 'not registered'
+        if disabled:
+            return 'disabled registration preserved'
+        if not _owned(entry, command):
+            raise ValueError('custom or unrecognized sessions registration preserved; manage it in the client')
+        argv = [binary, 'mcp', 'remove', 'sessions']
+        if client == 'claude':
+            argv += ['--scope', 'user']
+        result = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20)
+        if result.returncode:
+            raise ValueError('client could not remove registration')
+        return 'sessions registration removed'
+
+
 def install_clients(command, *, explicit=False, allow_claude=None):
     home = Path(command).parent.parent
     with _registration_lock(home) as marker:
@@ -259,8 +256,9 @@ def install_claude(command, home, allow_claude):
     try:
         found = registration('claude', home)
         if found is None:
-            result = subprocess.run([binary, 'mcp', 'add', 'sessions', '-s', 'user', '--', command, 'mcp'],
-                                    cwd=home, stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+            with _spinner('Registering Claude session tools'):
+                result = subprocess.run([binary, 'mcp', 'add', 'sessions', '-s', 'user', '--', command, 'mcp'],
+                                        cwd=home, stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
             if result.returncode:
                 raise ValueError('Claude MCP registration failed')
             print("Registered Claude MCP server 'sessions'")
@@ -274,31 +272,38 @@ def install_claude(command, home, allow_claude):
     return 0
 
 
-def install(command):
-    binary = executable('codex', Path(command).parent.parent)
-    if not binary:
-        return 0
-    try:
+def _codex_entry(binary, timeout=20):
+    with _spinner('Checking Codex session tools'):
         result = subprocess.run([binary, 'mcp', 'list', '--json'], capture_output=True,
-                                text=True, stdin=subprocess.DEVNULL, timeout=20)
+                                text=True, stdin=subprocess.DEVNULL, timeout=timeout)
         if result.returncode:
             raise ValueError('could not inspect Codex MCP configuration')
         entries = json.loads(result.stdout)
         if not isinstance(entries, list) or any(not isinstance(e, dict) for e in entries):
             raise ValueError('unexpected Codex MCP configuration response')
-        if any(e.get('name') == 'sessions' for e in entries):
-            if not os.environ.get('T_UPDATE_QUIET'):
-                print("Codex MCP server 'sessions' already configured; preserved")
-            return 0
-        result = subprocess.run([binary, 'mcp', 'add', 'sessions', '--', command, 'mcp'],
-                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
-        if result.returncode:
-            raise ValueError('Codex MCP registration failed')
+        return next((entry for entry in entries if entry.get('name') == 'sessions'), None)
+
+
+def install(command):
+    binary = executable('codex', Path(command).parent.parent)
+    if not binary:
+        return 0
+    try:
+        with _spinner('Registering Codex session tools'):
+            existing = _codex_entry(binary)
+            if existing is None:
+                result = subprocess.run([binary, 'mcp', 'add', 'sessions', '--', command, 'mcp'],
+                                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+                if result.returncode:
+                    raise ValueError('Codex MCP registration failed')
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         print('t: %s; rerun t mcp install after resolving Codex configuration' % error,
               file=sys.stderr)
         return 1
-    print("Registered Codex MCP server 'sessions'")
+    if existing is None:
+        print("Registered Codex MCP server 'sessions'")
+    elif not os.environ.get('T_UPDATE_QUIET'):
+        print("Codex MCP server 'sessions' already configured; preserved")
     return 0
 
 

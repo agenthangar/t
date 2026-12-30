@@ -2,6 +2,7 @@
   "description": "Quiet blocking operations and foreground collection phases use _spinner. Terminal, protocol, and background exceptions remain explicit. Shell progress is enforced at shared scanner and resume seams.",
   "phases": [
     ["bin/t", "_config_mcp", "api['inventory']"],
+    ["bin/t", "_config_sessions_mcp", "helper['status']"],
     ["bin/t", "_workflow_mcp_menu.inspect", "api['inventory']"],
     ["bin/t", "_config_background", "background['status']"],
     ["bin/t", "_cmd_workflow_runs", "helper['list_jobs']"],
@@ -197,10 +198,6 @@
       "kind": "protocol",
       "reason": "MCP context collection returns machine data."
     },
-    "bin/t:_mcp_install_claude:subprocess.run": {
-      "kind": "passthrough",
-      "reason": "Agent CLI integration output is streamed."
-    },
     "bin/t:_onboarding_start:subprocess.run": {
       "kind": "passthrough",
       "reason": "Session shell launcher owns the terminal."
@@ -376,10 +373,6 @@
     "libexec/t_mcp_policy.py:_native_entries:subprocess.run": {
       "kind": "phase",
       "reason": "The public list and configuration menus cover the full inventory under one spinner. A launch-policy cache miss runs inside session preparation. The probe never connects MCP transports."
-    },
-    "libexec/t_mcp_setup.py:status:subprocess.run": {
-      "kind": "protocol",
-      "reason": "The foreground status caller owns progress. Configuration inspection is bounded to ten seconds and never starts servers."
     },
     "libexec/t_history.py:HistoryCommand.resume_many:subprocess.call": {
       "kind": "passthrough",
