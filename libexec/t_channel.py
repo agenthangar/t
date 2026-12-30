@@ -18,11 +18,11 @@ import sys
 import tarfile
 import tempfile
 
-TAG = "v0.6.27-beta.1"
-COMMIT = "3900c50e790fa680ccdd549edd8773d3e201aec9"
-ARCHIVE_SHA = "e71a1f77a62af7e009d4b6fa1765933b71779409ff07f23dde1bfeabe44d9a20"
+TAG = "v0.6.27-beta.2"
+COMMIT = "3ae674d7bc35bb31b2d2ed8d49c4b2fe0e3c8107"
+ARCHIVE_SHA = "12e768733914f090bd6a72db52e2367366e1a966b6dc1125031289bc18f15246"
 # gzip output can differ between platforms. The normalized tar must match.
-TAR_SHA = "87f6aa4ddb377e4a21560dcfd11e6f3050367ec1f6e4f38d7982e048f546f46e"
+TAR_SHA = "bf4b34fa9ee1fd04f2a381f438051e6bc34be9ab63d2179b8fa0abdaa0f20ce4"
 REPO = "https://github.com/agenthangar/t"
 ROOT = Path(__file__).resolve().parents[1]
 BASE = ".local/share/t/channels/beta"
