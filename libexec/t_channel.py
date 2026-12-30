@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import stat
@@ -23,6 +24,12 @@ COMMIT = "3ae674d7bc35bb31b2d2ed8d49c4b2fe0e3c8107"
 ARCHIVE_SHA = "12e768733914f090bd6a72db52e2367366e1a966b6dc1125031289bc18f15246"
 # gzip output can differ between platforms. The normalized tar must match.
 TAR_SHA = "bf4b34fa9ee1fd04f2a381f438051e6bc34be9ab63d2179b8fa0abdaa0f20ce4"
+# These launchers predate in-place upgrades. Check the installed bytes as well
+# as the receipt before replacing their startup entry.
+LEGACY = {
+    "v0.6.27-beta.1": "0c95efbafab3baa92fbaa9013c1ce4b672f87559d0c67c8d120b31fae4fca7b2",
+    "v0.6.27-beta.2": "0c8849dfdcc0b644f1b28db3ee8165a2711ad0e0303f9b8f047820240eeb8ae6",
+}
 REPO = "https://github.com/agenthangar/t"
 ROOT = Path(__file__).resolve().parents[1]
 BASE = ".local/share/t/channels/beta"
@@ -168,70 +175,91 @@ def checked_entry(active, profile, text):
             or set(command.parent.iterdir()) != {command}):
         raise ValueError(f"Refusing to change an unrelated installation at {active}")
     state = json.loads(receipt.read_bytes())
-    if (not isinstance(state, dict) or state.get("version") != TAG
+    if (not isinstance(state, dict) or not isinstance(state.get("version"), str)
             or state.get("command") != digest(command.read_bytes())):
         raise ValueError(f"Unrecognized beta installation at {active}")
+    version = state["version"]
+    if version != TAG:
+        prior = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)-beta\.(\d+)", version)
+        current = tuple(map(int, re.findall(r"\d+", TAG)))
+        if (not prior or tuple(map(int, prior.groups())) >= current
+                or (LEGACY.get(version) != state["command"] and state.get("format") != 2)):
+            raise ValueError(f"Unrecognized beta installation at {active}")
     if state.get("profile") != str(profile):
         raise ValueError("Use the same ZDOTDIR that selected the beta. Nothing changed.")
-    entry = (b"\n" if state.get("separator") else b"") + BLOCK
+    entry = (b"\n" if state.get("separator") else b"") + BLOCK.replace(TAG.encode(), version.encode())
     if text.count(BEGIN) != 1 or text.count(END) != 1 or entry not in text:
         raise ValueError(EDITED)
     remaining = text.replace(entry, b"", 1)
-    return state, None if not remaining and state.get("created") else remaining
+    return state, entry, None if not remaining and state.get("created") else remaining
 
 
 def select(base, profile, rollback, checkout):
     previous = read_profile(profile)
     text, info = previous
     active = base / "active"
+    state = None
     if os.path.lexists(active):
-        state, remaining = checked_entry(active, profile, text)
-        if not rollback:
+        state, entry, remaining = checked_entry(active, profile, text)
+        if not rollback and state["version"] == TAG and state["command"] != LEGACY.get(TAG):
             if not ready(base / TAG / "runtime"):
                 raise ValueError("Beta files are missing. Run t system update --rollback first.")
             print("This beta is already selected.")
             print(NEXT)
             return
-        with tempfile.TemporaryDirectory(dir=base) as tmp:
-            # Keep the runtime for running processes.
-            retired = Path(tmp) / "retired"
+    elif BEGIN in text or END in text:
+        raise ValueError(EDITED)
+    elif rollback:
+        print("The beta is already inactive.")
+        return
+    with tempfile.TemporaryDirectory(dir=base) as tmp:
+        retired = Path(tmp) / "retired"
+        if rollback:
             active.rename(retired)
             try:
                 write_profile(profile, previous, remaining)
             except BaseException:
                 retired.rename(active)
                 raise
-        print("Removed the beta entry from .zshrc. Kept beta data.")
-        print(NEXT if state.get("previous") else
-              "No previous t. To install stable in a new terminal, run brew install agenthangar/tap/t.")
-        return
-    if BEGIN in text or END in text:
-        raise ValueError(EDITED)
-    if rollback:
-        print("The beta is already inactive.")
-        return
-    prepare(base, checkout)
-    separator = bool(text and not text.endswith(b"\n"))
-    entry = (b"\n" if separator else b"") + BLOCK
-    profile.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=base) as tmp:
+            print("Removed the beta entry from .zshrc. Kept beta data.")
+            print(NEXT if state.get("previous") else
+                  "No previous t. To install stable in a new terminal, run brew install agenthangar/tap/t.")
+            return
+        prepare(base, checkout)
+        old_version = state["version"] if state else None
+        if state:
+            content = text.replace(entry, entry.replace(old_version.encode(), TAG.encode()), 1)
+        else:
+            separator = bool(text and not text.endswith(b"\n"))
+            content = text + (b"\n" if separator else b"") + BLOCK
+            state = {"profile": str(profile), "created": info is None, "separator": separator,
+                     "previous": bool(shutil.which("t"))}
+            profile.parent.mkdir(parents=True, exist_ok=True)
         staged = Path(tmp) / "active"
         command = staged / "bin/t"
         command.parent.mkdir(parents=True, mode=0o700)
         shutil.copyfile(__file__, command)
         command.chmod(0o700)
-        state = {"version": TAG, "command": digest(command.read_bytes()),
-                 "profile": str(profile), "created": info is None, "separator": separator,
-                 "previous": bool(shutil.which("t"))}
+        state.update(format=2, version=TAG, command=digest(command.read_bytes()))
         (staged / "selection.json").write_text(json.dumps(state))
-        staged.rename(active)
+        if old_version:
+            active.rename(retired)
         try:
-            write_profile(profile, previous, text + entry)
+            staged.rename(active)
+            write_profile(profile, previous, content)
         except BaseException:
-            active.rename(staged)
+            if active.exists():
+                active.rename(staged)
+            if old_version:
+                retired.rename(active)
             raise
-    print(f"Selected t {TAG} for new zsh terminals.")
-    print("Added a managed entry to .zshrc.")
+    if old_version == TAG:
+        print(f"Refreshed the launcher for t {TAG}.")
+    elif old_version:
+        print(f"Updated t from {old_version} to {TAG} in .zshrc.")
+    else:
+        print(f"Selected t {TAG} for new zsh terminals.")
+        print("Added a managed entry to .zshrc.")
     print(NEXT)
 
 
@@ -265,6 +293,18 @@ def change(*, rollback=False, checkout=False):
         os.umask(previous_mask)
 
 
+def installed_selector():
+    """Find the installed selector behind the active launcher, outside the beta."""
+    paths = [folder for folder in os.get_exec_path()
+             if folder and not Path(folder).resolve().is_relative_to(ROOT.parent)]
+    executable = shutil.which("t", path=os.pathsep.join(paths)) if paths else None
+    if executable:
+        source = Path(executable).resolve().parent.parent
+        if (source / ".t-install-version").is_file() and (source / "libexec/t_channel.py").is_file():
+            return executable
+    return None
+
+
 def dispatch(args):
     """Keep channel controls available even without the selected runtime."""
     if args in (["system", "integrate"], ["integrate"]):
@@ -273,6 +313,11 @@ def dispatch(args):
         return 1
     if args[:2] == ["system", "update"] or args[:1] == ["update"]:
         flags = args[2:] if args[0] == "system" else args[1:]
+        if flags == ["--beta"]:
+            # The installed copy can have a newer pin than this launcher.
+            installed = installed_selector()
+            if installed:
+                os.execv(installed, [installed, "system", "update", "--beta"])
         if flags in (["--beta"], ["--rollback"]):
             return change(rollback=flags == ["--rollback"])
         if flags not in (["--help"], ["-h"]):
@@ -288,7 +333,7 @@ def dispatch(args):
         # directly so shell commands such as t repo cd run in the caller.
         os.execv(sys.executable, [sys.executable, str(runtime / "bin/t"), *args])
     print("USAGE\n  t system update --beta | --rollback\n\n"
-          "  --beta      Keep the verified beta selected for new zsh terminals.\n"
+          "  --beta      Select or update the verified beta for new zsh terminals.\n"
           "  --rollback  Restore the previous t and keep beta data.")
     return 0
 

@@ -4268,6 +4268,7 @@
           "read_only": false,
           "tests": [
             "tests/test_channel.py::test_single_t_command",
+            "tests/test_channel.py::test_beta_upgrade_in_place",
             "tests/test_channel.py::test_verification_failure"
           ],
           "layout": "inherit"

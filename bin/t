@@ -15927,8 +15927,8 @@ PERIODIC CHECKS
 
   For a versioned release, install the latest published release.
 
-  t system update --beta selects the verified beta for new zsh terminals.
-  It adds a managed .zshrc entry and uses your existing settings and sessions.
+  t system update --beta selects or updates the beta for new zsh terminals.
+  It keeps the original rollback target and your existing settings and sessions.
   t system update --rollback removes the entry. Shared settings persist.
   Open a new terminal and run t --version after either change.
 
@@ -15956,7 +15956,7 @@ PERIODIC CHECKS
     group.add_argument("--dev", action="store_true", help="use this t worktree for scoped development without changing shared links")
     group.add_argument("--relink", action="store_true", help="relink the currently selected source")
     group.add_argument("--check", action="store_true", help="check for a newer version without installing it")
-    group.add_argument("--beta", action="store_true", help="select the beta for new zsh terminals")
+    group.add_argument("--beta", action="store_true", help="select or update the beta for new zsh terminals")
     group.add_argument("--rollback", action="store_true", help="restore the previous t and keep beta data")
     group.add_argument("--local", nargs="?", const="", metavar="PATH",
                        help="switch to local canonical main (registered t repo, current checkout, or PATH)")
