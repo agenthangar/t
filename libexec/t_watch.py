@@ -137,8 +137,18 @@ def _write(path, data):
             temporary.unlink(missing_ok=True)
 
 
-def pane_status(sid, transport, pane, pid, *, update=None):
-    """Project only live jobs and unexpired results, never retained manifests.
+def _observer_alive(pid):
+    if type(pid) is not int or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except (OSError, OverflowError):
+        return False
+
+
+def pane_status(sid, transport, pane, pid, *, update=None, registered=False):
+    """Project only current observers and the latest result, never retained manifests.
 
     Writers hold .status.lock through publication. Readers see an atomic snapshot.
     A start and a bounded watch have independent lifetimes but describe one job.
@@ -149,42 +159,48 @@ def pane_status(sid, transport, pane, pid, *, update=None):
     try:
         items = json.loads(index.read_text())
         if not isinstance(items, dict):
-            items = {}
+            raise ValueError('invalid watcher index')
     except (FileNotFoundError, ValueError):
         items = {}
-    now = time.time()
-    live, completed = [], {}
+        registered = False  # Rebuild a lost cache from live observers.
     if update:
-        items[update['id']] = {key: update[key] for key in
-                               ('id', 'kind', 'run_id', 'created', 'updated', 'state', 'active')}
+        # Each observer registers once, under the writer lock. Completion removes
+        # the whole group. A retired ID cannot join a rerun or end it, even after
+        # the result notice expires. Stopping a bounded wait removes only itself.
+        if registered and update['id'] not in items:
+            return None
+        entry = {key: update[key] for key in
+                 ('id', 'kind', 'run_id', 'created', 'updated', 'state', 'active')}
+        items[entry['id']] = dict(entry, observer_pid=os.getpid())
+    now = time.time()
+    retained, visible, ready = {}, [], None
     for item in items.values():
         if not _valid_record(item) or not isinstance(item.get('run_id'), str):
             continue
+        if update and item['id'] != update['id'] and item['run_id'] == update['run_id']:
+            if update['state'] == 'result ready' or not item.get('active'):
+                continue
         age = now - item['updated']
         if item.get('active'):
-            live.append(item)
+            # A suspended observer can renew after wake. Drop crashed peers.
+            if update and age > 2 * TTL and not _observer_alive(item.get('observer_pid')):
+                continue
+            retained[item['id']] = item
+            visible.append(item if 0 <= age <= TTL else dict(item, state='stale', active=False))
         elif item.get('state') == 'result ready' and 0 <= age <= TTL:
-            previous = completed.get(item['run_id'])
-            if not previous or item['updated'] > previous['updated']:
-                completed[item['run_id']] = item
-    # A result from either observer retires the others, even before their
-    # heartbeats expire. A later watch (e.g. rerun of a PR) may start afresh.
-    live = [item for item in live if item['run_id'] not in completed
-            or item['created'] > completed[item['run_id']]['updated']]
+            if ready is None or item['updated'] >= ready['updated']:
+                ready = item
     if update:
-        # An abandoned observer can age out of the working set. The durable
-        # per-watcher record remains available in details, including stale state.
-        live = [item for item in live if 0 <= now - item['updated'] <= 2 * TTL]
-        _write(index, {item['id']: item for item in (*live, *completed.values())})
-    visible = [item if 0 <= now - item['updated'] <= TTL else dict(item, state='stale', active=False)
-               for item in live]
+        if ready:
+            retained[ready['id']] = ready
+        _write(index, retained)
     # Keep a single publisher per run; a second observer takes over if the
     # first one times out, crashes, or stops while the job is still running.
     visible.sort(key=lambda item: (not item['active'], item['created'], item['id']))
     jobs = {}
     for item in visible:
         jobs.setdefault(item['run_id'] or item['id'], item)
-    return list(jobs.values()), max(completed.values(), key=lambda item: item['updated'], default=None)
+    return list(jobs.values()), ready
 
 
 class Activity:
@@ -197,6 +213,7 @@ class Activity:
         self.stop = threading.Event()
         self.thread = None
         self.cache_warning = False
+        self.registered = False
         self.data = dict(self.identity or {}, id='watch-' + uuid.uuid4().hex[:12], run_id=run_id,
                          kind=kind, next_step=next_step, created=time.time(), active=True, state='waiting')
 
@@ -223,8 +240,13 @@ class Activity:
                     self.cache_warning = True
 
     def publish_status(self):
-        visible, ready = pane_status(self.data['session_id'], self.data['socket'], self.data['pane'],
-                                     self.data['pane_pid'], update=self.data)
+        status = pane_status(self.data['session_id'], self.data['socket'], self.data['pane'],
+                             self.data['pane_pid'], update=self.data, registered=self.registered)
+        if status is None:
+            self.local = None  # Superseded; keep the individual receipt only.
+            return
+        self.registered = True
+        visible, ready = status
         if self.data['active'] and any(item['run_id'] == self.data['run_id'] and item['id'] != self.data['id']
                                        for item in visible):
             return
