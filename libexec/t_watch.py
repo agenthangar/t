@@ -186,14 +186,22 @@ def _stamp(item, key):
     return value if isinstance(value, int) else 0
 
 
+def _newer_probe(left, right):
+    # Checks and Actions workflows are separate GitHub requests. A slow
+    # checks lookup may be followed by the newest workflow observation.
+    return any(_stamp(left, key) > _stamp(right, key) for key in ('checks_ns', 'workflows_ns'))
+
+
 def _record_observation(items, generation, observer):
     update = observer.data
     key = update['id']
     # Live observers can rejoin a replacement cache. A timed-out wait
     # can only release its own lease, never displace a peer's result.
-    if key not in items and (observer.generation == generation or update['state'] == 'stopped'):
+    if key not in items and observer.generation == generation:
         return False
     if update['state'] == 'stopped':
+        if key not in items:
+            return not items  # Clear the last stale tmux label if the whole index vanished.
         del items[key]
         return True
 
@@ -206,28 +214,30 @@ def _record_observation(items, generation, observer):
         # Starting a request protects its lease, but only evidence of running
         # checks supersedes a completion. Carry that evidence on in-flight
         # peers so a shorter wait can expire before an older request returns.
-        observed = entry['observed_ns'] = observer.probe_ns or observer.created_ns
-        pending = max([observer.pending_ns] + [_stamp(item, 'pending_ns') for item in peers])
-        if not entry['active'] and observed < pending:
+        checks = observer.probe_ns or observer.created_ns
+        entry.update(checks_ns=checks, workflows_ns=observer.workflows_ns or checks)
+        pending = {clock: max([stamp] + [_stamp(item, 'pending_' + clock) for item in peers])
+                   for clock, stamp in observer.pending.items()}
+        if not entry['active'] and _newer_probe(pending, entry):
             items.pop(key, None)
             return True
-        entry['pending_ns'] = pending
+        markers = {'pending_' + clock: stamp for clock, stamp in pending.items()}
+        entry.update(markers)
     for item in peers:
         if item['id'] == key:
             continue
         if item.get('active'):
             if pr:
-                item['pending_ns'] = pending
-                if observer.probe_ns and _stamp(item, 'observed_ns') > observed:
+                item.update(markers)
+                if observer.probe_ns and _newer_probe(item, entry):
                     continue  # An older result cannot retire a newer request.
             if entry['active']:
                 continue
         elif item.get('state') == 'result ready':
             if pr:
-                completed = _stamp(item, 'observed_ns')
-                if observed < completed:
+                if not _newer_probe(entry, item) and _newer_probe(item, entry):
                     return False
-                if entry['active'] and pending <= completed:
+                if entry['active'] and not _newer_probe(pending, item):
                     continue  # Keep the original notice and its expiry until confirmed.
             elif entry['active'] and entry['created'] <= item['updated']:
                 return False  # The receipt follower read "running" before completion.
@@ -293,7 +303,8 @@ class Activity:
         self.last_check = None
         self.cache_warning = False
         self.generation = self.probe_ns = None
-        self.pending_ns = 0
+        self.workflows_ns = 0
+        self.pending = {'checks_ns': 0, 'workflows_ns': 0}
         self.created_ns = time.monotonic_ns()
         self.data = dict(self.identity or {}, id='watch-' + uuid.uuid4().hex[:12], run_id=run_id,
                          kind=kind, next_step=next_step, created=time.time(), active=True, state='waiting')
@@ -348,8 +359,14 @@ class Activity:
             # Register the poll before sending it. A peer's older result can
             # arrive before our next heartbeat, even after we see a rerun.
             self.probe_ns = time.monotonic_ns()
+            self.workflows_ns = 0
+        elif probe == 'workflows':
+            self.workflows_ns = time.monotonic_ns()
         elif probe == 'pending' and self.probe_ns:
-            self.pending_ns = self.probe_ns
+            if self.workflows_ns:
+                self.pending['workflows_ns'] = self.workflows_ns
+            else:
+                self.pending['checks_ns'] = self.probe_ns
         status = self._pane(update=True)
         if status is None:
             self.stop.set()  # Superseded; keep the individual receipt only.
@@ -466,6 +483,7 @@ def github(repository, number, sha, timeout=60, progress=None, next_step=''):
         if not pending:
             # Dependent Actions jobs may not have check runs yet. A green
             # rollup is final only after the latest workflows for this head end.
+            activity.update(probe='workflows')
             try:
                 runs = subprocess.run(['gh', 'api', f'repos/{repository}/actions/runs?head_sha={sha}&per_page=100'],
                                       capture_output=True, text=True,

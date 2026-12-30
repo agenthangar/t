@@ -1165,7 +1165,11 @@ def execute_peer(request, adapter):
                     native_preflight(agent, sid, workspace)
                 origin = adapter.call('peer-' + stage, operation.token, *arguments)
                 return dict(origin=origin, **workspace_evidence(workspace))
-            if stage == 'released':
+            if stage in ('discard-preflight', 'released'):
+                # Protocol-v1 coordinators may omit the explicit discard.
+                operation.path.with_suffix('.preflight').unlink(missing_ok=True)
+                if stage == 'discard-preflight':
+                    return True
                 wait_released(*arguments)
                 workspace, sid, agent = request['identity']
                 adapter.call('peer-released', operation.token, workspace, sid, agent)
@@ -1195,9 +1199,6 @@ def execute_peer(request, adapter):
                         scratch.unlink(missing_ok=True)
                         raise
                 return transcript_manifest(agent, sid, workspace, filename)
-            if stage == 'discard-preflight':
-                operation.path.with_suffix('.preflight').unlink(missing_ok=True)
-                return True
             if stage == 'stage':
                 return stage_import(operation.token, arguments[0])
             if stage == 'preflight':

@@ -373,10 +373,16 @@ def test_live_opencode_move_checks_native_messages_before_stop(engine, tmp_path,
         staged = homes['peer'] / 't/lifecycle/transfers' / TOKEN / 'rollout.jsonl'
         assert json.loads(staged.read_bytes())['native'] == live
     if failure is None:
+        # A v1 coordinator can request the preflight manifest without knowing
+        # about discard-preflight. Source release must clean up that export too.
+        request = dict(version=1, id=TOKEN, identity=args[2:5], stage='manifest',
+                       args=['opencode', SID, '/source'])
+        legacy = Path(engine.execute_peer(request, adapter)['path'])
+        assert legacy.exists() and legacy != path
         live['messages'].append(dict(type='user', text='final edit before close'))
-        managed['wait_released']('opencode', SID, 0)
-        final = engine.execute_peer(dict(version=1, id=TOKEN, identity=args[2:5], stage='manifest',
-                                         args=['opencode', SID, '/source']), adapter)
+        engine.execute_peer(dict(request, stage='released', args=['opencode', SID]), adapter)
+        assert not legacy.exists()
+        final = engine.execute_peer(request, adapter)
         assert final['path'] == str(path) and not final.get('preflight_only')
         assert json.loads(path.read_bytes())['native'] == live
 
