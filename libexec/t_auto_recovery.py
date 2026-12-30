@@ -117,7 +117,16 @@ def workspace(cwd):
     result = {'path': str(directory), 'device': stat.st_dev, 'inode': stat.st_ino, 'git': common}
     if hasattr(stat, 'st_birthtime_ns'):
         result['birth'] = stat.st_birthtime_ns
+    elif hasattr(stat, 'st_birthtime'):
+        result['birth_seconds'] = stat.st_birthtime
     return result
+
+
+def same_remounted_workspace(expected, current):
+    return (expected['device'] != current['device'] and bool(expected['git'])
+            and all(expected[field] == current[field] for field in ('path', 'inode', 'git'))
+            and all(expected[field] == current.get(field)
+                    for field in ('birth', 'birth_seconds') if field in expected))
 
 
 def workspace_matches(row, cwd=None):
@@ -126,6 +135,9 @@ def workspace_matches(row, cwd=None):
     if 'birth' in expected:
         # The APFS mount device number can change after power loss.
         return all(current.get(field) == expected[field] for field in ('path', 'inode', 'git', 'birth'))
+    if 'birth_seconds' in expected:
+        return all(current.get(field) == expected[field] for field in ('path', 'inode', 'git', 'birth_seconds'))
+    current.pop('birth_seconds', None)
     current.pop('birth', None)  # A journal from t-9 lacks the optional birth stamp.
     return current == expected
 

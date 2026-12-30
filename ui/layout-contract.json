@@ -17,6 +17,9 @@
         "tests/test_tui.py::test_reset_row_keeps_gap_and_amber_label",
         "tests/test_tui.py::test_menu_footer_actions_share_group",
         "tests/test_design_geometry.py::test_rail_columns_keep_coordinates",
+        "tests/test_history_resume.py::test_recovery_measures_output_terminal",
+        "tests/test_external_codex.py::test_sample_desktop_rail_keyboard_flow",
+        "tests/test_external_codex.py::test_desktop_handoff_rechecks_exact_owner",
         "tests/test_resume_wait.py::test_resume_wait_rail_layout"
       ],
       "renderers": [

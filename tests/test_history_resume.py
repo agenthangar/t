@@ -2099,3 +2099,114 @@ def test_remote_compressed_rollout_keeps_verified_identity_on_import(app, histor
     assert target.suffix == '.jsonl' and target.read_bytes() == data
     assert history.transcript(target, 'codex')['sid'] == 'selected'
     assert source.read_bytes() == compressed.read_bytes()
+
+
+def test_remounted_worktree_requires_matching_journal_and_gitfile(app, history, store, git_repo, monkeypatch, tmp_path):
+    import sys
+    path = Path(app.cfg.worktree_root) / 'repo/repo-1'
+    history.run(['git', '-C', app.cfg.repos['repo'], 'worktree', 'add', '-b', 'dev/repo-1', str(path), git_repo])
+    row = saved_row(app, git_repo, path)
+    old = path.stat().st_dev + 7
+    row['associations'][0]['generation'] = history.generation(path, device=old)
+    store.merge(row)
+    journal = tmp_path / 't/recovery/journal.json'
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path))
+    monkeypatch.setattr(sys, 'platform', 'darwin')
+    original = history.runpy.run_path
+    def load(name, *args, **kwargs):
+        result = original(name, *args, **kwargs)
+        if str(name).endswith('t_auto_recovery.py'):
+            result['boot'] = lambda: 'now'
+        return result
+    monkeypatch.setattr(history.runpy, 'run_path', load)
+    rec = load(ROOT / 'libexec/t_auto_recovery.py')
+    workspace = dict(rec['workspace'](path), device=old)
+    def save(boot, **changes):
+        data = dict(sid=row['sid'], agent='codex', boot=boot, workspace={**workspace, **changes})
+        journal.write_text(json.dumps({'sessions': {'codex:' + row['sid']: data}}))
+    save('now')
+    assert not app.original_workspace('repo', row, [])[0]
+    save('before', inode=-1)
+    assert not app.original_workspace('repo', row, [])[0]
+    save('before')
+    (path / 'tracked').write_text('my changes')
+    assert app.original_workspace('repo', row, [])[0] == git_repo
+    assert (path / 'tracked').read_text() == 'my changes'
+    (path / '.git').touch()
+    assert not app.original_workspace('repo', row, [])[0]
+
+
+@pytest.mark.parametrize('width', [44, 80, 112])
+def test_recovery_measures_output_terminal(width, t_mod, monkeypatch):
+    import pty
+    import termios
+    import struct
+    import fcntl
+    master, slave = pty.openpty()
+    try:
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 16, width, 0, 0))
+        rail = object.__new__(t_mod._RailUI)
+        rail.out = SimpleNamespace(fileno=lambda: slave)
+        monkeypatch.setenv('COLUMNS', '100')
+        assert (rail.cols(), rail.lines()) == (width, 16)
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+@pytest.mark.parametrize('outcome', ['released', 'cancel', 'claimed', 'batch', 'redirected'])
+def test_desktop_release_precedes_allocation_and_rechecks_owner(
+        app, history, store, git_repo, monkeypatch, outcome):
+    import fcntl
+    sid = '01234567-89ab-cdef-0123-456789abcdef'
+    original = Path(app.cfg.worktree_root) / 'repo/repo-3'
+    history.run(['git', '-C', app.cfg.repos['repo'], 'worktree', 'add', '-b', 'dev/repo-1',
+                 str(original), git_repo])
+    home = Path(os.environ['CODEX_HOME'])
+    source = transcript_file(home / 'sessions' / ('rollout-' + sid + '.jsonl'), codex_rows(original, sid=sid))
+    row = store.merge(saved_row(app, git_repo, original, sid=sid))
+    row['sources'] = [dict(host='local', path=str(source))]
+    locks = home / 'thread-writer-locks'
+    locks.mkdir()
+    app.api['_run'] = lambda *a, **k: SimpleNamespace(returncode=1, stdout='', stderr='')
+    events = []
+    def cache(action, payload):
+        if action == 'event':
+            events.append('refresh')
+        return {}
+    monkeypatch.setattr(history, '_CACHE_REQUEST', cache)
+    monkeypatch.setattr(history, 'repair_terminal', lambda: outcome != 'redirected')
+    if outcome == 'batch':
+        monkeypatch.setenv('T_RESUME_BATCH', '1')
+    def owners(*args):
+        return [dict(sid=sid, agent='codex')] if outcome == 'claimed' and events else []
+    monkeypatch.setattr(app, 'owners', owners)
+    monkeypatch.setattr(app, 'install_transcript', lambda *a: events.append('install'))
+    monkeypatch.setattr(app, 'codex_released', lambda *a, **kw: events.append('final'))
+    def handoff(api, actual_home, record, selected, held, cancelled):
+        assert actual_home == home and record['sid'] == sid and selected == source
+        assert held() and not app.reservation and not app.prepared_destination
+        events.append('handoff')
+        if outcome == 'cancel':
+            raise cancelled('cancelled')
+        fcntl.flock(stream, fcntl.LOCK_UN)
+        assert not held()
+        return True
+    load = history.runpy.run_path
+    def helpers(path, **kw):
+        if str(path).endswith('t_desktop_resume.py'):
+            return {'handoff': handoff}
+        return load(path, **kw)
+    monkeypatch.setattr(history.runpy, 'run_path', helpers)
+    with (locks / (sid + '.lock')).open('w') as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        if outcome == 'released':
+            assert app.resume_with_repair('repo', row, detached=True, prepare_only=True) == f'dev-repo-3\t{original}'
+            assert events == ['handoff', 'refresh', 'final', 'install']
+        else:
+            message = {'cancel': 'cancelled', 'claimed': 'Another client'}.get(outcome, 'writer lock')
+            with pytest.raises(history.HistoryError, match=message):
+                app.resume_with_repair('repo', row, detached=True, prepare_only=True)
+            assert events == {'cancel': ['handoff'], 'claimed': ['handoff', 'refresh']}.get(outcome, [])
+            assert not app.prepared_destination

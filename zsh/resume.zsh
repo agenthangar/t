@@ -476,7 +476,7 @@ _t_resume() {
   # is running ANYWHERE becomes a live row pointing at its owner.
   # live_sid[sid] = loc \t alias \t slot \t summary \t agent, loc = here | <host>
   # | fg:<host> (a foreground owner: alias = its `t open` label, slot = -).
-  local -A live_sid live_sid_agent live_sid_cwd live_owner_sid live_owner_state live_owner_model
+  local -A live_sid live_sid_agent live_sid_cwd live_owner_sid live_owner_state live_owner_model desktop_slots
   local _lh _ls _lc _ln _lst _lctx _lsm _lag2 _lmodel _extras
   while IFS=$'\t' read -r _lh _ls _lc _ln _lst _lctx _lsm _lag2 _lmodel _extras; do
     [[ -n $_ln ]] || continue
@@ -489,7 +489,9 @@ _t_resume() {
     live_sid_cwd[$_ls]=$_lc
     live_sid_agent[$_ls]=${_lag2:-claude}
     live_owner_sid[$_lh/$_ln]=$_ls
-    if [[ $_ln == *:* ]]; then
+    if [[ $_lst == app ]] || _dev_external_codex_handle "$_ln"; then
+      live_sid[$_ls]="app:${_lh}"$'\t'"$_ln"$'\t'-$'\t'"$_lsm"$'\t'codex
+    elif [[ $_ln == *:* ]]; then
       live_sid[$_ls]="fg:${_lh}"$'\t'"$_ln"$'\t'-$'\t'"$_lsm"$'\t'"${_lag2:-claude}"
     else
       live_sid[$_ls]="$_lh"$'\t'"${_ln%-*}"$'\t'"${_ln##*-}"$'\t'"$_lsm"$'\t'"${_lag2:-claude}"
@@ -710,6 +712,7 @@ _t_resume() {
       unknown) title="Saved label: $title" ;;
     esac
     if [[ $T_RESUME_LAST != 1 && -n ${live_sid[$history_fields[4]]:-} && ${live_sid_agent[$history_fields[4]]:-} == $history_fields[9] ]]; then
+      desktop_slots[$history_fields[4]]=$history_fields[3]
       live_identity="$history_fields[9]/$history_fields[4]"
       live_titles[$live_identity]=$title
       live_work[$live_identity]=${history_fields[15]:-unknown}
@@ -750,6 +753,7 @@ _t_resume() {
     if [[ -z $live_flag && -z $slot ]]; then (( hidden_live++ )); fi
     case $_sloc in
       here)  _slabel="● in $_salias-$_sslot" ;;
+      app:*) _slabel="● desktop"; _sslot=${desktop_slots[$_slf[2]]:--} ;;
       fg:*)  _slabel="● fg ${${_sloc#fg:}/here/here}" ;;
       *)     _slabel="● $_salias-$_sslot on $_sloc" ;;
     esac
@@ -887,7 +891,7 @@ _t_resume() {
       if [[ -n ${live_titles[$live_identity]:-} ]]; then
         f[6]=$live_titles[$live_identity]
       fi
-      [[ $f[7] != app:* ]] || f[6]="Codex desktop · $f[6]"
+      [[ $f[7] != app:* ]] || f[6]="Codex desktop  $f[6]"
       f[16]=${live_work[$live_identity]:-unknown}
       if [[ ${f[15]:--} == - ]]; then
         f[15]=${live_prs[$live_identity]:--}
@@ -1472,6 +1476,13 @@ _t_resume() {
   f=("${(@ps:\t:)pick}")
   repo=$f[1]; slot=$f[2]; sid=$f[3]; wt=$f[4]; agent="${f[10]:-claude}"
   local loc="${f[7]:-}" lalias="${f[8]:-}"
+
+  # A desktop handle is never a foreground process target. Let the exact
+  # history worker check the native writer even when the picker is stale.
+  if [[ $loc == app:here && $agent == codex && $sid != - && -z $on_host &&
+        ${T_CORE_DETACH:-} != 1 && ${T_MCP_DETACHED:-} != 1 ]]; then
+    loc=-; lalias=history
+  fi
   if [[ $lalias == history && ( -n $no_tmux || -n $on_host ) ]]; then
     local prepared preparation=prepare
     [[ -z $on_host ]] || preparation=transfer

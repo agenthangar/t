@@ -1461,6 +1461,8 @@
         "tests/test_host_resilience.py::test_partial_resume_checks_selected_saved_writer_and_starts",
         "tests/test_host_resilience.py::test_real_ssh_scan_diagnostics",
         "tests/test_host_resilience.py::test_remote_resume_worker_opens_picker_despite_an_unavailable_peer",
+        "tests/test_resume_history.py::test_resume_desktop_routes_exact_thread_to_history_not_foreground",
+        "tests/test_history_resume.py::test_remounted_worktree_requires_matching_journal_and_gitfile",
         "tests/test_resume_history.py::test_resume_history_selects_inactive_conversation_from_busy_slot",
         "tests/test_resume_history.py::test_local_transcripts_use_history_allocation_once_per_conversation",
         "tests/test_history_resume.py::test_destination_skips_occupied_name_even_when_owner_path_differs",
@@ -1548,6 +1550,18 @@
           ],
           "notes": "Open and resume share the terminal picker for live sessions and the last 30 days of history across registered hosts. A named repository narrows the scope. Exact matching live worktrees group saved conversations. Right and Left expand or collapse, and search reveals matches. Esc closes PR details, clears search or cancels. Return opens or resumes. Tab marks survive search, filters and collapsed history. Terminal.app and iTerm2 open each selection in a separate window. The Host row updates independently of row refresh. Ctrl-U refreshes. Session actions shows Ctrl-K Close session for the focused live owner, Ctrl-N New session and Ctrl-B Resume last closed with its exact target or None recorded. Ctrl-B checks the source and ownership of its displayed target even when unrelated hosts are offline. Ctrl-] filters to the unique latest verified close from the full scoped snapshot, even outside the history period. Alt-C and F5 are aliases. Ctrl-E Change sits below History period. Ctrl-F clears filters and preserves the period. Ctrl-X is an alias. Ctrl-T cycles session states, Ctrl-P toggles In progress, Ctrl-D cycles PR states across all associated PRs, and Ctrl-Y cycles sort choices. PR numbers precede their state glyphs. The hidden count is +N. Ctrl-V opens full references and states for multi-PR rows. Shift-Up and Shift-Down scroll. Plain slot history and explicit destination modes retain their routes.",
           "layout": "inherit"
+        },
+        "desktop_handoff": {
+          "argv": ["session", "resume", "api", "3"],
+          "patterns": ["single", "action"],
+          "read_only": false,
+          "tests": [
+            "tests/test_external_codex.py::test_desktop_handoff_rechecks_exact_owner",
+            "tests/test_external_codex.py::test_desktop_release_timeout_retry_cancel",
+            "tests/test_history_resume.py::test_recovery_measures_output_terminal"
+          ],
+          "notes": "One local interactive Codex selection. Confirm only a uniquely verified desktop tab or guide manual close. Wait up to 90 seconds for native release, then recheck ownership before launch. No batch, machine or remote close.",
+          "layout": "rail"
         },
         "explicit": {
           "argv": [
