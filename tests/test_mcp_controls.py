@@ -223,38 +223,54 @@ def test_read_without_local_log_preserves_remote_hint(controls, cfg, t_mod, monk
     monkeypatch.setattr(t_mod, 'HOME', str(tmp_path))
     monkeypatch.setattr(t_mod, 'CONFIG', str(tmp_path / 'config.sh'))
     (tmp_path / 'config.sh').write_text(f'DEV_REPOS[api]={tmp_path}\n')
-    calls = []
+    for name in list(os.environ):
+        if name.startswith('COV_CORE_'):
+            monkeypatch.delenv(name)
+    for name in ('HOME', 'ZDOTDIR', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'TMUX_TMPDIR'):
+        monkeypatch.setenv(name, str(tmp_path))
+    monkeypatch.delenv('TMUX', raising=False)
+    monkeypatch.setenv('SHELL_SESSIONS_DISABLE', '1')
+    monkeypatch.setenv('TEST_PLUGIN', str(Path(t_mod._t_source_root()) / 't.plugin.zsh'))
+    (tmp_path / '.zshrc').write_text(r'''
+_T_LOADED_PLUGIN=$TEST_PLUGIN
+_dev_remote_delegate() {
+    [[ "$*" == 'api 1 read' && ! -t 0 && ! -t 1 ]] || return 3
+    if [[ $TEST_RC == hang ]]; then
+        sleep 20 &
+        print -r -- $! > "$HOME/worker"
+        print -r -- "$TMPDIR" > "$HOME/scratch"
+        wait
+    fi
+    cat "$HOME/diagnostic" >&2
+    return "$TEST_RC"
+}
+''')
+    diagnostic_file = tmp_path / 'diagnostic'
     hint = 't read: dev-api-1 is live on remote — run it from a terminal.\n'
-
-    def delegate(argv, **options):
-        calls.append((argv, options))
-        os.write(options['pass_fds'][0], stderr)
-        return result(code=code)
-
-    code, stderr = 0, hint.encode()
-    monkeypatch.setattr(controls.subprocess, 'run', delegate)
+    monkeypatch.setenv('TEST_RC', '0')
+    diagnostic_file.write_text(hint)
     args = {'command': 'read', 'arguments': ['api', '1', '--tail', '1']}
     value = controls.session_command(cfg, args, vars(t_mod))
     assert value['stderr'] == hint and value['output'] == ''
-    argv, options = calls[-1]
-    assert argv[:2] == ['zsh', '-lic'] and '_dev_remote_delegate api 1 read' in argv[-1]
-    assert options['stdin'] == options['stdout'] == options['stderr'] == subprocess.DEVNULL
-    assert options['start_new_session'] and options['timeout'] > 0
-    code, stderr = 1, b''
+    monkeypatch.setenv('TEST_RC', '1')
+    diagnostic_file.write_bytes(b'')
     with pytest.raises(ValueError, match='No log found'):
         controls.session_command(cfg, args, vars(t_mod))
     for code, diagnostic in [(3, 'remote ownership could not be verified'), (1, 'live in more than one place')]:
-        stderr = b'x' * 1100000 + b'\n\x1b[31m' + diagnostic.encode() + b'\x1b[0m\n'
+        monkeypatch.setenv('TEST_RC', str(code))
+        diagnostic_file.write_bytes(b'x' * 1100000 + b'\n\x1b[31m' + diagnostic.encode() + b'\x1b[0m\n')
         with pytest.raises(ValueError, match=diagnostic) as error:
             controls.session_command(cfg, args, vars(t_mod))
         assert '\x1b' not in str(error.value) and len(str(error.value).encode()) <= 65536
 
-    def timeout(argv, **options):
-        raise subprocess.TimeoutExpired(argv, options['timeout'])
-
-    monkeypatch.setattr(controls.subprocess, 'run', timeout)
+    monkeypatch.setattr(t_mod, '_READ_LOOKUP_TIMEOUT', 2)
+    monkeypatch.setenv('TEST_RC', 'hang')
     with pytest.raises(ValueError, match='lookup timed out'):
         controls.session_command(cfg, args, vars(t_mod))
+    worker = (tmp_path / 'worker').read_text().strip()
+    state = subprocess.run(['ps', '-o', 'stat=', '-p', worker], capture_output=True, text=True)
+    assert not state.stdout.strip() or state.stdout.strip().startswith('Z')
+    assert not Path((tmp_path / 'scratch').read_text().strip()).exists()
 
 
 def test_generic_read_help_and_conditional_modes(controls, cfg, t_mod, monkeypatch):

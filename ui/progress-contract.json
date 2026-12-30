@@ -142,6 +142,10 @@
       "kind": "passthrough",
       "reason": "The delegated shell command owns its terminal and progress."
     },
+    "bin/t:_try_remote_delegate:subprocess.Popen": {
+      "kind": "protocol",
+      "reason": "MCP captures only the remote read diagnostic; progress would corrupt the JSON-RPC stream."
+    },
     "bin/t:_instructions_edit:subprocess.run": {
       "kind": "passthrough",
       "reason": "The editor owns the terminal."
