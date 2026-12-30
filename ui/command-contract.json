@@ -5848,7 +5848,7 @@
           "layout": "inherit"
         }
       },
-      "notes": " --tool codex|claude|cursor selects that tool workflow runners. Omission uses the repository tool override or account default. List/edit use explicit --repo; start uses its verified current repository. JSON list includes tool. Edits preserve other catalogues.",
+      "notes": "Show SSH weights and independent dependency and source cache scopes. --tool selects a tool's workflow runners. Omission uses the repository tool override or account default. List/edit use explicit --repo; start uses its verified current repository. JSON list includes tool. Edits preserve other catalogues.",
       "layout": "plain"
     },
     "runners edit": {
@@ -5900,7 +5900,7 @@
           "layout": "inherit"
         }
       },
-      "notes": " --tool codex|claude|cursor selects that tool workflow runners. Omission uses the repository tool override or account default. List/edit use explicit --repo; start uses its verified current repository. JSON list includes tool. Edits preserve other catalogues.",
+      "notes": "SSH targets allow weight, cache_scope and separately opted-in source_cache_scope. --tool selects a tool's workflow runners. Omission uses the repository tool override or account default. List/edit use explicit --repo; start uses its verified current repository. Edits preserve other catalogues.",
       "layout": "external"
     },
     "runners setup": {
@@ -6011,7 +6011,7 @@
           "layout": "inherit"
         }
       },
-      "notes": " --tool codex|claude|cursor selects that tool workflow runners. Omission uses the repository tool override or account default. List/edit use explicit --repo; start uses its verified current repository. JSON list includes tool. Edits preserve other catalogues.",
+      "notes": "Snapshot the verified current repository; --tool overrides the repository or account tool. SSH paces large uploads per destination, then uses runner-side weighted FIFO admission. Both waits share the queue budget; command execution has a separate deadline. Both caches require explicit scopes.",
       "layout": "plain"
     },
     "runners runs list": {
@@ -6022,8 +6022,10 @@
       "renderer": "plain",
       "scope": "start snapshots the registered current checkout; other verbs use local run UUID",
       "confirmation": "none",
+      "notes": "History shows measured elapsed time or a dash. --active shows the newest locally observed queue and slot use; never query providers. List summaries skip large snapshot manifests when possible. JSON history retains full receipts.",
       "tests": [
-        "tests/test_workflow_runners.py::test_runner_cli_contract"
+        "tests/test_workflow_runners.py::test_runner_cli_contract",
+        "tests/test_run_inspect.py::test_active_slots_fifo_color_and_historical_times"
       ],
       "modes": {
         "default": {
@@ -6099,7 +6101,7 @@
         "machine"
       ],
       "renderer": "plain",
-      "scope": "start snapshots the registered current checkout; other verbs use local run UUID",
+      "scope": "Explicit local run UUID. Show available timing and queue information plus an inspect command without contacting providers.",
       "confirmation": "none",
       "tests": [
         "tests/test_workflow_runners.py::test_runner_cli_contract"
@@ -6236,10 +6238,12 @@
         "action"
       ],
       "renderer": "plain",
-      "scope": "start snapshots the registered current checkout; other verbs use local run UUID",
+      "scope": "Recover an explicit local run UUID. Skip live controllers, remove abandoned SSH uploads, and keep remote evidence until download succeeds.",
       "confirmation": "none",
       "tests": [
-        "tests/test_workflow_runners.py::test_runner_cli_contract"
+        "tests/test_workflow_runners.py::test_runner_cli_contract",
+        "tests/test_runners.py::test_cleanup_skips_live_upload_but_removes_abandoned_source",
+        "tests/test_runners.py::test_interrupted_evidence_download_is_recoverable"
       ],
       "modes": {
         "default": {
@@ -11680,10 +11684,14 @@
         "machine"
       ],
       "renderer": "plain",
-      "scope": "explicit durable run UUID; bounded observation only",
+      "scope": "Explicit durable run UUID or pinned GitHub PR head; bounded observation only. Receipt waits share an existing pane publisher for the same job and take over after expiry.",
       "confirmation": "none",
       "tests": [
-        "tests/test_workflow_update.py::test_command_contract"
+        "tests/test_workflow_update.py::test_command_contract",
+        "tests/test_workflow_update.py::test_receipt_wait_follows_controller_without_second_heartbeat",
+        "tests/test_workflow_update.py::test_session_display_uses_live_index_not_archived_snapshots",
+        "tests/test_session_appearance.py::test_watcher_renewal_does_not_set_redraw_options",
+        "tests/test_runners.py::test_watch_reuses_unchanged_receipt_but_not_detached_results"
       ],
       "modes": {
         "default": {
@@ -12010,7 +12018,8 @@
       "scope": "explicit local run UUID and optional target; retained evidence only",
       "confirmation": "none",
       "tests": [
-        "tests/test_run_inspect.py::test_cli_contract"
+        "tests/test_run_inspect.py::test_cli_contract",
+        "tests/test_run_inspect.py::test_timing_graph_uses_two_scales_without_changing_evidence"
       ],
       "modes": {
         "default": {
@@ -12048,7 +12057,7 @@
         }
       },
       "layout": "plain",
-      "notes": "Read-only bounded evidence, about 8000 characters for ordinary text. Never infer execution success from logs. Distinguish response omissions, scan limits and runner storage loss; retain complete-log references. Explicit run ID required; no picker, provider access, configuration write or update prompt."
+      "notes": "Show measured execution and non-command durations on labeled scales before snapshot and bounded evidence. Use observed queue data for active targets and tolerate missing metrics. Never infer success from logs. Distinguish response omissions, scan limits and storage loss; retain complete-log references. Explicit run ID required; no picker, provider access, configuration write or update prompt."
     },
     "remote runners runs inspect": {
       "patterns": [

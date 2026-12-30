@@ -1089,6 +1089,12 @@ are explicit actions. One immutable current-file snapshot serves concurrent targ
 Ctrl-C requests cancellation and returns 130, preserving honest unknown outcomes if
 provider termination cannot be confirmed. See [test runners](../docs/test-runners.md).
 
+`runs list` shows measured elapsed times. `runs list --active` leads with the
+latest observed per-runner slot graph, running and waiting counts, free capacity
+and report age. Keep queue positions and requested slots next to status, with
+worktree, command and run ID available on narrow displays. Missing samples or
+old receipts are not evidence of unused capacity.
+
 ### Representative screens
 
 ```text
@@ -2221,7 +2227,10 @@ refreshes at least every two seconds.
 No prompts or credentials are stored. Outside tmux inference is unchanged.
 
 The session name and worktree sit at the left. The watcher shows a short task
-label such as `Checking PR #123`. Concurrent watchers add a count such as `+1`.
+label such as `Checking PR #123`. Distinct concurrent jobs add a count such as
+`+1`. A controller and a wait for the same job on that pane share one label.
+Refresh expiry without rewriting unchanged pane options. The session table
+and bar use current activity rather than parsing retained snapshot manifests.
 Session inventory and watcher details include the watcher IDs. The bar retains
 existing custom tmux content. Codex's native model, effort and context footer remains unchanged.
 Use the Field blocks presentation: a bold cyan name and active local activity,
@@ -2500,7 +2509,14 @@ remain explicit in `nightr setup`; uninstalling t leaves Nightr installed.
 
 `t runners runs inspect ID [--target NAME] [--json]` is a read-only detail display
 with an explicit run ID, no picker and no update prompt. Preserve execution
-status, identity and omission notices before bounded evidence. Use retained-log
+status, identity and omission notices before bounded evidence. Lead with total
+time, then the command share and a separately scaled breakdown of time outside
+the command. Separate link wait before upload from the runner's slot queue.
+Use green for execution, amber for waits, cyan for timings and
+dim for secondary details. Keep text labels and exact durations when color is
+disabled; never put color or graphs in JSON. Only draw bars for measured
+intervals. For multiple targets show each target's own time, not the sum of
+overlapping work. Use retained-log
 line references and complete-log retrieval commands. Distinguish response
 omissions from storage loss; unknown evidence never means success. JSON exposes
 the same facts. See [context use](../docs/context-use.md) and

@@ -16,7 +16,27 @@ def runners():
         'linux': {'provider': 'github', 'repository': 'owner/private-control', 'os': 'linux',
                   'arch': 'x64', 'label': 'ubuntu-24.04', 'capabilities': ['tests']},
         'mini': {'provider': 'ssh', 'host': 'mini', 'os': 'macos', 'arch': 'arm64',
-                 'capabilities': ['tests']}}}
+                  'capabilities': ['tests']}}}
+
+
+def test_ssh_weight_and_cache_scope_are_optional_and_ssh_only(workflow):
+    value = runners()
+    ssh = value['targets']['mini']
+    assert 'weight' not in workflow.validate_runners(value)['targets']['mini']
+    for weight in ('auto', 1, 2, 3, 4):
+        ssh.update(weight=weight, cache_scope='repo-trusted', source_cache_scope='source-trusted')
+        assert workflow.validate_runners(value) == value
+    for change in (dict(weight=True), dict(weight=0), dict(weight=5), dict(weight='2'),
+                   dict(cache_scope='../shared'), dict(cache_scope=''), dict(cache_scope=None),
+                   dict(cache_scope='off'), dict(source_cache_scope='OFF'),
+                   dict(source_cache_scope=True), dict(source_cache_scope=''), dict(source_cache_scope='a/b')):
+        invalid = copy.deepcopy(value)
+        invalid['targets']['mini'].update(change)
+        with pytest.raises(ValueError):
+            workflow.validate_runners(invalid)
+    value['targets']['linux']['weight'] = 1
+    with pytest.raises(ValueError):
+        workflow.validate_runners(value)
 
 
 def test_runners_coexist_with_behavior_preferences_and_disabled_model_stages(workflow):
@@ -267,7 +287,11 @@ def test_runner_run_commands_and_target_scope(workflow, t_mod, monkeypatch, tmp_
     def start(root, config, command, **kwargs):
         calls.append((root, config, command, kwargs))
         return {'id': 'fixture', 'exit_code': 7, 'status': 'failed'}
-    fake = {'select_targets': t_mod._runners()['select_targets'], 'start': start, 'list_jobs': lambda: [], 'status': lambda job: {'id': job},
+    summary_requests = []
+    def list_jobs(*, summary):
+        summary_requests.append(summary)
+        return []
+    fake = {'select_targets': t_mod._runners()['select_targets'], 'start': start, 'list_jobs': list_jobs, 'status': lambda job: {'id': job},
             'logs': lambda job, target=None: {'one': 'hello\n', 'two': 'world\n'},
             'artifacts': lambda *a, **kw: {'one': '/result'},
             'cancel': lambda job: {'id': job, 'status': 'cancelled'},
@@ -309,7 +333,8 @@ def test_runner_run_commands_and_target_scope(workflow, t_mod, monkeypatch, tmp_
     assert 'No test runs' in capsys.readouterr().out
     assert t_mod.main([*command, 'list', '--json']) == 0
     assert json.loads(capsys.readouterr().out) == []
-    fake['list_jobs'] = lambda: [{'id': 'fixture', 'status': 'succeeded', 'targets': {'linux': {}}}]
+    assert summary_requests == [True, False]
+    fake['list_jobs'] = lambda *, summary: [{'id': 'fixture', 'status': 'succeeded', 'targets': {'linux': {}}}]
     assert t_mod.main([*command, 'list']) == 0
     assert 'fixture' in capsys.readouterr().out
     assert t_mod.main([*command, 'status', 'fixture']) == 0

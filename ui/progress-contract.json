@@ -370,6 +370,10 @@
       "kind": "phase",
       "reason": "Detached SSH supervisor completion and cancellation polling runs under the initiating CLI test-run spinner with explicit deadlines."
     },
+    "libexec/t_runners.py:_upload_turn:time.sleep": {
+      "kind": "phase",
+      "reason": "The initiating snapshot test spinner covers this cancellable link wait. The receipt exposes upload_wait and the queue deadline bounds admission."
+    },
     "libexec/t_workflow.py:edit_runners:subprocess.call": {
       "kind": "passthrough",
       "reason": "The configured terminal editor owns input and rendering until it exits."

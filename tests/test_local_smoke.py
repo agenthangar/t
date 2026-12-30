@@ -109,6 +109,9 @@ def test_ssh_evidence_checks_target_and_destination():
     receipt['targets']['mini'] = target
     expected = {'mini': {'type': 'ssh', 'host': 'mini.test'}}
     local.check_evidence(receipt, current, expected)
+    for key, value in (('weight', 1), ('cache_scope', 'packages'), ('source_cache_scope', 'shared')):
+        with pytest.raises(ValueError, match='stale smoke'):
+            local.check_evidence(receipt, current, {'mini': {**expected['mini'], key: value}})
     target['host'] = 'other.test'
     with pytest.raises(ValueError, match='stale smoke'):
         local.check_evidence(receipt, current, expected)

@@ -4,7 +4,9 @@ Status and log access use local receipts only. Remote resources are addressed by
 an immutable broker repository ID and a random job ID, never a source branch.
 """
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
 import base64
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -13,8 +15,10 @@ from pathlib import Path
 import platform
 import re
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -30,6 +34,45 @@ HOST = re.compile(r"(?:[A-Za-z0-9_.-]+@)?[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
 RESULT_LIMITS = {"result.json": 8 * 1024 * 1024, "output.log": 8 * 1024 * 1024,
                  "artifacts.tar": 64 * 1024 * 1024 + 10000 * 16384 + 10240}
 _LOCK = threading.RLock()
+_CONNECTION = threading.local()
+
+
+def _elapsed_clock():
+    # A remote command keeps running when the controller sleeps. macOS
+    # CLOCK_MONOTONIC includes sleep (mach_absolute_time does not); Linux
+    # exposes the same semantics through CLOCK_BOOTTIME. Keep timeouts separate.
+    return time.clock_gettime(getattr(time, 'CLOCK_BOOTTIME', time.CLOCK_MONOTONIC))
+
+
+@contextmanager
+def _phase(record, name):
+    start = _elapsed_clock()
+    try:
+        yield
+    finally:
+        timings = record.setdefault('timings', {})
+        timings[name] = round(timings.get(name, 0) + _elapsed_clock() - start, 6)
+
+
+@contextmanager
+def _multiplex(host):
+    """One private, short-lived OpenSSH connection per target, never a user's socket."""
+    with tempfile.TemporaryDirectory(prefix='t-ssh-', dir='/tmp') as tmp:
+        socket = Path(tmp) / 'ctl'
+        _CONNECTION.options = ['-o', 'Compression=yes', '-o', 'ControlMaster=auto', '-o', 'ControlPersist=15',
+                               '-o', f'ControlPath={socket}']
+        try:
+            yield
+        finally:
+            del _CONNECTION.options
+            if socket.is_socket():
+                with suppress(RunnerError):
+                    _run(['ssh', '-S', str(socket), '-O', 'exit', '--', host], timeout=5)
+
+
+def _ssh_options():
+    return ['-o', 'BatchMode=yes', '-o', 'ForwardAgent=no', '-o', 'ClearAllForwardings=yes',
+            '-o', 'PermitLocalCommand=no', *getattr(_CONNECTION, 'options', ())]
 
 
 class RunnerError(ValueError):
@@ -68,7 +111,9 @@ def _run(argv, timeout=60, input=None, output_path=None):
             with Path(output_path).open("wb") as output:
                 result = subprocess.run(argv, input=input, stdout=output, stderr=subprocess.PIPE,
                                         timeout=timeout, check=False)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired as exc:
+        raise RunnerError(f"runner transport failed: {argv[0]} timed out after {timeout}s") from exc
+    except OSError as exc:
         raise RunnerError(f"runner transport failed: {exc}") from exc
     if result.returncode:
         error = result.stderr or result.stdout or "runner transport failed"
@@ -202,12 +247,23 @@ def select_targets(config, targets=None, os_filter=None, capabilities=None):
         if kind not in {"github", "ssh", "local"}:
             raise RunnerError(f"invalid runner transport for {name}")
         target["type"] = kind
+        for key in ('source_key', 'cache_key'):
+            target.pop(key, None)  # Internal namespaces are derived only from explicit scopes.
         if _normalized_os(target.get("os")) not in {"linux", "darwin"}:
             raise RunnerError(f"unsupported runner OS for {name}")
         if _normalized_arch(target.get("arch")) not in {"arm64", "x86_64"}:
             raise RunnerError(f"unsupported runner architecture for {name}")
         if kind == "ssh" and not HOST.fullmatch(str(target.get("host", ""))):
             raise RunnerError(f"invalid SSH host for {name}")
+        weight = target.get('weight', 'auto')
+        if weight != 'auto' and (type(weight) is not int or not 1 <= weight <= 4):
+            raise RunnerError('SSH runner weight must be auto or 1–4')
+        for key in ('cache_scope', 'source_cache_scope'):
+            if key in target and (not isinstance(target[key], str) or not NAME.fullmatch(target[key])
+                                  or target[key].lower() == 'off'):
+                raise RunnerError(f'invalid SSH cache scope; omit {key} to disable reuse')
+        if kind != 'ssh' and {'cache_scope', 'source_cache_scope', 'weight'}.intersection(target):
+            raise RunnerError('weights and cache scopes require an SSH runner')
         if kind == "github" and (not REPO.fullmatch(str(target.get("repository", "")))
                                  or not isinstance(target.get("label"), (str, list))):
             raise RunnerError(f"invalid private GitHub target for {name}")
@@ -233,11 +289,35 @@ def _job_dir(job_id, state_dir=None):
 
 def status(job_id, state_dir=None):
     directory = _job_dir(job_id, state_dir)
-    receipt = _read(directory / "receipt.json")
+    return _observe_local(_read(directory / "receipt.json"), directory)
+
+
+def watch_reader(job_id, state_dir=None):
+    """Reuse a parsed receipt only within one wait. Writers replace it atomically."""
+    directory = _job_dir(job_id, state_dir)
+    path = directory / 'receipt.json'
+    version = receipt = None
+
+    def read():
+        nonlocal version, receipt
+        try:
+            info = path.stat()
+        except FileNotFoundError as exc:
+            raise RunnerError(f'unknown runner job: {job_id}') from exc
+        current = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        if current != version:
+            receipt = _read(path)
+            version = current
+        return _observe_local(receipt, directory)
+
+    return read
+
+
+def _observe_local(receipt, directory):
     if not receipt:
-        raise RunnerError(f"unknown runner job: {job_id}")
+        raise RunnerError(f"unknown runner job: {directory.name}")
     # The detached local child can finish after its controller exits. Observe
-    # its identity-checked result without rewriting receipts or calling a host.
+    # it on every tick, independently of the cached controller receipt.
     observed = False
     for name, target in receipt.get('targets', {}).items():
         if target.get('type') != 'local' or target['status'] in TERMINAL:
@@ -246,6 +326,9 @@ def status(job_id, state_dir=None):
             raise RunnerError('invalid target name in local receipt')
         result = directory / name / 'result.json'
         if result.exists():
+            if not observed:
+                receipt = dict(receipt, targets=receipt['targets'].copy())
+            target = receipt['targets'][name] = target.copy()
             _result(target, result)
             observed = True
     if observed and all(t['status'] in TERMINAL for t in receipt['targets'].values()):
@@ -255,9 +338,51 @@ def status(job_id, state_dir=None):
     return receipt
 
 
-def list_jobs(state_dir=None):
+def _list_fields(stream, active_only):
+    """Leave the manifest out of list views, including receipts from older installs.
+
+    _write uses sorted, two-space-indented JSON. The status and targets
+    follow the top-level snapshot, even for jobs with large command lines.
+    Only use this projection for display; other layouts fall back to JSON.
+    """
+    window = 4096
+    if stream.seek(0, os.SEEK_END) <= 2 * window:
+        return None
+    stream.seek(-window, os.SEEK_END)
+    _, end, suffix = stream.read(window).rpartition(b'\n  },\n  "status": ')
+    if not end:
+        return None
+    fields = json.loads(b'{"status": ' + suffix)
+    if active_only and fields['status'] in TERMINAL:
+        return fields
+    stream.seek(0)
+    prefix = bytearray()
+    for line in stream:
+        if line == b'  "snapshot": {\n':
+            return json.loads(prefix + b'  "status": ' + suffix)
+        prefix.extend(line)
+        if len(prefix) > 256 * 1024:
+            break
+    return None
+
+
+def _summary(path, *, active_only=False):
+    try:
+        with path.open('rb') as stream:
+            with suppress(ValueError):
+                fields = _list_fields(stream, active_only)
+                if fields is not None:
+                    return fields
+            stream.seek(0)
+            return json.load(stream)
+    except FileNotFoundError:
+        return None
+
+
+def list_jobs(state_dir=None, *, summary=False):
     root = state_path(state_dir) / "jobs"
-    return sorted((_read(path) for path in root.glob("*/receipt.json")),
+    read = _summary if summary else _read
+    return sorted((item for path in root.glob("*/receipt.json") if (item := read(path))),
                   key=lambda item: item["created_at"], reverse=True)
 
 
@@ -295,14 +420,14 @@ def _test_processes():
             continue
         pid, parent = map(int, parts[:2])
         parents[pid] = parent
-        if not any(word in parts[2] for word in ('pytest', 'smoke.py', 'design_check.py', 'check_design.sh', 't_runner_job.py')):
+        if not any(word in parts[2] for word in ('pytest', 'smoke.py', 'design_check.py', 'check_design.sh', 't_runner_job.py', 't_runner_host.py')):
             continue
         try:
             proc = detail(pid, timeout=2)
         except (ValueError, OSError, subprocess.SubprocessError):
             continue
         argv = proc['argv']
-        if len(argv) > 4 and Path(argv[1]).name == 't_runner_job.py' and argv[2:4] == ['run', '--job-dir']:
+        if len(argv) > 4 and Path(argv[1]).name in ('t_runner_job.py', 't_runner_host.py') and argv[2:4] == ['run', '--job-dir']:
             helpers[pid] = Path(argv[4]).resolve()
         else:
             command = _test_command(argv)
@@ -318,15 +443,17 @@ def active_jobs(repositories, state_dir=None):
     jobs = []
     root = state_path(state_dir) / 'jobs'
     for receipt_file in root.glob('*/receipt.json'):
-        receipt = _read(receipt_file)
+        receipt = _summary(receipt_file, active_only=True)
         if not receipt or receipt['status'] in TERMINAL:
             continue
-        receipt = status(receipt['id'], state_dir)
+        if receipt_file.parent != _job_dir(receipt['id'], state_dir):
+            raise RunnerError('receipt does not match the job directory')
+        receipt = _observe_local(receipt, receipt_file.parent)
         for name, target in receipt['targets'].items():
             state = target['status']
             if state in TERMINAL:
                 continue
-            observed = receipt.get('updated_at', receipt['created_at'])
+            observed = target.get('observed_at', receipt.get('updated_at', receipt['created_at']))
             provider = target['type']
             if provider == 'local':
                 if (receipt_file.parent / name).resolve() in helper_paths:
@@ -338,6 +465,10 @@ def active_jobs(repositories, state_dir=None):
             jobs.append(dict(id=receipt['id'], pid=None, worktree=receipt['root'], target=name,
                              provider=provider, command=receipt['command'], status=state, observed_at=observed,
                              elapsed_seconds=max(0, int(now - receipt['created_at']))))
+            if state in ('queued', 'running') and target.get('scheduler'):
+                jobs[-1]['scheduler'] = target['scheduler']
+                if provider == 'ssh' and target.get('host'):
+                    jobs[-1]['host'] = target['host']
     scopes = {os.path.realpath(repo) for repo in repositories.values()}
     for pid, (cwd, command) in direct.items():
         seen, ancestor = set(), parents.get(pid)
@@ -414,11 +545,33 @@ def _save(receipt, directory):
         _write(directory / "receipt.json", receipt)
 
 
+def _try_lock(file):
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+
+
+def _lock_file(path):
+    return os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), 'r+b')
+
+
+@contextmanager
+def _receipt_lease(directory):
+    """Only one controller may publish or reconcile this job, even during upload."""
+    try:
+        lease = _lock_file(directory / 'controller.lock')
+    except FileNotFoundError as exc:
+        raise RunnerError(f"unknown runner job: {directory.name}") from exc
+    with lease:
+        yield _try_lock(lease)
+
+
 def _ssh(host, command, timeout=60):
     if not isinstance(host, str) or not HOST.fullmatch(host):
         raise RunnerError("invalid SSH runner host in receipt")
-    return _run(["ssh", "-T", "-o", "BatchMode=yes", "-o", "ForwardAgent=no",
-                 "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no", "--", host,
+    return _run(["ssh", "-T", *_ssh_options(), "--", host,
                  "zsh -lic " + shlex.quote(command)], timeout=timeout)
 
 
@@ -441,6 +594,10 @@ def _helper():
 
 
 def _result(target, path):
+    _record_result(target, _verified_result(target, path))
+
+
+def _verified_result(target, path):
     if Path(path).stat().st_size > 8 * 1024 * 1024:
         raise RunnerError("runner result metadata exceeds limit")
     value = _read(path)
@@ -453,7 +610,15 @@ def _result(target, path):
     if value.get("id") != target.get("token") or (value["status"] != "error"
             and value.get("snapshot_id") != target.get("snapshot_id")):
         raise RunnerError("runner result does not match the job token and snapshot")
+    return value
+
+
+def _record_result(target, value):
     target.update(status=value["status"], exit_code=value["exit_code"] if value["exit_code"] is not None else 1, result=value)
+    target.pop('scheduler', None)
+    target.pop('error', None)
+    if value.get('error'):
+        target['error'] = value['error']
 
 
 def _remote_path(receipt, name, target):
@@ -472,53 +637,198 @@ def _download_ssh_result(target, name, directory):
              "  if name == 'result.json': raise\n"
              "  continue\n"
              " if not stat.S_ISREG(item.st_mode) or not 0 <= item.st_size <= limit:\n"
-             "  raise ValueError('unsafe or oversized runner output')\n")
-    _ssh(target["host"], shlex.join(["python3", "-c", probe, target["remote_path"]]), timeout=10)
-    for filename in ("result.json", "output.log", "artifacts.tar"):
-        try:
-            _run(["scp", "-q", "-o", "BatchMode=yes", "--",
-                  f"{target['host']}:{target['remote_path']}/{filename}", str(directory / name / filename)])
-            if (directory / name / filename).stat().st_size > RESULT_LIMITS[filename]:
+             "  raise ValueError('unsafe or oversized runner output')\n"
+             " print(name)\n")
+    present = _ssh(target["host"], shlex.join(["python3", "-c", probe, target["remote_path"]]), timeout=10).splitlines()
+    if 'result.json' not in present:
+        raise RunnerError('SSH runner result unavailable')
+    # A dropped connection must not expose a partial log or authorize deletion
+    # of the only complete bundle. Missing optional files were excluded above.
+    folder = directory / name
+    with tempfile.TemporaryDirectory(dir=folder) as staging:
+        for filename, limit in RESULT_LIMITS.items():
+            if filename not in present:
+                continue
+            path = Path(staging) / filename
+            _run(["scp", "-q", *_ssh_options(), "--",
+                  f"{target['host']}:{target['remote_path']}/{filename}", str(path)])
+            if path.stat().st_size > limit:
                 raise RunnerError("SSH runner output exceeds transfer limit")
-        except RunnerError:
-            if filename == "result.json":
-                raise RunnerError("SSH runner result unavailable")
-    _result(target, directory / name / "result.json")
+        value = _verified_result(target, Path(staging) / 'result.json')
+        for filename in RESULT_LIMITS:
+            if filename in present:
+                os.replace(Path(staging) / filename, folder / filename)
+        _record_result(target, value)
+
+
+def _observe_ssh(target, raw):
+    data = json.loads(raw)
+    if (not isinstance(data, dict) or data.get('id') != target['token']
+            or data.get('snapshot_id') != target['snapshot_id'] or data.get('status') not in ('queued', 'running')):
+        raise RunnerError('invalid SSH progress identity')
+    info = data.get('scheduler')
+    fields = ('capacity', 'weight', 'used', 'position', 'running', 'waiting')
+    if (not isinstance(info, dict) or any(type(info.get(k)) is not int or info[k] < 0 for k in fields)
+            or not 1 <= info['weight'] <= info['capacity'] <= 64 or info['used'] > info['capacity']
+            or info['running'] > info['used'] or info['position'] > info['waiting']
+            or bool(info['position']) != (data['status'] == 'queued')
+            or type(info.get('wait_seconds')) not in (float, int) or not 0 <= info['wait_seconds'] <= 86400):
+        raise RunnerError('invalid SSH queue observation')
+    # The queue clock advances on every poll. Persist real transitions immediately
+    # and let the periodic freshness sample carry elapsed time between them.
+    previous = target.get('scheduler') or {}
+    changed = target['status'] != data['status'] or any(info[k] != previous.get(k) for k in fields)
+    target.update(status=data['status'], scheduler={k: info[k] for k in (*fields, 'wait_seconds')}, observed_at=time.time())
+    return changed
+
+
+def _cache_namespace(root, helper, scope):
+    common = os.fsdecode(helper._git(root, 'rev-parse', '--git-common-dir')).rstrip('\n')
+    path = (Path(root) / common).resolve()
+    info = path.stat()
+    # Linked worktrees share an identity. A replacement checkout at the same
+    # path or a different controller should not accidentally inherit a cache.
+    identity = [platform.node(), str(path), info.st_dev, info.st_ino, scope]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
+def _delta_upload(host, remote, archive, target):
+    """Use rsync only against an isolated copy; a miss or failure uses scp."""
+    try:
+        version = _run(['rsync', '--version'], timeout=5)
+        seed = _ssh(host, shlex.join(['python3', remote + '/t_runner_host.py', 'seed',
+                    '--job-dir', remote, '--source-key', target['source_key'], '--token', target['token']])).strip()
+        if seed not in ('warm', 'cold'):
+            target.pop('source_key')
+            return False
+        if seed == 'cold':
+            return False
+        remote_shell = shlex.join(['zsh', '-lic', 'exec rsync "$@"', 't-runner'])
+        if 'openrsync' in version:
+            # openrsync parses --rsync-path once locally before invoking SSH.
+            remote_shell = shlex.quote(remote_shell)
+        stats = _run(['rsync', '--ignore-times', '--stats', '-e', shlex.join(['ssh', '-T', *_ssh_options()]),
+                      '--rsync-path=' + remote_shell, str(archive), f'{host}:{remote}/snapshot.tar'], timeout=180)
+        matched = re.search(r'^Matched data:\s*([0-9,]+)', stats, re.MULTILINE)
+        if matched:
+            target['reused_bytes'] = min(archive.stat().st_size, int(matched[1].replace(',', '')))
+        return True
+    except (RunnerError, ValueError):
+        target.pop('source_key', None)
+        return False
+
+
+def _upload(target, directory, name):
+    host, remote = target['host'], target['remote_path']
+    archive = directory / 'snapshot.tar'
+    files = [directory / 'manifest.json', Path(__file__).with_name('t_runner_job.py'),
+             Path(__file__).with_name('t_runner_host.py'), directory / f'{name}.json']
+
+    def send(paths):
+        _run(['scp', '-q', *_ssh_options(), '--', *map(str, paths), f'{host}:{remote}/'], timeout=180)
+
+    target['transfer'] = 'full'
+    if target.get('source_key') and shutil.which('rsync'):
+        send(files)
+        if _delta_upload(host, remote, archive, target):
+            target['transfer'] = 'delta'
+        else:
+            send([archive])
+    else:
+        target.pop('source_key', None)
+        send([archive, *files])
+    target['transfer_bytes'] = sum(f.stat().st_size for f in [archive, *files] if f.exists()) - target.get('reused_bytes', 0)
+
+
+@contextmanager
+def _upload_turn(receipt, target, directory):
+    """Pace large uploads from this controller account to one SSH destination.
+
+    The host FIFO only sees jobs after upload. Release the local link before
+    dispatch so the next transfer can overlap the first command.
+    """
+    if receipt['snapshot'].get('total_bytes', 0) < 1024 * 1024:
+        yield True
+        return
+    key = hashlib.sha256(target['host'].encode()).hexdigest()
+    with _lock_file(directory.parent / f'.upload-{key}.lock') as lane:
+        if not _try_lock(lane):
+            target['status'] = 'upload_wait'
+            _save(receipt, directory)
+            deadline = time.monotonic() + receipt['queue_timeout']
+            with _phase(target, 'upload_wait'):
+                while True:
+                    if (directory / 'cancel.requested').exists():
+                        target.update(status='cancelled', exit_code=130)
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        target.update(status='timed_out', exit_code=124, error='upload queue deadline exceeded')
+                        break
+                    if _try_lock(lane):
+                        target['status'] = 'uploading'
+                        break
+                    time.sleep(min(.2, remaining))
+        yield target['status'] == 'uploading'
 
 
 def _ssh_target(receipt, name, target, directory, timeout):
     remote = _remote_path(receipt, name, target)
     host = target["host"]
-    detected = _ssh(host, "uname -s; uname -m").splitlines()
-    if len(detected) != 2 or (_normalized_os(detected[0]), _normalized_arch(detected[1])) != (
-            _normalized_os(target["os"]), _normalized_arch(target["arch"])):
-        raise RunnerError("SSH runner OS/architecture does not match target")
-    _ssh(host, f"umask 077; mkdir -- {shlex.quote(remote)} && printf '%s\\n' {shlex.quote(target['token'])} > {shlex.quote(remote + '/token')}")
-    target["resource_created"] = True
-    _save(receipt, directory)
-    files = [directory / "snapshot.tar", directory / "manifest.json",
-             Path(__file__).with_name("t_runner_job.py"), directory / f"{name}.json"]
-    _run(["scp", "-q", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "--",
-          *map(str, files), f"{host}:{remote}/"])
+    with _phase(target, 'connect'):
+        try:
+            detected = _ssh(host, "uname -s; uname -m").splitlines()
+        except RunnerError as exc:
+            if not getattr(_CONNECTION, 'options', None) or not re.search(
+                    'controlmaster|controlpersist|controlpath|multiplex', str(exc), re.I):
+                raise
+            _CONNECTION.options = []
+            detected = _ssh(host, "uname -s; uname -m").splitlines()
+        if len(detected) != 2 or (_normalized_os(detected[0]), _normalized_arch(detected[1])) != (
+                _normalized_os(target["os"]), _normalized_arch(target["arch"])):
+            raise RunnerError("SSH runner OS/architecture does not match target")
+        _ssh(host, f"umask 077; mkdir -- {shlex.quote(remote)} && printf '%s\\n' {shlex.quote(target['token'])} > {shlex.quote(remote + '/token')}")
+    target.update(resource_created=True, status='uploading')
+    with _upload_turn(receipt, target, directory) as ready:
+        _save(receipt, directory)
+        if not ready:
+            return
+        with _phase(target, 'upload'):
+            _upload(target, directory, name)
     if (directory / "cancel.requested").exists():
         target.update(status="cancelled", exit_code=130)
         return
     spec = _read(directory / f"{name}.json")
-    args = ["python3", f"{remote}/t_runner_job.py", "run", "--ssh-environment", "--job-dir", remote,
-            "--archive", f"{remote}/snapshot.tar", "--manifest", f"{remote}/manifest.json",
-            "--token", target["token"], "--timeout", str(timeout), "--os", target["os"],
-            "--arch", target["arch"]]
+    # The two queues share a waiting budget. Transfer and execution have their
+    # own deadlines; the remote helper takes whole seconds, rounded up.
+    queue_timeout = max(1, receipt.get('queue_timeout', 300) - int(target['timings'].get('upload_wait', 0)))
+    args = ["python3", f"{remote}/t_runner_host.py", "run", "--job-dir", remote, "--ssh-environment",
+             "--archive", f"{remote}/snapshot.tar", "--manifest", f"{remote}/manifest.json",
+             "--archive-sha256", receipt["snapshot"]["archive_sha256"],
+             "--manifest-sha256", receipt["snapshot"]["manifest_sha256"],
+             "--queue-timeout", str(queue_timeout), "--weight", str(target.get('weight', 'auto')),
+             "--token", target["token"], "--timeout", str(timeout), "--os", target["os"],
+             "--arch", target["arch"]]
+    if target.get('cache_scope'):
+        args += ['--cache-key', target['cache_key']]
+    if target.get('source_key'):
+        args += ['--source-key', target['source_key']]
     for path in spec["artifacts"]:
         args += ["--artifact", path]
-    target["status"] = "running"
+    target.update(status='queued', dispatched=True)
     _save(receipt, directory)
     # The deadline owner must survive a dropped SSH connection. Commands inherit
     # neither the login session's terminal nor its standard input/output pipes.
-    launch = ("nohup " + shlex.join(args + ["--", *spec["command"]]) + " > "
+    # Distinguish an exited launcher (including import/argument errors) from
+    # a queued helper. Only a matching result can confirm a command outcome.
+    wrapper = '"$@"; code=$?; printf "%s\\n" "$code" > ' + remote + '/exited'
+    launch = ("nohup " + shlex.join(["sh", "-c", wrapper, "runner", *args, "--", *spec["command"]]) + " > "
               + shlex.quote(remote + "/transport.log") + " 2>&1 < /dev/null &")
     _ssh(host, launch, timeout=30)
-    deadline = time.monotonic() + timeout + 30
+    deadline = time.monotonic() + queue_timeout + timeout + 30
     cancellation_sent = False
+    saved_at = 0
+    downloads = 0
     last_error = "SSH runner result unavailable"
     while time.monotonic() < deadline:
         if (directory / "cancel.requested").exists() and not cancellation_sent:
@@ -527,12 +837,32 @@ def _ssh_target(receipt, name, target, directory, timeout):
             cancellation_sent = True
             deadline = min(deadline, time.monotonic() + 15)
         try:
-            _ssh(host, "test -f " + shlex.quote(remote + "/result.json"), timeout=10)
-            _download_ssh_result(target, name, directory)
-            return
-        except RunnerError as exc:
+            progress = _ssh(host, f"test -f {remote}/result.json || "
+                            f"{{ if test -f {remote}/exited; then "
+                            f"if ! test -f {remote}/result.json; then "
+                            f"test -f {remote}/progress.json && print -r -- exited || print -r -- startup-failed; fi; "
+                            f"elif test -f {remote}/progress.json; then head -c 2048 {remote}/progress.json; "
+                            "else print -r -- pending; fi; }", timeout=10).strip()
+            if progress == 'exited':
+                target.update(status='unknown', exit_code=1, error='SSH helper exited without a verified result')
+                return
+            if progress == 'startup-failed':
+                target.update(status='error', exit_code=1, error='SSH helper exited before admission')
+                return
+            if not progress:
+                downloads += 1
+                with _phase(target, 'download'):
+                    _download_ssh_result(target, name, directory)
+                return
+            if progress != 'pending':
+                if _observe_ssh(target, progress) or target['observed_at'] - saved_at >= 10:
+                    _save(receipt, directory)
+                    saved_at = target['observed_at']
+        except (RunnerError, json.JSONDecodeError) as exc:
+            if downloads >= 2:
+                raise RunnerError(f"SSH download interrupted: {exc}; retry with t runners runs cleanup {receipt['id']}") from exc
             last_error = str(exc)
-        time.sleep(0.25)
+        time.sleep(.25 if cancellation_sent else 1)
     raise RunnerError("SSH terminal state is unverified: " + last_error)
 
 
@@ -658,9 +988,11 @@ def _local_target(receipt, name, target, directory, timeout):
     folder = directory / name
     (folder / 'token').write_text(target['token'])
     spec = _read(directory / f'{name}.json')
-    argv = [sys.executable, str(Path(__file__).with_name('t_runner_job.py')), 'run',
+    argv = [sys.executable, str(Path(__file__).with_name('t_runner_host.py')), 'run',
             '--job-dir', str(folder), '--archive', str(directory / 'snapshot.tar'),
+            '--archive-sha256', receipt['snapshot']['archive_sha256'],
             '--manifest', str(directory / 'manifest.json'), '--token', target['token'],
+            '--manifest-sha256', receipt['snapshot']['manifest_sha256'],
             '--timeout', str(timeout), '--os', target['os'], '--arch', target['arch']]
     for artifact in spec['artifacts']:
         argv += ['--artifact', artifact]
@@ -707,19 +1039,35 @@ def start(root, config, command, targets=None, os_filter=None, capabilities=None
                "root": str(Path(root).resolve()), "command": list(command), "status": "preparing",
                "targets": {}, "timeout": timeout, "queue_timeout": queue_timeout, "resources": []}
     for name, spec in selected.items():
-        receipt["targets"][name] = {**spec, "status": "queued", "token": str(uuid.uuid4()),
+        receipt["targets"][name] = {**spec, "status": "preparing" if spec['type'] == 'ssh' else "queued", "token": str(uuid.uuid4()),
                                     "remote_path": f"/tmp/t-runner-{job_id}-{name}"}
         (directory / name).mkdir(parents=True, mode=0o700)
+    with _receipt_lease(directory) as owned:
+        if not owned:
+            raise RunnerError('runner job already owned')
+        return _submit(receipt, directory, state_dir, section, include, artifacts, progress)
+
+
+def _submit(receipt, directory, state_dir, section, include, artifacts, progress):
+    started = _elapsed_clock()
+    root, job_id, command = Path(receipt['root']), receipt['id'], receipt['command']
+    selected = receipt['targets']
+    timeout, queue_timeout = receipt['timeout'], receipt['queue_timeout']
     _save(receipt, directory)
     if progress:
         progress(receipt)
     try:
-        receipt["snapshot"] = _helper().create_snapshot(Path(root), directory / "snapshot.tar",
-            directory / "manifest.json", include=list(dict.fromkeys([*section.get("include", ()), *(include or [])])))
-        for filename, key in (("snapshot.tar", "archive_sha256"), ("manifest.json", "manifest_sha256")):
-            receipt["snapshot"][key] = hashlib.sha256((directory / filename).read_bytes()).hexdigest()
+        with _phase(receipt, 'snapshot'):
+            helper = _helper()
+            receipt["snapshot"] = helper.create_snapshot(Path(root), directory / "snapshot.tar",
+                directory / "manifest.json", include=list(dict.fromkeys([*section.get("include", ()), *(include or [])])))
+            for filename, key in (("snapshot.tar", "archive_sha256"), ("manifest.json", "manifest_sha256")):
+                receipt["snapshot"][key] = hashlib.sha256((directory / filename).read_bytes()).hexdigest()
         for name, target in receipt["targets"].items():
             target["snapshot_id"] = receipt["snapshot"]["id"]
+            for field, key in (('cache_scope', 'cache_key'), ('source_cache_scope', 'source_key')):
+                if target.get(field):
+                    target[key] = _cache_namespace(root, helper, target[field])
             _write(directory / f"{name}.json", {"command": list(command), "timeout": timeout,
                 "os": target["os"], "arch": target["arch"], "token": target["token"],
                 "artifacts": list(dict.fromkeys([*section.get("artifacts", []), *(artifacts or [])]))})
@@ -754,6 +1102,7 @@ def start(root, config, command, targets=None, os_filter=None, capabilities=None
         _save(receipt, directory)
 
         def execute(name, target):
+            began = _elapsed_clock()
             try:
                 if (directory / "cancel.requested").exists():
                     target.update(status="cancelled", exit_code=130)
@@ -761,13 +1110,19 @@ def start(root, config, command, targets=None, os_filter=None, capabilities=None
                 if target['type'] == 'local':
                     _local_target(receipt, name, target, directory, timeout)
                 elif target["type"] == "ssh":
-                    _ssh_target(receipt, name, target, directory, timeout)
+                    with _multiplex(target['host']):
+                        _ssh_target(receipt, name, target, directory, timeout)
+                        if target['status'] in TERMINAL:
+                            _save(receipt, directory)
+                            _cleanup_ssh(receipt, name, target)
                 else:
                     _github_target(receipt, name, target, directory, timeout, queue_timeout)
             except Exception as exc:
-                target.update(status="unknown" if target.get("dispatched") or target.get("resource_created") else "error",
+                target.update(status="unknown" if target.get("dispatched") else "error",
                               error=str(exc), exit_code=1)
             finally:
+                timings = target.setdefault('timings', {})
+                timings['elapsed'] = round(_elapsed_clock() - began - timings.get('cleanup', 0), 6)
                 _save(receipt, directory)
 
         pool = ThreadPoolExecutor(max_workers=len(selected))
@@ -798,21 +1153,29 @@ def start(root, config, command, targets=None, os_filter=None, capabilities=None
                 target.update(status="error", exit_code=1)
     finally:
         _save(receipt, directory)
-        _cleanup_receipt(receipt, directory, terminal_only=True)
+        _cleanup_receipt(receipt, directory, retry=False)
+        receipt.setdefault('timings', {})['total'] = round(_elapsed_clock() - started, 6)
         _save(receipt, directory)
     return receipt
 
 
-def _cleanup_receipt(receipt, directory, terminal_only=True):
+def _cleanup_ssh(receipt, name, target):
+    try:
+        with _phase(target, 'cleanup'):
+            _ssh(target["host"], "rm -rf -- " + shlex.quote(_remote_path(receipt, name, target)))
+        target["cleaned"] = True
+        target.pop('cleanup_error', None)
+    except RunnerError as exc:
+        target["cleanup_error"] = str(exc)
+
+
+def _cleanup_receipt(receipt, directory, terminal_only=True, retry=True):
     for name, target in receipt["targets"].items():
         if target["type"] == "ssh" and target.get("resource_created") and not target.get("cleaned"):
             if terminal_only and target["status"] not in TERMINAL:
                 continue
-            try:
-                _ssh(target["host"], "rm -rf -- " + shlex.quote(_remote_path(receipt, name, target)))
-                target["cleaned"] = True
-            except RunnerError as exc:
-                target["cleanup_error"] = str(exc)
+            if retry or not target.get('cleanup_error'):
+                _cleanup_ssh(receipt, name, target)
     for resource in receipt["resources"]:
         related = [t for t in receipt["targets"].values() if t.get("repository") == resource["repository"]]
         if resource.get("status") == "deleted" or terminal_only and any(t["status"] not in TERMINAL for t in related):
@@ -829,8 +1192,19 @@ def _cleanup_receipt(receipt, directory, terminal_only=True):
 
 
 def cancel(job_id, state_dir=None):
-    receipt = status(job_id, state_dir)
     directory = _job_dir(job_id, state_dir)
+    with _receipt_lease(directory) as owned:
+        receipt = status(job_id, state_dir)
+        _request_cancel(receipt, directory, owned)
+        # A live controller sees the cancellation file. Never overwrite its
+        # newer dispatch state with the observation from a second terminal.
+        if owned:
+            _save(receipt, directory)
+        return receipt
+
+
+def _request_cancel(receipt, directory, owned):
+    job_id = receipt['id']
     _write(directory / "cancel.requested", {"requested_at": time.time()})
     for name, target in receipt["targets"].items():
         if target["status"] in TERMINAL:
@@ -859,6 +1233,13 @@ def cancel(job_id, state_dir=None):
                                           error="provider terminated without a command result")
                 else:
                     target["status"] = "unknown"
+            elif target['status'] in ('upload_wait', 'uploading') and not target.get('dispatched'):
+                # An incomplete helper cannot handle cancellation. An active
+                # controller checks the request before dispatching it.
+                if owned:
+                    target.update(status='cancelled', exit_code=130)
+                else:
+                    target['status'] = 'unknown'
             elif target.get("resource_created"):
                 _remote_path(receipt, name, target)
                 _ssh(target["host"], shlex.join(["python3", target["remote_path"] + "/t_runner_job.py",
@@ -871,14 +1252,20 @@ def cancel(job_id, state_dir=None):
         except RunnerError as exc:
             target.update(status="unknown", error=str(exc))
     receipt["status"] = "unknown" if any(t["status"] == "unknown" for t in receipt["targets"].values()) else receipt["status"]
-    _save(receipt, directory)
-    return receipt
 
 
 def cleanup(job_id=None, state_dir=None):
-    receipts = [status(job_id, state_dir)] if job_id else list_jobs(state_dir)
-    for receipt in receipts:
-        directory = _job_dir(receipt["id"], state_dir)
+    if job_id:
+        return _recover(job_id, state_dir)
+    return [_recover(item['id'], state_dir) for item in list_jobs(state_dir)]
+
+
+def _recover(job_id, state_dir):
+    directory = _job_dir(job_id, state_dir)
+    with _receipt_lease(directory) as owned:
+        receipt = status(job_id, state_dir)
+        if not owned:
+            return receipt
         for name, target in receipt["targets"].items():
             # A controller may disappear before changing its durable running or
             # queued state to unknown. Reconcile every unfinished receipt, and
@@ -910,7 +1297,10 @@ def cleanup(job_id=None, state_dir=None):
                     if not target.get("resource_created"):
                         continue
                     _remote_path(receipt, name, target)
-                    _download_ssh_result(target, name, directory)
+                    if target['status'] in ('upload_wait', 'uploading') and not target.get('dispatched'):
+                        target.update(status='error', exit_code=1, error='controller stopped during upload')
+                    else:
+                        _download_ssh_result(target, name, directory)
             except (RunnerError, ValueError) as exc:
                 target["cleanup_error"] = str(exc)
         _cleanup_receipt(receipt, directory)
@@ -919,4 +1309,4 @@ def cleanup(job_id=None, state_dir=None):
             receipt["exit_code"] = next((t.get("exit_code", 1) or 1 for t in receipt["targets"].values()
                                          if t["status"] != "succeeded"), 0)
         _save(receipt, directory)
-    return receipts[0] if job_id else receipts
+        return receipt
