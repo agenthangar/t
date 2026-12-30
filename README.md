@@ -52,14 +52,17 @@ for dependencies and shell setup details.
 
 ### Try the beta
 
-Both stable and beta use `t`. If an older beta is active, run
-`t system update --rollback` and open a new zsh terminal first.
-Install the regular Homebrew formula above, or run `brew upgrade agenthangar/tap/t` if you have an older formula. Then select
+Both stable and beta use `t`. Install the regular Homebrew formula above, or
+update your existing installation. Select or update
 the [verified beta](https://github.com/agenthangar/t/releases/tag/v0.6.27-beta.2):
 
 ```sh
 t system update --beta
 ```
+
+If an older launcher reports that the beta is already selected, run
+`~/bin/t system update --beta` once from the updated installation. The upgrade
+keeps the original rollback target and the existing account settings.
 
 Alternatively, use the installer on an updated `main` checkout. It builds the
 pinned tag in a temporary directory without switching branches or changing local edits.

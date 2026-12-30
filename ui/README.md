@@ -466,6 +466,9 @@ to another target automatically.
 `t system update --beta` and `t system update --rollback` are explicit local
 actions. Print the selection, the managed startup change and the next command.
 Leave the calling shell, existing installations and live sessions alone.
+An in-place beta upgrade replaces the verified launcher and its managed
+startup entry together. Keep the original rollback target and the old runtime
+for existing sessions. A repeated selection of the current beta is a no-op.
 The beta uses the account registry and session runtime. Setup review omits host integrations. A failed download,
 unexpected tag or altered startup entry must leave the previous selection intact.
 Try both directions with `python3 scripts/preview_channel.py` in a disposable

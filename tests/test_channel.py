@@ -1,6 +1,7 @@
 """Offline tests for selecting and undoing a pinned beta with the normal t."""
 import gzip
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -157,6 +158,52 @@ def test_beta_setup_uses_account_registry(channel, cwd, command):
     assert run("zsh", "-lic", "t repo cd t && pwd").strip() == str(repo)
     assert c.m.change(rollback=True) == 0
     assert (c.home / ".config/t/local.zsh").is_file()
+
+
+@pytest.mark.parametrize("failure", [None, "checksum", "profile", "launcher"])
+def test_beta_upgrade_in_place(channel, monkeypatch, failure):
+    c = channel
+    old = "v0.6.27-beta.1"
+    c.base.mkdir(mode=0o700, parents=True)
+    active = c.base / "active"
+    command = active / "bin/t"
+    command.parent.mkdir(parents=True)
+    command.write_bytes(b"#!/bin/sh\nexit 1\n")
+    command.chmod(0o700)
+    digest = c.m.digest(command.read_bytes())
+    monkeypatch.setitem(c.m.LEGACY, old, digest)
+    receipt = active / "selection.json"
+    receipt.write_text(json.dumps(dict(version=old, profile=str(c.rc), command=digest,
+                                       separator=True, created=False, previous=False)))
+    original = b"# original"
+    later = b"# later edit\n"
+    c.rc.write_bytes(original + b"\n" + c.m.BLOCK.replace(c.m.TAG.encode(), old.encode()) + later)
+    prior = c.base / old / "runtime"
+    prior.mkdir(parents=True)
+    (prior / "keep").write_text("original runtime")
+    if failure == "checksum":
+        c.payload.write_bytes(b"bad archive")
+    elif failure == "profile":
+        def interrupt(*_):
+            raise KeyboardInterrupt
+        monkeypatch.setattr(c.m, "write_profile", interrupt)
+    elif failure == "launcher":
+        command.write_bytes(b"unrelated executable")
+    before = [path.read_bytes() for path in (command, receipt, c.rc)]
+    result = c.m.change()
+    assert (prior / "keep").read_text() == "original runtime"
+    if failure:
+        assert result == (130 if failure == "profile" else 1)
+        assert [path.read_bytes() for path in (command, receipt, c.rc)] == before
+        return
+    assert result == 0
+    assert c.rc.read_bytes() == original + b"\n" + c.m.BLOCK + later
+    assert json.loads(receipt.read_text())["previous"] is False
+    assert run(command, "--version").strip() == "t " + c.m.TAG
+    assert c.m.change() == 0
+    assert c.m.change(rollback=True) == 0
+    assert c.rc.read_bytes() == original + later
+    assert not active.exists()
 
 
 def test_verification_failure(channel, capsys):
