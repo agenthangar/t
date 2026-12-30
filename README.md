@@ -529,7 +529,7 @@ for a host's login shell.
 | `t session close <repo> <slot>` / `t session restart <repo> <slot>` | Stop a slot or recover a stuck agent in the same conversation |
 | `t session push` / `t session pop` | Move between foreground and detached tmux |
 | `t session resume` / `t session search <query>` | Find and resume saved conversations; search finds Claude transcripts by content, then resumes the selected one |
-| `t session cd [repo] [slot]` / `t session read <repo> [slot]` | Enter a worktree or read its terminal log (`--dump` writes plain output) |
+| `t session cd [repo] [slot]` / `t session read <repo> [slot]` | Enter a worktree or read its terminal log (`--tail 20` prints recent plain text; `--dump` prints the full log) |
 | `t session move [repo] [slot] [-r] [--host <host>]` | Select current sessions, then a destination, or move an explicit slot; `--from <host>` pulls it here or sends directly with `--host` |
 | `t remote open [host] [repo] [slot]` | Choose a host and attach to an existing session; `--new` starts fresh |
 | `t remote resume [host] [repo] [slot] [--all]` | Choose a host and resume saved history discovered there |
@@ -767,8 +767,16 @@ literal CLI `arguments`. For example:
 {"command":"goal","arguments":["api","3","Finish the login tests"]}
 ```
 
-List returns structured session rows, history returns JSON, read dumps output,
-and cd returns the resolved directory. Terminal-dependent workflows (push, pop,
+To read recent terminal output, use `{"command":"read","arguments":["api","3","--tail","20"]}`.
+Like `t session read api 3 --tail 20`, this recognizes cursor-driven redraws
+and returns up to 20 plain-text rows. CLI tails and all MCP reads (including
+`--dump`) scan the newest 1 MiB of the log and keep at most 64 KiB of UTF-8.
+When a byte limit cuts the requested text short, MCP reports `truncated: true`
+and the CLI writes a notice to stderr. For the full log, run
+`t session read api 3 --dump` directly in a shell.
+
+List returns structured session rows, history returns JSON, and cd returns
+the resolved directory. Terminal-dependent workflows (push, pop,
 move, interactive search, and conditional lifecycle modes) return
 `terminal_required` with the exact command, without starting work or a picker.
 Codex Desktop integration has been removed. `t app`, `t session open-app`, and

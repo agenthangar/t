@@ -52,7 +52,7 @@ def tool_specs():
                       'annotations': {'readOnlyHint': False, 'destructiveHint': name in ('kill_session', 'restart_session'),
                                       'idempotentHint': False, 'openWorldHint': True}})
     specs.append({'name': 'session_command',
-                  'description': 'Run any public t session command with its normal CLI arguments. Read/list/history modes return output; open/resume stay detached unless resume requests new_window=true. Interactive-only modes return terminal_required and an exact command, without starting work. Use command=goal to change the current objective. Never interprets arguments as shell code.',
+                  'description': 'Run any public t session command with its normal CLI arguments. Read returns the newest 64 KiB of plain text at most, with a truncated flag; list/history return output. Open/resume stay detached unless resume requests new_window=true. Interactive-only modes return terminal_required and an exact command, without starting work. Use command=goal to change the current objective. Never interprets arguments as shell code.',
                   'inputSchema': {'type': 'object', 'properties': {
                       'command': {'type': 'string', 'enum': list(SESSION_VERBS)},
                       'new_window': {'type': 'boolean', 'default': False, 'description': 'Resume only: open a separate local Terminal/iTerm window'},
@@ -210,6 +210,20 @@ def session_command(cfg, args, api):
     if verb in ('read', 'view-plan') and (not getattr(parsed, 'repo', None)
                                                   or not getattr(parsed, 'slot', None)):
         raise ValueError('MCP session actions require an explicit repository and slot')
+    if verb == 'read':
+        # Never launch a full dump into capture_output: even one repaint row
+        # can be larger than the transport's entire message budget.
+        repo = _resolve_repo(cfg.repos, parsed.repo, required=True)
+        logfile = api['_read_logfile'](cfg, repo, parsed.slot)
+        if os.path.isfile(logfile):
+            text, truncated = api['_capture_tail'](logfile, parsed.tail)
+            return {'status': 'completed', 'output': text, 'stderr': '', 'truncated': truncated}
+        # With no TTY the existing remote delegate only reports where to read.
+        remote = api['_try_remote_delegate'](repo, parsed.slot, 'read', capture=True)
+        if remote.returncode:
+            raise ValueError(f"No log found: {logfile}\n(start a session with 't open {repo} {parsed.slot}' first)")
+        hint, truncated = api['_plain_tail'](remote.stderr)
+        return {'status': 'completed', 'output': '', 'stderr': hint, 'truncated': truncated}
     if verb == 'history' and '--json' not in arguments:
         argv.append('--json')
     if verb == 'recovery':
@@ -217,8 +231,6 @@ def session_command(cfg, args, api):
             raise ValueError('MCP recovery controls require an explicit conversation ID or repository and slot')
         if parsed.action == 'status' and '--json' not in arguments:
             argv.append('--json')
-    if verb == 'read' and not any(s in arguments for s in ('--dump', '-d', '-n')):
-        argv.append('--dump')
     result = subprocess.run([str(ROOT / 'bin/t'), *argv], stdin=subprocess.DEVNULL,
                             capture_output=True, text=True, start_new_session=True)
     return {'status': 'completed', 'output': checked(result), 'stderr': result.stderr}
