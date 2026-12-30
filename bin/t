@@ -16954,6 +16954,9 @@ def _command_title(argv):
         return None
     if any(arg in {"--json", "--dump", "-d", "--statusline", "--raw", "--quiet"} for arg in argv):
         return None
+    if argv[:2] == ["session", "read"] or argv[:1] == ["read"]:
+        if any(arg == "--tail" or arg.startswith(("--tail=", "-n")) for arg in argv):
+            return None
     if _workflow_argv(argv)[:3] == ["workflow", "instructions", "show"] or argv[:2] == ["share", "read"]:
         return None
     path, _ = _command_path(_hosts_argv(argv))
