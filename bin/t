@@ -14898,8 +14898,6 @@ OPENING DEFAULTS
   guarded resume/restart.
 
 RECOVERY
-  A failed fresh launch reports its startup error directly. For tmux launches,
-  inspect the session log printed at startup.
   A numbered open reopens the recorded local conversation in its verified worktree
   using local history and writer checks before contacting peers.
   If a peer is unreachable and a numbered open cannot verify remote ownership,

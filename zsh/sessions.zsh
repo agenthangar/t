@@ -3082,15 +3082,17 @@ _t_dev() {
     return $?
   fi
 
-  # Shared checkouts still need a slot for a fresh tmux session.
-  local automatic_fresh=
+  # `dev <repo> new` — force the next never-used slot (skip reattaching to an
+  # existing unattached session); always spins up a fresh Claude. "Never-used" is
+  # _dev_slot_fresh's rule — no session, no worktree on disk, no lingering unmerged
+  # branch — the same one the auto-pick and --fg use.
   if [[ "$slot" == new ]]; then
-    automatic_fresh=1
     local n=1
     while ! _dev_slot_unused "$repo" "$n"; do (( n++ )); done
     slot=$n
   fi
 
+  local automatic_fresh=
   [[ -z $slot ]] && automatic_fresh=1
 
   # auto-pick slot: REATTACH to the lowest-numbered existing-but-unattached
@@ -3141,20 +3143,17 @@ _t_dev() {
   fi
 
   local session="dev-${repo}-${slot}"
+
+  # The public controller can recover this exact failed target after locks unwind.
+  _T_OPEN_FAILED_REPO=$repo
+  _T_OPEN_FAILED_SLOT=$slot
+  _T_OPEN_FAILED_AGENT=$agent
+
   local logdir="$HOME/.tmux-logs"
   local logfile="$logdir/${session}.log"
   mkdir -p "$logdir"
 
-  local existing_session=
-  tmux has-session -t "=$session:" 2>/dev/null && existing_session=1
-  # Repair can target an explicitly numbered or already live session.
-  if [[ -n $existing_session || -z $automatic_fresh ]]; then
-    _T_OPEN_FAILED_REPO=$repo
-    _T_OPEN_FAILED_SLOT=$slot
-    _T_OPEN_FAILED_AGENT=$agent
-  fi
-
-  if [[ -n $existing_session ]]; then
+  if tmux has-session -t "=$session:" 2>/dev/null; then
     local live_agent; live_agent=$(_dev_agent_of_session "$session")
     if [[ -n $agent_over && $agent_over != $live_agent ]]; then
       echo "Reattaching $session (it is live as $live_agent — --$agent_over applies to a fresh slot only)"
