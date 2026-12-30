@@ -5,7 +5,9 @@ import pytest
 
 def test_registry_covers_the_public_groups(t_mod):
     assert tuple(t_mod.COMMAND_GROUPS) == (
-        "idea", "eval", "mcp", "remote", "issue", "session", "repo", "cursor", "hosts", "agentcore", "config", "workflow", "runners", "profile", "policy", "agent", "system")
+        "idea",
+        "models",
+        "eval", "mcp", "remote", "issue", "session", "repo", "cursor", "hosts", "agentcore", "config", "workflow", "runners", "profile", "policy", "agent", "system")
     for path, legacy in t_mod._command_routes():
         assert t_mod._canonical_argv([*path, "payload"]) == [*legacy, "payload"]
 
@@ -43,6 +45,15 @@ def test_root_and_group_help_wrap_at_narrow_width(t_mod, monkeypatch):
                         lambda fallback: t_mod.os.terminal_size((40, 24)))
     assert max(map(len, t_mod._root_help().splitlines())) <= 40
     assert max(map(len, t_mod._group_help("session").splitlines())) <= 40
+
+
+def test_library_redirect_and_help_do_not_load_configuration(t_mod, monkeypatch, capsys):
+    monkeypatch.setattr(t_mod, "Config", lambda: pytest.fail("help loaded config"))
+    monkeypatch.setattr(t_mod, "_t_auto_update", lambda _: pytest.fail("help checked updates"))
+    assert t_mod.main(["models"]) == 2
+    assert "t config models list" in capsys.readouterr().err
+    assert t_mod.main(["help", "models"]) == 0
+    assert "Open the machine-wide model library" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("group", ["issue", "session", "repo", "cursor", "hosts", "profile", "policy", "agent", "system"])

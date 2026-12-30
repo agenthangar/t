@@ -1,0 +1,108 @@
+<div id="statusline-study" aria-label="Session statusline variations">
+  <style>
+    #statusline-study { --sl-bg: light-dark(#fafcfd,#10171e); --sl-text: light-dark(#142630,#edf6fa); --sl-secondary: light-dark(#405b68,#adc2cd); --sl-rail: light-dark(#e1eff4,#203d4a); --sl-accent: light-dark(#075c73,#9de6f5); --sl-border: light-dark(#7194a3,#648795); --sl-active: light-dark(#075c73,#9de6f5); --sl-ink: light-dark(#ffffff,#09232c); color-scheme: dark; font: 14px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; color: var(--sl-text); }
+    #statusline-study * { box-sizing: border-box; }
+    #statusline-study .stage { min-height: 440px; display: flex; align-items: center; padding: 28px 0; }
+    #statusline-study .terminal { width: 100%; min-width: 0; background: var(--sl-bg); border: 1px solid var(--sl-border); border-radius: 7px; overflow: hidden; }
+    #statusline-study .terminal-top { padding: 8px 14px; color: var(--sl-secondary); border-bottom: 1px solid var(--sl-border); font-size: 12px; }
+    #statusline-study .transcript { min-height: 100px; padding: 20px 14px; color: var(--sl-secondary); }
+    #statusline-study .prompt { margin-top: 12px; }
+    #statusline-study .statusline { background: var(--sl-rail); border-top: 1px solid var(--sl-border); }
+    #statusline-study .headline { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+    #statusline-study .identity { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 14px; }
+    #statusline-study .name { font-size: 16px; font-weight: 700; }
+    #statusline-study .session-id { font-weight: 700; white-space: nowrap; }
+    #statusline-study .state { font-weight: 700; color: var(--sl-active); }
+    #statusline-study .task { font-size: 15px; font-weight: 500; }
+    #statusline-study .doing { color: var(--sl-secondary); }
+    #statusline-study .support { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 9px 14px; font-size: 12px; color: var(--sl-secondary); background: var(--sl-bg); }
+    #statusline-study .focus-blocks .identity { background: var(--sl-accent); color: var(--sl-ink); padding: 8px 14px; }
+    #statusline-study .focus-blocks .state { padding: 6px 14px; }
+    #statusline-study .focus-blocks .task { padding: 12px 14px 4px; }
+    #statusline-study .focus-blocks .doing { padding: 0 14px 12px; }
+    #statusline-study .task-rail .headline { padding: 10px 14px 4px; }
+    #statusline-study .task-rail .identity { color: var(--sl-accent); }
+    #statusline-study .task-rail .task { padding: 4px 14px; }
+    #statusline-study .task-rail .doing { padding: 0 14px 12px; }
+    #statusline-study .labeled .headline { padding: 9px 14px; background: var(--sl-accent); color: var(--sl-ink); }
+    #statusline-study .labeled .state { color: inherit; }
+    #statusline-study .labeled .label-row { display: grid; grid-template-columns: 92px minmax(0,1fr); gap: 12px; padding: 4px 14px; }
+    #statusline-study .labeled .work-row { padding-top: 12px; }
+    #statusline-study .labeled .now-row { padding-bottom: 12px; }
+    #statusline-study .label { color: var(--sl-secondary); }
+    #statusline-study[data-narrow="true"] .terminal { max-width: 390px; margin: auto; }
+    @media(max-width: 480px) {
+      #statusline-study .stage { min-height: 540px; }
+      #statusline-study .labeled .label-row { grid-template-columns: 1fr; gap: 2px; }
+    }
+  </style>
+  <div class="viz-carousel viz-dotted-background" aria-label="Session statusline alternatives">
+    <section data-variant="Session blocks" aria-label="Session blocks">
+      <div class="stage"><div class="terminal">
+        <div class="terminal-top">t · illustrative sample data</div>
+        <div class="transcript">› Make the statusline easier to scan.<div class="prompt">Comparing three layouts with populated session data…</div></div>
+        <div class="statusline focus-blocks" aria-live="polite">
+          <div class="headline"><div class="identity"><span class="name">Statusline polish</span><span class="session-id">t-35</span></div><span class="state">● Designing</span></div>
+          <div class="task">Make session identity and current work easier to scan.</div>
+          <div class="doing">Now · Comparing three HTML layouts before implementation.</div>
+        </div>
+        <div class="support"></div>
+      </div></div>
+    </section>
+    <section data-variant="Task rail" aria-label="Task rail" hidden>
+      <div class="stage"><div class="terminal">
+        <div class="terminal-top">t · illustrative sample data</div>
+        <div class="transcript">› Make the statusline easier to scan.<div class="prompt">Comparing three layouts with populated session data…</div></div>
+        <div class="statusline task-rail" aria-live="polite">
+          <div class="headline"><div class="identity"><span class="session-id">t-35</span><span class="name">Statusline polish</span></div><span class="state">● Designing</span></div>
+          <div class="task">Make session identity and current work easier to scan.</div>
+          <div class="doing">Now · Comparing three HTML layouts before implementation.</div>
+        </div>
+        <div class="support"></div>
+      </div></div>
+    </section>
+    <section data-variant="Labeled rows" aria-label="Labeled rows" hidden>
+      <div class="stage"><div class="terminal">
+        <div class="terminal-top">t · illustrative sample data</div>
+        <div class="transcript">› Make the statusline easier to scan.<div class="prompt">Comparing three layouts with populated session data…</div></div>
+        <div class="statusline labeled" aria-live="polite">
+          <div class="headline"><div class="identity"><span class="name">Statusline polish</span><span class="session-id">t-35</span></div><span class="state">● Designing</span></div>
+          <div class="label-row work-row"><span class="label">Working on</span><span class="task">Make session identity and current work easier to scan.</span></div>
+          <div class="label-row now-row"><span class="label">Doing now</span><span class="doing">Comparing three HTML layouts before implementation.</span></div>
+        </div>
+        <div class="support"></div>
+      </div></div>
+    </section>
+  </div>
+</div>
+<script>
+(() => {
+  const root = document.getElementById('statusline-study');
+  const state = { activity: 'Designing', narrow: false, appearance: 'Dark' };
+  const examples = {
+    Designing: ['Comparing three HTML layouts before implementation.', 'working', 'preview checks running', 'normal'],
+    Implementing: ['Updating the tmux renderer with the selected layout.', 'working', 'renderer checks running', 'normal'],
+    Testing: ['Running statusline checks at wide and narrow widths.', 'working', 'statusline tests running', 'normal'],
+    Waiting: ['Waiting for your choice of statusline layout.', 'idle', 'preview checks passed', 'warning'],
+    Blocked: ['Investigating a failing narrow-terminal layout check.', 'idle', '1 layout check failed', 'error'],
+    Ready: ['Preview checks passed; ready for your review.', 'idle', 'preview checks passed', 'normal']
+  };
+  function render() {
+    root.style.colorScheme = state.appearance.toLowerCase();
+    root.dataset.narrow = String(state.narrow);
+    const [doing, local, watch, tone] = examples[state.activity];
+    root.querySelectorAll('.state').forEach(el => el.textContent = '● ' + state.activity);
+    root.querySelectorAll('.doing').forEach(el => el.textContent = (el.closest('.labeled') ? '' : 'Now · ') + doing);
+    const fields = ['t · dev/t-35', 'Codex · GPT-6.1 Sol · medium', 'Context 42% · 168k/400k', 'Tokens 126k in / 8.4k out', 'Local/cloud 68%/32%', 'Local Qwen3.8-27B · ' + local, 'Watch watch-a1b2 · ' + watch, '04:32 elapsed · 09:41'];
+    root.querySelectorAll('.support').forEach(el => el.replaceChildren(...fields.map(value => { const span = document.createElement('span'); span.textContent = value; return span; })));
+    root.style.setProperty('--sl-active', tone === 'error' ? 'light-dark(#9f2929,#ffb0aa)' : tone === 'warning' ? 'light-dark(#775200,#f2d080)' : 'light-dark(#075c73,#9de6f5)');
+  }
+  render();
+  if (globalThis.Tweak) {
+    const tweak = new Tweak({ container: root, onChange: render });
+    tweak.addSelect(state, 'activity', { label: 'Session activity', options: Object.keys(examples) });
+    tweak.addToggle(state, 'narrow', { label: 'Narrow terminal' });
+    tweak.addSelect(state, 'appearance', { label: 'Terminal theme', options: ['Dark','Light'] });
+  }
+})();
+</script>

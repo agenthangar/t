@@ -64,7 +64,7 @@ def test_runtime_report_dims_deferred_inventory_details(t_mod, monkeypatch, caps
     ('up to date', True, {'TERM': 'dumb'}, 0, 't: up to date'),
     ('updated', True, {'T_UPDATE_QUIET': '1'}, 0, 't: updated'),
     ('up to date', False, {'CLICOLOR': '1'}, 0, 't: up to date'),
-    ('updated', True, {}, 1, 't: updated'),
+    ('updated', True, {}, 1, '\033[33m!\033[0m Updated t'),
 ])
 def test_update_result_styles_interactive_success(t_mod, monkeypatch, capsys, status, tty, environment,
                                                   runtime_result, expected):
@@ -104,13 +104,16 @@ def test_update_result_displays_revision_of_result_source(t_mod, monkeypatch, ca
 
     assert t_mod._t_update_result(argparse.Namespace(), 'up to date', str(source)) == 0
     assert capsys.readouterr().out == f'\033[32m✓\033[0m t is up to date \033[2m({revision})\033[0m\n'
+    monkeypatch.setattr(t_mod, '_t_reconcile_runtime', lambda *args: 1)
+    assert t_mod._t_update_result(argparse.Namespace(), 'up to date', str(source)) == 1
+    assert capsys.readouterr().out == f'\033[33m!\033[0m t is up to date \033[2m({revision})\033[0m\n'
 
 
 @pytest.mark.parametrize("prefix", [["system", "update"], ["update"]])
 def test_update_all_alias_and_exclusive_modes(t_mod, prefix):
     parser = t_mod.build_parser()
     assert parser.parse_args(t_mod._canonical_argv([*prefix, "--all"])).all
-    for mode in ("--local", "--dev", "--relink", "--check", "--beta", "--rollback"):
+    for mode in ("--local", "--dev", "--relink", "--check"):
         with pytest.raises(SystemExit) as error:
             parser.parse_args(t_mod._canonical_argv([*prefix, "--all", mode]))
         assert error.value.code == 2

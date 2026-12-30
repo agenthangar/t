@@ -921,6 +921,54 @@ def test_cleanup_git_proof_uses_same_default_branch_as_shell(close, tmp_path, ta
     assert not close.git_completed(str(tmp_path))
 
 
+@pytest.mark.parametrize('proof,expected', [('squash', True), ('merged-head', True), ('old-head', False), ('open', False)])
+def test_cleanup_requires_exact_squash_or_pull_request_head(close, monkeypatch, tmp_path, proof, expected):
+    monkeypatch.setenv('XDG_CACHE_HOME', str(tmp_path / 'cache'))
+    prefix = tmp_path / 'cache/claude-sessions/pr/owner#fixture#'
+    outputs = {
+        ('status', '--porcelain', '--untracked-files=all'): '',
+        ('rev-parse', '--verify', 'HEAD'): 'current-head',
+        ('rev-parse', '--verify', 'refs/remotes/origin/main^{commit}'): 'upstream-head',
+        ('merge-base', 'current-head', 'upstream-head'): 'common-base',
+        ('rev-parse', 'HEAD^{tree}'): 'local-tree',
+        ('log', '--first-parent', '--format=%T', 'common-base..upstream-head'):
+            'newer-tree\nlocal-tree\n' if proof == 'squash' else 'different-tree\n',
+        ('remote', 'get-url', 'origin'): 'https://github.com/owner/fixture.git',
+    }
+
+    def run(argv):
+        assert argv[:3] == ['git', '-C', str(tmp_path)]
+        value = outputs.get(tuple(argv[3:]))
+        return subprocess.CompletedProcess(argv, int(value is None), value or '', '')
+
+    def artifacts(selected):
+        assert proof != 'squash' and selected == str(prefix)
+        return {str(prefix) + '9': {'text': 'OPEN' if proof == 'open' else 'MERGED'},
+                str(prefix) + '9.head': {'text': 'stale-head' if proof == 'old-head' else 'current-head'}}
+
+    monkeypatch.setattr(close, 'run', run)
+    monkeypatch.setattr(close.runpy, 'run_path', lambda _: {'files': artifacts})
+    assert close.git_completed(str(tmp_path)) is expected
+
+
+@pytest.mark.parametrize('addresses,status,expected', [
+    (['127.0.0.1:8010', '[::1]:8020'], 0, True),
+    (['127.0.0.1:8010', '*:8020'], 0, False),
+    (['0.0.0.0:8010'], 0, False),
+    ([], 0, False),
+    (['127.0.0.1:8010'], 1, False),
+])
+def test_darwin_preview_needs_only_owned_loopback_listeners(close, monkeypatch, addresses, status, expected):
+    def run(argv):
+        assert argv == ['lsof', '-nP', '-a', '-p', '321', '-iTCP', '-sTCP:LISTEN', '-Fn']
+        output = 'p321\n' + ''.join('f4\nn' + address + '\n' for address in addresses)
+        return subprocess.CompletedProcess(argv, status, output, '')
+
+    monkeypatch.setattr(close.sys, 'platform', 'darwin')
+    monkeypatch.setattr(close, 'run', run)
+    assert close.preview_listener(321, {}) is expected
+
+
 @pytest.mark.parametrize('case, expected', [
     ('same', True), ('zombie', False), ('gone', False),
     ('partial', 'unknown preview exit state'), ('reused', 'preview PID reused'),

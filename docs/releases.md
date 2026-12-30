@@ -12,6 +12,31 @@ Published tags and artifacts remain immutable. Existing releases through
 This is the project's pre-1.0 policy; revisit API compatibility rules explicitly
 when declaring 1.0.
 
+## Production integration beta
+
+`main` is the source of truth. Merge fixes there first. To cut a beta, open
+**Actions → Integration beta → Run workflow**, choose **main**, and enter an
+unused `vX.Y.Z-beta.N` tag for the patch after the highest published stable
+version. For example, after `v0.6.9`, use `v0.6.10-beta.1`, then
+`v0.6.10-beta.2`. Leave **Publish** off for a validation-only run.
+
+The [workflow](../.github/workflows/beta.yml) pins the dispatch commit and
+the stable baseline. It runs full Linux CI, the 90% coverage gate, both fzf
+versions, the desktop frontend, and an archive install, session and rollback
+check. Only beta archives receive the beta marker. To publish, run the workflow
+with **Publish** enabled; that attempt must pass its own validation. If main
+or the stable baseline moves, start again from the new main revision.
+
+The publisher verifies the uploaded draft before making it a prerelease.
+The final job downloads the public assets, compares them byte for byte and
+repeats the install checks. For an interrupted matching draft, rerun **all
+jobs** on the same commit. Never replace a published tag or asset. A prerelease
+does not advance stable or update Homebrew. After verifying the release, update
+the [selector](../libexec/t_channel.py) tag, commit and both archive digests,
+the README link and onboarding fixture in a follow-up PR to main. Until then
+the [direct install](beta.md) can try the new release while the managed
+selector continues to offer the previous verified beta.
+
 ## Nightly releases
 
 The [Releases workflow](../.github/workflows/release.yml) runs daily at **09:17 UTC**

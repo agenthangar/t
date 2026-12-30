@@ -137,7 +137,7 @@ def dependency_paths(agent, cwd):
     codex = Path(os.environ.get('CODEX_HOME') or home / '.codex')
     claude = Path(os.environ.get('CLAUDE_CONFIG_DIR') or home / '.claude')
     # All local Python policy helpers are cheap to stat and share one release.
-    paths = [*source_paths(), config / 't/workflow.json',
+    paths = [*source_paths(), config / 't/workflow.json', config / 't/workflow-state.json',
              config / 't/local-worker.json', codex / 'config.toml',
              codex / 'AGENTS.md', codex / 'AGENTS.override.md',
              codex / 'auth.json', codex / 'models_cache.json',

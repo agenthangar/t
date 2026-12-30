@@ -218,7 +218,7 @@ def test_completion_exposes_groups_and_group_actions(tmp_path):
     assert lines[:3] == ["describe:nouns", "describe:actions", "describe:actions"]
     assert lines[3].startswith("values:")
     source = (ROOT / "zsh" / "shim.zsh").read_text()
-    assert "local -a nouns=(session move issue share ideate idea remote repo cursor hosts agentcore workflow runners eval config mcp profile policy agent system login help)" in source
+    assert "local -a nouns=(session move issue share ideate idea remote repo cursor hosts agentcore workflow runners eval config models mcp profile policy agent system login version help)" in source
 
 
 @pytest.mark.skipif(not shutil.which("zsh"), reason="zsh is required")
@@ -338,8 +338,10 @@ def test_update_completion_includes_all_for_canonical_and_alias(tmp_path):
         words=(t update --) CURRENT=3; _t
     ''')
     assert result.returncode == 0, result.stderr
-    expected = 'values:--all,--dev,--local,--relink,--check,--beta,--rollback,-h,--help'
-    assert result.stdout.splitlines() == [expected, expected]
+    assert result.stdout.splitlines() == [
+        'values:--all,--dev,--local,--relink,--check,-h,--help',
+        'values:--all,--dev,--local,--relink,--check,-h,--help',
+    ]
 
 
 @pytest.mark.skipif(not shutil.which("zsh"), reason="zsh is required")

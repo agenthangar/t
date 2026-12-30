@@ -185,11 +185,13 @@ def choose(ui, view, fetch=model_choices):
 
 
 def waiting_menu(ui, status, submit=None):
+    cols = getattr(ui, 'cols', lambda: 80)
+
     def summary(view):
         row = view.get('request', {})
         verification = view.get('verification', 'Verification unavailable')
         state = helper('t_memory_recovery')['blocker'](row) if row.get('memory') else 'Current state: '+row.get('state', 'idle')
-        if getattr(ui, 'cols', lambda: 80)() <= 44:
+        if cols() <= 44:
             verification = verification.replace('Verified on this Mac at ', 'Verified here · ')
             state = state.replace('Waiting for memory', 'Waiting').replace('Timed out · waiting for memory', 'Timed out · memory')
         return [verification, state]
@@ -211,7 +213,7 @@ def waiting_menu(ui, status, submit=None):
                 return True
             context[:] = summary(new)
             return False
-        action = ui.pick('Session controls · Prefix F6', rows, context=context, disabled=disabled, refresh=refresh, back_label='back')
+        action = ui.pick('Session controls · Prefix F6' if cols() >= 38 else 'Controls  Prefix F6', rows, context=context, disabled=disabled, refresh=refresh, back_label='back')
         if action in (None, 'back'):
             return
         if action == 'memory':

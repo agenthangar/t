@@ -48,12 +48,10 @@ def ancestry(pid, ancestor):
 def pane_info(socket, pane):
     if not re.fullmatch(r'%\d+', pane):
         return None
-    # The managed two-row format already renders the pane identity.
-    managed = ('#{&&:#{@t-appearance-command},'
-               '#{&&:#{==:#{status},2},#{m:*@t-appearance-workflow*,#{status-format[1]}}}}')
+    # The managed status already renders the pane identity, with or without the divider.
     result = tmux(socket, 'display-message', '-p', '-t', pane,
                   '#{pane_id}\t#{pane_pid}\t#{session_id}\t#{pane_title}\t#{pane_current_path}\t'
-                  '#{window_name}\t#{window_width}\t' + managed)
+                  '#{window_name}\t#{window_width}\t' + MANAGED)
     fields = result.stdout.rstrip('\n').split('\t')
     return fields if result.returncode == 0 and len(fields) == 8 and fields[0] == pane and fields[1].isdigit() else None
 
@@ -101,12 +99,25 @@ def render(side, folder, socket, pane):
                 return ''
             title = info[3].rpartition(' | ')[0] or info[5]
             cwd = Path(info[4])
+            try:
+                key = tmux(socket, 'show-options', '-v', '-t', info[2], '@t_inference_key').stdout.strip()
+            except (OSError, subprocess.SubprocessError):
+                key = ''
+            if key in ('M', 'M-m', 'F11') and columns >= 100:
+                return safe(title, 16) + ' ' + safe(cwd.name, 12) + ' [prefix ' + key + '] '
             if columns < 100:
                 return field(title, left_width, 'identity')
             title_width = min(27, left_width // 2)
             return (field(title, title_width, 'identity')
                     + field(cwd.parent.name + '/' + cwd.name, left_width - title_width))
         right_width = min(70, columns - left_width - 4)
+        try:
+            session = runpy.run_path(str(Path(__file__).with_name('t_session_inference.py')))
+            summary = session['render'](session['snapshot'](socket, pane))
+            if summary:
+                return summary
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            pass
         watching = watcher_status(socket, pane, info)
         watch_role = 'warning' if watching.startswith('Stale') else 'context'
         if not record_path(folder, socket, pane).exists():
@@ -157,9 +168,12 @@ def local_field(data, columns, right_width, watching):
 # other process is alive to clear its cache. Pane options disappear with the pane.
 CLOCK = '@t-status-clock'
 NOW = '#{T:' + CLOCK + '}'
-MANAGED = ('#{&&:#{@t-appearance-command},'
+PREVIOUS_MANAGED = ('#{&&:#{@t-appearance-command},'
            '#{&&:#{==:#{status},2},#{m:*@t-appearance-workflow*,#{status-format[1]}}}}')
 TITLE = '#{?#{m:* | *,#{pane_title}},#{s/ [|] .*//:pane_title},#{window_name}}'
+MANAGED = ('#{&&:#{@t-appearance-command},#{||:'
+           '#{&&:#{==:#{status},2},#{m:*@t-appearance-workflow*,#{status-format[1]}}},'
+           '#{&&:#{==:#{status},3},#{m:*@t-appearance-workflow*,#{status-format[2]}}}}}')
 NATIVE_LEFT = ('#{?' + MANAGED + ',,#[push-default]#[fg=#09232c bg=#9de6f5 bold] '
                '#{q/h:#{=24/…:' + TITLE + '}} #[pop-default]'
                '#{?#{e|>=:#{window_width},100}, #{q/h:#{b:#{d:pane_current_path}}}/#{q/h:#{b:pane_current_path}} ,}}')
@@ -167,15 +181,34 @@ LOCAL = ('#{?#{&&:#{==:#{pane_pid},#{@t-local-pid}},#{e|<=:' + NOW + ',#{E:@t-lo
          '#{?#{e|>=:#{window_width},100},#{E:@t-local-wide},#{E:@t-local-short}},}')
 WATCH = ('#{?#{&&:#{==:#{pane_pid},#{@t-watch-pid}},#{==:#{CLAUDE_RESUME_ID},#{@t-watch-sid}}},'
          '#{?#{e|<=:' + NOW + ',#{E:@t-watch-until}},#{@t-watch-label},#{@t-watch-expired}},}')
-NATIVE_RIGHT = WATCH + LOCAL
-PREVIOUS_RIGHT = NATIVE_RIGHT.replace('#{E:@t-watch-until}', '#{@t-watch-until}').replace(
+PREVIOUS_NATIVE_RIGHT = WATCH + LOCAL
+PREVIOUS_RIGHT = PREVIOUS_NATIVE_RIGHT.replace('#{E:@t-watch-until}', '#{@t-watch-until}').replace(
     '#{E:@t-local-until}', '#{@t-local-until}')
+# A cached label from a pre-index producer has a numeric pane deadline. Keep
+# its generic labels hidden while allowing the indexed runner to show its job.
+GENERIC_WATCH = r'^[ ]*(Checking job|Stale checks|Watching job|Stale job)( [+][0-9]+)?[ ]*$'
+
+
+def filtered_watch(template, legacy=False):
+    for option in ('@t-watch-label', '@t-watch-expired'):
+        value = '#{' + option + '}'
+        hide = '#{m/r:' + GENERIC_WATCH + ',' + value + '}'
+        if not legacy:
+            hide = '#{&&:#{m/r:^[0-9]+$,#{@t-watch-until}},' + hide + '}'
+        template = template.replace(value, '#{?' + hide + ',,' + value + '}')
+    return template
+
+
+PREVIOUS_BETA_RIGHT = filtered_watch(PREVIOUS_RIGHT, legacy=True)
+NATIVE_RIGHT = filtered_watch(PREVIOUS_NATIVE_RIGHT)
 PAUSE_GUARD = '#{?0,t_local_status.py,}'
 
 
 def legacy_prefix(value, side):
-    if side == 'right' and value.startswith(PREVIOUS_RIGHT):
-        return PREVIOUS_RIGHT
+    if side == 'right':
+        for prefix in (PREVIOUS_RIGHT, PREVIOUS_NATIVE_RIGHT, PREVIOUS_BETA_RIGHT):
+            if value.startswith(prefix):
+                return prefix
     if value.startswith(PAUSE_GUARD):
         return PAUSE_GUARD
     end = value.find(" '#{pane_id}')")
@@ -235,6 +268,8 @@ def install(socket, session, folder=None, migrate_only=False):
         original = result.stdout.rstrip('\n')
         fragment = NATIVE_LEFT if side == 'left' else NATIVE_RIGHT
         old = legacy_prefix(original, side)
+        if side == 'left' and original.startswith(NATIVE_LEFT.replace(MANAGED, PREVIOUS_MANAGED)):
+            old = NATIVE_LEFT.replace(MANAGED, PREVIOUS_MANAGED)
         if original.startswith(fragment) or (migrate_only and not old):
             continue
         original = original[len(old):]
@@ -249,7 +284,7 @@ def install(socket, session, folder=None, migrate_only=False):
 
 
 class Activity:
-    def __init__(self, model):
+    def __init__(self, model, *, role=None, workspace=None, sid=None, ident=None):
         self.model, self.state = model, 'loading'
         self.path = None
         self.stop = threading.Event()
@@ -258,8 +293,17 @@ class Activity:
         self.active = 0
         self.failed = False
         self.metadata = {}
+        self.session = None
+        if role and not os.environ.get('T_RECOVERY_DISABLE'):
+            self.session = runpy.run_path(str(Path(__file__).with_name('t_session_inference.py')))['Activity'](
+                model, role, workspace, sid, ident)
 
     def __enter__(self):
+        if self.session:
+            try:
+                self.session.start()
+            except (OSError, ValueError, subprocess.SubprocessError):
+                self.session = None
         try:
             socket = os.environ.get('TMUX', '').rsplit(',', 2)[0]
             pane = os.environ.get('TMUX_PANE', '')
@@ -282,6 +326,11 @@ class Activity:
         return self
 
     def write(self):
+        if self.session:
+            try:
+                self.session.update(self.state)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
         if self.path:
             temp = self.path.with_suffix('.' + uuid.uuid4().hex + '.tmp')
             try:
@@ -315,6 +364,13 @@ class Activity:
     def update_memory(self, **metadata):
         with self.lock:
             self.metadata.update(metadata)
+
+    def usage(self, value):
+        if self.session:
+            try:
+                self.session.update(self.state, value)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
 
     def request(self, delta, failed=False):
         with self.lock:

@@ -758,6 +758,7 @@ def _files_ui(ui, record, selected=None, focus=2, *, wrap):
         if not names:
             display = [(line, None) for line in ui.row('No eligible files under publish/')]
         for index, (key, label) in enumerate(rows):
+            ui.menu_group(display, label)
             for line in ui.row(label, selected=index == focus,
                                mark=('✓' if key in selected else '☐') if key in eligible else None):
                 display.append((line, index))

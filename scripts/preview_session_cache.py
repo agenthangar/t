@@ -38,7 +38,7 @@ def manage():
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         print('Run this preview in an interactive terminal.', file=sys.stderr)
         return 2
-    print('Sample settings. Open Background agents, then Session cache. Service actions are simulated.', flush=True)
+    print('Sample settings. Open Advanced, then Background agents, then Session cache. Service actions are simulated.', flush=True)
     api = runpy.run_path(str(ROOT / 'bin/t'), run_name='preview')
     wizard = api['_config_wizard']
     background = api['_background_agents']()

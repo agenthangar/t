@@ -1,0 +1,33 @@
+#!/usr/bin/env python3
+"""Select the versioned beta executable in the invoking account."""
+import os
+from pathlib import Path
+import re
+import sys
+
+
+def main():
+    root = Path(__file__).resolve().parents[1]
+    tag = (root / '.t-release-version').read_text().strip()
+    if (not re.fullmatch(r'v\d+\.\d+\.\d+-beta\.[1-9]\d*', tag)
+            or root.name != 'runtime' or root.parent.name != tag
+            or not (root / '.t-beta-channel').is_file()):
+        raise ValueError('Install the beta with the matching install-beta.py release asset.')
+    # The caller's HOME, configuration, agent data and tmux server are authoritative.
+    os.environ['T_NO_UPDATE_CHECK'] = '1'
+    os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
+    if sys.argv[1:2] == ['mcp']:
+        # Interactive startup files must not read or write the JSON-RPC stream.
+        os.environ['PATH'] = str(root / 'bin') + os.pathsep + os.environ.get('PATH', os.defpath)
+        os.execv(sys.executable, [sys.executable, str(root / 'bin/t'), *sys.argv[1:]])
+    # A normal login shell can set T_HOME to the stable install. Select
+    # the verified runtime after startup, keeping the original arguments.
+    shell = 'export PATH="$1/bin:$PATH"; source "$1/t.plugin.zsh" && shift && t "$@"'
+    os.execvpe('zsh', ['zsh', '-lic', shell, 't-beta', str(root), *sys.argv[1:]], os.environ)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError) as exc:
+        sys.exit(f't-beta: {exc}')

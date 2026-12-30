@@ -207,7 +207,7 @@ def test_main_work_unselected_uses_each_tools_own_launch_defaults(workflow):
     assert workflow.stage_settings(policy, 'review') == {'model': 'main-codex', 'effort': 'low'}
     assert workflow.stage_settings(policy, 'planning') == policy['planning']
     text = workflow._stage_text(policy)
-    assert 'Implement in the main conversation with main-codex' in text
+    assert 'The main conversation carries out the work between selected stages' in text
     assert 'Review in the main conversation with main-codex' in text
     assert 'Plan with a bounded gpt-6.1-sol' in text
     assert 'Codex session default: main-codex; reasoning: low' in workflow.summary_lines(policy)
@@ -276,21 +276,15 @@ def test_review_defaults_to_task_selected_effort(workflow):
     assert 'low for straightforward reviews' not in text
 
 
-def test_task_selected_implementation_uses_worker_with_fixed_main_session(workflow):
+def test_legacy_implementation_auto_retains_fixed_main_launch(workflow):
     policy = workflow.select_model_stages(workflow.DEFAULT, ['implementation'])
     policy['implementation']['effort'] = 'auto'
     before = copy.deepcopy(policy)
     assert workflow.implementation_worker(policy)
     assert workflow.implementation_worker({**policy, 'enabled': False})
     text = workflow._stage_text(policy)
-    assert 'Delegate implementation to a bounded gpt-6.1-sol worker' in text
-    assert 'Choose a concrete supported effort before spawning the worker' in text
-    assert 'actionable plan' in text and 'acceptance criteria' in text
-    assert 'return its changes and validation evidence' in text
-    assert 'without repeating routine implementation' in text
-    assert 'the main session keeps its fixed launch effort medium' in text
-    assert 'disclose the exact limitation' in text
-    assert 'never pretend the main session\'s effort changed' in text
+    assert 'Delegate implementation' not in text
+    assert 'The main conversation carries out the work between selected stages' in text
     assert 'Plan in the main conversation with gpt-6.1-sol; reasoning effort: medium.' in text
     assert 'Review in the main conversation with gpt-6.1-sol; reasoning effort: medium.' in text
     assert 'Lead model: gpt-6.1-sol · Medium' in workflow.summary_lines(policy)
@@ -303,7 +297,7 @@ def test_fixed_or_unselected_implementation_does_not_delegate_worker(workflow):
     policy['implementation']['effort'] = 'high'
     assert not workflow.implementation_worker(policy)
     text = workflow._stage_text(policy)
-    assert 'Implement in the main conversation with gpt-6.1-sol; reasoning effort: high.' in text
+    assert 'default reasoning effort: high' in text
     assert 'Delegate implementation' not in text
     assert workflow.main_session_settings(policy)['effort'] == 'high'
     policy['implementation']['effort'] = 'auto'
@@ -311,7 +305,8 @@ def test_fixed_or_unselected_implementation_does_not_delegate_worker(workflow):
     policy['session_defaults'] = {'codex': {'model': 'coordinator', 'effort': 'low'}}
     assert not workflow.implementation_worker(policy)
     text = workflow._stage_text(policy)
-    assert 'Implement in the main conversation with coordinator; reasoning effort: low.' in text
+    assert 'Keep the main conversation on coordinator' in text
+    assert 'default reasoning effort: low' in text
     assert 'Delegate implementation' not in text
     disabled = workflow.select_model_stages(policy, [])
     assert not workflow.implementation_worker(disabled)

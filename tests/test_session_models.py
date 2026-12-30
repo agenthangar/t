@@ -312,7 +312,9 @@ def test_picker_unavailable_refresh_details_and_explicit_retry(models,monkeypatc
     monkeypatch.setattr(models,'helper',lambda _:vars(memory))
     view=dict(generation=1,cwd='/sample',context_tokens=32768,can_switch=True,request={'state':'timed_out'})
     calls=[]
-    models.waiting_menu(UI('details','retry'),lambda:view,lambda s:calls.append(s))
+    ui=UI('details','retry')
+    models.waiting_menu(ui,lambda:view,lambda s:calls.append(s))
+    assert ui.pages[0][0].startswith('Session controls') and 'Prefix F6' in ui.pages[0][0]
     assert calls==[{'destination':'retry','generation':1}]
     ui=UI('openai','back')
     def failed(*a):raise ValueError('catalogue offline')

@@ -80,11 +80,17 @@ def test_cli_dispatch(t_mod,monkeypatch,capsys,action,readonly):
     helper={'status':lambda:calls.append('status') or 'cached',
             'enable':lambda hours:calls.append(('enable',hours)) or 'enabled',
             'disable':lambda:calls.append('disable') or 'disabled'}
-    monkeypatch.setattr(t_mod.runpy,'run_path',lambda _:helper)
+    run_path=t_mod.runpy.run_path
+    def load(path,*args,**kwargs):
+        if Path(path).name=='t_advisory_service.py':
+            return helper
+        return run_path(path,*args,**kwargs)
+    monkeypatch.setattr(t_mod.runpy,'run_path',load)
     monkeypatch.setattr(t_mod,'Config',lambda:None)
     assert t_mod._command_readonly(['system','advisories',action]) is readonly
     assert t_mod.main(['system','advisories',action])==0
     assert calls==[('enable',24) if action=='enable' else action]
+    assert capsys.readouterr().out.strip()=={'status':'cached','enable':'enabled','disable':'disabled'}[action]
 
 
 def test_bad_state_is_disabled_and_status_honest(monkeypatch):

@@ -67,6 +67,8 @@ def test_real_setup_review_is_required_before_install_and_registration(tmp_path,
     home, env = sandbox(tmp_path)
     package = tmp_path / 'package'
     shutil.copytree(ROOT, package, ignore=shutil.ignore_patterns('.git', '__pycache__', '.pytest_cache', '.coverage*'))
+    # Simulate the stable v0.6.2 package. Beta setup is exercised separately.
+    (package / '.t-beta-channel').unlink(missing_ok=True)
     (package / '.t-release-version').write_text('v0.6.2\n')
     checkout = home / 'code/project'
     checkout.mkdir(parents=True)
@@ -158,7 +160,7 @@ raise SystemExit(t.main([]))
     if login:
         actions.append(('Test sign-in:', b'continue\r'))
     result, output = run_terminal([sys.executable, str(harness), str(ROOT / 'bin/t')],
-                                  env, tmp_path, size, actions)
+                                  env, tmp_path, size, actions, measure_checkout=True)
     assert result == 0, output
     assert 'Setup complete' in output
     if login:
@@ -242,7 +244,7 @@ def test_hosts_back_preserves_pending_choices_until_review(tmp_path, size, back_
                ('Review setup', b'y' if accept else b'q')]
     if accept:
         actions += [('Verify saved SSH hosts?', b'j\r')]
-    result, output = run_terminal(command, env, tmp_path, size, actions)
+    result, output = run_terminal(command, env, tmp_path, size, actions, measure_checkout=True)
     assert result == (0 if accept else 130), output
     applied = tmp_path / 'applied.json'
     if accept:
@@ -269,7 +271,8 @@ def test_review_back_skips_empty_steps_and_ctrl_c_cancels(tmp_path, size, back_k
                # A title can arrive before the frame finishes rendering. Wait
                # for the next input read after Back before delivering SIGINT.
                ('<test-read-ready:4>', b'\x03')]
-    result, output = run_terminal(navigation_harness(tmp_path, empty=True), env, tmp_path, size, actions)
+    result, output = run_terminal(navigation_harness(tmp_path, empty=True), env, tmp_path, size, actions,
+                                  measure_checkout=True)
     assert result == 130, output
     assert 'Setup canceled' in output
     assert not (tmp_path / 'applied.json').exists()
@@ -287,7 +290,7 @@ def test_agent_login_selection_survives_review_back_and_can_be_skipped(tmp_path,
                ('Review setup', b'n'), ('Select agent logins', b'\r'),
                ('Review setup', b'y' if accept else b'q')]
     result, output = run_terminal(navigation_harness(tmp_path, empty=True, agents=True),
-                                  env, tmp_path, size, actions)
+                                  env, tmp_path, size, actions, measure_checkout=True)
     assert result == (0 if accept else 130), output
     applied = tmp_path / 'applied.json'
     if accept:
@@ -310,7 +313,7 @@ def test_setup_shows_authenticated_codex_without_requesting_login(tmp_path, size
         actions.append(('ALREADY LOGGED IN: CODEX', b'\r'))
     actions.append(('Review setup', b'y' if accept else b'q'))
     command = navigation_harness(tmp_path, empty=True, agents=True, authenticated=authenticated)
-    result, output = run_terminal(command, env, tmp_path, size, actions)
+    result, output = run_terminal(command, env, tmp_path, size, actions, measure_checkout=True)
     assert result == (0 if accept else 130), output
     assert 'Already logged in:' in output
     assert ('Select agent logins' in output) == (authenticated == ('codex',))

@@ -65,9 +65,12 @@ def _run_under_pty(argv, env, timeout=60):
         os.close(master)
 
 
-def run_terminal(command, env, cwd, size, actions):
-    # Temporary terminal harnesses must not become measured product sources.
+def run_terminal(command, env, cwd, size, actions, *, measure_checkout=False):
+    # Only opt in when the terminal imports the checkout's product sources.
     env = {key: value for key, value in env.items() if not key.startswith('COV_CORE_')}
+    if measure_checkout:
+        env.update({key: value for key, value in os.environ.items()
+                    if key.startswith('COV_CORE_') or key == 'T_COVERAGE_ROOT'})
     master, slave = pty.openpty()
     before = termios.tcgetattr(slave)
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', size[1], size[0], 0, 0))

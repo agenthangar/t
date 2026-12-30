@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
 """Preview the real repair rail with isolated settings and simulated actions."""
 import argparse
-from contextlib import nullcontext
 import os
 from pathlib import Path
 import runpy
 import sys
 import tempfile
-import time
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -16,7 +14,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=('open', 'resume'), nargs='?', default='resume')
     parser.add_argument('--blocked', action='store_true', help='simulate ownership staying unresolved')
-    parser.add_argument('--desktop', action='store_true', help='simulate a single desktop tab handoff')
     args = parser.parse_args()
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         print('Run this preview in an interactive terminal.')
@@ -31,32 +28,9 @@ def main():
         os.environ['T_NO_UPDATE_CHECK'] = '1'
         api = runpy.run_path(str(ROOT / 'bin/t'), run_name='repair_preview')
         recovery = runpy.run_path(str(ROOT / 'libexec/t_open_recovery.py'))
-        print('Sample data only. No agent, session or configuration changes.\n')
+        print('Sample data · no agent, session, or configuration changes.\n')
         print('$ t ' + args.command + ' api 3')
-        if args.command == 'resume' and args.desktop:
-            desktop = runpy.run_path(str(ROOT / 'libexec/t_desktop_resume.py'))
-            handoff = desktop['handoff']
-            # Only the real rail runs. Simulate the owner, tab, writer and release.
-            from types import SimpleNamespace
-            handoff.__globals__.update(sys=SimpleNamespace(platform='darwin'),
-                                       owner=lambda *a: (100, 101, [1, 2], 'ChatGPT'),
-                                       verified_tab=lambda *a: nullcontext(None if args.blocked else True),
-                                       close_tab=lambda *a: True)
-            class Cancelled(Exception):
-                pass
-            def held():
-                return time.monotonic() < getattr(held, 'until', float('inf'))
-            def simulate_release(*args):
-                held.until = time.monotonic() + 1
-                return desktop['wait_for_release'](*args)
-            handoff.__globals__['wait_for_release'] = simulate_release
-            try:
-                handoff(api, None, dict(sid='01234567-89ab-cdef-0123-456789abcdef',
-                                        title='Simplify the onboarding view'), None, held, Cancelled)
-                print('Resumed the selected sample conversation in api-3.')
-            except Cancelled:
-                print('Cancelled.')
-        elif args.command == 'resume':
+        if args.command == 'resume':
             history = recovery['HISTORY']
             target = object.__new__(history['HistoryCommand'])
             target.root, target.api = str(ROOT), api

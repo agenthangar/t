@@ -27,7 +27,10 @@ def test_rail_columns_keep_coordinates(t_mod, monkeypatch, width, height, plain)
         coordinates.append((row, t_mod._display_width(clean[row].split('READY')[0])))
         assert all(t_mod._vis_len(line) <= width for line in frame), frame
         assert ('▸' in clean[0]) == selected
-        if selected: assert t_mod._display_width(clean[0].split('▸')[0]) == 4
+        # A mark occupies the two columns before the fixed label origin.
+        if selected:
+            assert t_mod._display_width(clean[0].split('▸')[0]) == 2
+        assert t_mod._display_width(clean[0].split(label)[0]) == 6
     assert len(set(coordinates)) == 1, (coordinates, frames)
     assert coordinates[0][0] == (1 if width < 60 else 0)
     if width < 60: assert coordinates[0][1] == 8

@@ -56,25 +56,29 @@ final class SessionModel: ObservableObject {
             notice = "Session discovery unavailable: the bundled runtime is missing. Reinstall rnnr."
             return
         }
-        let executable = source.appendingPathComponent("bin/t")
+        let executable = source.appendingPathComponent("bin/rn")
         do {
             let snapshot = try await Task.detached(priority: .utility) {
                 try RnnrBackend.discover(executable: executable, refresh: force)
             }.value
-            if snapshot.discoveryAvailable {
-                rows = snapshot.detached
-                hasSnapshot = true
-            }
-            unavailableHosts = snapshot.unavailableHosts
-            cacheObservedAt = snapshot.cacheObservedAt
-            refreshFailed = !snapshot.discoveryAvailable
-            notice = snapshot.status
+            apply(snapshot)
         } catch {
             refreshFailed = true
             notice = hasSnapshot
                 ? "Showing last available sessions. Refresh failed: \(error.localizedDescription)"
                 : "Sessions unavailable: \(error.localizedDescription)"
         }
+    }
+
+    func apply(_ snapshot: SessionSnapshot) {
+        if snapshot.discoveryAvailable {
+            rows = snapshot.detached
+            hasSnapshot = true
+        }
+        unavailableHosts = snapshot.unavailableHosts
+        cacheObservedAt = snapshot.cacheObservedAt
+        refreshFailed = !snapshot.discoveryAvailable
+        notice = snapshot.status
     }
 
     func perform(_ action: TerminalAction) {

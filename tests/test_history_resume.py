@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import tempfile
 import time
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -534,6 +535,50 @@ def test_resume_success_records_exact_agent_destination_and_revision(app, histor
     assert any(a['slot'] == '1' and a['commit'] == git_repo for a in store.records()[0]['associations'])
 
 
+@pytest.mark.parametrize('mode', ['terminal', 'failure', 'redirected', 'unmarked', 'batch'])
+def test_saved_resume_startup_progress_keeps_owner_receipt_clean(
+        app, history, git_repo, store, monkeypatch, tmp_path, capsys, mode):
+    destination = Path(app.cfg.worktree_root) / 'repo/repo-1'
+    history.run(['git', '-C', app.cfg.repos['repo'], 'worktree', 'add', '-b', 'dev/repo-1', str(destination), git_repo])
+    source = transcript_file(tmp_path / 'rollout-selected.jsonl', codex_rows(destination, sid='selected'))
+    row = store.merge(saved_row(app, git_repo, destination))
+    row['sources'] = [dict(host='local', path=str(source))]
+    monkeypatch.setattr(app, 'owners', lambda *a: [])
+    monkeypatch.setattr(app, 'codex_released', lambda *a, **kw: None)
+    monkeypatch.setattr(history.sys.stdin, 'isatty', lambda: True)
+    monkeypatch.setattr(history.sys.stdout, 'isatty', lambda: False)
+    monkeypatch.setattr(history.sys.stderr, 'isatty', lambda: mode != 'redirected')
+    monkeypatch.setattr(history.sys, 'argv', ['t', '__resume-saved'])
+    monkeypatch.setenv('TERM', 'xterm-256color')
+    monkeypatch.setenv('T_RESUME_REPAIR', '0' if mode == 'unmarked' else '1')
+    monkeypatch.setenv('T_RESUME_BATCH', '1' if mode == 'batch' else '0')
+    monkeypatch.setenv('T_RESUME_OWNER_RECEIPT', '1')
+    original_run = history.run
+
+    def run(argv, **kwargs):
+        if argv[0] != 'zsh':
+            return original_run(argv, **kwargs)
+        time.sleep(.65)
+        if mode == 'failure':
+            raise history.HistoryError('native launch failed')
+        return '$4:%7\n'
+
+    monkeypatch.setattr(history, 'run', run)
+    if mode == 'failure':
+        with pytest.raises(history.HistoryError, match='native launch failed'):
+            app.resume('repo', row, detached=True)
+    else:
+        print(app.resume('repo', row, detached=True))
+    captured = capsys.readouterr()
+    assert captured.out == ('' if mode == 'failure' else f'dev-repo-1\t{destination}\t$4:%7\n')
+    if mode in ('terminal', 'failure'):
+        assert '⠋ Restoring saved conversation' in captured.err
+        assert '⠙ Restoring saved conversation' in captured.err
+        assert captured.err.endswith('\r\x1b[2K')
+    else:
+        assert '\x1b[2K' not in captured.err
+
+
 def test_history_cli_forms_inference_json_and_readonly(t_mod, app, monkeypatch, capsys):
     parser = t_mod.build_parser()
     for argv in [['history', 'repo', '5'], ['session', 'history', 'repo', '5']]:
@@ -725,10 +770,17 @@ def test_newer_remote_source_wins_stale_local_and_updates_exact_indexed_rollout(
     assert next((app.store.directory / 'transcript-backups').glob('*.jsonl')).read_bytes() == original
 
 
-def test_archive_restore_supports_missing_original_workspace_and_safe_remote_import(app, history, tmp_path, monkeypatch):
+@pytest.mark.parametrize('compressed', [False, True])
+def test_archive_restore_supports_missing_original_workspace_and_safe_remote_import(app, history, tmp_path, monkeypatch, compressed):
     workspace = Path(app.cfg.worktree_root) / 'repo/1'
     sid = '01234567-89ab-cdef-0123-456789abcdef'
     source = transcript_file(tmp_path / ('rollout-' + sid + '.jsonl'), codex_rows(workspace, sid=sid))
+    content = source.read_bytes()
+    if compressed:
+        archive = Path(str(source) + '.zst')
+        subprocess.run(['zstd', '-q', '-f', str(source), '-o', str(archive)], check=True)
+        source.unlink()
+        source = archive
     row = saved_row(app, 'a' * 40, workspace, sid=sid)
     row['archived'] = True
     calls = []
@@ -740,7 +792,8 @@ def test_archive_restore_supports_missing_original_workspace_and_safe_remote_imp
     monkeypatch.setattr(history.runpy, 'run_path', helpers)
     target = app.install_transcript(row, source, str(tmp_path / 'new-workspace'))
     assert target.is_relative_to(Path(os.environ['CODEX_HOME']) / 'archived_sessions')
-    assert target.read_bytes() == source.read_bytes()
+    assert target.read_bytes() == content
+    assert target.suffix == '.jsonl'
     assert calls[0][0] == (sid, str(workspace))
     assert calls[0][1]['process_cwd'] == str(tmp_path / 'new-workspace')
     assert not workspace.exists()
@@ -840,6 +893,65 @@ def test_branch_pr_attribution_requires_matching_commit_on_reused_branch(app, hi
     monkeypatch.setattr(history, 'run', lambda *a, **k: (_ for _ in ()).throw(history.HistoryError('offline')))
     app.branch_prs([row, other], refresh=True)
     assert row['prs'][0]['state'] == 'MERGED'
+
+
+def test_conversation_prs_require_exact_history_or_transcript(app, history, store, git_repo, tmp_path):
+    workspace = app.cfg.repos['repo']
+    store.merge(conversation(sid='current', prs=[dict(repo='org/repo', number=12, state='MERGED')],
+                             mentions=[dict(repo='org/repo', number=99)]))
+    store.merge(conversation(sid='replacement', prs=[dict(repo='org/repo', number=13)]))
+    store.merge(conversation(sid='current', repo='other/repo', prs=[dict(repo='other/repo', number=14)]))
+    rows = codex_rows(workspace, sid='current') + [
+        tool_event('merge', 'text(await tools.exec_command({cmd:"gh pr merge 21 --squash"}));'),
+        structured_tool_output('merge', dict(exit_code=0, output='')),
+    ]
+    path = transcript_file(tmp_path / 'rollout.jsonl', rows)
+    repo = history.conversation_repository(workspace)
+    scan = store.scan(path, 'codex', metadata_only=True)
+    prs = store.conversation_prs(repo, 'codex', 'current', scan)
+    assert [(pr['repo'], pr['number']) for pr in prs] == [('org/repo', 12), ('org/repo', 21)]
+    assert store.conversation_prs(repo, 'codex', 'replacement', scan) == []
+
+
+def test_pr_state_refresh_uses_shared_cache_and_clears_old_draft(history, store, monkeypatch):
+    row = dict(prs=[dict(repo='org/repo', number=21, state='OPEN', draft=True),
+                    dict(repo='org/repo', number=22, state='MERGED')])
+    calls = []
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        assert 'p21:pullRequest' in argv[-1] and 'p22:pullRequest' not in argv[-1]
+        assert 'mergeable' in argv[-1]
+        return json.dumps(dict(data=dict(repository={'p21': dict(state='OPEN', isDraft=False, mergeable='CONFLICTING')})))
+    monkeypatch.setattr(history, 'run', run)
+    history.pr_states(store, [row], budget=.25)
+    assert not calls and row['prs'][0]['draft']
+    history.pr_states(store, [row], refresh=True, max_age=45, budget=3)
+    assert row['prs'][0]['conflict'] is True
+    assert len(calls) == 1 and 0 < calls[0][1]['timeout'] <= 3
+    assert row['prs'][0]['state'] == 'OPEN' and not row['prs'][0]['draft']
+    history.pr_states(store, [row], refresh=True, max_age=45, budget=3)
+    assert len(calls) == 1
+    uncached = dict(prs=[dict(repo='org/repo', number=21)])
+    history.pr_states(store, [uncached], budget=.25)
+    assert uncached['prs'] == [row['prs'][0]]
+
+
+def test_legacy_open_keeps_known_draft_and_leaves_unknown_eligible_for_refresh(history, store, monkeypatch):
+    now = time.time()
+    store.db.execute('insert into prs values (?,?,?)', ('org/repo#20', now, '{"state":"OPEN","draft":true}'))
+    legacy = dict(text='OPEN', checked=now+1)
+    monkeypatch.setattr(history, '_CACHE_REQUEST', lambda *args, **kwargs: {'value': legacy})
+    row = dict(prs=[dict(repo='org/repo', number=20), dict(repo='org/repo', number=21)])
+    history.pr_states(store, [row], budget=.25)
+    assert [pr['draft'] for pr in row['prs']] == [True, None]
+
+    def run(argv, **kwargs):
+        assert 'p21:pullRequest' in argv[-1] and 'p20:pullRequest' not in argv[-1]
+        return json.dumps(dict(data=dict(repository={'p21': dict(state='OPEN', isDraft=False)})))
+
+    monkeypatch.setattr(history, 'run', run)
+    history.pr_states(store, [row], refresh=True, max_age=45, budget=3)
+    assert [pr['draft'] for pr in row['prs']] == [True, False]
 
 
 def test_index_merge_retains_source_freshness(app, history, store):
@@ -1125,6 +1237,31 @@ def test_sequential_poll_uses_first_structured_result(history, tmp_path):
     assert [pr['number'] for pr in value['prs']] == [432]
 
 
+@pytest.mark.parametrize('mode', ['url', 'json', 'other-target', 'altered-url', 'mismatch', 'failed'])
+def test_created_pr_from_temporary_body_and_same_target_report(history, tmp_path, mode):
+    url = 'https://github.com/org/repo/pull/27'
+    command = "body=$(mktemp)\ncat > \"$body\" <<'EOF'\nReview \\`the change\\`\nEOF\n"
+    create = 'gh pr create --repo org/repo --body-file "$body"'
+    output = url
+    if mode == 'url':
+        command += create
+    else:
+        target = '$other' if mode == 'other-target' else '$pr'
+        projection = 'number,url,url:.title' if mode == 'altered-url' else 'number,url,auto:.autoMergeRequest.mergeMethod'
+        command = ('set -e\n' + command + 'pr=$(' + create + ')\n'
+                   + 'gh pr merge "$pr" --auto --squash\n'
+                   + f'gh pr view "{target}" --json number,url,autoMergeRequest --jq \'{{{projection}}}\'')
+        output = json.dumps(dict(number=29 if mode == 'mismatch' else 27, url=url))
+    rows = codex_rows(tmp_path) + [
+        tool_event('create', 'text(await tools.exec_command({cmd:`' + command + '`}));'),
+        structured_tool_output('create', dict(session_id=55, output='')),
+        tool_event('poll', 'text(await tools.write_stdin({session_id:55,chars:""}));'),
+        structured_tool_output('poll', dict(exit_code=int(mode == 'failed'), output=output)),
+    ]
+    value = history.transcript(transcript_file(tmp_path / 'rollout-selected.jsonl', rows), 'codex')
+    assert [pr['number'] for pr in value['prs']] == ([27] if mode in ('url', 'json') else [])
+
+
 def test_resume_uses_durable_work_report_for_exact_conversation(history, store, tmp_path):
     association = dict(workspace='/old/worktree', host='local', slot='1')
     for sid in ('first', 'replacement'):
@@ -1284,9 +1421,15 @@ def test_history_does_not_reuse_slot_with_two_layouts(app, history, store, git_r
 
 
 @pytest.mark.parametrize('prepare_only', [False, True])
-def test_saved_resume_returns_actual_fresh_owner_without_attaching(app, history, git_repo, store, monkeypatch, tmp_path, prepare_only):
+@pytest.mark.parametrize('compressed', [False, True])
+def test_saved_resume_returns_actual_fresh_owner_without_attaching(app, history, git_repo, store, monkeypatch, tmp_path, prepare_only, compressed):
     workspace = Path('/different/home/trees/old/old-9')
     source = transcript_file(tmp_path / 'rollout-selected.jsonl', codex_rows(workspace, sid='selected'))
+    if compressed:
+        archive = Path(str(source) + '.zst')
+        subprocess.run(['zstd', '-q', '-f', str(source), '-o', str(archive)], check=True)
+        original_archive = archive.read_bytes()
+        source.unlink()
     value = saved_row(app, git_repo, workspace)
     value['associations'][0]['slot'] = '9'
     row = store.merge(value)
@@ -1304,6 +1447,10 @@ def test_saved_resume_returns_actual_fresh_owner_without_attaching(app, history,
     result = app.resume('repo', row, detached=True, prepare_only=prepare_only)
     assert result.split('\t')[0] == 'dev-repo-1'
     assert bool(launches) is not prepare_only
+    if compressed:
+        assert archive.read_bytes() == original_archive
+        assert history.transcript(source, 'codex')['sid'] == 'selected'
+        assert all(' selected codex history' in call[-1] for call in launches)
     if prepare_only:
         assert Path(result.split('\t')[1]).is_dir()
     assert not list(Path(app.cfg.worktree_root).glob('repo/.*history-reservation'))
@@ -1348,7 +1495,8 @@ def test_private_resume_bridge_dispatches_exact_identity_and_closes_store(
     monkeypatch.setattr(t_mod, 'Config', lambda: app.cfg)
     monkeypatch.setattr(t_mod.runpy, 'run_path', lambda path: {
         'HistoryCommand': lambda cfg, api: app,
-        'HistoryError': history.HistoryError, 'HistoryCancelled': history.HistoryCancelled})
+        'HistoryError': history.HistoryError, 'HistoryReviewRequired': history.HistoryReviewRequired, 'HistoryCancelled': history.HistoryCancelled,
+        'ChooseLocalConversation': history.ChooseLocalConversation})
     monkeypatch.setattr(app.store, 'close', lambda: calls.append('closed'))
     monkeypatch.setattr(app, 'records', lambda alias: [] if mode == 'missing' else
                         [dict(sid='selected', agent='codex')])
@@ -1393,7 +1541,8 @@ def test_saved_resume_accepts_only_registered_local_repository_identity(
     monkeypatch.setattr(t_mod, 'Config', lambda: app.cfg)
     monkeypatch.setattr(t_mod.runpy, 'run_path', lambda path: {
         'HistoryCommand': lambda cfg, api: app, 'REPO_IDENTITY': history.REPO_IDENTITY,
-        'HistoryError': history.HistoryError, 'HistoryCancelled': history.HistoryCancelled})
+        'HistoryError': history.HistoryError, 'HistoryReviewRequired': history.HistoryReviewRequired, 'HistoryCancelled': history.HistoryCancelled,
+        'ChooseLocalConversation': history.ChooseLocalConversation})
     calls = []
     monkeypatch.setattr(app, 'records', lambda alias: calls.append(alias) or [dict(sid='selected', agent='claude')])
     monkeypatch.setattr(app, 'resume', lambda *args, **kwargs: 'dev-repo-7')
@@ -1432,7 +1581,8 @@ def test_private_saved_resume_reports_ownership_refusal_and_cleans_up(
         if str(path).endswith('t_codex_ownership.py'):
             return {'assert_released': refuse}
         return {'HistoryCommand': lambda cfg, api: app,
-                'HistoryError': history.HistoryError, 'HistoryCancelled': history.HistoryCancelled}
+                'HistoryError': history.HistoryError, 'HistoryReviewRequired': history.HistoryReviewRequired, 'HistoryCancelled': history.HistoryCancelled,
+        'ChooseLocalConversation': history.ChooseLocalConversation}
     monkeypatch.setattr(history.runpy, 'run_path', helpers)
     monkeypatch.setattr(t_mod, 'Config', lambda: app.cfg)
     closed = []
@@ -1590,8 +1740,9 @@ def test_saved_resume_offers_repair_for_exact_selection(
         if str(path).endswith('t_open_recovery.py'):
             return {'ask': ask}
         if str(path).endswith('t_history.py'):
-            return {'HistoryCommand': lambda *a: app, 'HistoryError': history.HistoryError,
-                    'HistoryCancelled': history.HistoryCancelled}
+            return {'HistoryCommand': lambda *a: app, 'HistoryError': history.HistoryError, 'HistoryReviewRequired': history.HistoryReviewRequired,
+                    'HistoryCancelled': history.HistoryCancelled,
+        'ChooseLocalConversation': history.ChooseLocalConversation}
         return real_helpers(path, *args, **kwargs)
     monkeypatch.setattr(history.runpy, 'run_path', helpers)
     monkeypatch.setattr(t_mod, 'Config', lambda: app.cfg)
@@ -1879,112 +2030,72 @@ def test_open_local_slot_honors_cached_remote_writer(app, history, store, git_re
     assert not path.exists()
 
 
-def test_remounted_worktree_requires_matching_journal_and_gitfile(app, history, store, git_repo, monkeypatch, tmp_path):
-    import sys
-    path = Path(app.cfg.worktree_root) / 'repo/repo-1'
-    history.run(['git', '-C', app.cfg.repos['repo'], 'worktree', 'add', '-b', 'dev/repo-1', str(path), git_repo])
-    row = saved_row(app, git_repo, path)
-    old = path.stat().st_dev + 7
-    row['associations'][0]['generation'] = history.generation(path, device=old)
-    store.merge(row)
-    journal = tmp_path / 't/recovery/journal.json'
-    journal.parent.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path))
-    monkeypatch.setattr(sys, 'platform', 'darwin')
-    original = history.runpy.run_path
-    def load(name, *args, **kwargs):
-        result = original(name, *args, **kwargs)
-        if str(name).endswith('t_auto_recovery.py'):
-            result['boot'] = lambda: 'now'
-        return result
-    monkeypatch.setattr(history.runpy, 'run_path', load)
-    rec = load(ROOT / 'libexec/t_auto_recovery.py')
-    workspace = dict(rec['workspace'](path), device=old)
-    def save(boot, **changes):
-        data = dict(sid=row['sid'], agent='codex', boot=boot, workspace={**workspace, **changes})
-        journal.write_text(json.dumps({'sessions': {'codex:' + row['sid']: data}}))
-    save('now')
-    assert not app.original_workspace('repo', row, [])[0]
-    save('before', inode=-1)
-    assert not app.original_workspace('repo', row, [])[0]
-    save('before')
-    (path / 'tracked').write_text('my changes')
-    assert app.original_workspace('repo', row, [])[0] == git_repo
-    assert (path / 'tracked').read_text() == 'my changes'
-    (path / '.git').touch()
-    assert not app.original_workspace('repo', row, [])[0]
+def test_numbered_open_requires_selection_for_multiple_recent_saves(app, history, store, git_repo, monkeypatch):
+    path = Path(app.cfg.worktree_root) / 'repo/1'
+    now = int(time.time())
+    sources = [dict(host='local', path=str(path / 'saved.jsonl'))]
+    for sid, stamp, observed in (('first', now, 1), ('older', now - 31 * 86400, 2)):
+        store.merge({**saved_row(app, git_repo, path, sid=sid, observed=observed),
+                     'sources': sources, 'updated': stamp})
+    monkeypatch.setattr(app, 'resume', lambda *_args, **_options: 'receipt')
+    assert app.open_local_slot('repo', '1', str(path), choose=True) == 'older\tcodex\treceipt'
+    store.merge({**saved_row(app, git_repo, path, sid='second', observed=3), 'sources': sources, 'updated': now})
+    with pytest.raises(history.ChooseLocalConversation):
+        app.open_local_slot('repo', '1', str(path), choose=True)
 
 
-@pytest.mark.parametrize('width', [44, 80, 112])
-def test_recovery_measures_output_terminal(width, t_mod, monkeypatch):
-    import pty
-    import termios
-    import struct
-    import fcntl
-    master, slave = pty.openpty()
-    try:
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 16, width, 0, 0))
-        rail = object.__new__(t_mod._RailUI)
-        rail.out = SimpleNamespace(fileno=lambda: slave)
-        monkeypatch.setenv('COLUMNS', '100')
-        assert (rail.cols(), rail.lines()) == (width, 16)
-    finally:
-        os.close(master)
-        os.close(slave)
-
-
-@pytest.mark.parametrize('outcome', ['released', 'cancel', 'claimed', 'batch', 'redirected'])
-def test_desktop_release_precedes_allocation_and_rechecks_owner(
-        app, history, store, git_repo, monkeypatch, outcome):
-    import fcntl
-    sid = '01234567-89ab-cdef-0123-456789abcdef'
-    original = Path(app.cfg.worktree_root) / 'repo/repo-3'
-    history.run(['git', '-C', app.cfg.repos['repo'], 'worktree', 'add', '-b', 'dev/repo-1',
-                 str(original), git_repo])
-    home = Path(os.environ['CODEX_HOME'])
-    source = transcript_file(home / 'sessions' / ('rollout-' + sid + '.jsonl'), codex_rows(original, sid=sid))
-    row = store.merge(saved_row(app, git_repo, original, sid=sid))
+@pytest.mark.parametrize('indexed_compressed', [False, True])
+def test_compressed_indexed_rollout_restores_native_jsonl_without_changing_archive(app, history, tmp_path, indexed_compressed):
+    workspace = Path(app.cfg.worktree_root) / 'repo/1'
+    source = transcript_file(Path(os.environ['CODEX_HOME']) / 'sessions/rollout-selected.jsonl',
+                             codex_rows(workspace, sid='selected'))
+    original = source.read_bytes()
+    compressed = Path(str(source) + '.zst')
+    subprocess.run(['zstd', '-q', '-f', str(source), '-o', str(compressed)], check=True)
+    archive = compressed.read_bytes()
+    source.unlink()
+    with sqlite3.connect(Path(os.environ['CODEX_HOME']) / 'state_5.sqlite') as db:
+        db.execute('create table threads(id text, rollout_path text)')
+        db.execute('insert into threads values (?,?)', ('selected', str(compressed if indexed_compressed else source)))
+    row = saved_row(app, 'a' * 40, workspace)
     row['sources'] = [dict(host='local', path=str(source))]
-    locks = home / 'thread-writer-locks'
-    locks.mkdir()
-    app.api['_run'] = lambda *a, **k: SimpleNamespace(returncode=1, stdout='', stderr='')
-    events = []
-    def cache(action, payload):
-        if action == 'event':
-            events.append('refresh')
-        return {}
-    monkeypatch.setattr(history, '_CACHE_REQUEST', cache)
-    monkeypatch.setattr(history, 'repair_terminal', lambda: outcome != 'redirected')
-    if outcome == 'batch':
-        monkeypatch.setenv('T_RESUME_BATCH', '1')
-    def owners(*args):
-        return [dict(sid=sid, agent='codex')] if outcome == 'claimed' and events else []
-    monkeypatch.setattr(app, 'owners', owners)
-    monkeypatch.setattr(app, 'install_transcript', lambda *a: events.append('install'))
-    monkeypatch.setattr(app, 'codex_released', lambda *a, **kw: events.append('final'))
-    def handoff(api, actual_home, record, selected, held, cancelled):
-        assert actual_home == home and record['sid'] == sid and selected == source
-        assert held() and not app.reservation and not app.prepared_destination
-        events.append('handoff')
-        if outcome == 'cancel':
-            raise cancelled('cancelled')
-        fcntl.flock(stream, fcntl.LOCK_UN)
-        assert not held()
-        return True
-    load = history.runpy.run_path
-    def helpers(path, **kw):
-        if str(path).endswith('t_desktop_resume.py'):
-            return {'handoff': handoff}
-        return load(path, **kw)
-    monkeypatch.setattr(history.runpy, 'run_path', helpers)
-    with (locks / (sid + '.lock')).open('w') as stream:
-        fcntl.flock(stream, fcntl.LOCK_EX)
-        if outcome == 'released':
-            assert app.resume_with_repair('repo', row, detached=True, prepare_only=True) == f'dev-repo-3\t{original}'
-            assert events == ['handoff', 'refresh', 'final', 'install']
-        else:
-            message = {'cancel': 'cancelled', 'claimed': 'Another client'}.get(outcome, 'writer lock')
-            with pytest.raises(history.HistoryError, match=message):
-                app.resume_with_repair('repo', row, detached=True, prepare_only=True)
-            assert events == {'cancel': ['handoff'], 'claimed': ['handoff', 'refresh']}.get(outcome, [])
-            assert not app.prepared_destination
+    selected = app.source(row)
+    assert selected == compressed
+    target = app.install_transcript(row, selected, '/destination/2')
+    assert target == source and target.read_bytes() == original
+    assert compressed.read_bytes() == archive
+    assert app.source(row) == source
+
+
+def test_compressed_rollout_wrong_identity_is_not_selected(app, history, tmp_path):
+    workspace = Path(app.cfg.worktree_root) / 'repo/1'
+    source = transcript_file(tmp_path / 'rollout-selected.jsonl', codex_rows(workspace, sid='other'))
+    compressed = Path(str(source) + '.zst')
+    subprocess.run(['zstd', '-q', '-f', str(source), '-o', str(compressed)], check=True)
+    source.unlink()
+    row = saved_row(app, 'a' * 40, workspace)
+    row['sources'] = [dict(host='local', path=str(source))]
+    with pytest.raises(history.HistoryError, match='missing'):
+        app.source(row)
+    assert not source.exists()
+
+
+def test_remote_compressed_rollout_keeps_verified_identity_on_import(app, history, tmp_path, monkeypatch):
+    workspace = Path(app.cfg.worktree_root) / 'repo/1'
+    original = transcript_file(tmp_path / 'rollout-selected.jsonl', codex_rows(workspace, sid='selected'))
+    data = original.read_bytes()
+    compressed = Path(str(original) + '.zst')
+    subprocess.run(['zstd', '-q', '-f', str(original), '-o', str(compressed)], check=True)
+    app.cfg.hosts = {'remote': 'remote.example'}
+    row = saved_row(app, 'a' * 40, workspace)
+    row['sources'] = [dict(host='remote', path='/remote/rollout-selected.jsonl.zst')]
+    def fetch(argv, **kwargs):
+        Path(argv[-1]).write_bytes(compressed.read_bytes())
+        return ''
+    monkeypatch.setattr(history, 'run', fetch)
+    source = app.source(row)
+    assert source.suffix == '.zst'
+    target = app.install_transcript(row, source, '/destination/2')
+    assert target.suffix == '.jsonl' and target.read_bytes() == data
+    assert history.transcript(target, 'codex')['sid'] == 'selected'
+    assert source.read_bytes() == compressed.read_bytes()

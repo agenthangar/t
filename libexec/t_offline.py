@@ -47,14 +47,13 @@ def connection_failure(error):
     return (isinstance(info, dict) and len(info) == 1 and next(iter(info)) in
             ('httpConnectionFailed', 'responseStreamConnectionFailed', 'responseStreamDisconnected')
             and isinstance(next(iter(info.values())), dict)
-            and 'httpStatusCode' in next(iter(info.values()))
-            and next(iter(info.values()))['httpStatusCode'] is None)
+            and next(iter(info.values())).get('httpStatusCode') is None)
 
 
 def exhausted_connection(error, previous):
     info = error.get('codexErrorInfo') if isinstance(error, dict) else None
-    return connection_failure(error) or (previous and isinstance(info, dict) and
-        info == {'responseTooManyFailedAttempts': {'httpStatusCode': None}})
+    retry = info.get('responseTooManyFailedAttempts') if isinstance(info, dict) and len(info) == 1 else None
+    return connection_failure(error) or (previous and isinstance(retry, dict) and retry.get('httpStatusCode') is None)
 
 
 def private_write(path, value):
@@ -470,13 +469,32 @@ def stop(process, group=False):
             pass
 
 
+class BSDSnapshot(ctypes.Structure):
+    # Darwin's public proc_bsdinfo layout (sys/proc_info.h).
+    _fields_ = [('header', ctypes.c_uint32*12), ('names', ctypes.c_char*48),
+                ('tail', ctypes.c_uint32*6), ('seconds', ctypes.c_uint64),
+                ('microseconds', ctypes.c_uint64)]
+
+
+def mac_process_info(pid, lib=None):
+    if lib is None:
+        lib = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
+        lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+    info = BSDSnapshot()
+    if lib.proc_pidinfo(pid, 3, 0, ctypes.byref(info), ctypes.sizeof(info)) == ctypes.sizeof(info):
+        return info
+    return None
+
+
+def mac_process_identity(pid):
+    info = mac_process_info(pid)
+    if info is None or info.header[5] != os.getuid() or info.header[1] == 5:
+        return None
+    return f'{info.header[5]}:{info.seconds}:{info.microseconds}'
+
+
 def mac_process_table():
-    # Darwin's public proc_bsdinfo layout (sys/proc_info.h). No setuid ps binary:
-    # sandboxed launches cannot execute setuid tools even for read-only inspection.
-    class BSDInfo(ctypes.Structure):
-        _fields_ = [('header', ctypes.c_uint32*12), ('names', ctypes.c_char*48),
-                    ('tail', ctypes.c_uint32*6), ('seconds', ctypes.c_uint64),
-                    ('microseconds', ctypes.c_uint64)]
+    # Sandboxed launches cannot execute the setuid ps binary.
     lib = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
     lib.proc_listallpids.argtypes = [ctypes.c_void_p, ctypes.c_int]
     lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
@@ -487,8 +505,8 @@ def mac_process_table():
         raise ValueError('Cannot enumerate owned runtime processes')
     table = {}
     for pid in pids[:count]:
-        info = BSDInfo()
-        if lib.proc_pidinfo(pid, 3, 0, ctypes.byref(info), ctypes.sizeof(info)) != ctypes.sizeof(info):
+        info = mac_process_info(pid, lib)
+        if info is None:
             continue  # Exited processes and other users may not be inspectable.
         table[pid] = (info.header[4], info.tail[1], 'Z' if info.header[1] == 5 else 'R',
                       (info.seconds, info.microseconds))
@@ -567,6 +585,7 @@ def supervise(argv, chosen, cwd, observer=None, *, monitor=None, checkpoint=None
     checkpoint.save()
     backend = frontend = connection = None
     failures, handoff = [], None
+    monitored_outage = None
     writes = threading.Lock()
     owned_requests = {}
     threads = []
@@ -687,6 +706,8 @@ def supervise(argv, chosen, cwd, observer=None, *, monitor=None, checkpoint=None
                 if resume_policy is not None and resume_policy.error:
                     raise ValueError(resume_policy.error)
                 if failures or backend.poll() is not None:
+                    if monitor is not None and checkpoint.due():
+                        break  # Prompt from the retained checkpoint after verified shutdown.
                     try:
                         frontend.wait(timeout=.3)
                         break
@@ -694,8 +715,10 @@ def supervise(argv, chosen, cwd, observer=None, *, monitor=None, checkpoint=None
                         raise ValueError('Owned runtime transport stopped; no local switch. Checkpoint: '+str(root))
                 if monitor is not None:
                     with input_gate:
+                        observed_outage = checkpoint.outage() if checkpoint.due() else None
                         handoff = monitor(checkpoint, frontend, terminal)
                         if handoff is not None:
+                            monitored_outage = observed_outage
                             stopping.set()
                     if checkpoint.notice:
                         channel.send(json.dumps({'method': 'warning', 'params': {'threadId': checkpoint.thread,
@@ -754,6 +777,12 @@ def supervise(argv, chosen, cwd, observer=None, *, monitor=None, checkpoint=None
             if shutdown_error is not None:
                 raise RuntimeStopError('Runtime shutdown could not be verified; no replacement will start. Checkpoint: '+str(root)) from shutdown_error
     if monitor is not None:
+        if monitored_outage is not None and handoff is not None:
+            current = checkpoint.outage()
+            if current[:2] != monitored_outage[:2] or current[-1] != monitored_outage[-1] or not checkpoint.due():
+                private_write(root/'status.json', {'state': 'cancelled', 'reason': 'Cloud turn changed during shutdown.'})
+                print('Local continuation cancelled. The cloud turn changed during shutdown.', file=sys.stderr)
+                return {'action': None, 'exit_code': 130, 'checkpoint': checkpoint}
         return {'action': handoff, 'exit_code': result, 'checkpoint': checkpoint}
     if handoff is None:
         return result if result is not None else 1
@@ -893,19 +922,22 @@ def recovery_ui(frontend=None, terminal=None):
             frontend.send_signal(signal.SIGWINCH)
 
 
-def choose_local(ui, local, chosen, reason='Cloud connection lost', failed=False, blocked='', startup=False):
+def choose_local(ui, local, chosen, reason='Cloud connection lost', failed=False, blocked='', startup=False, *, screenshots=0):
     """A ready model is the action: no details or confirmation screen in between."""
     values, disabled, notes = {}, {}, {}
     try:
         models = local['catalogue'](context=chosen['context_tokens'])['models']
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         models, reason = [], 'Model catalogue unavailable: '+str(exc)
-    eligible = [row for row in models if row.get('ready') and row.get('fit') is True]
+    eligible = [row for row in models if row.get('ready') and row.get('fit') is True
+                and (not screenshots or 'image' in (row.get('input_modalities') or []))]
     selected = next((i for i, row in enumerate(eligible)
                      if (row['provider'], row['model']) == (chosen['provider'], chosen['model'])), 0)
     action = 'Start locally' if startup else 'Continue locally'
     rows = [('local', action)]
     context = [reason, 'This session only.']
+    if screenshots:
+        context.append(f'Screenshots to transfer: {screenshots}. Requires image support.')
     if blocked:
         context.append(blocked)
     unavailable = [row for row in models if row not in eligible]
@@ -913,7 +945,9 @@ def choose_local(ui, local, chosen, reason='Cloud connection lost', failed=False
         if (row['provider'], row['model']) == (chosen['provider'], chosen['model'])), None)
     if unavailable:
         context.append(f'{len(unavailable)} local model(s) unavailable.')
-    if configured_unavailable is not None:
+    if configured_unavailable is not None and screenshots and 'image' not in (configured_unavailable.get('input_modalities') or []):
+        context.append(configured_unavailable['model'].split('/')[-1] + ' has no verified image support.')
+    elif configured_unavailable is not None:
         row = configured_unavailable
         fit = '✓' if row.get('fit') is True else '✕' if row.get('fit') is False else '?'
         context.append(row['model'].split('/')[-1]+' · '+row['provider']+' · Unavailable · Memory fit '+fit+' · '+
@@ -992,6 +1026,27 @@ def cloud_reachable():
         return exc.code == 401  # An expected unauthenticated response proves endpoint reachability.
     except (OSError, ValueError):
         return False
+
+
+def cloud_start_blocked(argv):
+    """Fast path for the stock cloud provider on a machine with no route."""
+    if (any(os.environ.get(key) for key in ('OPENAI_BASE_URL', 'CODEX_API_BASE_URL', 'CODEX_BASE_URL'))
+            or any(key != 'no' for key in urllib.request.getproxies())):
+        return False
+    # Configured endpoints may be on localhost. Let native startup classify them.
+    config = Path(os.environ.get('CODEX_HOME') or Path.home()/'.codex')/'config.toml'
+    try:
+        raw = config.read_text()
+        parsed = runpy.run_path(str(ROOT/'libexec/t_toml.py'))['loads'](raw)
+    except FileNotFoundError:
+        parsed = {}
+    except (OSError, ValueError):
+        return False
+    if any(key in parsed for key in ('model_provider', 'openai_base_url', 'profile')):
+        return False
+    if any(arg.lstrip().startswith(('model_provider', 'openai_base_url', 'profile=')) for arg in argv[1:]):
+        return False
+    return runpy.run_path(str(ROOT/'libexec/t_session_discovery.py'))['network_blocked']()
 
 
 class RecoveryProbe:
@@ -1087,26 +1142,35 @@ def recover(argv, chosen, cwd, lifecycle_observer=None):
     while True:
         directory = root / str(attempt)
         directory.mkdir(mode=0o700)
-        checkpoint = Checkpoint(directory, cwd, seed=seed, handoff=handoff)
+        checkpoint = Checkpoint(directory, cwd, seed=seed, handoff=handoff, allow_images=True)
         attempt += 1
         def cloud_monitor(cp, frontend, terminal):
             if not cp.due():
                 return None
+            outage = cp.outage()
             try:
                 cp.prompt()
                 with recovery_ui(frontend, terminal) as ui:
-                    choice = choose_local(ui, local, selected)
-                if choice:
+                    choice = (choose_local(ui, local, selected, screenshots=len(cp.attachments))
+                              if cp.attachments else choose_local(ui, local, selected))
+                if choice and cp.due() and cp.outage() == outage:
                     cp.prompt()  # Revalidate after interactive time before stopping the source.
                     return choice
+                if cp.outage() != outage:
+                    cp.notice = 'Cloud turn changed. Continue in the cloud session.'
+                    return None
             except (KeyboardInterrupt, OSError, ValueError, subprocess.SubprocessError) as exc:
                 cp.notice = 'Local continuation unavailable: '+(str(exc) or 'Recovery cancelled.')
                 private_write(directory/'status.json', {'state': 'paused', 'reason': cp.notice})
             cp.declined = True
             return None
         if current == 'cloud':
-            outcome = supervise(current_argv, dict(chosen, on_cloud_failure='pause'), cwd,
-                                checkpoint=checkpoint, monitor=cloud_monitor, lifecycle_observer=lifecycle_observer)
+            if not checkpoint.seed and cloud_start_blocked(current_argv):
+                checkpoint.startup_failure = True
+                outcome = {'action': None, 'exit_code': 1, 'checkpoint': checkpoint}
+            else:
+                outcome = supervise(current_argv, dict(chosen, on_cloud_failure='pause'), cwd,
+                                    checkpoint=checkpoint, monitor=cloud_monitor, lifecycle_observer=lifecycle_observer)
             if (isinstance(outcome, dict) and not outcome['action'] and checkpoint.startup_failure
                     and outcome['exit_code'] not in (0, 130)):
                 # A failed bootstrap has no conversation to hand off. The owned
@@ -1121,7 +1185,7 @@ def recover(argv, chosen, cwd, lifecycle_observer=None):
                 private_write(directory/'status.json', {'state': 'startup_failed', 'reason': 'Cloud startup unavailable'})
                 with recovery_ui() as ui, startup_attachment(cwd):
                     choice = choose_local(ui, local, selected, 'Cloud startup unavailable. No conversation was started.',
-                                          startup=True, blocked=blocked)
+                                          startup=True, blocked=blocked, screenshots=len(checkpoint.attachments))
                 if choice == 'retry':
                     continue
                 if choice is None:
@@ -1136,6 +1200,11 @@ def recover(argv, chosen, cwd, lifecycle_observer=None):
                     lifecycle_observer = None
                 current = 'local'
                 continue
+            if isinstance(outcome, dict) and not outcome['action'] and outcome['exit_code'] not in (0, 130):
+                # The native UI can exit immediately after the failed turn.
+                # supervise has already verified that its owned runtime stopped.
+                if choice := cloud_monitor(checkpoint, None, None):
+                    outcome['action'] = choice
             if not isinstance(outcome, dict) or not outcome['action']:
                 return outcome['exit_code'] if isinstance(outcome, dict) else outcome
             previous = checkpoint.model
@@ -1156,6 +1225,8 @@ def recover(argv, chosen, cwd, lifecycle_observer=None):
                 offered = True
                 try:
                     cp.prompt('cloud')
+                    if cp.attachments:
+                        raise ValueError('Review screenshots before resuming in the cloud. Local session retained.')
                     with recovery_ui(frontend, terminal) as ui:
                         # A queued native turn may have arrived before the frontend stopped.
                         if cp.active:
@@ -1171,14 +1242,19 @@ def recover(argv, chosen, cwd, lifecycle_observer=None):
                 return None
             def runner(local_argv, env):
                 # UI uses the same isolated home and permissions as its local backend.
-                native = continuation + (['--', handoff] if handoff else [])
+                images = [arg for path in checkpoint.attachment_paths() for arg in ('--image', path)]
+                native = continuation + images + (['--', handoff] if handoff else [])
                 options = local_server_options(local_argv)
                 return supervise(native, dict(selected, on_cloud_failure='pause'), cwd, monitor=local_monitor,
                                  checkpoint=checkpoint, env=env, server_options=options)
+            status = {'state': 'starting_local', 'provider': selected.get('provider'), 'model': selected['model']}
+            private_write(directory/'status.json', status)
             try:
-                outcome = local['lead'](continuation + (['--', handoff] if handoff else []), cwd=cwd,
+                images = [arg for path in checkpoint.attachment_paths() for arg in ('--image', path)]
+                outcome = local['lead'](continuation + images + (['--', handoff] if handoff else []), cwd=cwd,
                                        chosen=dict(selected, mode='local-only', on_cloud_failure='pause'), runner=runner)
                 if not isinstance(outcome, dict):
+                    private_write(directory/'status.json', dict(status, state='local_exited', exit_code=outcome))
                     return outcome
                 if outcome['action']:
                     seed, handoff = checkpoint, checkpoint.prompt('cloud')
@@ -1187,6 +1263,7 @@ def recover(argv, chosen, cwd, lifecycle_observer=None):
                     current = 'cloud'
                     continue
                 if outcome['exit_code'] in (0, 130):
+                    private_write(directory/'status.json', dict(status, state='local_exited', exit_code=outcome['exit_code']))
                     return outcome['exit_code']
                 reason = 'Local runtime exited unsuccessfully. The checkpoint and worktree are retained.'
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -1203,7 +1280,7 @@ def recover(argv, chosen, cwd, lifecycle_observer=None):
                 reason += ' '+blocked
         private_write(directory/'status.json', {'state': 'local_stopped', 'reason': reason})
         with recovery_ui() as ui:
-            selection = choose_local(ui, local, selected, 'Local launch failed: '+reason, failed=True, blocked=blocked)
+            selection = choose_local(ui, local, selected, 'Local launch failed: '+reason, failed=True, blocked=blocked, screenshots=len(checkpoint.attachments))
         if selection is None:
             print('Task paused. Checkpoint retained: '+str(root), file=sys.stderr)
             return 1

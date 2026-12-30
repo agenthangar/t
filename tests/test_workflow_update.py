@@ -581,7 +581,9 @@ def test_migration_preserves_repository_links(modules, tmp_path, capsys):
 def test_native_context_caps_without_losing_custom_text(modules, tmp_path, monkeypatch):
     w = modules[0]
     hook = load_script(ROOT / 'libexec/t_workflow_context.py', 'hook_update')
-    monkeypatch.setattr(hook.runpy, 'run_path', lambda *args: vars(w))
+    original_run_path = hook.runpy.run_path
+    monkeypatch.setattr(hook.runpy, 'run_path', lambda path, *args: vars(w)
+                        if str(path).endswith('t_workflow.py') else original_run_path(path, *args))
     assert hook.context('codex', tmp_path) == ''
     doc = w.defaults()
     doc['workflows']['standard']['instructions'] = 'long instruction\n' * 1000
@@ -781,6 +783,20 @@ def test_context_command_returns_resolved_text_and_json_without_writes(modules, 
         assert not w.config_path().exists()
 
 
+def test_unsaved_context_receipt_reads_only_baseline_settings(modules, monkeypatch, tmp_path, capsys):
+    w = modules[0]
+    api = load_script(ROOT / 'bin/t', 'context_command_receipt')
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(api, '_workflow', lambda: vars(w))
+    monkeypatch.setenv('T_WORKFLOW_REVISION', 'a' * 32)
+    args = api.build_parser().parse_args(['workflow', 'context', '--tool', 'codex', '--json'])
+    args.workflow = True
+    assert api._cmd_workflow(SimpleNamespace(repos={}, agent_default='codex'), args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result['activated'] is False and result['text'] == w.unactivated_context()
+    assert not w.config_path().exists()
+
+
 @pytest.mark.parametrize('complete,json_output', [(True, True), (True, False), (False, True)])
 def test_watch_command_preserves_receipt_and_pending_exit(modules, monkeypatch, capsys, complete, json_output):
     api = load_script(ROOT / 'bin/t', 'watch_command_update')
@@ -835,6 +851,19 @@ def test_watcher_row_protocol_preserves_valid_ids_and_rejects_malformed_metadata
 
 
 def test_workflow_menu_exposes_watching_and_stage_speed(modules, monkeypatch):
+    from test_workflow import Menu
+    w = modules[0]
+    api = load_script(ROOT / 'bin/t', 'watching_menu_update')
+    cfg = SimpleNamespace(repos={}, _workflow_document=w.defaults())
+    monkeypatch.setattr(api, '_config_model_menu', lambda ui, staged, agent, *a, **k: staged.fast.update({agent: 'fast'}))
+    api._workflow_policy_menu(Menu(['job_watching', 'on_request', 'stage_plan', ('stage', 'review'), ('field', 'review', 'speed'), 'back', 'main_speed', 'back']), cfg, vars(w), name='standard')
+    saved = cfg._workflow_document['workflows']['standard']
+    assert saved['behaviors']['job_watching'] == 'on_request'
+    assert saved['review']['speed'] == 'fast'
+    assert saved['session_defaults']['codex']['speed'] == 'fast'
+
+
+def test_workflow_menu_exposes_watching_and_stage_speed_via_model_menu(modules, monkeypatch):
     from test_workflow import Menu
     w = modules[0]
     api = load_script(ROOT / 'bin/t', 'watching_menu_update')

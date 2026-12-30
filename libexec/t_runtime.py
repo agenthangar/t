@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 import runpy
 import shlex
-import socket
+import socket as unix_socket
 import stat
 import subprocess
 import sys
@@ -34,6 +34,9 @@ FILES = {
     'recoverywatcher': ('libexec/t_recovery.py', 'libexec/t_runtime.py', 'libexec/t_runtime_dispatch.py'),
     'discoverydaemon': ('libexec/t_live_inventory.py', 'libexec/t_session_cache.py', 'libexec/t_session_discovery.py'),
 }
+
+
+import socket
 
 
 def private_root():
@@ -286,7 +289,8 @@ def owned_socket(path):
         return (path.is_absolute() and stat.S_ISSOCK(info.st_mode) and info.st_uid == os.getuid()
                 and stat.S_ISDIR(parent.st_mode) and parent.st_uid == os.getuid()
                 and not parent.st_mode & 0o022)
-    except OSError:
+    except (OSError, RuntimeError, ValueError):
+        # Path.resolve can raise RuntimeError on symlink loops before Python 3.13.
         return False
 
 
@@ -296,7 +300,9 @@ def socket_hints():
         hints.add(os.environ['TMUX'].split(',')[0])
     # tmux's default socket is in this same namespace. Discover it with the
     # other endpoints so it also gets the listener check before calling tmux.
-    for parent in {Path('/tmp'), Path(os.environ.get('TMUX_TMPDIR') or '/tmp')}:
+    parents = {Path(os.environ.get('TMUX_TMPDIR') or '/tmp')}
+    parents.add(Path('/tmp'))
+    for parent in parents:
         directory = parent / ('tmux-' + str(os.getuid()))
         if directory.is_dir() and not directory.is_symlink():
             hints.update(map(str, directory.iterdir()))
@@ -682,7 +688,8 @@ class Worker:
         path, socket, client = target
         record = read(path)
         aliases = worker_paths(self.name, socket, client['tty'] if client else record.get('tty', ''))
-        held = [candidate for candidate in aliases if lock_held(worker_lock(candidate, self.name))]
+        locks = [worker_lock(candidate, self.name) for candidate in aliases]
+        held = [lock for lock in locks if lock_held(lock)]
         if len(held) > 1:
             return outcome('deferred', 'multiple historical runtime owners are preserved',
                            reason_code='ambiguous-owner', next_action='wait for the original owners to finish, then attach normally')
@@ -720,6 +727,10 @@ class Worker:
             if not client or client.get('detached'):
                 return outcome('deferred', 'original terminal descriptor is unavailable',
                                reason_code='waiting-for-attachment', next_action='attach normally with t session open')
+            if any(lock.exists() and lock.with_suffix('.event').exists() for lock in locks):
+                defer_migration(self.name, socket, client['tty'], 'pending original detach event is preserved')
+                return outcome('deferred', 'a previous detach event is still saved for this terminal',
+                               reason_code='pending-detach', next_action='attach from a new terminal with t session open')
         else:
             legacy = legacy_workers(socket)
             if legacy:
@@ -987,7 +998,7 @@ def reconcile(previous_sources=(), bootstrap_install=False, registered_repos=(),
                         status = context['discovery_result']['status']
                         reason = context['discovery_result'].get('reason', '')
                     elif not verified:
-                        status, reason = 'failed', 'runtime adoption was not acknowledged; retry t update'
+                        status, reason = 'failed', 'runtime adoption was not acknowledged'
                 results.append(dict(component=adapter.name, target=key, status=status, reason=reason,
                                     fingerprint=fingerprint(adapter.name), protocol=PROTOCOL, server=server_name, session=session_name,
                                     tty=(target[2] or {}).get('tty', '') if target and adapter.name == 'terminalobserver' else '',

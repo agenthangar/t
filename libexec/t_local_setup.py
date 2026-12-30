@@ -206,6 +206,8 @@ def run(args, api):
         if dialog and not dialog.review(lines):
             return 130
         if dialog:
+            if getattr(dialog, 'ui', None):
+                dialog.ui.commit([])
             dialog.close()
             dialog = None
         if disabling:

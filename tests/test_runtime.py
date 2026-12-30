@@ -8,6 +8,7 @@ from pathlib import Path
 import pty
 import shutil
 import socket
+import tempfile
 import subprocess
 import sys
 import threading
@@ -529,6 +530,46 @@ def test_server_inventory_deduplicates_verified_aliases_and_keeps_distinct_socke
         assert inventory[0]['identity'] != inventory[1]['identity']
 
 
+@pytest.mark.parametrize('retained', [True, False])
+def test_reconcile_defers_a_retained_detach_event_without_masking_adoption_failure(runtime, alias_server, monkeypatch, retained):
+    server, alias = alias_server
+    tty = '/dev/pts/1'
+    base = runtime.module('t_terminal_close.py')['event_path'](alias, tty)
+    event = Path(str(base) + '.event')
+    if retained:
+        Path(str(base) + '.lock').touch(mode=0o600)
+        event.write_text('["$2", "%2", "42"]')
+    pane = dict(identity='$1', session='dev-test-1')
+    monkeypatch.setattr(runtime, 'socket_hints', lambda: [server, alias])
+    monkeypatch.setattr(runtime, 'panes', lambda *args: [pane])
+    monkeypatch.setattr(runtime, 'inspect_pane', lambda *args: None)
+    monkeypatch.setattr(runtime, 'native', lambda *args: {})
+    monkeypatch.setattr(runtime, 'legacy_workers', lambda *args: [])
+    monkeypatch.setattr(runtime.Hooks, 'inspect', lambda *args: runtime.outcome('current'))
+    monkeypatch.setattr(runtime.Discovery, 'inspect', lambda *args: runtime.outcome('current'))
+
+    def tmux(path, operation, *args):
+        output = {'display-message': server, 'show-options': '', 'list-clients': f'{tty}|123|$1',
+                  'show-environment': 'T_RECOVERY_DISABLE=1'}
+        return subprocess.CompletedProcess(args, 0, output[operation], '')
+
+    writes = []
+    monkeypatch.setattr(runtime, 'tmux', tmux)
+    monkeypatch.setattr(runtime.Worker, 'apply', lambda *args: writes.append(True))
+    monkeypatch.setattr(runtime.Worker, 'verify', lambda *args: False)
+    report = runtime.reconcile()
+    observer, = (row for row in report['results'] if row['component'] == 'terminalobserver')
+    assert observer['session'] == pane['session']
+    if retained:
+        assert observer['reason_code'] == 'pending-detach' and observer['status'] == 'deferred'
+        assert event.read_text() == '["$2", "%2", "42"]'
+        assert writes == [] and not report['failed']
+    else:
+        assert observer['reason'] == 'runtime adoption was not acknowledged'
+        assert observer['next_action'] == 'retry t update'
+        assert writes == [True] and report['failed']
+
+
 def test_discovery_skips_refused_default_socket_but_reports_failed_live_inventory(runtime, alias_server, monkeypatch):
     live, _ = alias_server
     socket_root = Path(live).parents[2]
@@ -703,6 +744,54 @@ def test_reconcile_bounds_owner_checks_and_serializes_hook_writes(runtime, monke
         (pane['session'], 'deferred' if pane in panes[:2] else 'updated') for pane in panes]
     assert operations == [(action, pane['session']) for pane in panes[2:] for action in ('recheck', 'install')]
     assert runtime.read(runtime.private_root() / 'last-reconcile.json') == report
+
+def test_discovery_skips_refused_socket_but_reports_unverified_server(runtime, alias_server, monkeypatch):
+    live, _ = alias_server
+    stale = str(Path(live).with_name('stale'))
+    with socket.socket(socket.AF_UNIX) as closed:
+        closed.bind(stale)
+    calls = []
+
+    def tmux(path, *args):
+        calls.append((path, args[0]))
+        return subprocess.CompletedProcess(args, 1, '', 'could not inspect live server')
+
+    monkeypatch.setattr(runtime, 'socket_hints', lambda: [stale, live])
+    monkeypatch.setattr(runtime, 'tmux', tmux)
+    monkeypatch.setattr(runtime.Discovery, 'inspect', lambda *a: runtime.outcome('current'))
+    report = runtime.reconcile()
+    assert Path(stale).is_socket()
+    assert calls == [(live, 'display-message'), (live, 'list-panes')]
+    assert [row['server'] for row in report['results'] if row['component'] == 'inventory'] == [live]
+    assert report['results'][0]['reason_code'] == 'socket-unreachable'
+    assert not report['failed']
+
+
+def test_reconcile_bounds_parallel_owner_checks_and_keeps_report_order(runtime, monkeypatch):
+    limit = runtime.PROBE_WORKERS
+    entered = threading.Barrier(limit, timeout=5)
+    workers = set()
+    lock = threading.Lock()
+    panes = [dict(identity=f'${index}', session=f'dev-r-{index}') for index in range(limit + 2)]
+
+    def check_owner(socket, pane, source):
+        with lock:
+            workers.add(threading.get_ident())
+        if pane in panes[:limit]:
+            entered.wait()
+        return False
+
+    monkeypatch.setattr(runtime, 'server_inventory', lambda *a: [dict(socket='/private/server', panes=panes)])
+    monkeypatch.setattr(runtime, 'socket_hints', lambda: [])
+    monkeypatch.setattr(runtime, 'panes', lambda *a: panes)
+    monkeypatch.setattr(runtime, 'hook_source', lambda *a: str(runtime.ROOT))
+    monkeypatch.setattr(runtime, 'same_owner', check_owner)
+    monkeypatch.setattr(runtime.Discovery, 'inspect', lambda *a: runtime.outcome('current'))
+    report = runtime.reconcile()
+    assert len(workers) == limit
+    hooks = [row for row in report['results'] if row['component'] == 'terminalhooks']
+    assert [row['session'] for row in hooks] == [pane['session'] for pane in panes]
+    assert all(row['reason_code'] == 'unverified-owner' for row in hooks)
 
 
 def test_exact_owned_historical_hooks_parse_without_user_wrapper_adoption(runtime, alias_server):

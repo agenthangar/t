@@ -1,5 +1,6 @@
 """Per-user local inference coordinator. Prompts travel in memory, never in status files."""
 from contextlib import contextmanager
+from functools import cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import collections
 import fcntl
@@ -26,6 +27,7 @@ import uuid
 
 LIB = Path(__file__).resolve().parent
 VERSION = 6
+UPGRADABLE_PROTOCOLS = (1, 2, 3, 4, 5)
 LIMIT = 16 * 1024**2
 TERMINAL = {'completed', 'cancelled', 'failed', 'timed_out', 'busy'}
 DEFAULTS = {'memory_percent': 80, 'idle_seconds': 300,
@@ -72,9 +74,19 @@ def read_json(path, default=None):
         return default
 
 
+@cache
+def native_identity_reader():
+    return module('t_offline')['mac_process_identity']
+
+
 def process_identity(pid):
     if type(pid) is not int or pid <= 1:
         return None
+    if sys.platform == 'darwin':
+        try:
+            return native_identity_reader()(pid)
+        except (OSError, ValueError):
+            return None
     try:
         value = subprocess.check_output(['ps', '-p', str(pid), '-o', 'uid=,lstart='], text=True, timeout=2).strip()
         if not value or int(value.split()[0]) != os.getuid():
@@ -243,7 +255,7 @@ def availability(deadline=None, provider=None):
         if view.get('manager') == 'running' and view.get('protocol') == VERSION:
             return rpc('availability')
         state, reason = 'unknown', 'Runtime state is stale or incompatible; refresh the MCP connection after active sessions finish'
-        if (view.get('manager') == 'running' and view.get('protocol') in (1, 2, 3, 4) and
+        if (view.get('manager') == 'running' and view.get('protocol') in UPGRADABLE_PROTOCOLS and
                 view.get('clients') == [] and
                 all(j.get('state') in TERMINAL for j in view.get('requests', []))):
             # ensure() upgrades only after the old manager atomically confirms it
@@ -268,7 +280,8 @@ def ensure(testing=False):
     try:
         view = rpc('status')
         if view.get('protocol') != VERSION or (testing and not view.get('test_preflight')):
-            if view.get('protocol') not in (1, 2, 3, 4, VERSION) or view.get('clients') != []:
+            if (view.get('protocol') not in (*UPGRADABLE_PROTOCOLS, VERSION) or view.get('clients') != []
+                    or any(job.get('state') not in TERMINAL for job in view.get('requests', []))):
                 raise ValueError('Existing local manager uses a different protocol; let its sessions finish before restarting')
             # The old manager rechecks attached clients under its lock. Never
             # replace a runtime serving a live session, even if admission races.
@@ -1050,6 +1063,9 @@ class ResponseTracker:
             tokens = usage.get('output_tokens', usage.get('completion_tokens'))
             if type(tokens) is int and tokens >= 0:
                 self.job['tokens'] = tokens
+            incoming = usage.get('input_tokens', usage.get('prompt_tokens'))
+            if all(type(v) is int and v >= 0 for v in (incoming, tokens)):
+                self.job.update(input_tokens=incoming, output_tokens=tokens, total_tokens=incoming + tokens)
 
     def feed(self, chunk):
         self.buffer += chunk
@@ -1229,6 +1245,8 @@ class Client:
                         self.activity.update_memory(memory=self.last.get('memory'), deadline=self.last.get('deadline'))
                     self.activity.update({'running': 'inferring', 'waiting_for_memory': 'waiting',
                                           'waiting_for_legacy': 'queued'}.get(state, state))
+                    if hasattr(self.activity, 'usage') and self.last.get('usage'):
+                        self.activity.usage(self.last['usage'])
             except (OSError, ValueError) as exc:
                 self.error = str(exc)
                 self.cancel_event.set()  # Managed clients never fall back to a direct endpoint.
@@ -1242,6 +1260,8 @@ class Client:
         self.thread.join(timeout=3)
         try:
             self.last = self.call('client')
+            if self.activity and hasattr(self.activity, 'usage') and self.last.get('usage'):
+                self.activity.usage(self.last['usage'])
             self.call('close')
         except (OSError, ValueError):
             pass

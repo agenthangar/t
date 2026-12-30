@@ -95,6 +95,10 @@ jobs:
           fzf: ${{ matrix.fzf }}
       - name: Required rendered layout contracts
         run: python3 scripts/design_check.py run
+      - name: Shared colors, geometry and real keyboard flows
+        run: >-
+          python -m pytest tests/test_picker_filters.py tests/test_picker_navigation.py tests/test_picker_ui.py
+          tests/test_tui.py tests/test_help_style.py tests/test_command_patterns.py
       - name: Standalone HTML picker reference
         if: matrix.fzf == '0.74.5'
         shell: bash
@@ -103,7 +107,10 @@ jobs:
           "$RUNNER_TEMP/picker-browser/node_modules/.bin/playwright" install --with-deps --only-shell chromium
           python3 scripts/preview_picker.py --output "$RUNNER_TEMP/picker-standard.html"
           NODE_PATH="$RUNNER_TEMP/picker-browser/node_modules" node tests/picker_preview.cjs "$RUNNER_TEMP/picker-standard.html"
-      - uses: actions/upload-artifact@v4
+      - name: rnnr pane and guided installer design contract
+        if: matrix.fzf == '0.74.5'
+        run: NODE_PATH="$RUNNER_TEMP/picker-browser/node_modules" node tests/rnnr_design.cjs
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: design-${{ matrix.fzf }}
@@ -157,7 +164,7 @@ jobs:
             --ci-manifest=artifacts/manifest.json \
             --durations=30 --junitxml=artifacts/junit.xml \
             --cov --cov-config "$COVERAGE_RCFILE" --cov-report= --cov-fail-under=0
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: shard-${{ matrix.shard }}
@@ -187,7 +194,7 @@ jobs:
           python -m pytest -p scripts.ci_shards --ci-legacy
           --ci-manifest=artifacts/manifest.json
           --durations=30 --junitxml=artifacts/junit.xml
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: fzf-legacy
@@ -204,17 +211,17 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.scope.outputs.sha }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements-dev.txt
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: shard-*
           path: shards
-      - name: Exact-once outcomes and combined 97 percent coverage
+      - name: Exact-once outcomes and combined 90 percent coverage
         run: python scripts/ci_shards.py combine shards
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: combined
@@ -247,7 +254,7 @@ jobs:
             --ci-manifest=artifacts/manifest.json \
             --durations=30 --junitxml=artifacts/junit.xml \
             --cov --cov-config "$COVERAGE_RCFILE" --cov-report= --cov-fail-under=0
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: reference
@@ -269,15 +276,15 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.scope.outputs.sha }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements-dev.txt
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: combined
           path: combined
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: reference
           path: reference
@@ -299,7 +306,7 @@ jobs:
           fzf: '0.74.5'
       - name: Run the selected macOS tests
         run: python3 scripts/smoke.py --macos "$MACOS_SCOPE"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: macos-${{ inputs.macos_scope }}
@@ -336,7 +343,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.scope.outputs.sha }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: python -m pip install pip-audit && pip-audit -r requirements-dev.txt
@@ -371,7 +378,7 @@ jobs:
           fzf: '0.74.5'
       - name: Shared essential-flow selection
         run: python3 scripts/smoke.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: smoke
@@ -405,7 +412,7 @@ jobs:
           python3 scripts/benchmark_open.py --candidate "$CANDIDATE_SHA" --baseline "$BASELINE_SHA" \
             --report artifacts/performance.json
           echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: open-performance
@@ -433,7 +440,7 @@ jobs:
           PERFORMANCE_BASELINE: ${{ inputs.performance_baseline }}
           TESTED_SHA: ${{ needs.scope.outputs.sha }}
         run: python3 scripts/ci_policy.py gate
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: needs.scope.outputs.full == 'true'
         with:
           name: release-validation

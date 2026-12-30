@@ -236,11 +236,42 @@ def test_shell_resume_honors_explicit_arguments(zsh, agent, staged):
     assert 'repo-model' not in args and 'high' not in args and 'model_reasoning_effort="high"' not in args
 
 
+@pytest.mark.parametrize(('selection', 'effort'), [
+    ([], 'low'),
+    (['--model', 'second-model'], 'ultra'),
+    (['--config', 'model="second-model"'], 'ultra'),
+    (['-mthird-model'], 'high'),
+])
+def test_shell_resume_uses_only_selected_models_saved_effort(zsh, selection, effort):
+    repo = shell_workflow(zsh)
+    codex = zsh.home / '.codex'
+    folder = codex / 'sessions'
+    assets = folder / SID
+    assets.mkdir(parents=True)
+    rollout = folder / ('rollout-' + SID + '.jsonl')
+    rollout.write_text(json.dumps({'type': 'session_meta', 'payload': {'id': SID}}) + '\n')
+    prefs = assets / 't-stage-settings.json'
+    prefs.write_text(json.dumps({'models': {'lead': {'by_model': {
+        'repo-model': {'effort': 'low'}, 'second-model': {'effort': 'ultra'},
+    }}}}))
+    before = prefs.read_bytes()
+    result = zsh(f'T_WORKFLOW_CWD={shlex.quote(str(repo))} _dev_agent_resume_cmd codex {SID} '
+                 + shlex.join(selection), CODEX_HOME=str(codex))
+    assert result.returncode == 0, result.stderr
+    args = shlex.split(result.stdout)
+    assert [arg for arg in args if arg.startswith('model_reasoning_effort=')] == [f'model_reasoning_effort="{effort}"']
+    if selection:
+        assert 'repo-model' not in args and all(arg in args for arg in selection)
+    assert prefs.read_bytes() == before
+
+
 def test_shell_foreground_uses_repository_defaults(zsh):
     shell_workflow(zsh)
+    native = zsh.home.parent / 'stubbin' / 'codex'
+    native.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    native.chmod(0o755)
     result = zsh('DEV_AGENT_DEFAULT=codex; DEV_WORKTREE[api]=0; '
-                 '_dev_repo_prepare() { :; }; codex() { print -rl -- "$@"; }; '
-                 '_t_dev api new --fg')
+                 '_dev_repo_prepare() { :; }; _t_dev api new --fg')
     assert result.returncode == 0, result.stderr
     assert result.stdout.endswith('--model\nrepo-model\n-c\nmodel_reasoning_effort=high\n--no-daemon\n')
 
@@ -425,3 +456,28 @@ def test_legacy_relative_alias_launches_coordinator_with_concrete_medium(sync, t
     assert sync.launch_settings('codex', str(repo)) == expected
     assert sync.resume_settings(SID, str(repo)) == expected
     assert 'one-level-lower' not in ' '.join(expected)
+
+
+def test_lead_model_overrides_apply_only_to_matching_resume(sync, tmp_path, monkeypatch):
+    _, _, repo, _ = scoped_document(sync, tmp_path, monkeypatch, claude={'model': 'sonnet', 'effort': 'high'})
+    root = tmp_path / 'claude'
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(root))
+    import re
+    project = root / 'projects' / re.sub(r'[^A-Za-z0-9]', '-', str(repo))
+    (project / SID).mkdir(parents=True)
+    (project / (SID + '.jsonl')).write_text('{}\n')
+    path = project / SID / 't-stage-settings.json'
+    path.write_text(json.dumps({'models': {'lead': {'model': 'sonnet', 'effort': 'low', 'speed': 'standard'}}}))
+    launch = sync.resume_settings(SID, str(repo), 'claude')
+    assert launch[launch.index('--effort') + 1] == 'low'
+    assert json.loads(launch[launch.index('--settings') + 1]) == {'fastMode': False}
+    path.write_text(path.read_text().replace('sonnet', 'other-model'))
+    assert sync.resume_settings(SID, str(repo), 'claude') == ['--model', 'sonnet', '--effort', 'high']
+    path.write_text(json.dumps({'models': {'lead': {'by_model': {
+        'sonnet': {'effort': 'low'}, 'other-model': {'effort': 'max'}}}}}))
+    assert sync.resume_settings(SID, str(repo), 'claude') == ['--model', 'sonnet', '--effort', 'low']
+    monkeypatch.setenv('T_RESUME_EXPLICIT_MODEL', 'other-model')
+    # The shell owns explicit model selection and drops the scoped --model.
+    assert sync.resume_settings(SID, str(repo), 'claude')[-2:] == ['--effort', 'max']
+    monkeypatch.setenv('T_RESUME_EXPLICIT_MODEL', 'unconfigured')
+    assert sync.resume_settings(SID, str(repo), 'claude')[-2:] == ['--effort', 'high']

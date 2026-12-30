@@ -39,7 +39,7 @@ def test_issue_resume_skips_offline_host(zsh, mode):
     assert (result.returncode == 0) == (mode == 'issue'), result.stdout + result.stderr
     if mode in ('known_owner', 'moved_owner'):
         slot = '3' if mode == 'known_owner' else '9'
-        assert any(line.split()[1:5] == ['api', slot, '>_', 'online']
+        assert any(line.split()[2:8] == [f'api-{slot}', 'Prompt:', 'Task', SID, 'online', '⬡']
                    for line in result.stderr.splitlines()), result.stderr
         assert 'REMOTE online' not in result.stdout  # no implicit nonterminal attachment
     if mode == 'local_guard': assert 'LOCAL_GUARD' in result.stderr

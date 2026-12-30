@@ -31,6 +31,8 @@ struct SessionPopover: View {
     @ObservedObject var model: SessionModel
     let height: CGFloat
     @Environment(\.colorScheme) private var colorScheme
+    @State private var showingHosts = false
+    @State private var showingLegend = false
     @State private var controlsVisible = false
     @State private var filter = ""
     @State private var sort = SessionSort.source
@@ -101,49 +103,66 @@ struct SessionPopover: View {
                                      open: { model.perform(.attach(row)) }, end: { model.confirmEnd(row) })
                     }
                 }.padding(.horizontal, 8).padding(.bottom, 8)
+                if scrollsActions {
+                    terminalActions
+                }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            VStack(spacing: 9) {
-                HStack(spacing: 10) {
-                    Menu {
-                        Button("All sessions ↗") { model.perform(.all) }
-                        Button("Open session ↗") { model.perform(.open) }
-                        Button("Resume ↗") { model.perform(.resume) }
-                        Button("Move session ↗") { model.perform(.move) }
-                    } label: {
-                        Label("Terminal actions", systemImage: "terminal")
-                    }.menuStyle(.borderlessButton).fixedSize()
-                        .help("Open commands in a new Terminal window")
-                    Spacer(minLength: 0)
-                    if !model.unavailableHosts.isEmpty {
-                        Menu {
-                            ForEach(model.unavailableHosts, id: \.self) { host in Text(host) }
-                            if let notice = model.notice { Text(notice) }
-                        } label: {
-                            Text("\(model.unavailableHosts.count) host\(model.unavailableHosts.count == 1 ? "" : "s") unavailable")
-                        }.menuStyle(.borderlessButton).fixedSize()
-                    }
-                    Menu {
-                        Text("○ Detached")
-                        Text("● Attached")
-                        Text("↻ Work in progress")
-                        Text("Pull request numbers open in your browser")
-                    } label: { Image(systemName: "questionmark.circle") }
-                        .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Marker legend")
-                }
-                HStack {
-                    Text(model.cacheLabel).lineLimit(1).help(model.notice ?? "Cached session discovery")
-                    Spacer()
-                    Button(model.refreshing ? "Refreshing…" : "Refresh now") { model.refreshNow() }
-                        .buttonStyle(.plain).foregroundColor(palette.ink)
-                        .modifier(KeyboardFocus(palette: palette)).disabled(model.refreshing)
-                }
-            }.font(.system(size: 11)).foregroundColor(palette.muted)
-                .padding(.horizontal, 14).padding(.vertical, 11)
-                .overlay(alignment: .top) { Rectangle().fill(palette.line).frame(height: 1) }
+            if !scrollsActions {
+                terminalActions
+            }
         }
         .foregroundColor(palette.ink).background(palette.surface)
         .frame(width: 392, height: height)
+    }
+
+    private var scrollsActions: Bool { height < (controlsVisible ? 378 : 310) }
+
+    private var terminalActions: some View {
+        VStack(spacing: 9) {
+            HStack(spacing: 10) {
+                Menu {
+                    Button("All sessions ↗") { model.perform(.all) }
+                    Button("Open session ↗") { model.perform(.open) }
+                    Button("Resume ↗") { model.perform(.resume) }
+                } label: {
+                    Label("Terminal actions", systemImage: "terminal")
+                }.menuStyle(.borderlessButton).fixedSize()
+                    .help("Open commands in a new Terminal window")
+                Spacer(minLength: 0)
+                if !model.unavailableHosts.isEmpty {
+                    Button { showingHosts.toggle() } label: {
+                        HStack(spacing: 4) {
+                            Text("\(model.unavailableHosts.count) host\(model.unavailableHosts.count == 1 ? "" : "s") unavailable")
+                            Image(systemName: "chevron.down")
+                        }
+                    }.buttonStyle(.plain).popover(isPresented: $showingHosts) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(model.unavailableHosts, id: \.self) { Text($0) }
+                        }.font(.body).foregroundStyle(.primary).padding(12)
+                    }
+                }
+                Button { showingLegend.toggle() } label: { Image(systemName: "questionmark.circle") }
+                    .buttonStyle(.plain).accessibilityLabel("Marker legend")
+                    .popover(isPresented: $showingLegend) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("○  Detached")
+                            Text("●  Attached")
+                            Text("↻  Work in progress")
+                            Text("#  Pull request")
+                        }.font(.body).foregroundStyle(.primary).padding(12)
+                    }
+            }
+            HStack {
+                Text(model.cacheLabel).lineLimit(1).help(model.notice ?? "Cached session discovery")
+                Spacer()
+                Button(model.refreshing ? "Refreshing…" : "Refresh now") { model.refreshNow() }
+                    .buttonStyle(.plain).foregroundColor(palette.ink)
+                    .modifier(KeyboardFocus(palette: palette)).disabled(model.refreshing)
+            }
+        }.font(.system(size: 11)).foregroundColor(palette.muted)
+            .padding(.horizontal, 14).padding(.vertical, 11)
+            .overlay(alignment: .top) { Rectangle().fill(palette.line).frame(height: 1) }
     }
 }
 
