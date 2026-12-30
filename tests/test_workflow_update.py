@@ -171,6 +171,79 @@ def test_watcher_terminal_pending_stale_and_identity(modules, monkeypatch):
         watch.wait(lambda: {}, timeout=0)
 
 
+def test_watcher_heartbeat_skips_history_and_coalesces_one_run(modules, monkeypatch):
+    watch = modules[2]
+    identity = dict(session_id='conversation', host=socket.gethostname(), socket='/isolated',
+                    pane='%1', pane_pid=123)
+    updates = []
+    monkeypatch.setattr(watch, 'helper', lambda _: {'publish': lambda _, pane, opts: updates.append((pane, opts))})
+    previous = watch.Activity('old', 'remote checks', identity=identity)
+    previous.finish(dict(status='succeeded', snapshot={'files': 'x' * 100_000}))
+    folder = next(watch.root().iterdir())
+    old = folder / (previous.data['id'] + '.json')
+    for i in range(100):
+        (folder / f'watch-{i:012x}.json').write_text(json.dumps(dict(previous.data, id=f'watch-{i:012x}')))
+    reads = []
+    original = Path.read_text
+
+    def read(path, *args, **kwargs):
+        if path.parent == folder and path.suffix == '.json':
+            reads.append(path)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'read_text', read)
+    controller = watch.Activity('one', 'remote checks', identity=identity)
+    observer = watch.Activity('one', 'remote checks', identity=identity)
+    other = watch.Activity('two', 'remote checks', identity=identity)
+    controller.update()
+    published = len(updates)
+    observer.update()
+    assert not reads, f'heartbeat reopened {len(reads)} watcher records'
+    assert len(updates) == published
+    assert updates[-1][1]['@t-watch-label'].strip() == 'Checking job'
+    other.update()
+    assert updates[-1][1]['@t-watch-label'].strip() == 'Checking job +1'
+    observer.finish({'status': 'running'})  # bounded watch timed out
+    assert updates[-1][1]['@t-watch-label'].strip() == 'Checking job +1'
+    other.finish({'status': 'failed'})
+    assert updates[-1][1]['@t-watch-label'].strip() == 'Checking job'
+    controller.finish({'status': 'succeeded'})
+    assert updates[-1][1]['@t-watch-label'].strip() == 'Result ready'
+    assert not reads
+    assert json.loads(old.read_text())['snapshot'] == previous.data['snapshot']
+    assert len(watch.records('conversation')) == 104
+
+
+def test_watcher_pane_generation_and_takeover_after_crash(modules, monkeypatch):
+    watch = modules[2]
+    identity = dict(session_id='session', host=socket.gethostname(), socket='/isolated',
+                    pane='%1', pane_pid=123)
+    updates = []
+    monkeypatch.setattr(watch, 'helper', lambda _: {'publish': lambda _, pane, opts: updates.append(opts)})
+    now = 100
+    monkeypatch.setattr(watch.time, 'time', lambda: now)
+    lost = watch.Activity('one', 'remote checks', identity=identity)
+    lost.update()
+    now += 1
+    replacement = watch.Activity('one', 'remote checks', identity=identity)
+    replacement.update()
+    assert len(updates) == 1
+    now += watch.TTL
+    replacement.update()
+    assert updates[-1]['@t-watch-until'] == now + watch.TTL
+    assert updates[-1]['@t-watch-label'].strip() == 'Checking job'
+    assert watch.pane_status('session', '/isolated', '%1', 124) == ([], None)
+    assert watch.pane_status('session', '/elsewhere', '%1', 123) == ([], None)
+    replacement.finish({'status': 'cancelled'})
+    assert updates[-1]['@t-watch-label'].strip() == 'Result ready'
+    now += watch.TTL + 1
+    other = watch.Activity('two', 'local tests', identity=identity)
+    other.update()
+    assert updates[-1]['@t-watch-label'].strip() == 'Running tests'
+    other.finish()
+    assert updates[-1] == {'@t-watch-sid': ''}
+
+
 @pytest.mark.parametrize('kind,run_id,expected', [
     ('remote checks', 'owner/repo#659@' + 'a' * 40, 'Checking PR #659'),
     ('remote checks', 'runner-id', 'Checking job'),

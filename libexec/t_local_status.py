@@ -83,12 +83,9 @@ def watcher_status(socket, pane, info):
     watches = runpy.run_path(str(Path(__file__).with_name('t_watch.py')))
     value = tmux(socket, 'show-environment', '-t', info[2], 'CLAUDE_RESUME_ID').stdout.strip()
     sid = value.removeprefix('CLAUDE_RESUME_ID=')
-    items = [item for item in watches['records'](sid) if item.get('socket') == socket and
-             item.get('pane') == pane and item.get('pane_pid') == int(info[1])]
-    visible = [item for item in items if item.get('active') or item.get('state') == 'stale']
+    visible, ready = watches['pane_status'](sid, socket, pane, int(info[1]))
     if visible:
         return watches['pane_label'](visible)
-    ready = [item for item in items if item.get('state') == 'result ready' and 0 <= time.time() - item['updated'] <= watches['TTL']]
     return 'Result ready' if ready else ''
 
 
@@ -166,15 +163,19 @@ TITLE = '#{?#{m:* | *,#{pane_title}},#{s/ [|] .*//:pane_title},#{window_name}}'
 NATIVE_LEFT = ('#{?' + MANAGED + ',,#[push-default]#[fg=#09232c bg=#9de6f5 bold] '
                '#{q/h:#{=24/…:' + TITLE + '}} #[pop-default]'
                '#{?#{e|>=:#{window_width},100}, #{q/h:#{b:#{d:pane_current_path}}}/#{q/h:#{b:pane_current_path}} ,}}')
-LOCAL = ('#{?#{&&:#{==:#{pane_pid},#{@t-local-pid}},#{e|<=:' + NOW + ',#{@t-local-until}}},'
+LOCAL = ('#{?#{&&:#{==:#{pane_pid},#{@t-local-pid}},#{e|<=:' + NOW + ',#{E:@t-local-until}}},'
          '#{?#{e|>=:#{window_width},100},#{E:@t-local-wide},#{E:@t-local-short}},}')
 WATCH = ('#{?#{&&:#{==:#{pane_pid},#{@t-watch-pid}},#{==:#{CLAUDE_RESUME_ID},#{@t-watch-sid}}},'
-         '#{?#{e|<=:' + NOW + ',#{@t-watch-until}},#{@t-watch-label},#{@t-watch-expired}},}')
+         '#{?#{e|<=:' + NOW + ',#{E:@t-watch-until}},#{@t-watch-label},#{@t-watch-expired}},}')
 NATIVE_RIGHT = WATCH + LOCAL
+PREVIOUS_RIGHT = NATIVE_RIGHT.replace('#{E:@t-watch-until}', '#{@t-watch-until}').replace(
+    '#{E:@t-local-until}', '#{@t-local-until}')
 PAUSE_GUARD = '#{?0,t_local_status.py,}'
 
 
 def legacy_prefix(value, side):
+    if side == 'right' and value.startswith(PREVIOUS_RIGHT):
+        return PREVIOUS_RIGHT
     if value.startswith(PAUSE_GUARD):
         return PAUSE_GUARD
     end = value.find(" '#{pane_id}')")
@@ -194,13 +195,31 @@ def legacy_prefix(value, side):
 
 
 def publish(socket, pane, values):
-    commands = []
-    for option, value in {CLOCK: '%s', **values}.items():
-        if commands:
-            commands.append(';')
-        commands.extend(['set-option', '-p', '-t', pane, option, str(value)])
+    # Even a no-op set-option -p makes tmux redraw *every* client. Keep the
+    # stable presentation in pane options, but renew its deadline in a hidden
+    # session variable keyed by pane. E: also accepts legacy numeric deadlines.
+    options = {CLOCK: '%s', **values}
+    expiry = next((key for key in ('@t-watch-until', '@t-local-until') if key in options), None)
+    if expiry:
+        variable = expiry[1:].replace('-', '_').upper() + '_' + pane.lstrip('%')
+        options[expiry] = '#{' + variable + '}'
+    fmt = '\t'.join(['#{session_id}', *('#{' + key + '}' for key in options)])
     try:
-        tmux(socket, *commands)
+        current = tmux(socket, 'display-message', '-p', '-t', pane, fmt)
+        if current.returncode:
+            return
+        session, *previous = current.stdout.rstrip('\n').split('\t')
+        commands = []
+        if expiry:
+            commands.extend(['set-environment', '-h', '-t', session, variable, str(values[expiry])])
+        for (key, value), old in zip(options.items(), previous):
+            if str(value) == old:
+                continue
+            if commands:
+                commands.append(';')
+            commands.extend(['set-option', '-p', '-t', pane, key, str(value)])
+        if commands:
+            tmux(socket, *commands)
     except (OSError, subprocess.SubprocessError):
         pass
 
