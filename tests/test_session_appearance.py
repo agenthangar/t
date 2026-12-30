@@ -95,6 +95,44 @@ def test_pr_watcher_label_in_managed_bar(appearance, server, tmp_path, monkeypat
     assert appearance.get(tmux, pane, '@t-watch-label').strip() == 'Result ready'
 
 
+def test_watcher_renewal_does_not_set_redraw_options(appearance, server, tmp_path, monkeypatch):
+    import socket as network
+    socket, tmux = server
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path))
+    watch = appearance.helper('t_watch')
+    sid, pane = 'conversation', '%0'
+    tmux('set-environment', 'CLAUDE_RESUME_ID', sid).check_returncode()
+    pid = int(tmux('display-message', '-p', '-t', pane, '#{pane_pid}').stdout)
+    identity = dict(session_id=sid, host=network.gethostname(), socket=socket, pane=pane, pane_pid=pid)
+    activity = watch['Activity']('run', 'remote checks', identity=identity)
+    local = activity.local
+    local['install'](socket, 'dev-colors-1')
+    original = local['tmux']
+    calls = []
+
+    def record(*args):
+        calls.append(args)
+        return original(*args)
+
+    monkeypatch.setitem(local['publish'].__globals__, 'tmux', record)
+    def rendered():
+        return tmux('display-message', '-p', '-t', pane, local['NATIVE_RIGHT']).stdout.strip()
+
+    now = time.time()
+    monkeypatch.setattr(time, 'time', lambda: now - watch['TTL'] - 5)
+    activity.update()
+    assert rendered() == 'Stale checks'
+    calls.clear()
+    monkeypatch.setattr(time, 'time', lambda: now)
+    activity.update()
+    assert rendered() == 'Checking job'
+    assert not any('set-option' in call for call in calls)
+    activity.finish({'status': 'succeeded'})
+    assert rendered() == 'Result ready'
+    tmux('set-environment', 'CLAUDE_RESUME_ID', 'another').check_returncode()
+    assert not rendered()
+
+
 def test_apply_restores_local_and_inherited_styles_in_real_tmux(appearance, server):
     _, tmux = server
     assert tmux('set-option', '-w', '-t', 'dev-colors-1:', 'window-style', 'fg=blue,bg=red').returncode == 0

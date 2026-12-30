@@ -144,6 +144,9 @@ def test_install_preserves_custom_status_and_is_idempotent(status, tmp_path, mon
     installed = dict(values)
     m.install('/private/socket', '$1', tmp_path)
     assert values == installed
+    values['status-right'] = status.PREVIOUS_RIGHT + 'my clock'
+    m.install('/private/socket', '$1', tmp_path, migrate_only=True)
+    assert values == installed
     values['status-left'] = 'Recovery: Ctrl-R '
     m.install('/private/socket', '$1', tmp_path)
     assert values['status-left'].endswith('Recovery: Ctrl-R ')
