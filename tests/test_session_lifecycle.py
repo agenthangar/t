@@ -190,6 +190,38 @@ sys.stdin.read()
         process.communicate('', timeout=5)
 
 
+@pytest.mark.parametrize("probe", ["empty", "unavailable", "replaced"])
+@pytest.mark.parametrize("agent", ["codex", "opencode"])
+def test_fresh_launch_rechecks_original_pane(lifecycle, probe, agent):
+    base, env = lifecycle
+    if agent == "opencode":
+        _managed_client(base, agent)
+    script = r'''
+tmux() {
+  if [[ $1 == display-message && $* == *'#{session_id}|#{session_path}|#{pane_id}|#{pane_pid}'* &&
+        ! -f "$HOME/probed" ]]; then
+    touch "$HOME/probed"
+    case $PROBE in
+      empty) return 0 ;;
+      unavailable) return 1 ;;
+      replaced) print -r -- "\$999|$T_TEST_WT|%999|999"; return 0 ;;
+    esac
+  fi
+  command tmux "$@"
+}
+_t_open_recover() { print REPAIR; return 71; }
+t open repo --new --"$TEST_AGENT" --cli
+'''
+    result = _shell_tty(base, dict(env, PROBE=probe, TEST_AGENT=agent), script)
+    assert (base / "home/probed").exists(), result
+    assert result.returncode == (71 if probe == "replaced" else 0), result
+    assert ("REPAIR" in result.stdout) == (probe == "replaced")
+    if probe != "replaced":
+        log = base / "agents.log"
+        launches = _until(lambda: log.read_text().splitlines() if log.exists() else None)
+        assert len(launches) == 1 and agent in launches[0]
+
+
 @pytest.mark.parametrize('conflict', [False, True])
 @pytest.mark.parametrize('reused', [False, True])
 def test_public_new_scopes_unindexed_writers(lifecycle, conflict, reused):
