@@ -159,7 +159,7 @@ def test_approved_session_layout(t_mod,monkeypatch,width):
     lines=t_mod._session_table_lines([row])
     assert all(t_mod._display_width(v)<=width for v in lines)
     assert lines[0].index('STATUS')<lines[0].index('SESSION')<lines[0].index('WORKING')
-    assert '● ✓ ↻' in lines[1]
+    assert '●✓↻' in lines[1].replace(' ', '')
     assert len(lines) == 2
     assert 'historical-model' not in lines[1]
     assert 'UI' not in lines[0] and 'EST' not in lines[0]

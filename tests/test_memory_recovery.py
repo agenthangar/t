@@ -203,6 +203,20 @@ def test_waiting_controls_shared_layout(memory,t_mod,monkeypatch,width,height):
         assert all(t_mod._vis_len(line)<=width for line in frame)
 
 
+@pytest.mark.parametrize('platform', ['linux', 'darwin'])
+def test_short_memory_menu_shows_remeasure_and_back(memory, t_mod, monkeypatch, platform):
+    from test_tui import make_ui
+    monkeypatch.setattr(t_mod.sys, 'platform', platform)
+    monkeypatch.setattr(memory, 'running_apps', lambda: [])
+    ui = make_ui(t_mod, ['esc'], 32, 12)
+    state = {'state': 'waiting_for_memory', 'memory': {'shortfall_bytes': 5 * memory.GIB, 'reason': 'headroom'}}
+    memory.free_memory(ui, lambda: state, lambda: {'models': []})
+    frame, = ui.frames
+    assert all(any(label in line for line in frame) for label in ('Select apps', 'Remeasure', 'Back'))
+    assert sum(t_mod._term_rows(line, 32) for line in frame) <= 12
+    assert all(t_mod._vis_len(line) <= 32 for line in frame)
+
+
 @pytest.mark.parametrize('width,height',[(80,24),(44,20),(32,12)])
 def test_waiting_controls_isolated_tmux(tmp_path,width,height):
     script=tmp_path/'screen.py'

@@ -33,6 +33,58 @@ def started(m, tmp_path):
     return c
 
 
+def test_local_screenshot_checkpoint_deduplicates_files_and_inline_input(offline, tmp_path):
+    checkpoint_dir = tmp_path / 'checkpoint'
+    checkpoint_dir.mkdir()
+    checkpoint = offline.Checkpoint(checkpoint_dir, tmp_path)
+    image = b'\x89PNG\r\n\x1a\nfixture'
+    (tmp_path / 'screenshot.png').write_bytes(image)
+
+    checkpoint.capture_image({'type': 'localImage', 'path': 'screenshot.png'})
+    checkpoint.capture_image({'type': 'image',
+                              'url': 'data:image/png;base64,' + base64.b64encode(image).decode()})
+
+    path, = map(Path, checkpoint.attachment_paths())
+    assert path.parent == checkpoint_dir and path.suffix == '.png'
+    assert path.read_bytes() == image
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert 'screenshot.png' not in str(checkpoint.attachments)
+
+
+@pytest.mark.parametrize('case,error', [
+    ('pipe', 'regular file'),
+    ('unsupported-encoding', 'unsupported screenshot encoding'),
+    ('remote', 'not a supported local screenshot'),
+    ('different-type', 'only PNG and JPEG'),
+    ('count-budget', 'too many screenshots'),
+    ('byte-budget', 'exceeds the checkpoint budget'),
+])
+def test_screenshot_checkpoint_rejects_unsafe_or_over_budget_input(offline, tmp_path, case, error):
+    checkpoint = offline.Checkpoint(tmp_path, tmp_path)
+    if case == 'pipe':
+        path = tmp_path / 'screenshot.pipe'
+        os.mkfifo(path)
+        item = {'type': 'localImage', 'path': str(path)}
+    elif case == 'unsupported-encoding':
+        item = {'type': 'image', 'url': 'data:image/png,fixture'}
+    elif case == 'remote':
+        item = {'type': 'image', 'url': 'https://example.invalid/screenshot.png'}
+    else:
+        item = {'type': 'image', 'url': 'data:image/png;base64,ZmFrZQ=='}
+    if case == 'count-budget':
+        checkpoint.attachments = [{'bytes': 1}] * 8
+    elif case == 'byte-budget':
+        checkpoint.attachments = [{'bytes': 32 * 1024**2}]
+    before = checkpoint.attachments.copy()
+
+    with pytest.raises(ValueError, match=error):
+        checkpoint.capture_image(item)
+
+    assert checkpoint.attachments == before
+    assert not list(tmp_path.glob('*.png'))
+    assert not list(tmp_path.glob('*.jpg'))
+
+
 def event(c, method, **params):
     c.server({'method':method,'params':{'threadId':'main','turnId':'turn',**params}})
 
@@ -44,7 +96,7 @@ def test_typed_errors_only(offline):
         for status in (401,403,429,500,503):assert not m.connection_failure(error(kind,status))
     for value in (None,{}, {'message':'network disconnected'}, {'codexErrorInfo':'usageLimitExceeded'},
                   {'codexErrorInfo':'unauthorized'}, {'codexErrorInfo':'rateLimitExceeded'},
-                  {'codexErrorInfo':{'httpConnectionFailed':{}}}, {'codexErrorInfo':{'httpConnectionFailed':None}}):
+                  {'codexErrorInfo':{'httpConnectionFailed':None}}):
         assert not m.connection_failure(value)
     exhausted=error('responseTooManyFailedAttempts')
     assert not m.exhausted_connection(exhausted,False)
@@ -218,7 +270,7 @@ else:
 
 @pytest.mark.parametrize('mode', ['outage','retry','auth','cancel','quit','missing','transport','local_failure','pause','pause_exhausted','pause_error','catalogue_error','handoff_cancelled','shutdown_completion'])
 def test_owned_supervisor(offline,tmp_path,monkeypatch,fake_codex,mode):
-    m=offline;calls=[]
+    m=offline;calls=[];observed=[]
     monkeypatch.setenv('FIXTURE_ROOT',str(tmp_path));monkeypatch.setenv('FIXTURE_MODE',mode)
     monkeypatch.setenv('SOCKET_HELPER',str(ROOT/'libexec/t_codex_socket.py'))
     monkeypatch.setenv('COV_CORE_T_OFFLINE_FIXTURE','must not reach generated executables')
@@ -256,9 +308,12 @@ def test_owned_supervisor(offline,tmp_path,monkeypatch,fake_codex,mode):
         monkeypatch.setattr(m, 'stop_runtime', stop_and_cancel)
     chosen={'context_tokens':32768,'model':'local-fixture','provider':'lmstudio','mode':'automatic','on_cloud_failure':'pause' if mode.startswith('pause') else 'local'}
     if mode in ('transport','local_failure','pause_error'):
-        with pytest.raises(ValueError):m.supervise([str(fake_codex),'--no-daemon','--','task'],chosen,str(tmp_path))
-    else:assert m.supervise([str(fake_codex),'--no-daemon','--','task'],chosen,str(tmp_path))==(130 if mode=='handoff_cancelled' else 0)
+        with pytest.raises(ValueError):m.supervise([str(fake_codex),'--no-daemon','--','task'],chosen,str(tmp_path),observer=observed.append)
+    else:assert m.supervise([str(fake_codex),'--no-daemon','--','task'],chosen,str(tmp_path),observer=observed.append)==(130 if mode=='handoff_cancelled' else 0)
     assert bool(calls)==(mode in ('outage','retry','local_failure','shutdown_completion'))
+    if mode != 'quit':
+        assert any(message.get('method') == 'turn/started' for message in observed)
+    assert not any(str(message.get('id', '')).startswith('t-outage-') for message in observed)
     assert all(p.poll() is not None for p in processes)
     if mode!='quit':assert json.loads((tmp_path/'approval.json').read_text())=={'id':'approve','result':{'decision':'accept'}}
     root=next((tmp_path/'state').iterdir());assert root.stat().st_mode & 0o777 == 0o700

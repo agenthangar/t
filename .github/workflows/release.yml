@@ -22,7 +22,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   plan:
-    if: github.event_name == 'release' || github.ref == 'refs/heads/main'
+    if: >-
+      (github.event_name == 'release' && !github.event.release.prerelease && startsWith(github.event.release.tag_name, 'v')) ||
+      (github.event_name != 'release' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     permissions:
       # GitHub only lists drafts to callers with push access. Planning is read-only.
@@ -41,7 +43,7 @@ jobs:
           ref: main
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Pin the nightly validation and release commit
@@ -86,10 +88,10 @@ jobs:
           ref: ${{ needs.plan.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: release-validation
           path: ${{ runner.temp }}/validation

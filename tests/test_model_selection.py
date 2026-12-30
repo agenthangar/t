@@ -5,6 +5,8 @@ import copy
 import pytest
 from test_local_inference import local, hardware
 from test_tui import make_ui
+from conftest import load_script
+from pathlib import Path
 
 
 class Menu:
@@ -14,6 +16,27 @@ class Menu:
     def page(self, title, rows, **kwargs): self.pages.append((title, rows)); return 'q'
     def restore(self): self.restored=True
     def raw(self): self.restored=False
+
+
+def test_workflow_preview_recovery_uses_only_sample_models(monkeypatch):
+    preview = load_script(Path(__file__).parents[1] / 'scripts/preview_workflow_models.py', 'model_preview_test')
+    original = preview.runpy.run_path
+    ui = Menu(['inference', 'model', 'back', 'on_cloud_failure', 'on_cloud_failure', 'local',
+               'readiness', 'back', 'model', 'back', 'back', 'back', 'back'])
+    def isolated(path):
+        result = original(path)
+        if str(path).endswith('/bin/t'):
+            result['_RailUI'] = lambda: ui
+        elif str(path).endswith('/t_local_inference.py'):
+            def unexpected(*args, **kwargs):
+                pytest.fail('Sample preview contacted a real inference helper')
+            result['workflow_menu'].__globals__['helper'] = unexpected
+        return result
+    monkeypatch.setattr(preview.runpy, 'run_path', isolated)
+    monkeypatch.setattr('sys.argv', ['preview_workflow_models.py'])
+    preview.main()
+    assert ui.restored
+    assert sum(title == 'Local model' for title, _, _ in ui.views) == 3
 
 
 @pytest.fixture

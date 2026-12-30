@@ -9,6 +9,47 @@ import sqlite3
 import sys
 import unicodedata
 
+SESSION_COLUMNS = ('STATUS', 'SESSION', 'WORKING ON')
+SESSION_STATUS_WIDTH = 7
+SESSION_AGENTS = {'claude': '✱', 'codex': '⬡', 'cursor': '◆', 'opencode': 'OC', 'aider': 'AD', 'ori': 'OR'}
+SESSION_STATUS_LEGEND = {
+    '●': ('attached', '92'), '○': ('detached', '37'), '·': ('saved', '90'),
+    '★': ('priority', '38;5;177'), '✓': ('active context', '36'),
+    '↻': ('work in progress', '33'), '▣': ('desktop', '36'),
+    '↶': ('last closed', '36'), '↗': ('preview', '1;96'),
+}
+PRIORITY_FIELD = 'priority=on'
+
+
+def session_status(row):
+    active = row.get('context') == 'active'
+    state = row.get('state')
+    attached = state == 'attached' or (state == 'app' and active)
+    return ''.join((
+        '·' if state == 'saved' else '●' if attached else '○' if state else ' ',
+        '★' if row.get('priority') is True else ' ',
+        '✓' if active else ' ',
+        '↻' if row.get('work') or re.search(r'#\d+ merged, still in progress', row.get('summary') or '') else ' ',
+        '▣' if state == 'app' else ' ',
+        '↶' if row.get('last_closed') else ' ',
+        '↗' if row.get('preview') else ' ',
+    ))
+
+
+def paint_status(text, color):
+    if not color or 'NO_COLOR' in os.environ or os.environ.get('TERM') == 'dumb':
+        return text
+    code = SESSION_STATUS_LEGEND[text[0]][1]
+    return f'\033[{code}m{text}\033[0m'
+
+
+def color_status_cell(cell, color):
+    return ''.join(paint_status(mark, color) if mark in SESSION_STATUS_LEGEND else mark for mark in cell)
+
+
+def status_legend(marks, color):
+    return [paint_status(f'{mark} {SESSION_STATUS_LEGEND[mark][0]}', color) for mark in marks]
+
 
 def display_width(text):
     return sum(0 if unicodedata.category(char) in ('Mn', 'Me', 'Cf') else
@@ -69,13 +110,59 @@ def session_cells(row, glyph, remote=False):
     return [*cells, row['slot'], row.get('summary') or '']
 
 
+CODEX_SPEEDS = {'default': 'standard', 'standard': 'standard', 'priority': 'fast',
+                'fast': 'fast', 'ultrafast': 'ultrafast'}
+
+
+def codex_turn_model(lines, sid):
+    settings = {}
+    at_start = False
+    for line in lines:
+        if not any(marker in line for marker in (b'"turn_context"', b'"task_started"', b'"thread_settings_applied"')):
+            continue
+        try:
+            row = json.loads(line)
+        except (ValueError, UnicodeError):
+            continue
+        payload = row.get('payload') if isinstance(row, dict) else None
+        if not isinstance(payload, dict):
+            continue
+        if row.get('type') == 'turn_context':
+            if at_start or (settings and settings.get('turn_id') != payload.get('turn_id')):
+                break
+            if not settings:
+                settings = {key: payload[key] for key in ('model', 'effort', 'turn_id', 'root_turn_id')
+                            if isinstance(payload.get(key), str) and payload[key]}
+                if 'service_tier' in payload:
+                    tier = payload['service_tier']
+                    speed = CODEX_SPEEDS.get(tier) if isinstance(tier, str) else None
+                    if speed:
+                        settings['speed'] = speed
+                    break
+        elif row.get('type') == 'event_msg':
+            if payload.get('type') == 'task_started':
+                if at_start or not settings.get('turn_id') or payload.get('turn_id') != settings['turn_id']:
+                    break
+                at_start = True
+            elif at_start and payload.get('type') == 'thread_settings_applied':
+                applied = payload.get('thread_settings')
+                if (payload.get('thread_id') == sid and settings.get('model') and isinstance(applied, dict)
+                        and applied.get('model') == settings.get('model')):
+                    tier = applied.get('service_tier')
+                    if isinstance(tier, str) and tier in CODEX_SPEEDS:
+                        settings['speed'] = CODEX_SPEEDS[tier]
+                break
+    return settings
+
+
 def turn_model(path, agent, sid):
     """Read model evidence for this conversation's newest recorded turn."""
     try:
         with open(path, 'rb') as stream:
-            for line in _reverse_lines(stream, limit=8 * 1024 * 1024):
-                if agent == 'codex' and b'"turn_context"' not in line and b'"task_started"' not in line:
-                    continue
+            lines = _reverse_lines(stream, limit=8 * 1024 * 1024)
+            if agent == 'codex':
+                return codex_turn_model(lines, sid)
+            for line in lines:
                 try:
                     row = json.loads(line)
                 except (ValueError, UnicodeError):
@@ -83,16 +170,7 @@ def turn_model(path, agent, sid):
                 if not isinstance(row, dict):
                     continue
                 kind = row.get('type')
-                if agent == 'codex':
-                    payload = row.get('payload')
-                    if not isinstance(payload, dict):
-                        continue
-                    if kind == 'event_msg' and payload.get('type') == 'task_started':
-                        break  # The new turn hasn't published its model yet.
-                    if kind == 'turn_context':
-                        return {key: payload[key] for key in ('model', 'effort', 'turn_id', 'root_turn_id')
-                                if isinstance(payload.get(key), str) and payload[key]}
-                elif row.get('sessionId') == sid and not row.get('isSidechain'):
+                if row.get('sessionId') == sid and not row.get('isSidechain'):
                     model = recorded_model(row)
                     if model:
                         return {'model': model}
@@ -313,7 +391,7 @@ def _legacy_rollout(path, sid, cwd, *, read_title=True):
 
 
 def enrich(lines, home, codex_home, *, lightweight=False):
-    import runpy
+    priority = runpy.run_path(str(Path(__file__).with_name('t_session_appearance.py')))['transcript_priority']
     lines = list(lines)
     identifiers = [parts[0] for line in lines if len(parts := line.rstrip('\n').split('\t')) >= 7]
     helper = runpy.run_path(str(Path(__file__).with_name('t_session_cache.py')))
@@ -445,7 +523,8 @@ def enrich(lines, home, codex_home, *, lightweight=False):
             watches = watcher_records(sid, display=True)
             out.append('\t'.join(row[:7] + [clean(model), last_turn or transcript_last_turn(turn_transcript, agent)] +
                                  ([json.dumps(usage)] if usage else []) +
-                                 ([json.dumps(watches, separators=(',', ':'))] if watches else [])))
+                                 ([json.dumps(watches, separators=(',', ':'))] if watches else []) +
+                                 ([PRIORITY_FIELD] if priority(turn_transcript, sid, agent) else [])))
         return out
     finally:
         if db is not None:

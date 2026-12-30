@@ -238,6 +238,34 @@ def test_missing_targets_use_pickers_without_accidental_actions(evaluation, t_mo
     assert m.configurations()['chosen'] == config
 
 
+def test_eval_hub_only_edits_selected_configurations(evaluation, t_mod, monkeypatch):
+    m, cli = evaluation
+    saved = m.save_config(m.defaults('selected'))
+    parser = t_mod.build_parser()
+    monkeypatch.setattr(cli, 'tty', lambda: True)
+    choices = iter(['config', 'selected', '__new', None, None])
+    menus, edited = [], []
+
+    def choose(rows, title, *args, **kwargs):
+        keys = [row['key'] for row in rows]
+        choice = next(choices)
+        assert choice is None or choice in keys
+        menus.append((title, keys))
+        return choice
+
+    monkeypatch.setattr(cli, 'choose', choose)
+    monkeypatch.setattr(cli, 'edit_config', lambda cfg, api, core, value: edited.append(value))
+    monkeypatch.setattr(m, 'launch', lambda *args: pytest.fail('opened editor launched a run'))
+
+    for _ in range(2):
+        assert cli.command(None, parser.parse_args(['eval']), {}) == 130
+    assert edited == [saved, None]
+    assert menus == [('Evaluation', ['config', 'start', 'list'])] + [
+        ('Configurations', ['__new', 'selected']),
+    ] * 3 + [('Evaluation', ['config', 'start', 'list'])]
+    assert m.configurations() == {'selected': saved}
+
+
 @pytest.mark.parametrize('model,effort', [('alternate-model', None), ('alternate-model', 'low'), ('gpt-6-astra', None)])
 def test_start_model_override_resets_stale_settings(evaluation, t_mod, capsys, model, effort):
     m, cli = evaluation

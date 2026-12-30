@@ -1,76 +1,690 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Set Up rnnr</title>
 <style>
-:root{color-scheme:light dark;--bg:light-dark(#f6f6f8,#242428);--ink:light-dark(#202126,#f6f6f8);--dim:light-dark(#555860,#bcbec7);--line:light-dark(#d5d5da,#424249);--blue:light-dark(#0064cf,#368cef);font:16px -apple-system,BlinkMacSystemFont,system-ui,sans-serif;color:var(--ink)}
-*{box-sizing:border-box}body{min-height:100svh;margin:0;display:grid;align-content:center;justify-items:center;gap:18px;padding:20px;background:light-dark(#dfe3e9,#18191c)}main{width:min(720px,100%);background:var(--bg);border-radius:14px;overflow:hidden;box-shadow:0 16px 54px #0002;border:1px solid var(--line)}header{position:relative;text-align:center;padding:10px;border-bottom:1px solid var(--line);font-weight:650;font-size:14px}header:before{content:'';position:absolute;top:14px;left:14px;width:11px;height:11px;border-radius:50%;background:#ff6058;box-shadow:19px 0 #ffbd2e,38px 0 #28c840}aside{margin:18px 7% 0;color:var(--dim);font-size:13px}#bars{display:flex;gap:5px;margin-bottom:9px}i{height:4px;background:var(--line);border-radius:4px;flex:1}i.on{background:var(--blue)}article{min-height:365px;padding:27px 7%;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:13px}h1,p{margin:0}h1{font-size:clamp(23px,4vw,29px);letter-spacing:-.04em}p{color:var(--dim);max-width:470px;line-height:1.45}#icon{width:68px;height:68px;display:grid;place-items:center;border-radius:50%;background:light-dark(#e1edfc,#293a50);color:var(--blue);font-size:36px;font-weight:550}img{width:46px;height:46px;object-fit:contain}footer{border-top:1px solid var(--line);display:flex;gap:8px;padding:17px 22px;align-items:center}button,select{font:inherit}button{border:1px solid var(--line);background:var(--bg);color:inherit;border-radius:8px;padding:8px 14px;cursor:pointer}button:disabled{opacity:.45;cursor:default}#next{margin-left:auto;background:#006ad9;color:white;border:0;font-weight:600}#skip{color:var(--blue);border:0}#choices{display:grid;text-align:left;gap:12px}label.option{display:flex;gap:9px}label small{display:block;color:var(--dim);margin-top:3px}#result{font-size:14px;font-weight:600;color:light-dark(#24613c,#8cdeac)}[hidden],#result:empty,#choices:empty,#body:empty,#action:empty{display:none!important}#tools{font-size:13px;color:var(--dim);display:flex;align-items:center;gap:8px;flex-wrap:wrap}select{max-width:100%;padding:4px}input{accent-color:var(--blue)}@media(max-width:480px){body{padding:10px}article{min-height:325px}footer{padding:12px}button{padding:8px}}
+:root {
+  color-scheme: dark;
+  --backdrop: light-dark(#d5dde5, #131b23);
+  --surface: light-dark(#f0f3f6, #1e2833);
+  --inset: light-dark(#e3eaf0, #263543);
+  --line: light-dark(#bcc9d4, #405263);
+  --ink: light-dark(#182733, #edf3f8);
+  --dim: light-dark(#455b6c, #b7c6d2);
+  --accent: #f2a93b;
+  --focus: light-dark(#855019, #f2a93b);
+  --ready: light-dark(#186341, #85ddab);
+  --error: light-dark(#9f302d, #ffae9f);
+  font: 15px/1.4 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  color: var(--ink);
+}
+* { box-sizing: border-box; }
+body {
+  min-height: 100svh;
+  margin: 0;
+  padding: clamp(14px, 4vw, 40px);
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 14px;
+  background: var(--backdrop);
+}
+main {
+  width: min(620px, 100%);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 16px 40px #0002;
+}
+header, footer { display: flex; align-items: center; gap: 10px; }
+header { padding: 12px 22px; border-bottom: 1px solid var(--line); }
+#setup-brand { font-size: 17px; font-weight: 740; letter-spacing: -.05em; }
+#setup-brand::before {
+  content: '';
+  display: inline-block;
+  width: 22px;
+  height: 22px;
+  margin-right: 5px;
+  vertical-align: middle;
+  background: var(--focus);
+  mask: url('../apps/rnnr/Resources/fox-31.png') center / contain no-repeat;
+}
+aside { margin-left: auto; color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; }
+#bars { display: flex; gap: 3px; margin-top: 4px; }
+#bars i { width: 8px; height: 3px; border-radius: 3px; background: var(--line); }
+#bars i.on { background: var(--focus); }
+article {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 12px;
+  min-height: 235px;
+  padding: 25px clamp(16px, 5vw, 36px) 28px;
+}
+#icon { display: none; }
+h1, p { margin: 0; }
+h1 { font-size: clamp(24px, 5vw, 32px); line-height: 1.08; font-weight: 680; letter-spacing: -.04em; }
+p { color: var(--dim); font-size: 13px; max-width: 52ch; }
+#choices { display: grid; gap: 11px; width: 100%; margin-top: 4px; }
+.folder-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+#choices .folder-entry input { margin-top: 0; }
+label.option { display: flex; align-items: flex-start; gap: 9px; font-weight: 580; }
+label small { display: block; color: var(--dim); font-weight: 400; margin-top: 2px; }
+#choices label:has(input[required]) { color: var(--dim); font-size: 12px; font-weight: 620; }
+#choices input:not([type=checkbox]) {
+  width: 100%;
+  display: block;
+  padding: 9px 10px;
+  margin-top: 5px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--inset);
+  color: var(--ink);
+  font: 13px ui-monospace, monospace;
+}
+#choices input::placeholder { color: var(--dim); opacity: .82; }
+.saved-items {
+  grid-column: 1 / -1;
+  list-style: none;
+  margin: 3px 0 0;
+  padding: 0;
+  border-top: 1px solid var(--line);
+  max-height: 170px;
+  width: 100%;
+  overflow: auto;
+}
+.saved-items:empty { display: none; }
+.saved-items li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 3px 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.remove-item {
+  grid-column: 3;
+  grid-row: 1 / span 2;
+  align-self: center;
+  min-width: 26px;
+  padding: 3px 5px;
+  border-color: transparent;
+  color: var(--dim);
+}
+.remove-item:hover { color: var(--error); }
+.saved-items strong { grid-column: 1; }
+.item-address { color: var(--dim); font: 12px ui-monospace, monospace; grid-column: 1; }
+.saved-items .status { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+.status { display: inline-flex; align-items: baseline; gap: 6px; font-size: 12px; }
+.status::before, #result:is([data-state="ready"], [data-state="error"])::before {
+  content: '';
+  flex: none;
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+#result:is([data-state="ready"], [data-state="error"]) { display: flex; align-items: baseline; gap: 7px; }
+.status, #result[data-state="ready"] { color: var(--ready); }
+#result[data-state="error"] { color: var(--error); }
+#agent-checklist { list-style: none; padding: 0; margin: 0; width: 100%; border-top: 1px solid var(--line); }
+#agent-checklist li { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+#agent-checklist [data-ok] { font-weight: 650; }
+#agent-checklist [data-ok="true"] { color: var(--ready); }
+#agent-checklist [data-ok="false"] { color: var(--error); }
+#agent-checklist [data-ok="true"]::before { content: '✓ ' / ''; }
+#agent-checklist [data-ok="false"]::before { content: '× ' / ''; }
+#action { justify-self: end; }
+.repo-modes { display: flex; gap: 14px; border-bottom: 1px solid var(--line); }
+.repo-modes button {
+  padding: 6px 1px 8px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--dim);
+}
+.repo-modes button[aria-pressed="true"] { border-color: var(--focus); color: var(--ink); }
+.scan-results { max-height: 160px; overflow: auto; }
+.scan-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 9px; }
+.scan-tools h2 { margin: 0 auto 0 0; font-size: 13px; font-weight: 650; }
+.scan-tools-actions { display: flex; gap: 9px; margin-left: auto; }
+.scan-tools button { border: 0; color: var(--focus); padding: 4px; }
+.saved-items li.repo-row, .scan-results label.repo-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 26px;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.repo-identity { display: grid; gap: 2px; overflow-wrap: anywhere; }
+.repo-row > :last-child { grid-area: 1 / 2; justify-self: center; }
+footer:has(#continue-reason:not(:empty)) { flex-wrap: wrap; }
+#continue-reason { flex-basis: 100%; max-width: none; color: var(--focus); }
+#continue-reason:empty { display: none; }
+footer { border-top: 1px solid var(--line); padding: 13px clamp(16px, 5vw, 36px); }
+button, select { font-family: inherit; font-size: 13px; }
+button {
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink);
+  padding: 7px 11px;
+  cursor: pointer;
+}
+button:hover:not(:disabled) { background: var(--inset); }
+button:disabled { opacity: .45; cursor: default; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+#next { margin-left: auto; background: var(--accent); color: #241709; border-color: transparent; font-weight: 650; }
+#next:hover:not(:disabled) { background: #ffbe62; }
+#skip { border-color: transparent; color: var(--dim); }
+#tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--dim); font-size: 12px; }
+#tools a { color: inherit; }
+input[type=checkbox] { accent-color: var(--focus); }
+[hidden], #result:empty, #choices:empty, #body:empty, #action:empty, .scan-results:empty { display: none !important; }
+@media (max-width: 350px) {
+  .folder-entry { grid-template-columns: 1fr; }
+  .folder-entry button { justify-self: end; }
+  footer { gap: 4px; }
+}
 </style>
-<main><header>Set Up rnnr</header><aside><div id="bars"></div><span id="progress"></span></aside><article><div id="icon"></div><h1 tabindex="-1"></h1><p id="body"></p><div id="choices"></div><p id="result" role="status"></p><button id="action"></button></article><footer><button id="back">Back</button><button id="skip">Skip for Now</button><button id="next">Continue</button></footer></main>
-<div id="tools"><label>Preview scenario <select id="scenario"></select></label><button id="reset">Restart</button></div>
+<main><header><span id="setup-brand">rnnr</span><aside><span id="progress"></span><div id="bars" aria-hidden="true"></div></aside></header><article><div id="icon"></div><h1 tabindex="-1"></h1><p id="body"></p><div id="choices"></div><ul id="agent-checklist" aria-label="Agent setup checklist" aria-live="polite" hidden></ul><p id="result" role="status"></p><button id="action"></button></article><footer><p id="continue-reason" role="status"></p><button id="back">Back</button><button id="skip">Skip for Now</button><button id="next">Continue</button></footer></main>
+<div id="tools"><a href="palettes.html?palette=slate&amp;appearance=dark&amp;sessions=markers&amp;preview=filters">Session filters</a><label>Setup scenario <select id="scenario"></select></label><button id="reset">Restart</button></div>
 <script>
-const steps={"welcome": {"title": "Set up rnnr", "body": "Find your coding sessions in the menu bar and open them in Terminal.", "action": "", "ready": "", "settings": "", "symbol": "", "choice": "", "hint": ""}, "features": {"title": "Choose how you’ll use rnnr", "body": "", "action": "", "ready": "", "settings": "", "symbol": "", "choice": "", "hint": ""}, "terminal": {"title": "Allow Terminal access", "body": "rnnr uses Terminal to open the session you choose. When macOS asks if rnnr can control Terminal, choose Allow.", "action": "Allow Terminal Access", "ready": "Allowed", "settings": "Open Automation Settings", "symbol": "›_", "choice": "Open sessions in Terminal", "hint": "Open or resume a session from the menu bar."}, "codex": {"title": "Connect Codex", "body": "Add the rnnr integration so you can find and inspect sessions from Codex.", "action": "Connect Codex", "ready": "Connected", "settings": "", "symbol": "⌘", "choice": "Connect Codex", "hint": "Find and inspect rnnr sessions from Codex."}, "claude": {"title": "Connect Claude Code", "body": "Add the rnnr integration so you can find and inspect sessions from Claude Code.", "action": "Connect Claude Code", "ready": "Connected", "settings": "", "symbol": "⌘", "choice": "Connect Claude Code", "hint": "Find and inspect rnnr sessions from Claude Code."}, "finish": {"title": "rnnr is ready", "body": "Click the fox in the menu bar to see your sessions.", "action": "", "ready": "", "settings": "", "symbol": "", "choice": "", "hint": ""}}, app='rnnr', night=app==='Nightr';
+
+const steps={"welcome": {"title": "Set up rnnr", "body": "Find your coding sessions in the menu bar.", "action": "", "ready": "", "settings": "", "symbol": "", "choice": "", "hint": ""}, "features": {"title": "Choose how you’ll use rnnr", "body": "", "action": "", "ready": "", "settings": "", "symbol": "", "choice": "", "hint": ""}, "codex": {"title": "Connect Codex", "body": "Install Codex CLI if needed, then connect it to rnnr.", "action": "Connect Codex", "ready": "Connected", "settings": "", "symbol": "⌘", "choice": "Connect Codex", "hint": "Find and inspect rnnr sessions from Codex."}, "claude": {"title": "Connect Claude Code", "body": "Install Claude Code if needed, then connect it to rnnr.", "action": "Connect Claude Code", "ready": "Connected", "settings": "", "symbol": "⌘", "choice": "Connect Claude Code", "hint": "Find and inspect rnnr sessions from Claude Code."}, "finish": {"title": "rnnr is ready", "body": "Click the fox in the menu bar to see your sessions.", "action": "", "ready": "", "settings": "", "symbol": "", "choice": "", "hint": ""}, "hosts": {"title": "Configure hosts", "body": "Connect over SSH and install the rnnr CLI if it’s missing.", "choice": "Configure hosts", "hint": "Connect over SSH and install the rnnr CLI if it’s missing.", "action": "Add host", "ready": "Host added", "symbol": "", "settings": ""}, "repos": {"title": "Find or check out repositories", "body": "Discover Git checkouts in a folder, add a local path, or clone a repository.", "choice": "Find or check out repositories", "hint": "Discover Git checkouts in a folder, add a local path, or clone a repository.", "action": "Register checkout", "ready": "Repository registered", "symbol": "", "settings": ""}, "cursor": {"title": "Connect Cursor", "body": "Install Cursor if needed, then connect it to rnnr.", "choice": "Connect Cursor", "hint": "Install Cursor if needed, then connect it to rnnr.", "action": "Connect Cursor", "ready": "Connected", "symbol": "", "settings": ""}}, app='rnnr', night=app==='Nightr';
 const $=id=>document.getElementById(id);
-const features=Object.keys(steps).filter(k=>steps[k].choice);
-const scenarios=['Fresh install','Already configured','Permission denied',...(night?['Helper unavailable','Helper missing']:['Runtime missing','Agent missing','Sign-in needed','Legacy integration'])];
+const agents = ['codex', 'claude', 'cursor'];
+const features = [...agents, 'hosts', 'repos'];
+const entries={hosts:new Map(),repos:new Map()};
+const scenarios=['Detect Codex on this Mac','Fresh install','Agents installed','Already configured','Permission denied',...(night?['Helper unavailable','Helper missing']:['Runtime missing','Agent missing','Sign-in needed','Legacy integration'])];
 for(const name of scenarios) $('scenario').add(new Option(name,name));
-let page,selected,verified,phase,skipped;
+let page,selected,verified,phase,repoDraft;
+let codexRequest = 0;
+let codexState = '', codexInstalled = null, codexError = '';
+async function checkCodex(operation = 'detect') {
+ const request = ++codexRequest;
+ const live = $('scenario').value === 'Detect Codex on this Mac';
+ const active = () => request === codexRequest && page === 'codex';
+ const scenario = $('scenario').value;
+ codexError = '';
+ verified.delete('codex');
+ codexState = operation === 'install' ? 'installing' : 'checking';
+ if (operation === 'detect') codexInstalled = null;
+ render();
+ try {
+   let result;
+   if (operation === 'detect') {
+     result = live ? (await verifyTarget('codex-detect')).state :
+       (['Fresh install','Agent missing'].includes(scenario) && !phase.codex ? 'missing' : 'installed');
+     if (!active()) return;
+     if (result === 'installed') operation = 'connect';
+     else if (!['missing','invalidCli'].includes(result)) throw new Error('Codex installation could not be verified.');
+   }
+   if (operation !== 'detect') {
+     if (operation !== 'install') { codexInstalled = true; codexState = 'connecting'; render(); }
+     if (live) result = (await verifyTarget('codex-' + operation)).state;
+     else if (!phase.codex && operation === 'connect' && scenario === 'Sign-in needed') result = 'signIn';
+     else if (operation !== 'migrate' && !phase.codex && scenario === 'Legacy integration') result = 'legacy';
+     else result = 'connected';
+   }
+   if (!active()) return;
+   const installedStates = ['available','connected','signIn','custom','disabled','legacy','unverified'];
+   if (![...installedStates,'missing','installFailed','invalidCli'].includes(result)) throw new Error('Codex setup could not be verified.');
+   codexInstalled = installedStates.includes(result);
+   codexState = result;
+   if (result === 'connected') { verified.add('codex'); phase.codex = 'connected'; }
+ } catch (error) {
+   if (!active()) return;
+   codexState = 'failed'; codexError = error.message;
+ }
+ if (active()) render();
+}
 function reset(){
- document.querySelector('aside').hidden=false;document.querySelector('footer').hidden=false;document.querySelector('header').textContent='Set Up rnnr';
- page='welcome'; selected=new Set(night?['login']:[]); verified=new Set();phase={};skipped=new Set();
+ ++codexRequest; codexState = ''; codexError = ''; codexInstalled = null;
+ entries.hosts.clear();entries.repos.clear();
+ repoDraft = {mode:'local', local:'', clone:'', found:[]};
+ document.querySelector('aside').hidden=false;document.querySelector('footer').hidden=false;
+ page='welcome'; selected=new Set(night?['login']:[]); verified=new Set();phase={};
  if($('scenario').value==='Already configured'){selected=new Set(features);verified=new Set(Object.keys(steps))}
  render();
 }
 function route(){return ['welcome',...(night?['helper']:[]),'features',...features.filter(k=>k!=='login'&&selected.has(k)),'finish']}
-function move(offset){const path=route();page=path[path.indexOf(page)+offset];render();document.querySelector('h1').focus()}
+function move(offset){const path=route();++codexRequest;page=path[path.indexOf(page)+offset];
+ if(page==='codex') checkCodex(); else render();document.querySelector('h1').focus()}
+async function verifyTarget(operation, value = '') {
+ let response, result;
+ try {
+   response = await fetch('setup-verify', {
+     method:'POST', headers:{'Content-Type':'application/json'},
+     body:JSON.stringify({operation, value}), cache:'no-store'
+   });
+   result = await response.json();
+ } catch {
+   throw new Error('Verification unavailable. Check the local preview server and retry.');
+ }
+ if (!response.ok || result.error) throw new Error(result.error || 'Verification failed.');
+ return result;
+}
+function repositoryIdentity(location) {
+ const path = location.replace(/\/+$/, '') || location;
+ const name = path.split('/').at(-1).replace(/\.git$/, '') || path;
+ const identity = document.createElement('span');
+ identity.className = 'repo-identity';
+ const title = document.createElement('strong');
+ title.textContent = name;
+ identity.append(title);
+ if (path !== name) {
+   const detail = document.createElement('span');
+   detail.className = 'item-address';
+   detail.textContent = location;
+   identity.append(detail);
+ }
+ return identity;
+}
 function render(){
  const path=route(), idx=path.indexOf(page), s=steps[page], mode=$('scenario').value, done=verified.has(page), state=phase[page];
+ const isAgent = agents.includes(page);
+ const needsAgent = !night && !agents.some(agent => selected.has(agent) && verified.has(agent));
+ const checkingCodex = page === 'codex' && ['checking','installing','connecting'].includes(codexState);
+ const lastAgent = isAgent && needsAgent && !path.slice(idx + 1).some(step => agents.includes(step));
  let message='',action='',blocked=false,body=s.body;
+ let continueReason = '';
+ if (page === 'repos') body = repoDraft.mode === 'local'
+   ? 'Choose a parent folder to discover Git repositories in its subfolders, or choose a single checkout to add it directly.'
+   : 'Enter the repository URL to check out.';
+ const missing = isAgent && !done && !state && ['Detect Codex on this Mac','Fresh install','Agent missing'].includes(mode);
+ const agentName = page === 'codex' ? 'Codex CLI' : s.title.slice(8);
  if(s.action){
    blocked=!done;
-   if(done) message=s.ready;
+   if(done) message=isAgent?'':s.ready;
    else if(state==='settings'){message='Return to setup after granting access.';action='Return to Setup'}
    else if(page==='helper'&&mode==='Helper missing'){message='The power helper is missing from this copy of Nightr. Reinstall Nightr to continue.'}
    else if(page==='helper'&&mode==='Helper unavailable'){message='The power helper didn’t respond.';action='Check Again'}
    else if(state==='pending'||(mode==='Permission denied'&&s.settings)){
      message=page==='helper'?'Open Login Items and allow Nightr to run in the background.':page==='terminal'?'Turn on Terminal under rnnr in Automation settings.':'Allow access in System Settings, then return here.';action=s.settings
-   }else if(['codex','claude'].includes(page)&&mode==='Agent missing'&&!state){action='Install '+s.title.slice(8)}
-   else if(['codex','claude'].includes(page)&&mode==='Sign-in needed'&&!state){message='Sign in to '+s.title.slice(8)+', then return here.';action='Check Again'}
-   else if(['codex','claude'].includes(page)&&mode==='Legacy integration'){message='Update your existing integration to use rnnr?';action='Update Integration'}
+   }else if(missing){action='Install '+agentName}
+   else if(state==='installed'&&isAgent){action=s.action}
+   else if(isAgent&&mode==='Sign-in needed'&&!state){message='Sign in to '+s.title.slice(8)+', then return here.';action='Check Again'}
+   else if(isAgent&&mode==='Legacy integration'){message='Update your existing integration to use rnnr?';action='Update Integration'}
    else action=s.action;
  }
- if(!night&&page==='welcome'){blocked=mode==='Runtime missing';message=blocked?'This copy of rnnr is missing a required component. Reinstall rnnr to continue.':'Ready'}
+ if (page === 'codex') {
+   const copy = {
+     checking:'Checking Codex CLI…', installing:'Installing Codex CLI…', connecting:'Connecting Codex…',
+     signIn:'Run codex login, then check again.', legacy:'Update your existing integration to use rnnr?',
+     custom:'A different sessions integration is configured. Review it in Codex.',
+     disabled:'Enable the sessions integration in Codex, then check again.',
+     invalidCli:'Codex CLI could not report its version. Repair the installation and check again.',
+     installFailed:'Codex CLI installation could not be verified. Try installing again.',
+     unverified:'The rnnr connection could not be verified. Check again.'
+   };
+   message = codexError || copy[codexState] || '';
+   action = done || checkingCodex ? '' : ['missing','installFailed'].includes(codexState)
+     ? 'Install Codex CLI' : codexState === 'legacy' ? 'Update Integration' : 'Check Again';
+   blocked = !done;
+ }
+ if (page === 'features' && needsAgent) {
+   blocked = !agents.some(agent => selected.has(agent));
+   if (blocked) continueReason = 'To enable Continue, select Codex, Claude Code, or Cursor.';
+ }
+ if (lastAgent && !checkingCodex) continueReason = 'Setup requires one connected agent. Connect ' + s.title.slice(8) + ' to continue.';
+ if(!night&&page==='welcome'){blocked=mode==='Runtime missing';message=blocked?'This copy of rnnr is missing a required component. Reinstall rnnr to continue.':''}
  if(page==='finish'){
    if(night&&mode==='Already configured')body='Open Nightr in the menu bar to see your protection status.';
    if(!night&&selected.has('terminal')&&verified.has('terminal'))body+=' Choose New to start your first session.';
-   message=[...skipped].filter(k=>selected.has(k)).map(k=>steps[k].choice+' skipped').join(', ');
  }
  $('bars').innerHTML=path.map((_,i)=>'<i class="'+(i<=idx?'on':'')+'"></i>').join('');
  $('progress').textContent='Step '+(idx+1)+' of '+path.length;
  $('icon').innerHTML=s.symbol||'<img alt="" src="../apps/rnnr/Resources/fox-31.png">';
- document.querySelector('h1').textContent=s.title;$('body').textContent=body;
+ document.querySelector('h1').textContent=page==='repos'?'Repositories':page==='hosts'?'SSH hosts':s.title;$('body').textContent=body;
  $('choices').replaceChildren();
+ document.querySelector('.saved-items')?.remove();
  if(page==='features')for(const key of features){
    const f=steps[key], label=document.createElement('label');label.className='option';
    label.innerHTML='<input type="checkbox"><span>'+f.choice+'<small>'+f.hint+'</small></span>';
    const box=label.firstChild;box.checked=selected.has(key);box.onchange=()=>{if(box.checked)selected.add(key);else selected.delete(key);render();$('choices').children[features.indexOf(key)].firstChild.focus()};$('choices').append(label)
  }
+ delete $('result').dataset.state;
+ document.querySelector('article').dataset.page=page;
+ let addEntry, beforeContinue, afterRender;
+ if(page==='hosts'||page==='repos'){
+   const fields=$('choices'), records=entries[page];
+   const listing=document.createElement('ul');
+   listing.className='saved-items';
+   const isHost = page === 'hosts';
+   listing.setAttribute('aria-label', isHost ? 'Added hosts' : 'Added repositories');
+   for (const [key, value] of records) {
+     const row = document.createElement('li');
+     let name = key;
+     if (isHost) {
+       const title = document.createElement('strong');
+       title.textContent = name;
+       row.append(title);
+       const status = document.createElement('span');
+       status.className = 'status';
+       status.textContent = 'Ready';
+       row.append(status);
+     } else {
+       row.className = 'repo-row';
+       const identity = repositoryIdentity(value);
+       name = identity.querySelector('strong').textContent;
+       row.append(identity);
+     }
+     const remove = document.createElement('button');
+     remove.type = 'button';
+     remove.className = 'remove-item';
+     remove.textContent = '×';
+     remove.setAttribute('aria-label', 'Remove ' + name);
+     remove.title = isHost ? 'Remove host' : 'Remove repository';
+     remove.onclick = () => {
+       const nextRow = row.nextElementSibling || row.previousElementSibling;
+       records.delete(key);
+       row.remove();
+       if (!records.size) verified.delete(page);
+       $('next').disabled = !records.size;
+       $('skip').hidden = records.size > 0;
+       if (!isHost) {
+         for (const item of repoDraft.found) {
+           if (item.key === key) item.selected = false;
+         }
+         render();
+         const replacement = document.querySelector('.saved-items button') || $('choices').querySelector('input,button') || $('action');
+         replacement.focus();
+         $('result').textContent = 'Removed ' + name + '.';
+         return;
+       }
+       (nextRow?.querySelector('button') || fields.querySelector('input[required]') || $('action')).focus();
+       $('result').textContent = 'Removed ' + name + '.';
+       delete $('result').dataset.state;
+     };
+     row.append(remove);
+     listing.append(row);
+   }
+   $('action').after(listing);
+   blocked=!records.size && !done;
+   message='';
+   const input=(caption,placeholder)=>{
+     const label=document.createElement('label'), box=document.createElement('input');
+     label.textContent=caption;box.required=true;box.placeholder=placeholder;
+
+     label.append(box);fields.append(label);return box;
+   };
+   const save=(key,value)=>{
+     if(records.has(key)){ $('result').textContent='Already added.';return; }
+     records.set(key,value);verified.add(page);render();
+     $('choices').querySelector('input:not([hidden])')?.focus();
+   };
+   if(page==='hosts'){
+     action = 'Add host';
+     const target = input('SSH target', 'user@host');
+     const result = $('result');
+     const add = $('action');
+     const resetResult = () => {
+       result.textContent = '';
+       delete result.dataset.state;
+     };
+     target.oninput = resetResult;
+     target.onkeydown = event => {
+       if (event.key === 'Enter' && !add.disabled) add.click();
+     };
+     addEntry = async () => {
+       const ssh = target.value.trim();
+       if (!ssh) return;
+       if (records.has(ssh)) {
+         result.dataset.state = 'error';
+         result.textContent = 'Host already added.';
+         return;
+       }
+       add.disabled = target.disabled = true;
+       add.textContent = 'Checking…';
+       resetResult();
+       result.textContent = 'Checking SSH and rnnr availability.';
+       try {
+         let host = await verifyTarget('host', ssh);
+         if (!target.isConnected) return;
+         if (host.value === ssh && host.missing === true) {
+           add.textContent = 'Installing…';
+           result.textContent = 'Installing and verifying the rnnr CLI.';
+           host = await verifyTarget('install-host', ssh);
+         }
+         if (host.value !== ssh || host.missing) throw new Error('Host verification failed.');
+       } catch (error) {
+         if (target.isConnected) {
+           result.dataset.state = 'error';
+           result.textContent = error.message;
+         }
+         return;
+       } finally {
+         if (target.isConnected) {
+           add.disabled = target.disabled = false;
+           add.textContent = action;
+           if (result.dataset.state === 'error') target.focus();
+         }
+       }
+       if (!target.isConnected) return;
+       save(ssh, ssh);
+     };
+   }else{
+     const modes = document.createElement('div');
+     modes.className = 'repo-modes';
+     const modeNames = {local:'Local checkout', clone:'Clone'};
+     for (const [mode, label] of Object.entries(modeNames)) {
+       const button = document.createElement('button');
+       button.textContent = label;
+       button.setAttribute('aria-pressed', String(repoDraft.mode === mode));
+       button.onclick = () => {
+         repoDraft.mode = mode;
+         render();
+         $('choices').querySelector('[aria-pressed="true"]').focus();
+       };
+       modes.append(button);
+     }
+     fields.append(modes);
+     const source = repoDraft.mode;
+     const isLocal = source === 'local';
+     const available = repoDraft.found.filter(item => !records.has(item.key));
+     const pending = () => available.filter(item => item.selected);
+     beforeContinue = () => {
+       for (const item of pending()) {
+         records.set(item.key, item.name);
+         item.selected = false;
+       }
+       if (records.size) verified.add(page);
+     };
+     blocked = !records.size && !done && !pending().length;
+
+     let request = 0;
+     async function checkRepository(operation, value, add) {
+       const current = ++request;
+       const active = () => modes.isConnected && request === current;
+       const originalLabel = add.textContent;
+       add.disabled = true;
+       add.textContent = operation === 'folder' ? 'Discovering…' : 'Checking…';
+       $('result').textContent = '';
+       delete $('result').dataset.state;
+       try {
+         const result = await verifyTarget(operation, value);
+         if (!active() || result.cancelled) return;
+         if (operation === 'folder' && Array.isArray(result.paths)) {
+           if (!Array.isArray(result.paths) || typeof result.folder !== 'string' ||
+               !result.paths.every(path => typeof path === 'string' && path.startsWith('/'))) {
+             throw new Error('Directory verification failed.');
+           }
+           repoDraft.local = '';
+           if (!result.paths.length) {
+             repoDraft.found = []; render();
+             $('result').textContent = 'No Git repositories found.';
+             return;
+           }
+           const prefix = result.folder.slice(0, result.folder.lastIndexOf('/') + 1);
+           repoDraft.found = result.paths.map(key => ({
+             key, name:key.slice(prefix.length), selected:!records.has(key)
+           }));
+           render();
+           if (result.paths.every(key => records.has(key))) $('result').textContent = 'All repositories in this folder are already added.';
+         } else {
+           if (typeof result.value !== 'string' || !result.value ||
+               (operation === 'remote' ? result.value !== value : !result.value.startsWith('/'))) {
+             throw new Error('Repository verification failed.');
+           }
+           if (!records.has(result.value)) repoDraft[source] = '';
+           save(result.value, result.value);
+         }
+       } catch (error) {
+         if (active()) {
+           $('result').dataset.state = 'error';
+           $('result').textContent = error.message;
+         }
+       } finally {
+         if (active()) {
+           add.disabled = false;
+           add.textContent = originalLabel;
+           afterRender?.();
+         }
+       }
+     }
+     if (isLocal) {
+       const path = input('', '/path/to/folder');
+       path.required = false;
+       path.setAttribute('aria-label', 'Folder path');
+       path.value = repoDraft.local;
+       const entry = document.createElement('div');
+       entry.className = 'folder-entry';
+       const choose = document.createElement('button');
+       choose.type = 'button';
+       const updateLabel = () => { choose.textContent = path.value.trim() ? 'Discover repositories' : 'Discover repositories…'; };
+       path.oninput = () => {
+         ++request;
+         repoDraft.local = path.value;
+         choose.disabled = false;
+         updateLabel();
+         $('result').textContent = '';
+       };
+       choose.onclick = () => checkRepository('folder', path.value.trim(), choose);
+       path.onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); choose.click(); } };
+       updateLabel();
+       entry.append(path.parentElement, choose);
+       fields.append(entry);
+       action = '';
+     } else {
+       const url = input('Repository', 'https://github.com/owner/repo.git');
+       url.value = repoDraft.clone;
+       action = 'Check out repository';
+       url.oninput = () => {
+         ++request;
+         repoDraft.clone = url.value;
+         $('action').disabled = false;
+         $('action').textContent = action;
+         $('result').textContent = '';
+       };
+       addEntry = () => checkRepository('remote', url.value.trim(), $('action'));
+     }
+     if (isLocal && available.length) {
+       const results = document.createElement('div');
+       results.className = 'scan-results';
+       const tools = document.createElement('div');
+       tools.className = 'scan-tools';
+       const heading = document.createElement('h2');
+       heading.textContent = 'Discovered repositories';
+       const selectionActions = document.createElement('div');
+       selectionActions.className = 'scan-tools-actions';
+       tools.append(heading, selectionActions);
+       results.append(tools);
+       const checkboxes = new Map();
+       function syncSelection() {
+         const count = pending().length;
+         $('action').textContent = count ? 'Add selected repositories (' + count + ')' : 'Add selected repositories';
+         $('action').disabled = !count;
+         $('next').disabled = !count && !records.size && !verified.has(page);
+         for (const [item, box] of checkboxes) {
+           box.checked = item.selected;
+         }
+       }
+       for (const caption of ['Select all','Clear']) {
+         const button = document.createElement('button');
+         button.textContent = caption;
+         button.onclick = () => {
+           for (const item of available) item.selected = caption === 'Select all';
+           syncSelection();
+         };
+         selectionActions.append(button);
+       }
+       for (const item of available) {
+         const label = document.createElement('label');
+         const box = document.createElement('input');
+         box.type = 'checkbox';
+         box.checked = item.selected;
+         box.onchange = () => { item.selected = box.checked; syncSelection(); };
+         checkboxes.set(item, box);
+         label.className = 'repo-row';
+         box.setAttribute('aria-label', item.name);
+         label.append(repositoryIdentity(item.name), box);
+         results.append(label);
+       }
+       fields.append(results);
+       afterRender = syncSelection;
+       addEntry = () => { beforeContinue(); render(); };
+     }
+   }
+ }
  if(page==='features'&&selected.has('login')&&mode==='Permission denied'&&!verified.has('login')){action='Review in Login Items';message='Open at login is waiting for approval.'}
- $('result').textContent=message;$('action').textContent=action;
+ $('result').textContent=message;$('action').textContent=action;$('action').disabled=false;
+ const checklist = $('agent-checklist');
+ checklist.hidden = !isAgent;
+ checklist.replaceChildren();
+ if (isAgent) {
+   const checks = [[agentName, page === 'codex' ? codexInstalled : !missing, 'Installed', 'Not installed'], ['rnnr connection', done, 'Connected', 'Not connected']];
+   for (const [label, ok, success, pending] of checks) {
+     const row = document.createElement('li');
+     const status = document.createElement('span');
+     if (ok !== null) status.dataset.ok = String(ok);
+     status.textContent = ok === null ? (checkingCodex ? 'Checking…' : 'Unknown') : ok ? success : pending;
+     row.append(label, status);
+     checklist.append(row);
+   }
+ }
  $('action').onclick=()=>{
+   for(const input of $('choices').querySelectorAll('input[required]')) if(!input.reportValidity())return;
+   if(addEntry){addEntry();return;}
+   if(page==='codex'){
+     if(codexState==='signIn' && $('scenario').value !== 'Detect Codex on this Mac') phase.codex='signedIn';
+     checkCodex(action==='Install Codex CLI' ? 'install' : action==='Update Integration' ? 'migrate' : 'detect');
+     return;
+   }
    if(page==='features')verified.add('login');
    else if(action===s.settings)phase[page]='settings';
    else if(action==='Set Up Helper')phase[page]='pending';
    else if(action.startsWith('Install ')||mode==='Sign-in needed'&&!state)phase[page]='installed';
    else if(mode!=='Helper unavailable'||page!=='helper')verified.add(page);
-   skipped.delete(page);render()
+   render()
  };
- $('back').disabled=idx===0;$('skip').hidden=!s.choice||done;
+ $('back').disabled=idx===0 || (page==='codex' && codexState==='installing');$('skip').disabled=page==='codex' && codexState==='installing';$('skip').hidden=!s.choice||done||lastAgent;
+ $('continue-reason').textContent = continueReason;
+ if (continueReason) $('next').setAttribute('aria-describedby', 'continue-reason');
+ else $('next').removeAttribute('aria-describedby');
  $('next').disabled=blocked;$('next').textContent=page==='finish'?'Open '+app:'Continue';
+ afterRender?.();
+ $('next').onclick = () => {
+   if (page === 'finish') {
+     document.querySelector('aside').hidden = true;
+     document.querySelector('footer').hidden = true;
+     document.querySelector('h1').textContent = 'Running sessions';
+     $('body').textContent = 'No running sessions.';
+     $('result').textContent = '';
+     return;
+   }
+   beforeContinue?.();
+   move(1);
+ };
 }
-$('back').onclick=()=>move(-1);$('skip').onclick=()=>{skipped.add(page);move(1)};
-$('next').onclick=()=>{if(page==='finish'){
- document.querySelector('aside').hidden=true;document.querySelector('footer').hidden=true;
- document.querySelector('header').textContent='rnnr';document.querySelector('h1').textContent='Running sessions';
- $('body').textContent='No detached sessions right now.';$('result').textContent='';
- }else move(1)};
+$('back').onclick=()=>move(-1);$('skip').onclick=()=>move(1);
+if (window.parent !== window) document.querySelector('#tools a').hidden = true;
+window.addEventListener('focus', () => {
+ if (page === 'codex' && $('scenario').value === 'Detect Codex on this Mac' && ['missing','signIn'].includes(codexState)) checkCodex();
+});
 $('scenario').onchange=reset;$('reset').onclick=reset;reset();
 </script></html>

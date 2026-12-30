@@ -29,6 +29,16 @@ Extend the hotkey controls and preserve existing filter/sort choices. Add CLI
 flags only when the user explicitly requests flags or noninteractive control.
 Follow the resume picker section of DESIGN.md for refresh, active filters,
 legend order, spacing, and the status and pull-request columns.
+
+Prioritize simple UI flows with the fewest useful screens and actions. Keep the
+information needed for one task together; do not add a submenu merely to separate
+a few related fields. For example, show the originating session, worktree, worker
+task ID and request ID directly in request details, not on an Identifiers page.
+Use spacing and concise labels before introducing navigation. Add a separate
+screen only for a distinct task or substantial optional content, and explain the
+user benefit. Simplicity must not hide useful identity, state, errors or actions.
+Follow the existing workflow editor's layout and interaction patterns rather than
+inventing a new presentation for each screen.
 Before changing a public command, read [the command and terminal contract](ui/README.md)
 and [the command inventory](ui/command-contract.json). Classify every new command
 and conditional mode; compatibility aliases inherit the canonical entry. Use
@@ -37,8 +47,8 @@ profile for interactive behavior. Update the inventory, help, examples, and
 contract tests with the implementation. Lists and status are read-only and must never open a picker or an automatic
 update prompt. The approved `t eval runs list` terminal mode is the sole picker
 exception: it shares targetless `show`'s read-only picker; JSON and redirected
-lists stay static. Run
-`python3 scripts/lint_cli.py` to check these rules.
+lists stay static. Validate these rules with
+`python3 scripts/lint_cli.py` at the validation timing described below.
 
 Keep public commands in noun/verb families, with nested resources before verbs
 when a family has multiple resources. For example, use `t workflow list`
@@ -55,7 +65,8 @@ the user's browser. Reuse the shared session picker for
 interactive issue selection; allow multiple independent issues to be selected,
 but never start a second live owner for one issue. Do not add a bare `t issue`
 target form or a new public single-word command except the reviewed `t share`
-context handoff command, the reviewed `t ideate` private-idea menu, and the reviewed `t move` alias for `t session move`.
+context handoff, `t ideate` private-idea menu, `t move` alias for `t session move`,
+and `t models` library.
 Run `python3 scripts/lint_cli.py`
 after CLI changes; CI enforces this command contract.
 Command-group help must show repository argument positions and explain inference
@@ -97,6 +108,15 @@ same smoke selection before pushing; pre-conflict evidence is invalid. A failing
 smoke run blocks the push. Do not bypass the hook or substitute broad local
 regression runs. See [CI validation](docs/ci.md) for setup and retained evidence.
 
+For CLI changes, implement the feature directly in `t` in the session worktree
+so the user can `cd` there and try the actual command. Give the exact worktree
+directory and relevant `t` invocation when handing over for review. Do not
+substitute a standalone HTML prototype or simulated preview script for the
+implemented command, or require planning-preview approval before implementation,
+unless the user explicitly requests that workflow. Let the user launch the
+command themselves. When the user requests local review, keep the changes local
+until they approve proceeding to publication.
+
 When ready, commit, validate, push, and open a PR to `main`. Immediately enable squash
 auto-merge with `gh pr merge <number> --auto --squash`. Verify state,
 autoMergeRequest, mergeable, and mergeStateStatus; resolve conflicts and monitor CI
@@ -105,6 +125,16 @@ repo to install canonical main locally, even when the previous install used
 Homebrew or a release. If the installed command predates this syntax, bootstrap
 with `./bin/t system update --local .`. Verify the installed `t --version` matches
 canonical main. Do not leave a ready PR for manual merge.
+
+Validation timing follows the resolved workflow and explicit task instructions.
+When it selects **On PR CI**, leave routine test, lint, coverage and compilation
+suites to PR CI; do not run them locally during planning, previews, imports or
+implementation, or add a local full-suite gate before opening the PR. The commands
+below specify required checks, not an instruction to run them locally or early.
+In that mode, run a local check only when the user requests it or a specific repository rule
+explicitly requires local execution at that point; state that reason before running
+it. Keep preview approval independent of validation. After opening the PR, monitor
+required CI and resolve failures before merge.
 
 Run Bash shellcheck and `zsh -n` for changed shell files. Compile bin/t to `/tmp`,
 not the checkout. Preserve coverage.

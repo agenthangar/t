@@ -1302,3 +1302,22 @@ def test_private_supervisor_owner_keeps_conflict_guards(handoff, target, tmp_pat
             with pytest.raises(ValueError, match='in this worktree' if scope == 'same' else 'selected Codex conversation'):
                 handoff.assert_released(None, SID, str(target['cwd']), probe, **options(target))
         assert handoff._lock_held(str(actual_lock))
+
+
+@pytest.mark.parametrize('wrong_identity', [False, True])
+def test_compressed_rollout_preserves_exact_native_preflight(handoff, target, wrong_identity):
+    if wrong_identity:
+        target['rollout'].write_text(json.dumps({'type': 'session_meta', 'payload': {
+            'id': OTHER, 'cwd': str(target['cwd']), 'cli_version': '0.160.0'}}) + '\n')
+    compressed = Path(str(target['rollout']) + '.zst')
+    subprocess.run(['zstd', '-q', '-f', str(target['rollout']), '-o', str(compressed)], check=True)
+    original = compressed.read_bytes()
+    target['rollout'].unlink()
+    run, calls = process_table()
+    if wrong_identity:
+        with pytest.raises(ValueError, match='another thread'):
+            handoff.assert_released(None, SID, str(target['cwd']), run, **options(target))
+    else:
+        handoff.assert_released(None, SID, str(target['cwd']), run, **options(target))
+    assert compressed.read_bytes() == original
+    assert not target['rollout'].exists()

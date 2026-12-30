@@ -26,22 +26,29 @@ def build():
     if sys.platform != "darwin":
         raise SystemExit("rnnr requires macOS 13 or later and the Swift toolchain.")
 
-    arches = ["--arch", "arm64", "--arch", "x86_64"]
     version = subprocess.check_output(["git", "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*"], cwd=ROOT, text=True).strip().removeprefix("v")
     version = os.environ.get("RNNR_VERSION", version)
     if not re.fullmatch(r"0\.[0-9]+\.[0-9]+", version):
         raise ValueError("Expected a pre-1.0 patch version")
-    run("swift", "build", *arches, "-c", "release", "--product", "RnnrApp")
-    binary_dir = Path(subprocess.check_output(
-        ["swift", "build", *arches, "-c", "release", "--show-bin-path"], cwd=APP, text=True,
-    ).strip())
+    # The multi-arch SwiftPM path depends on Xcode's xcbuild. Build the
+    # slices independently so the Command Line Tools are sufficient too.
+    slices = []
+    for arch in ("arm64", "x86_64"):
+        options = ["--triple", f"{arch}-apple-macosx13.0", "-c", "release"]
+        run("swift", "build", *options, "--product", "RnnrApp")
+        binary_dir = Path(subprocess.check_output(
+            ["swift", "build", *options, "--show-bin-path"], cwd=APP, text=True,
+        ).strip())
+        slices.append(binary_dir / "RnnrApp")
 
     with tempfile.TemporaryDirectory(dir=BUILD) as folder:
         bundle = Path(folder) / "rnnr.app"
         contents = bundle / "Contents"
         (contents / "MacOS").mkdir(parents=True)
         (contents / "Resources").mkdir()
-        shutil.copy2(binary_dir / "RnnrApp", contents / "MacOS" / "RnnrApp")
+        executable = contents / "MacOS" / "RnnrApp"
+        run("/usr/bin/lipo", "-create", *slices, "-output", executable)
+        executable.chmod(0o755)
         for image in ("fox-31.png", "agent-codex.png", "agent-claude.png"):
             shutil.copy2(APP / "Resources" / image, contents / "Resources" / image)
         shutil.copy2(APP / "terminal.zsh", contents / "Resources" / "terminal.zsh")

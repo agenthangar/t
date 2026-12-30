@@ -19,6 +19,7 @@ from urllib.parse import quote
 import runpy
 from pathlib import Path
 _spinner = runpy.run_path(str(Path(__file__).with_name("t_progress.py")))["spinner"]
+_TRANSCRIPT_IO = runpy.run_path(str(Path(__file__).with_name('t_transcript_io.py')))
 
 
 _RETRY = "Retry: t session resume."
@@ -116,10 +117,11 @@ def _verify_rollout(rollout, sid, cwd):
     """The chosen saved history must still name this exact conversation/root."""
     if not rollout or not os.path.isabs(rollout):
         raise ValueError("the selected Codex rollout path is missing")
+    rollout = _TRANSCRIPT_IO['resolve_transcript'](rollout)
     info = os.lstat(rollout)
     if not stat.S_ISREG(info.st_mode):
         raise ValueError("the selected Codex rollout is not a regular file")
-    with open(rollout, encoding="utf-8") as handle:
+    with _TRANSCRIPT_IO['open_transcript'](rollout) as handle:
         first = json.loads(handle.readline())
     payload = first.get("payload") if isinstance(first, dict) else None
     if (not isinstance(first, dict) or first.get("type") != "session_meta"
@@ -171,6 +173,7 @@ def _lock_dir(codex_home):
 
 def _rollout_cwd(path, sid, *, exact=True):
     """Read one bounded identity record, checking the opened file's identity."""
+    path = str(_TRANSCRIPT_IO['resolve_transcript'](path))
     before = os.lstat(path)
     if not stat.S_ISREG(before.st_mode):
         raise ValueError("an unindexed Codex rollout is not a regular file")
@@ -180,8 +183,12 @@ def _rollout_cwd(path, sid, *, exact=True):
         if (not stat.S_ISREG(opened.st_mode)
                 or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)):
             raise ValueError("an unindexed Codex rollout changed during inspection")
-        with os.fdopen(fd, encoding="utf-8", closefd=False) as handle:
-            first = handle.readline(1024 * 1024 + 1)
+        if path.endswith('.zst'):
+            with _TRANSCRIPT_IO['open_transcript'](path) as handle:
+                first = handle.readline(1024 * 1024 + 1)
+        else:
+            with os.fdopen(fd, encoding="utf-8", closefd=False) as handle:
+                first = handle.readline(1024 * 1024 + 1)
         if len(first) > 1024 * 1024:
             raise ValueError("an unindexed Codex rollout has oversized identity metadata")
         record = json.loads(first)
@@ -659,7 +666,7 @@ def _archived_released(codex_home, sid, cwd, rollout, run):
     if (len(rows) != 1 or rows[0][0] != sid or not isinstance(rows[0][1], str)
             or os.path.realpath(rows[0][1]) != os.path.realpath(cwd)
             or rows[0][2] != 1 or not isinstance(rows[0][3], str)
-            or os.path.realpath(rows[0][3]) != os.path.realpath(rollout)):
+            or os.path.realpath(_TRANSCRIPT_IO['resolve_transcript'](rows[0][3])) != os.path.realpath(rollout)):
         return False
     before = os.lstat(rollout)
     if not stat.S_ISREG(before.st_mode):

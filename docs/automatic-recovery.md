@@ -12,7 +12,7 @@ the updater restores the previous registration.
 `t system recovery run` lists tracked sessions still marked open on this host.
 Tracking starts with managed launches after recovery is enabled. The worker also
 adopts verified running sessions in existing t slots. Saved history alone does
-not enroll a session. Return opens a live or holding pane or resumes the exact
+not enroll a session. Return opens a live session or resumes the exact
 saved conversation. Tab selects several. The three status markers are Open pane,
 Status unknown and Restoring.
 
@@ -75,12 +75,12 @@ manual native resume establishes a new session generation.
 
 Existing sessions are enrolled conservatively when enabled. They can be restored
 without a new prompt when their launch settings can be recovered exactly; they
-need a subsequent managed launch for full lifecycle observation. Each verified
-numbered slot with unknown launch settings gets its own detached holding pane.
-After login, run `t open` to browse these slots or `t open <repo> <slot>` to
-attach directly. The pane shows the conversation ID, agent, workspace, and the
-saved task title and last turn when available. Choose Resume conversation to launch the exact conversation with current agent
-defaults and wait for input, or dismiss just that slot. Discarded workspaces and conflicting owners appear in recovery status.
+need a subsequent managed launch for full lifecycle observation. For a verified numbered slot with incomplete launch settings, recovery opens the
+exact saved conversation using current agent defaults and waits for input. Existing
+holding panes resume in place, including when opened with `t open REPO SLOT`.
+Recovery checks local and reachable owners and consults recorded ownership for
+offline peers. An unavailable ownership check retries in the background. Conflicts
+and missing workspaces appear in recovery status.
 Missing lifecycle evidence
 never authorizes automatic continuation. Codex profile, remote-server, OSS, and other
 unsupported invocation modes still launch normally without automatic supervision.

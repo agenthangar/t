@@ -437,7 +437,8 @@ def test_picker_stage_requires_a_complete_rebuilt_snapshot(t_mod, tmp_path, monk
             t_mod._resume_picker_stage(*args)
         assert not (tmp_path / 'all').exists()
     assert (tmp_path / 'history').read_text() == 'saved row\n'
-    assert (tmp_path / 'live').read_text() == raw.removesuffix('\textra') + '\n'
+    # Keep the extra model and last-turn fields available to the formatter.
+    assert (tmp_path / 'live').read_text() == raw + '\n'
 
 
 @pytest.mark.parametrize('choice', ['skip', None])
@@ -501,3 +502,116 @@ def test_settled_picker_accepts_work_revision_without_rebuilding_other_columns(t
     assert calls == [[], ['resume', 'catalog']]
     displayed[15] = 'complete'
     assert source.read_text() == '\t'.join(displayed) + '\n'
+
+
+@pytest.mark.parametrize('changed', [False, True])
+def test_observer_publishes_rows_and_header_in_one_action(t_mod, monkeypatch, tmp_path, changed):
+    (tmp_path / 'discovery-status').write_text('{}')
+    (tmp_path / 'source').write_text('old row\n')
+    requests = []
+
+    def stage(snapshot):
+        (snapshot / 'source').write_text('new row\n' if changed else 'old row\n')
+
+    class Picker:
+        deadline = 0
+
+        def request(self, action):
+            requests.append(action)
+            assert action.startswith('execute-silent(T_PICKER_ADOPT=1')
+            if changed:
+                assert action.index('transform-header(') < action.index('reload-sync(')
+            else:
+                assert 'reload-sync(' not in action
+            assert action.index('" current') < action.index('observed/ready') < action.index('transform-header(')
+            t_mod._resume_picker_adopt(tmp_path)
+            (tmp_path / 'observed/ready').touch()
+
+    monkeypatch.delenv('T_PICKER_CLEAR_MARKS', raising=False)
+    t_mod._resume_picker_update(tmp_path, Picker(), {'hosts': []}, stage)
+    assert len(requests) == 1
+    assert (tmp_path / 'source').read_text() == ('new row\n' if changed else 'old row\n')
+    assert not (tmp_path / 'observed').exists()
+
+
+@pytest.mark.parametrize('outcome', ['dropped', 'query-changed', 'rows-changed'])
+def test_background_focus_retry_requires_the_same_results(t_mod, monkeypatch, outcome):
+    """The legacy picker may acknowledge a focus request and then discard it."""
+    monkeypatch.setenv('T_PICKER_UNIFIED', '1')
+    monkeypatch.syspath_prepend(str(REPO_ROOT / 'libexec'))
+    rows = [{'text': item} for item in ('New Task', 'Second Task', 'First Task')]
+    before = dict(query='Task', position=1, matches=rows[1:], selected=[rows[1]])
+    posted = []
+
+    class Picker:
+        reads = 0
+
+        def request(self, action=None):
+            if action is not None:
+                posted.append(action)
+                return
+            self.reads += 1
+            assert self.reads < 50, 'lost focus action was never retried'
+            state = dict(query='Task', position=2 if len(posted) > 1 else 1, matches=rows,
+                         selected=[rows[1]], totalCount=3, reading=False)
+            if posted and outcome == 'query-changed':
+                state['query'] = 'Another task'
+            if posted and outcome == 'rows-changed':
+                state['matches'] = rows[::-1]
+            return state
+
+    t_mod._resume_restore_marks(Picker(), before, 'New Task\nSecond Task\nFirst Task\n',
+                                lambda row: row, {})
+    assert posted == ['pos(2)+select+pos(3)'] + (['pos(3)'] if outcome == 'dropped' else [])
+
+
+def test_unified_refresh_restores_reordered_focus_without_blocking_input(t_mod, monkeypatch, tmp_path):
+    monkeypatch.setenv('T_PICKER_UNIFIED', '1')
+    monkeypatch.setenv('T_PICKER_TRACK', 'track-current+')
+    first, second = ('\t'.join(['api', slot, 'sid' + slot, '/api', '-', title, 'here', 'api', '-', 'codex'])
+                     for slot, title in [('3', 'First'), ('4', 'Second')])
+    before, after = [first, second], [second, first]
+    for name in ('all', 'source'):
+        (tmp_path / name).write_text('\n'.join(before) + '\n')
+    (tmp_path / 'discovery-status').write_text('{}')
+    actions = []
+
+    def stage(snapshot):
+        (snapshot / 'source').write_text('\n'.join(after) + '\n')
+
+    class Picker:
+        def request(self, action=None):
+            if action is None:
+                rows = after if actions else before
+                return dict(query='', position=1 if len(actions) == 1 else 0, selected=[], matches=[{'text': row} for row in rows],
+                            reading=False, totalCount=len(rows))
+            actions.append(action)
+            if 'reload-sync' in action:
+                assert action.index('observed/focus') < action.index('T_PICKER_ADOPT=1')
+                # The user moved to the second row after the initial HTTP read.
+                (tmp_path / 'observed/focus').write_text(second)
+                t_mod._resume_picker_adopt(tmp_path)
+                (tmp_path / 'current').write_text((tmp_path / 'source').read_text())
+                (tmp_path / 'observed/ready').touch()
+
+    t_mod._resume_picker_update(tmp_path, Picker(), {}, stage)
+    assert 'track-current' not in actions[0]
+    assert actions[1:] == ['pos(1)']
+
+
+def test_host_health_refresh_reconciles_marks_without_reloading(t_mod, monkeypatch, tmp_path):
+    monkeypatch.setenv('T_PICKER_UNIFIED', '1')
+    (tmp_path / 'discovery-status').write_text('{}')
+    original = '[["api", "5", "saved", "/fixture", "-", "codex"]]'
+    (tmp_path / 'marked.json').write_text(original)
+
+    class Picker:
+        def request(self, action):
+            assert 'reload-sync(' not in action
+            t_mod._resume_picker_adopt(tmp_path)
+            (tmp_path / 'observed/ready').touch()
+
+    t_mod._resume_picker_update(tmp_path, Picker(), {'hosts': []})
+    assert (tmp_path / 'marked.json').read_text() == original
+    assert (tmp_path / 'marks-reload').exists()
+    assert not (tmp_path / 'observed').exists()

@@ -335,6 +335,9 @@ def test_mcp_search_and_detail_only_managed_chats(t_mod, managed, agent, tmp_pat
     managed.write(home / 'private.json', json.dumps(archive(agent)))
     records = t_mod._mcp_records()
     assert [item['sid'] for item in records if item['agent'] in AGENTS] == [SID]
+    snapshot = t_mod._index_update(managed.path_for(agent, SID), str(tmp_path / 'index'))
+    assert snapshot == next(item for item in records if item['agent'] == agent)
+    assert t_mod._index_update(home / 'private.json', str(tmp_path / 'index')) is None
     ctx = dict(recs=records, live={}, idle=[], now=records[0]['mtime'],
                cache_root=str(tmp_path / 'cache'), this_sid=SID)
     found = t_mod._tool_find(cfg, ctx, dict(query='check diff', repo='api'))['results']

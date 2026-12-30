@@ -68,7 +68,7 @@ args = sys.argv[1:]
 if '-p' in args and not set(args[args.index('-p') + 1].split(',')) <= allowed:
     sys.exit(1)
 p = subprocess.run([REAL_PS, *args], capture_output=True, text=True)
-if '-Axo' in args:
+if '-Axo' in args or '-A' in args:
     print('\\n'.join(line for line in p.stdout.splitlines() if line.split() and line.split()[0] in allowed))
 else:
     sys.stdout.write(p.stdout)
@@ -139,7 +139,7 @@ int main(int argc, char **argv) {
                     else:
                         raise RuntimeError('synthetic agent did not render')
                     pids = set(run([wrapper, 'list-panes', '-a', '-F', '#{pane_pid}'], env=env, cwd=base).stdout.split())
-                    processes = subprocess.check_output([real_ps, '-Axo', 'pid=,ppid=,comm='], text=True)
+                    processes = subprocess.check_output([real_ps, '-A', '-o', 'pid=,ppid=,comm='], text=True)
                     # Include children if tmux retains a shell above the native fixture.
                     changed = True
                     while changed:

@@ -438,11 +438,29 @@ def test_dependency_paths_cover_native_worker_mcp_and_source_inputs(cache, tmp_p
     paths = set(cache.dependency_paths('codex', repo))
     assert ROOT / 'libexec/t_launch_policy.py' in paths
     assert Path(os.environ['XDG_CONFIG_HOME']) / 't/workflow.json' in paths
+    assert Path(os.environ['XDG_CONFIG_HOME']) / 't/workflow-state.json' in paths
     assert Path(os.environ['XDG_CONFIG_HOME']) / 't/local-worker.json' in paths
     assert Path(os.environ['CODEX_HOME']) / 'AGENTS.override.md' in paths
     assert Path(os.environ['CODEX_HOME']) / 'config.toml' in paths
     assert Path(os.environ['CLAUDE_CONFIG_DIR']) / 'CLAUDE.md' in paths
     assert repo / '.codex/config.toml' in paths
+
+
+def test_global_switch_invalidates_a_cached_launch(cache, tmp_path):
+    workflow = runpy.run_path(str(ROOT / 'libexec/t_workflow.py'))
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    config = workflow['config_path']()
+    config.parent.mkdir(parents=True)
+    config.write_text(workflow['encode'](workflow['defaults']()))
+    assert '--model' in cache.resolve('codex', repo)['args']
+    assert cache.resolve('codex', repo)['cached']
+    state = workflow['global_state_path']()
+    state.write_text('{"enabled":false}')
+    disabled = cache.resolve('codex', repo)
+    assert not disabled['cached'] and '--model' not in disabled['args']
+    state.write_text('{"enabled":true}')
+    assert '--model' in cache.resolve('codex', repo)['args']
 
 
 def test_fingerprint_tracks_symlink_target_and_dangling_transitions(cache, tmp_path):

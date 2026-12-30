@@ -57,7 +57,7 @@ t() {
         case ${2:-} in
           open|move|resume|list|ls|status|start|close|restart|push|pop|history|cd|read|view-plan|search|goal|locate|create|clone|add|show|edit|remove|delete|rm|default|run|invoke|stop|setup|onboard|local|workflow|init|apply|check|login|install|trust|integrate|update|diagnose|advisories) label+=" $2" ;;
         esac ;;
-      open|ls|list|kill|restart|push|pop|resume|history|cd|beam|move|read|plan|find|app|on|setup|install|login|trust|update|doctor|help|share|ideate|checkout|new|instructions|permissions|config) label+=" $1" ;;
+      open|ls|list|kill|restart|push|pop|resume|history|cd|beam|move|read|plan|find|app|on|setup|install|login|trust|update|doctor|help|share|ideate|checkout|new|instructions|permissions|config|models) label+=" $1" ;;
     esac
     if [[ $1 == runners && $2 == runs ]]; then
       label+=" runs"
@@ -146,6 +146,8 @@ _t_dispatch() {
   elif [[ $verb == agent ]]; then
     shell_verb=
     [[ $action == install ]] && { shell_verb=install; shell_args=("${@:3}"); }
+  elif [[ $verb == models ]]; then
+    command t "$@"; return
   elif [[ $verb == system ]]; then
     shell_verb=
     case $action in
@@ -221,6 +223,12 @@ _t_dispatch() {
         ( $verb == agent && $action == install && ${shell_args[1]} == --status ) ]]; then
     check_update=
   fi
+  local _T_OPEN_OFFLINE=0
+  if [[ $shell_verb == open && -z $machine_output && -t 0 && -t 1 ]] &&
+      python3 "$T_HOME/libexec/t_session_discovery.py" __network-blocked; then
+    _T_OPEN_OFFLINE=1
+    check_update=
+  fi
   if [[ -n $check_update && -z $machine_output && -o interactive && -t 0 && -t 1 && -t 2 \
         && -z ${CI:-} && -z ${CLAUDECODE:-} && -z ${CODEX_THREAD_ID:-} \
         && -z ${T_NO_UPDATE_CHECK:-} && ${T_UPDATE_PROMPTED:-} != $$ ]]; then
@@ -238,7 +246,7 @@ _t_dispatch() {
   case "$shell_verb" in
     open)   _t_open "${shell_args[@]}" ;;           # → _t_dev (local / -r or auto-detect remote attach / -f / fg adopt)
     pop)    _t_pop "${shell_args[@]}" ;;            # → cd + claude -r in THIS terminal
-    resume) _t_resume "${shell_args[@]}" ;;         # → revive a dead slot's chat (rebuilds a reaped worktree; --fg → here)
+    resume) _t_resume_entry "${shell_args[@]}" ;;
     push)   _t_push "${shell_args[@]}" ;;           # → sentinel handoff; claude() wrapper spawns post-exit
     find)   _t_find "${shell_args[@]}" ;;           # → rank/pick then cd + claude -r here
     cd)     _t_cd "${shell_args[@]}" ;;             # → cd THIS shell into a slot's worktree
@@ -422,6 +430,21 @@ _t_open() {
 }
 
 _t_open_impl() {
+  if (( ${@[(Ie)--last]} || ${@[(Ie)--days]} )) || [[ -n ${(M)@:#--days=*} ]]; then
+    local -a history_args
+    local -x T_REMOTE_QUERY_LOCAL=${T_REMOTE_QUERY_LOCAL:-0}
+    local history_arg
+    for history_arg in "$@"; do
+      case $history_arg in
+        -l|--local|--here) T_REMOTE_QUERY_LOCAL=1 ;;
+        --attached) ;;
+        --new|new|--force|--codex|--claude|--opencode|--aider) print -u2 't open: use --last and --days with existing conversations'; return 2 ;;
+        *) history_args+=("$history_arg") ;;
+      esac
+    done
+    _T_OPEN_HISTORY=1 _t_resume_entry "${history_args[@]}"
+    return $?
+  fi
   local -a a rest mode_pos; local arg want_host= has_host= host= remote= isnew= local_only= app= cli= cli_intent= include_attached=
   for arg in "$@"; do
     if [[ -n $want_host ]]; then host=$arg; want_host=; continue; fi
@@ -522,11 +545,29 @@ _t_open_impl() {
       esac
     done
     if [[ -n $picker_ok ]]; then
-      [[ -n $picker_repo || -n $picker_all ]] || picker_repo=$(_t_infer_repo)
       if [[ -n $local_only && -n $remote ]]; then
         print -u2 -- 't open: --local/--here and -r/--remote are mutually exclusive'
         return 2
       fi
+      if [[ ${_T_OPEN_OFFLINE:-0} == 1 && -z $remote && $T_SESSION_SOURCE != remote && $T_SESSION_SOURCE != host:* ]]; then
+        local_only=1
+        picker_remote=
+      fi
+      if [[ -z $remote && ( -z $include_attached || ${_T_OPEN_OFFLINE:-0} == 1 ) ]]; then
+        local -x T_REMOTE_QUERY_LOCAL=${T_REMOTE_QUERY_LOCAL:-0}
+        [[ -z $local_only ]] || T_REMOTE_QUERY_LOCAL=1
+        local -x T_PICKER_OFFLINE=0
+        if [[ ${_T_OPEN_OFFLINE:-0} == 1 && $T_REMOTE_QUERY_LOCAL == 1 ]]; then
+          T_PICKER_OFFLINE=1
+        fi
+        if [[ -n $picker_repo ]]; then
+          _T_UNIFIED_REQUEST=1 _t_resume "$picker_repo"
+        else
+          _T_UNIFIED_REQUEST=1 _t_resume --all
+        fi
+        return $?
+      fi
+      [[ -n $picker_repo || -n $picker_all ]] || picker_repo=$(_t_infer_repo)
       _t_open_picker "$picker_repo" "$picker_remote" "$app" "$cli" "$include_attached" "" "$remote"; picker_rc=$?
       if (( picker_rc == 3 )); then
         _t_open_new_local "$picker_repo"
@@ -587,7 +628,25 @@ _t_open_impl() {
     return
   fi
   local _T_OPEN_REPO_ARGUMENT=1
+  local -x T_OPEN_CHOOSE_SAVED=0
+  if [[ -z $remote && -z $isnew && -z $cli_intent && -t 0 && -t 1 ]] && command -v fzf >/dev/null; then
+    T_OPEN_CHOOSE_SAVED=1
+  fi
   _t_dev "${a[@]}"
+}
+
+_t_resume_entry() {
+  local arg
+  for arg in "$@"; do
+    case $arg in
+      --host|--host=*|-f|--fg|-r|--remote) _t_resume "$@"; return $? ;;
+    esac
+  done
+  if [[ -t 0 && -t 1 ]] && command -v fzf >/dev/null 2>&1; then
+    _T_UNIFIED_REQUEST=1 _t_resume "$@"
+  else
+    _t_resume "$@"
+  fi
 }
 
 # Ctrl-N chooses a fresh local destination explicitly, independently of the
@@ -608,13 +667,20 @@ _t_open_new_local() {
   fi
   [[ -n ${DEV_REPOS[$repo]:-} && -d ${DEV_REPOS[$repo]} ]] || return 1
   local _T_OPEN_REPO_ARGUMENT=1
-  _t_dev "$repo" new --local
+  if [[ ${_T_OPEN_OFFLINE:-0} == 1 ]]; then
+    _t_dev "$repo" new --local --codex
+  else
+    _t_dev "$repo" new --local
+  fi
 }
 
 # Complete current-session picker. Remote callers return 2 with no candidates; 3
 # for an explicit new-session request. Cancellation/failure must not start work.
 _t_open_picker() {
   local _T_OPEN_NOTICE_FILE picker_result
+  # The picker captures discovery stdout. Opt in before that redirection.
+  local -x T_OPEN_DISCOVERY_PROGRESS=0
+  [[ -t 0 && -t 1 && -t 2 ]] && T_OPEN_DISCOVERY_PROGRESS=1
   _T_OPEN_NOTICE_FILE=$(mktemp "${TMPDIR:-/tmp}/t-open-discovery.XXXXXX") || return 1
   {
     _t_open_picker_impl "$@"; picker_result=$?
@@ -625,7 +691,7 @@ _t_open_picker() {
     fi
     return $picker_result
   } always {
-    rm -f -- "$_T_OPEN_NOTICE_FILE" "$_T_OPEN_NOTICE_FILE.owners"
+    rm -f -- "$_T_OPEN_NOTICE_FILE" "$_T_OPEN_NOTICE_FILE.owners" "$_T_OPEN_NOTICE_FILE.status" "$_T_OPEN_NOTICE_FILE.display"
   }
 }
 
@@ -651,10 +717,10 @@ _t_open_picker_impl() {
     (( inventory_rc == 0 )) || return 1
     format_args=(--remote)
   elif [[ -n $remote ]]; then
-    rows=$(_t_discovery_rows --open --notice-file "$_T_OPEN_NOTICE_FILE" "${cache_scope[@]}" --details) || return $?
+    rows=$(COLUMNS=${COLUMNS:-80} _t_discovery_rows --open --notice-file "$_T_OPEN_NOTICE_FILE" --render-picker "${cache_scope[@]}" --details) || return $?
     format_args=(--remote)
   else
-    rows=$(_t_discovery_rows --open --notice-file "$_T_OPEN_NOTICE_FILE" "${cache_scope[@]}" --local --unprefixed --details) || return $?
+    rows=$(COLUMNS=${COLUMNS:-80} _t_discovery_rows --open --notice-file "$_T_OPEN_NOTICE_FILE" --render-picker "${cache_scope[@]}" --local --unprefixed --details) || return $?
     rows=$(print -r -- "$rows" | awk 'NF {print "local\t" $0}')
   fi
   for row in "${(@f)rows}"; do
@@ -669,19 +735,23 @@ _t_open_picker_impl() {
   done
   if (( $#candidates == 0 )); then
     [[ -z $6 ]] || return 2
-    # A verified local inventory may be empty while enrichment is still busy.
-    # Keep its picker open to receive the first ready slot.
-    if [[ -s $_T_OPEN_NOTICE_FILE && ( ! -s $_T_OPEN_NOTICE_FILE.owners || $(<"$_T_OPEN_NOTICE_FILE.owners") == null ) ]]; then
+    # Live browsing can start before the cache has verified any local owners.
+    if [[ -s $_T_OPEN_NOTICE_FILE && ! -s $_T_OPEN_NOTICE_FILE.status &&
+          ( ! -s $_T_OPEN_NOTICE_FILE.owners || $(<"$_T_OPEN_NOTICE_FILE.owners") == null ) ]]; then
       print -u2 't open: discovery is incomplete; no session was started'
       return 1
     fi
   fi
   [[ -n $repo ]] && format_args+=(--repo)
-  rows=$(print -rl -- "${candidates[@]}" | T_OPEN_OWNERS="$_T_OPEN_NOTICE_FILE.owners" COLUMNS=${COLUMNS:-80} python3 "$T_HOME/bin/t" __session-picker-rows --compact --header --last-turn "${format_args[@]}") || return 1
+  if [[ -f $_T_OPEN_NOTICE_FILE.display && ${T_DISCOVERY_COLLECTOR:-} != 1 ]]; then
+    rows=$(<"$_T_OPEN_NOTICE_FILE.display")
+  else
+    rows=$(print -rl -- "${candidates[@]}" | T_OPEN_OWNERS="$_T_OPEN_NOTICE_FILE.owners" COLUMNS=${COLUMNS:-80} python3 "$T_HOME/bin/t" __session-picker-rows --compact --header --last-turn "${format_args[@]}") || return 1
+  fi
   [[ -n $rows || $#candidates == 0 ]] || return 1
   local columns=${rows%%$'\n'*}
   rows=${rows#*$'\n'}
-  [[ -n $columns ]] || columns='SESSION  WORKING ON  LAST TURN'
+  [[ -n $columns ]] || columns='STATUS   SESSION  WORKING ON  LAST TURN'
   # Filter from raw ownership fields, then match stable host/session identities.
   local -A hidden
   for row in "${candidates[@]}"; do
@@ -698,30 +768,18 @@ _t_open_picker_impl() {
   filtered="${(F)visible}"
   # A foreground callback retains this invocation's configuration and guarded
   # close functions without running interactive shell startup or exit hooks.
-  local action_dir action_name picker_rc
+  local action_dir picker_rc
   action_dir=$(mktemp -d "${TMPDIR:-/tmp}/t-open-action.XXXXXX") || return 1
   {
-    {
-      print -r -- 'emulate -LR zsh'
-      print -r -- "source ${(qq)T_HOME}/t.plugin.zsh"
-      for action_name in ${(k)parameters}; do
-        case $action_name in
-          DEV_*|REMOTE_HOSTS|T_*|_T_*) typeset -p "$action_name" 2>/dev/null ;;
-        esac
-      done
-      for action_name in ${(k)functions}; do
-        case $action_name in
-          _dev_*|_t_*|_term_*|_stat_*|tmux|ssh) functions "$action_name" ;;
-        esac
-      done
-      print -r -- '_dev_kill_selected "$1"'
-    } > "$action_dir/close.zsh"
+    _t_picker_close_script "$action_dir/close.zsh" _dev_kill_selected || return $?
     local new_session=1 observe_open=''
     [[ -z $6 && -f $_T_OPEN_NOTICE_FILE.owners ]] && observe_open=local
+    [[ ! -s $_T_OPEN_NOTICE_FILE.status ]] || discovery_status=$(<"$_T_OPEN_NOTICE_FILE.status")
     # Explicit remote callers have their own fresh-session routing. A remote
     # browse must never turn Ctrl-N into a local launch on the calling machine.
     [[ -z $6 && -z $7 ]] || new_session=
     selected=$(T_OPEN_OBSERVE="$observe_open" T_OPEN_REPO="$repo" T_OPEN_REMOTE="$remote" T_PICKER_NEW_SESSION="$new_session" T_PICKER_KILL_CALLBACK="$action_dir/close.zsh" T_PICKER_NOTICE="$(<"$_T_OPEN_NOTICE_FILE")" \
+      T_PICKER_DISCOVERY_STATUS="$discovery_status" \
       T_PICKER_SOURCE_ROWS="${(F)candidates}" T_PICKER_COLUMNS="$columns" T_PICKER_SESSION_FILTERS=open \
       _t_fzf_filtered "$filtered" "$rows" open unattached \
       "" "$include_attached" --prompt="open ${repo:+$repo }> " --with-nth=5,4)
@@ -737,6 +795,25 @@ _t_open_picker_impl() {
   (( picker_rc == 0 )) || return $picker_rc
   [[ -n $selected ]] || return 130
   _t_open_selected "$selected" "$app" "$cli"
+}
+
+_t_picker_close_script() {
+  local callback=$1 handler=$2 action_name
+  {
+    print -r -- 'emulate -LR zsh'
+    print -r -- "source ${(qq)T_HOME}/t.plugin.zsh"
+    for action_name in ${(k)parameters}; do
+      case $action_name in
+        DEV_*|REMOTE_HOSTS|T_*|_T_*) typeset -p "$action_name" 2>/dev/null ;;
+      esac
+    done
+    for action_name in ${(k)functions}; do
+      case $action_name in
+        _dev_*|_t_*|_term_*|_stat_*|tmux|ssh) functions "$action_name" ;;
+      esac
+    done
+    print -r -- "${(q)handler} \"\$1\""
+  } > "$callback"
 }
 
 # The Python list handler already resolved scope and discovered this snapshot.
@@ -908,7 +985,7 @@ _t_beam_xlate() {
 # key for `on`), and slot/flags after. Pulls live from the ${(k)DEV_REPOS} /
 # ${(k)REMOTE_HOSTS} arrays so it stays current with ${T_LOCAL_RC}.
 _t() {
-  local -a nouns=(session move issue share ideate idea remote repo cursor hosts agentcore workflow runners eval config mcp profile policy agent system login help)
+  local -a nouns=(session move issue share ideate idea remote repo cursor hosts agentcore workflow runners eval config models mcp profile policy agent system login version help)
   if (( CURRENT == 2 )); then
     _describe -t nouns 't command group' nouns
     return
@@ -1019,6 +1096,7 @@ _t() {
     return
   fi
   case $group in
+    models) actions=(ls usage) ;;
     mcp) actions=(list ls status install uninstall) ;;
     remote) actions=(open move resume kill) ;;
     session) actions=(open list ls close restart push pop resume cd move read view-plan search goal recovery) ;;
@@ -1263,7 +1341,7 @@ _t() {
         local -a flags=(-h --help)
         [[ $action == (open|close|move|resume) ]] && flags+=(--repo --source -a --all)
         case $action in
-          open) flags+=(-w --wait --new --fg --cli -l --local --here -r --remote --host --codex --claude --opencode --aider --ori --force -y --yes) ;;
+          open) flags+=(-w --wait --new --days --last --fg --cli -l --local --here -r --remote --host --codex --claude --opencode --aider --ori --force -y --yes) ;;
           close) flags+=(-y --yes -r --remote -w --wait) ;;
           read) flags+=(-d --dump -n --tail) ;;
           view-plan) flags+=(-a --all) ;;
@@ -1340,6 +1418,13 @@ _t() {
       else _files -/; fi ;;
     policy/check|policy/apply)
       _values 'flag' --defaults -h --help ;;
+    models/ls|models/usage)
+      if [[ ${words[CURRENT-1]} == --days ]]; then _values 'days' 7 30 90
+      elif [[ ${words[CURRENT-1]} == --provider ]]; then _message 'provider name'
+      elif [[ ${words[CURRENT]} == -* ]]; then
+        if [[ $action == usage ]]; then _values 'flag' --days --provider --json -h --help
+        else _values 'flag' -a --all --provider --json -h --help; fi
+      else _message 'model ID (usage only; omit to browse)'; fi ;;
     system/usage)
       if (( CURRENT == first )); then _values 'usage action' list ls show
       elif [[ ${words[CURRENT]} == -* ]]; then _values 'flag' --json -h --help

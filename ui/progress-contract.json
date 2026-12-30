@@ -14,14 +14,77 @@
     ["libexec/t_eval_cli.py", "select_run", "m['list_runs']"],
     ["libexec/t_eval_cli.py", "command", "m['list_runs']"],
     ["libexec/t_history.py", "HistoryCommand.execute", "self.records"],
+    ["libexec/t_history.py", "HistoryCommand.resume", "self.launch_claims"],
     ["libexec/t_ideate.py", "list_ideas", "root.glob"],
     ["libexec/t_issue.py", "IssueCommand.list_issues", "self.issues"],
-    ["libexec/t_managed_agent.py", "launch", "prepare_opencode"],
-    ["libexec/t_managed_agent.py", "launch", "change_source"],
     ["libexec/t_recovery_picker.py", "command", "refresh"],
     ["libexec/t_session_discovery.py", "bounded_snapshot", "discover"]
   ],
   "exceptions": {
+    "libexec/t_core.py:Core._run_shell:subprocess.run": {
+      "kind": "protocol",
+      "reason": "The desktop bridge returns a single JSON result. Its client displays progress while the bounded action runs."
+    },
+    "libexec/t_workflow_sessions.py:_processes:subprocess.run": {
+      "kind": "protocol",
+      "reason": "Validate identity in bounded batches for session metadata and hooks without writing to the caller\u2019s protocol stream."
+    },
+    "libexec/t_transcript_io.py:open_transcript:subprocess.Popen": {
+      "kind": "protocol",
+      "reason": "Streaming decompression supplies a file-like input to the enclosing history reader. Progress belongs to that reader."
+    },
+    "libexec/t_session_discovery.py:_legacy_list_scan:subprocess.run": {
+      "kind": "phase",
+      "reason": "The bounded discovery phase already owns progress while collecting the fallback inventory from older peers."
+    },
+    "libexec/t_session_appearance.py:refresh_pr_status:time.sleep": {
+      "kind": "background",
+      "reason": "The detached status observer waits between PR refreshes for a verified owner."
+    },
+    "libexec/t_session_appearance.py:start_pr_status:subprocess.Popen": {
+      "kind": "background",
+      "reason": "The pane helper detaches a status observer with no foreground terminal and does not wait for its completion."
+    },
+    "libexec/t_session_appearance.py:start_background:subprocess.Popen": {
+      "kind": "background",
+      "reason": "The pane helper detaches a status observer with no foreground terminal and does not wait for its completion."
+    },
+    "libexec/t_background_terminals.py:monitor:time.sleep": {
+      "kind": "background",
+      "reason": "A detached status observer checks terminal counts until the verified owner exits."
+    },
+    "libexec/t_auto_recovery.py::time.sleep": {
+      "kind": "background",
+      "reason": "The previous worker holds its managed pane while the migration worker checks the recorded generation."
+    },
+    "bin/t:_RailUI._popup_escape.byte:select.select": {
+      "kind": "protocol",
+      "reason": "Distinguishes an escape key from a mouse or arrow sequence during a bounded input read inside the active popup."
+    },
+    "bin/t:_workflow_cli_local_test:subprocess.run": {
+      "kind": "passthrough",
+      "reason": "The user-confirmed CLI test runs with inherited terminal streams after the picker restores the terminal."
+    },
+    "libexec/t_picker_viewport.py:model_relay:select.select": {
+      "kind": "passthrough",
+      "reason": "The live picker event loop polls terminal input and PTY output in forty-millisecond steps, forwarding fzf rendering and handling resize/paste events. A second progress renderer would corrupt the picker screen."
+    },
+    "libexec/t_picker_viewport.py:model_relay:subprocess.Popen": {
+      "kind": "passthrough",
+      "reason": "Starts the shared interactive fzf picker on its controlled PTY; fzf owns terminal input and rendering until selection or cancellation, with relay cleanup restoring the outer terminal."
+    },
+    "libexec/t_picker_viewport.py:model_relay.update:time.sleep": {
+      "kind": "protocol",
+      "reason": "Five-millisecond polls confirm the exact viewport reload and restored focus/mark identities within the picker API deadline. The existing fzf screen owns rendering while its PTY output continues draining."
+    },
+    "libexec/t_picker_viewport.py:model_relay.synchronize:time.sleep": {
+      "kind": "protocol",
+      "reason": "Five-millisecond polls await the native input acknowledgement and settled canonical rows under the input and picker API deadlines. The active fzf screen supplies the interaction; an added spinner would overwrite it."
+    },
+    "libexec/t_picker_viewport.py:model_relay.drain:select.select": {
+      "kind": "passthrough",
+      "reason": "The live fzf PTY drain polls output at ten-millisecond intervals during native input and reload barriers, keeping the picker responsive without another terminal renderer."
+    },
     "libexec/t_rnnr.py:install:subprocess.run": {
       "kind": "passthrough",
       "reason": "Homebrew inherits the terminal for its cask download, installation progress and authentication prompts."
@@ -106,6 +169,10 @@
       "kind": "passthrough",
       "reason": "The shared column-value picker owns terminal input and rendering until selection or cancellation."
     },
+    "libexec/t_model_library.py:pick:subprocess.run": {
+      "kind": "passthrough",
+      "reason": "The interactive model library picker owns terminal input and rendering until a model action is selected or the picker closes."
+    },
     "libexec/t_picker_viewport.py:search:subprocess.run": {
       "kind": "protocol",
       "reason": "The active resume picker delegates canonical-row matching to the shared noninteractive fzf matcher and captures its output. The existing picker owns terminal rendering; a competing spinner would corrupt it."
@@ -114,9 +181,13 @@
       "kind": "passthrough",
       "reason": "The live fzf PTY drain polls output at ten-millisecond intervals during native input and reload barriers, keeping the picker responsive without another terminal renderer."
     },
-    "libexec/t_picker_viewport.py:relay.synchronize:select.select": {
+    "libexec/t_picker_viewport.py:model_relay.synchronize:select.select": {
       "kind": "protocol",
       "reason": "The live terminal input barrier waits for PTY writability in ten-millisecond steps within its five-second deadline. fzf retains visible terminal ownership throughout synchronization."
+    },
+    "libexec/t_picker_viewport.py:wait_for_focus:time.sleep": {
+      "kind": "protocol",
+      "reason": "The active fzf screen owns the terminal. Five-millisecond polls confirm the cursor position during a reload or mark repair within the existing picker request deadline."
     },
     "libexec/t_picker_viewport.py:relay.synchronize:time.sleep": {
       "kind": "protocol",
@@ -246,6 +317,30 @@
       "kind": "passthrough",
       "reason": "Explicit interactive gh install/login owns the terminal."
     },
+    "libexec/t_session_inference.py:resolve_activity:subprocess.run": {
+      "kind": "background",
+      "reason": "Optional worker attribution discovers the local tmux socket without owning the terminal."
+    },
+    "libexec/t_session_inference.py:call:subprocess.Popen": {
+      "kind": "passthrough",
+      "reason": "The selected native Codex client owns the replacement pane and its progress display."
+    },
+    "libexec/t_session_inference.py:main:subprocess.run": {
+      "kind": "background",
+      "reason": "Session attachment resolves the exact pane before spawning its detached status observer."
+    },
+    "libexec/t_session_inference.py:main:subprocess.Popen": {
+      "kind": "background",
+      "reason": "Starts a detached usage observer without waiting for inference."
+    },
+    "libexec/t_session_inference.py:main:time.sleep": {
+      "kind": "background",
+      "reason": "The detached observer waits for the exact new conversation to acquire its native thread ID."
+    },
+    "libexec/t_session_inference.py:main:subprocess.call": {
+      "kind": "passthrough",
+      "reason": "The tmux popup owns the interactive model and token menu."
+    },
     "libexec/t_recovery.py:run:subprocess.run": {
       "kind": "protocol",
       "reason": "Recovery helper subprocesses run in the recovery control protocol."
@@ -310,6 +405,10 @@
       "kind": "passthrough",
       "reason": "The configured terminal editor owns input and rendering until it exits."
     },
+    "libexec/t_managed_agent.py:launch:subprocess.Popen": {
+      "kind": "passthrough",
+      "reason": "The native OpenCode or Aider client owns the foreground terminal, including Aider's interactive continuation."
+    },
     "libexec/t_local_setup.py:setup:subprocess.run": {
       "kind": "passthrough",
       "reason": "Reviewed installers, model downloads, and MCP registration stream their own progress to the restored terminal."
@@ -338,7 +437,7 @@
       "kind": "protocol",
       "reason": "Repository selector normalization and completion read only local Git config with a two-second bound; diagnostics or progress would corrupt completion, read-only and machine output."
     },
-    "libexec/t_workflow_sync.py::subprocess.Popen": {
+    "libexec/t_workflow_sync.py:schedule_retry:subprocess.Popen": {
       "kind": "background",
       "reason": "SessionStart launches a detached try-lock retry worker and never waits for runtime or SSH reconciliation."
     },
@@ -401,6 +500,10 @@
     "libexec/t_picker_close.py:start_update:subprocess.Popen": {
       "kind": "background",
       "reason": "Starts a short-lived cached-view updater; it cannot contact fzf until the foreground action returns, and the picker owns its cleanup and rendering."
+    },
+    "libexec/t_picker_close.py:keys:subprocess.Popen": {
+      "kind": "background",
+      "reason": "All keys cancellation starts a bounded fzf abort request after terminal handoff; the picker owns the worker cleanup and rendering."
     },
     "libexec/t_local_models.py:probe:subprocess.run": {
       "kind": "protocol",
@@ -557,38 +660,6 @@
     "libexec/t_lifecycle.py:verify_ready:time.sleep": {
       "kind": "protocol",
       "reason": "Bounded native-writer readiness probe inside the lifecycle protocol worker; shell controller owns progress."
-    },
-    "libexec/t_opencode_inference.py:peer:select.select": {
-      "kind": "protocol",
-      "reason": "Private stdio handshake waits up to 15 seconds for a chat request or EOF. Terminal output would corrupt the protocol."
-    },
-    "libexec/t_opencode_inference.py:peer.disconnected:select.select": {
-      "kind": "background",
-      "reason": "The peer cancellation thread observes stdin EOF during a managed request. The native client owns feedback."
-    },
-    "libexec/t_opencode_inference.py:exchange:subprocess.Popen": {
-      "kind": "protocol",
-      "reason": "Launch a single local or SSH peer. The model chooser displays a spinner and OpenCode owns progress during requests."
-    },
-    "libexec/t_opencode_inference.py:exchange.monitor:select.select": {
-      "kind": "background",
-      "reason": "Observe the native HTTP client disconnect without interrupting OpenCode terminal output."
-    },
-    "libexec/t_managed_agent.py:opencode:subprocess.run": {
-      "kind": "protocol",
-      "reason": "Capture native session JSON for startup, transfer and periodic snapshots. Startup owns its spinner and snapshots must stay silent while OpenCode controls the terminal."
-    },
-    "libexec/t_managed_agent.py:change_source:subprocess.run": {
-      "kind": "phase",
-      "reason": "The bounded database path probe runs inside the shared session preparation spinner."
-    },
-    "libexec/t_managed_agent.py:wait_released:time.sleep": {
-      "kind": "protocol",
-      "reason": "The lifecycle controller owns progress while its private worker waits for the writer lock and final snapshot."
-    },
-    "libexec/t_managed_agent.py:launch:subprocess.Popen": {
-      "kind": "passthrough",
-      "reason": "The native client owns the terminal from launch through interactive input, including Aider's return to the chat after an issue prompt."
     },
     "libexec/t_local_status.py:tmux:subprocess.run": {
       "kind": "protocol",
@@ -778,7 +849,7 @@
       "kind": "protocol",
       "reason": "Bounded read-only Git identity lookup for native hook and JSON context output."
     },
-    "libexec/t_workflow.py:save:subprocess.Popen": {
+    "libexec/t_workflow.py:refresh_sessions:subprocess.Popen": {
       "kind": "background",
       "reason": "Refreshes registered tmux status rows in a detached process after publishing workflow settings."
     },
@@ -888,7 +959,7 @@
     },
     "bin/t:_resume_restore_marks:time.sleep": {
       "kind": "background",
-      "reason": "The picker observer waits within the listener deadline for fzf to publish replacement rows before further updates. Legacy fzf also restores marks."
+      "reason": "The picker observer waits within the listener deadline for legacy fzf to publish its replacement rows before restoring marks."
     },
     "libexec/t_session_models.py:run:subprocess.call": {
       "kind": "passthrough",
@@ -941,13 +1012,49 @@
     "libexec/t_picker_close.py:completed_rows:subprocess.run": {
       "kind": "background",
       "reason": "The active picker owns terminal feedback while its observer checks close eligibility."
+    },
+    "libexec/t_models.py:browse:subprocess.run": {
+      "kind": "passthrough",
+      "reason": "The shared fzf profile owns the terminal; no spinner may repaint during model navigation."
+    },
+    "libexec/t_picker_navigation.py:serve:time.sleep": {
+      "kind": "background",
+      "reason": "The picker-owned navigation worker waits on its private event queue and close handoff while fzf owns terminal rendering."
+    },
+    "libexec/t_picker_navigation.py:start:subprocess.Popen": {
+      "kind": "background",
+      "reason": "Starts one invocation-owned navigation worker; the picker exit trap stops it and removes its private queue."
+    },
+    "libexec/t_picker_navigation.py:wait_view:time.sleep": {
+      "kind": "background",
+      "reason": "Bounded picker-owned wait for fzf to finish the cached reload; native input and terminal rendering remain owned by fzf."
+    },
+    "libexec/t_picker_navigation.py:NavigationPicker.request:time.sleep": {
+      "kind": "background",
+      "reason": "Picker-owned navigation waits while a native terminal handoff owns input; the enclosing picker owns process cleanup."
+    },
+    "libexec/t_opencode_inference.py:peer:select.select": {
+      "kind": "protocol",
+      "reason": "Private stdio handshake waits up to 15 seconds for a chat request or EOF. Terminal output would corrupt the protocol."
+    },
+    "libexec/t_opencode_inference.py:peer.disconnected:select.select": {
+      "kind": "background",
+      "reason": "The peer cancellation thread observes stdin EOF during a managed request. The native client owns feedback."
+    },
+    "libexec/t_opencode_inference.py:exchange:subprocess.Popen": {
+      "kind": "protocol",
+      "reason": "Launch a single local or SSH peer. The model chooser displays a spinner and OpenCode owns progress during requests."
+    },
+    "libexec/t_opencode_inference.py:exchange.monitor:select.select": {
+      "kind": "background",
+      "reason": "Observe the native HTTP client disconnect without interrupting OpenCode terminal output."
     }
   },
   "shell": [
     {
       "file": "zsh/sessions.zsh",
       "required": [
-        "_t_with_progress \"Reading session details\" python3 \"$T_HOME/bin/t\" __cache-rows",
+        "_t_with_progress \"Loading sessions\" python3 \"$T_HOME/bin/t\" __cache-rows",
         "_t_with_progress 'Checking local sessions' _dev_session_rows_impl",
         "_t_with_progress 'Checking sessions and remote hosts' _dev_rows_all_impl",
         "_t_with_progress 'Waiting for the previous agent to exit' _t_wait_for_exit_impl",

@@ -180,6 +180,29 @@ def test_validation_requires_an_exact_opencode_scope(workflow, editor):
     assert workflow.reset_policy(workflow.effective(scope), 'inference', tool='opencode') == default
 
 
+@pytest.mark.parametrize('shared_first', [True, False])
+def test_shared_catalogue_keeps_inference_in_opencode_only(workflow, shared_first):
+    w = workflow
+    full = w.share_catalogue(w.defaults()) if shared_first else w.defaults()
+    scoped = w.action(w.tool_document(full, 'opencode'), 'add', 'studio')
+    policy = w.scoped(scoped, name='studio')
+    policy['opencode_inference'] = route()
+    scoped = w.update(scoped, policy, name='studio')
+    full = w.share_catalogue(w.with_tool_document(full, 'opencode', scoped))
+    for tool in w.TOOLS:
+        view = w.tool_document(full, tool)
+        actual = w.scoped(view, name='studio')
+        if tool == 'opencode':
+            assert actual['opencode_inference'] == route()
+        else:
+            assert 'opencode_inference' not in actual
+            assert route()['target_id'] not in w.encode(view)
+    view = w.tool_document(full, 'opencode')
+    policy = w.reset_policy(w.scoped(view, name='studio'), 'inference', tool='opencode')
+    saved = w.with_tool_document(full, 'opencode', w.update(view, policy, name='studio'))
+    assert 'opencode_inference' not in w.scoped(w.tool_document(saved, 'opencode'), name='studio')
+
+
 def test_sync_keeps_only_the_host_reference_and_requires_reconfirmation(sync, t_mod):
     w = sync.workflow()
     before = w['defaults']()

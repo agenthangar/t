@@ -1,8 +1,10 @@
 """Run a public session move between two disposable OpenSSH servers."""
 from contextlib import ExitStack
 from pathlib import Path
+import runpy
 import shlex
 import subprocess
+import tarfile
 import tempfile
 import uuid
 
@@ -18,6 +20,21 @@ def docker(*args, data=None, timeout=90):
     return result.stdout.decode().strip()
 
 
+def source_archive(archive):
+    # These hosts simulate the stable release below. Use its install surface
+    # even in a beta checkout, plus the two independent SSH test helpers.
+    helpers = runpy.run_path(str(ROOT / 'tests/_install_helpers.py'))
+    paths = set(helpers['runtime_assets']())
+    if (ROOT / '.git').exists():
+        pending = subprocess.check_output(
+            ['git', 'ls-files', '-o', '--exclude-standard', '-z', '--', 'libexec/*.py'], cwd=ROOT)
+        paths.update(name.decode() for name in pending.split(b'\0') if name)
+    paths.update(('tests/ssh/seed_thread.py', 'tests/ssh/session_agent.c'))
+    with tarfile.open(archive, 'w') as bundle:
+        for name in sorted(paths):
+            bundle.add(ROOT / name, arcname=name, recursive=False)
+
+
 def main():
     tag = 't-session-ssh-e2e:local'
     docker('build', '-t', tag, str(ROOT / 'tests/ssh'), timeout=600)
@@ -27,13 +44,7 @@ def main():
         cleanup.callback(docker, 'network', 'rm', network)
         peers = {}
         archive = Path(scratch) / 'source.tar'
-        paths = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT)
-        # Include new CLI helpers and the test fixture when run before a commit.
-        paths += subprocess.check_output(['git', 'ls-files', '-o', '--exclude-standard', '-z', '--',
-                                          'libexec/*.py', 'tests/ssh'], cwd=ROOT)
-        with archive.open('wb') as stream:
-            subprocess.run(['tar', '-cf', '-', '--null', '-T', '-'], cwd=ROOT,
-                           input=paths, stdout=stream, check=True)
+        source_archive(archive)
         for peer in ('first', 'second'):
             name = network + '-' + peer
             docker('run', '-d', '--name', name, '--network', network, '--network-alias', peer, tag)
@@ -53,17 +64,11 @@ def main():
                 git config --global user.email test@example.invalid
             ''')
         public_keys = [docker('exec', name, 'cat', '/root/.ssh/id_ed25519.pub') for name in peers.values()]
-        # docker run -d can return well before ssh-keygen -A and sshd finish
-        # starting. Probe the listener, but trust only the container's own key.
-        known_hosts = []
-        for peer, name in peers.items():
-            key = docker('exec', name, 'sh', '-ec', '''
-                timeout 30 sh -c 'until ssh-keyscan -T 1 -t ed25519 127.0.0.1 >/dev/null 2>&1; do
-                    sleep 0.1
-                done' || { echo "Timed out waiting for sshd" >&2; exit 1; }
-                cat /etc/ssh/ssh_host_ed25519_key.pub
-            ''')
-            known_hosts.append(peer + ' ' + key)
+        # The container starts key generation in parallel with the install.
+        # Pin the key from inside the container only when sshd is listening.
+        probe = Path(__file__).with_name('host_key.py').read_bytes()
+        known_hosts = [peer + ' ' + docker('exec', '-i', name, 'python3', '-', data=probe, timeout=45)
+                       for peer, name in peers.items()]
         for peer, name in peers.items():
             def write(path, content):
                 docker('exec', '-i', name, 'sh', '-c', 'cat > "$1"', 'sh', path,

@@ -33,7 +33,7 @@ HOOK = REPO_ROOT / "bin" / "t-session-start"
 
 PS_STUB = r"""#!/bin/bash
 # ps -o comm= -p <pid> | ps -o ppid= -p <pid>, answered from $FAKE_PS ("pid ppid comm").
-# `ps -Axo pid,comm` (the whole table — what _dev_fg_pids enumerates over) is answered
+# `ps -A -o pid,comm` (the whole table — what _dev_fg_pids enumerates over) is answered
 # too. Only tests with FAKE_PS_SNAPSHOT opt in to a full snapshot; the rest
 # exercise the per-pid fallback.
 if [[ "$*" == "-A -o pid=,ppid=,comm=" ]]; then
@@ -45,8 +45,8 @@ if [[ "$1" == -ww ]]; then
   [[ -n "${FAKE_ARGS:-}" ]] && awk -v p="$pid" '$1==p {$1=""; print}' "$FAKE_ARGS"
   exit 0
 fi
-if [[ "$1" == -Axo ]]; then
-  [[ "$2" == pid,comm ]] && awk '{print $1, $3}' "$FAKE_PS"
+if [[ "$*" == "-A -o pid,comm" ]]; then
+  awk '{print $1, $3}' "$FAKE_PS"
   exit 0
 fi
 pid="${@: -1}"
@@ -99,7 +99,7 @@ def sandbox(tmp_path):
         **os.environ,
         "HOME": str(home),
         "XDG_CACHE_HOME": str(home / ".cache"), "T_LOCAL_RC": str(home / ".zshrc.local"),
-        "PATH": f"{bins}:{os.environ.get('PATH', '')}",
+        "PATH": f"{bins}:{REPO_ROOT / 'bin'}:{os.environ.get('PATH', '')}",
         "FAKE_PS": str(table),
         "TMUX_LOG": str(tmp_path / "tmux.log"),
     }
@@ -378,7 +378,7 @@ def zsh(tmp_path):
 
     def call(snippet, _tty=False, **extra):
         env = {"HOME": str(home), "XDG_CACHE_HOME": str(home / ".cache"), "T_LOCAL_RC": str(home / ".zshrc.local"),
-               "PATH": f"{bins}:{os.environ.get('PATH', '')}", "TERM": "dumb",
+               "PATH": f"{bins}:{REPO_ROOT / 'bin'}:{os.environ.get('PATH', '')}", "TERM": "dumb",
                "TMUX_TMPDIR": os.environ.get("TMUX_TMPDIR", "/tmp"), "T_RECOVERY_DISABLE": "1", "T_NO_AUTORELOAD": "1",
                "T_FRESH_REFRESH_DISABLE": "1",
                "T_DISCOVERY_COLLECTOR": os.environ.get("T_DISCOVERY_COLLECTOR", "1"),
@@ -2458,20 +2458,23 @@ def test_zsh_resume_picker_shows_the_display_column_for_every_row(zsh, tmp_path)
     _codex_home(zsh, [(SID, wt3, "Indexed task title", 100, 0, None),
                       ("aaaaaaaa-0000-0000-0000-00000000000b", wt3, "", 200, 0, None, SUBAGENT_SOURCE)])
     log = tmp_path / "fzf.log"
-    r = zsh("_t_resume api --live; echo rc=$?", _tty=True, FZF_LOG=str(log),
-            FAKE_SESSIONS="dev-api-4", FAKE_SESSION_PATH=f"{zsh.home}/code/.worktrees/api/4")
+    wt4 = zsh.home / "code/.worktrees/api/4"
+    wt4.mkdir(parents=True)
+    live = f"_dev_session_rows() {{ print -r -- '-\t{wt4}\tapi-4\tattached\tactive\tLive task\tclaude'; }}; "
+    r = zsh("stty rows 35 cols 145; " + live + "_t_resume api --live; echo rc=$?", _tty=True, FZF_LOG=str(log),
+            FAKE_SESSIONS='dev-api-4', FAKE_SESSION_PATH=str(wt4))
     assert "rc=130" in r.stdout.splitlines(), r.stdout                    # Esc cancels without spawning work
     rows = log.read_text().splitlines()
     assert len(rows) == 3, rows                                # the subagent thread adds no row
-    assert rows[0].split()[:5] == ["?", "-", "api", "3", ">_"] and "Indexed task title" in rows[0], rows
-    assert rows[1].split()[:5] == ["?", "-", "api", "3", "*"] and rows[1].endswith("fix the login bug"), rows
-    assert rows[2].split()[:6] == ["●", "?", "?", "api", "4", "*"], rows
+    assert rows[0].split()[:2] == ["·", "api-3"] and "Indexed task title" in rows[0] and '⬡' in rows[0], rows
+    assert rows[1].split()[:2] == ["·", "api-3"] and 'fix the login bug' in rows[1] and '✱' in rows[1], rows
+    assert '●' in rows[2] and 'api-4' in rows[2] and '✱' in rows[2], rows
     header = semantic_chrome((tmp_path / "fzf.log.header").read_text())
     for control in ("0 hidden", "Saved + attached", "Edit filters", "Last turn",
-                    "Next sort", "Pause sort", "Ctrl-B last closed"):
-        assert control in header
-    assert header.splitlines()[-1].split() == ["STATUS", "PRS", "REPO", "SLOT", "AGENT",
-                                               "LAST", "TURN", "TITLE"]
+                    "Next sort", "Pause sort", "Ctrl-B resume last closed"):
+        assert control in header, header
+    assert header.splitlines()[-1].split() == ["STATUS", "SESSION", "WORKING", "ON", "AGENT",
+                                               "LAST", "TURN", "PRS"]
 
 
 def test_zsh_resume_pick_revives_the_row_with_its_own_agent(zsh, tmp_path):
@@ -2525,12 +2528,12 @@ def test_zsh_resume_never_resumes_a_conversation_live_in_another_slot(zsh, tmp_p
             "_t_history_attach() { echo \"ATTACH $*\"; }; ")
     # explicit slot, no TTY: nothing dead to take → listed, and NO resume was sent
     r = zsh(live + "_t_resume api 3; echo rc=$?")
-    assert "rc=1" in r.stdout and re.search(r"\bapi\s+5\s+>_", r.stderr), (r.stdout, r.stderr)
+    assert "rc=1" in r.stdout and re.search(r"\bapi-5\s+.*⬡", r.stderr), (r.stdout, r.stderr)
     assert "send-keys" not in zsh.log.read_text()
     # Under a TTY even the sole live row waits for selection, then attaches
     # the OWNER's slot rather than starting a second conversation.
     r = zsh(live + "_t_resume api 3; echo rc=$?", _tty=True,
-            FZF_LOG=str(tmp_path / 'resume-picker.log'), FZF_PICK='>_')
+            FZF_LOG=str(tmp_path / 'resume-picker.log'), FZF_PICK='⬡')
     assert f"ATTACH api-5 {SID} {wt5} codex" in r.stdout and "send-keys" not in zsh.log.read_text(), r.stdout
     # scan mode: hidden like any live row, and counted
     r = zsh(live + "_t_resume api; echo rc=$?")
@@ -2582,6 +2585,34 @@ def test_fast_mode_reaches_new_tmux_and_foreground_launches(zsh, agent, fast, ar
     assert f'DEV_FAST[{agent}]={fast}' in r.stdout
     resume = f'{agent} resume saved-id --no-daemon' if agent == 'codex' else 'claude -r saved-id'
     assert f'respawn-pane -t %1 env SHELL_SESSIONS_DISABLE=1 zsh -lic setopt no_monitor no_notify; {resume}' in zsh.log.read_text()
+
+
+@pytest.mark.parametrize('custom,error,code', [
+    ('0', 'no server running on /tmp/default', 0),
+    ('1', 'no server running on /tmp/custom', 1),
+    ('1', 'no sessions', 0),
+    ('0', 'permission denied', 1),
+    ('1', '', 0),
+])
+def test_session_inventory_uses_one_socket_observation(zsh, custom, error, code):
+    result = zsh("""
+        tmux() {
+            [[ $1 == list-sessions ]] || return 1
+            print -r -- "$*" >> "$HOME/scans"
+            if [[ -n $SCAN_ERROR ]]; then
+                print -ru2 -- "$SCAN_ERROR"
+                return 1
+            fi
+        }
+        _dev_fg_rows() { :; }
+        _pr_state_flush() { :; }
+        _dev_session_rows_cli
+    """, T_DISCOVERY_CUSTOM_TMUX=custom, SCAN_ERROR=error)
+    assert result.returncode == code, result.stderr
+    assert result.stdout == ''
+    assert len((zsh.home / 'scans').read_text().splitlines()) == 1
+    if code:
+        assert error in result.stderr
 
 
 @pytest.mark.parametrize('live', [False, True])
@@ -2775,7 +2806,7 @@ def test_open_local_multi_picker(zsh, tmp_path, windows):
         printf 'sid3\t%s\tweb-3\tdetached\tactive\tOther repo\tcodex\n' "$HOME/code/web"
       }
       _dev_open_window() { print -r -- "WINDOW $*"; WINDOW_RESULT; }
-      t session open api --local
+      t session open api --local --attached
       print -r -- "rc=$?"
     '''.replace("WINDOW_RESULT", "return 0" if windows else "return 1")
     result = zsh(snippet, _tty=True, FZF_LOG=str(log), FAKE_HAS_SESSION="1")
@@ -2789,11 +2820,10 @@ def test_open_local_multi_picker(zsh, tmp_path, windows):
     assert "new-session" not in calls and "dev-web-3" not in calls
     args = semantic_chrome(log.read_text())
     assert "--multi" in args and "space:put" in args
-    for action in ("Enter open/Esc", "Tab ✓", "Ctrl-K kill"):
-        assert action in args, args
-    for control in ("Ctrl-F toggle", "Ctrl-X reset", "Ctrl-G agent"):
-        assert control in args
-    assert "Filters ON" in args and "unattached" in args
+    for binding in ("enter:", "esc:abort", "tab:toggle", "ctrl-k:", "ctrl-f:", "ctrl-x:", "ctrl-g:"):
+        assert binding in args, binding
+    assert "Sessions" in args and "Filter  Paused" in args and "Last turn" in args
+    assert "current-footer" in args
 
 
 def test_open_picker_cancel_does_not_create_session(zsh, tmp_path):

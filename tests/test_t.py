@@ -767,7 +767,8 @@ def test_parse_install_links_matches_the_real_install_sh(t_mod):
     root = os.path.dirname(os.path.dirname(os.path.abspath(t_mod.__file__)))
     with open(os.path.join(root, "install.sh")) as f:
         pairs = t_mod._parse_install_links(f.read())
-    assert len(pairs) == 9
+    assert len(pairs) == len(set(pairs)) == 10
+    assert ("bin/t-workflow-hook", "$HOME/bin/t-workflow-hook") in pairs
     assert ("bin/nosleep", "$HOME/bin/nosleep") in pairs
     assert ("bin/t-session-start", "$HOME/bin/t-session-start") in pairs
     assert ("bin/claude-stamp-tmux", "$HOME/bin/claude-stamp-tmux") in pairs
@@ -1010,7 +1011,7 @@ def test_header_lists_every_agent_always(t_mod):
     legend = t_mod._agent_legend()
     assert legend == "✱ claude · ⬡ codex · ◆ cursor · OC opencode · AD aider · OR ori"
     assert t_mod._header(st, "").endswith(" · " + legend)          # nothing on screen: still the full legend
-    assert "↻ merged, still in progress" in t_mod._header(st, "")
+    assert "↻ work in progress" in t_mod._header(st, "")
     h = t_mod._header(st, "/code/ff")
     assert " · " + legend in h and "(repo: ff" in h
 
@@ -1674,6 +1675,39 @@ def test_session_row_outside_any_repo(t_mod, tmp_path, monkeypatch):
 
 # ─── mcp: liveness ─────────────────────────────────────────────────────────────
 
+def test_live_rows_join_linux_child_to_its_pane(t_mod, tmp_path, monkeypatch):
+    cfg = _mcp_cfg(t_mod, tmp_path, monkeypatch)
+    registry = tmp_path / "agents"
+    registry.mkdir()
+    pid = os.getpid()
+    pane = pid + 1
+    (registry / str(pid)).write_text("test-sid\t/wt/financial-forecast/17\n")
+
+    def run(argv, **kwargs):
+        if argv[0] == "ps":
+            # procps rejects -Axo. The combined BSD and Unix flags lose the
+            # parent map and make the registered child look like a second owner.
+            if argv[1:] != ["-A", "-o", "pid=,ppid="]:
+                return _NS(stdout="", returncode=1)
+            return _NS(stdout=f" {pid} {pane}\n {pane} 1\n", returncode=0)
+        assert argv[0] == "tmux"
+        values = {"session_name": "dev-ff-17", "session_path": "/wt/financial-forecast/17",
+                  "?session_attached,attached,detached": "detached", "pane_pid": str(pane)}
+        if argv[1] == "show-environment":
+            return _NS(stdout="", returncode=1)
+        reply = argv[-1]
+        for name, value in values.items():
+            reply = reply.replace("#{" + name + "}", value)
+        return _NS(stdout=reply + "\n", returncode=0)
+
+    monkeypatch.setattr(t_mod.subprocess, "run", run)
+    rows = t_mod._live_rows(str(registry), str(tmp_path / "projects"))
+    live, idle = t_mod._live_index(*rows, cfg)
+    assert live["test-sid"]["slot"] == "ff-17"
+    assert live["test-sid"]["state"] == "detached"
+    assert not idle
+
+
 def test_live_index_joins_by_pid_ancestry(t_mod, tmp_path, monkeypatch):
     cfg = _mcp_cfg(t_mod, tmp_path, monkeypatch)
     tmux_rows = [("dev-ff-17", "/wt/financial-forecast/17", "attached"),
@@ -2255,14 +2289,14 @@ def test_double_dash_preserves_literal_help_argument(t_mod, monkeypatch):
 _INTERNAL_COMMANDS = ("session-rows", "land", "kill-owner", "new-land", "__resolve")
 
 
-@pytest.mark.parametrize("argv", [[], ["help"], ["-h"], ["--help"], ["version"], ["--bad-option"]])
+@pytest.mark.parametrize("argv", [[], ["help"], ["-h"], ["--help"], ["missing-verb"], ["--bad-option"]])
 def test_command_discovery_only_advertises_public_verbs(t_mod, capsys, monkeypatch, argv):
     monkeypatch.setattr(t_mod, "Config", lambda: pytest.fail("discovery loaded config"))
     if argv == ["--bad-option"]:
         with pytest.raises(SystemExit) as exc:
             t_mod.main(argv)
         assert exc.value.code == 2
-    elif argv == ["version"]:
+    elif argv == ["missing-verb"]:
         assert t_mod.main(argv) == 2
     else:
         assert t_mod.main(argv) == 0
@@ -2270,8 +2304,8 @@ def test_command_discovery_only_advertises_public_verbs(t_mod, capsys, monkeypat
     output = captured.out + captured.err
     for command in _INTERNAL_COMMANDS:
         assert command not in output
-    if argv == ["version"]:
-        assert "unknown command 'version'" in output
+    if argv == ["missing-verb"]:
+        assert "unknown command 'missing-verb'" in output
         choices = output.split("choose from ", 1)[1]
         assert "session," in choices and "system" in choices
     elif argv != ["--bad-option"]:
@@ -2341,7 +2375,7 @@ def test_list_columns_align_interface_model_and_context(t_mod, capsys, remote):
     lines = capsys.readouterr().out.splitlines()
     header = next(x for x in lines if 'STATUS' in x)
     body = next(x for x in lines if 'web-3' in x)
-    for heading, content in [('TOOL','⬡'),('MODELS','Lead model-test'),('SESSION','web-3'),('WORKING ON','Investigate')]:
+    for heading, content in [('AGENT','⬡'),('MODELS','Lead model-test'),('SESSION','web-3'),('WORKING ON','Investigate')]:
         assert header.index(heading) == body.index(content)
     assert 'Codex desktop workspace' not in body
     if not remote:

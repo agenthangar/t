@@ -6,6 +6,11 @@ RAM snapshots, refresh scheduling, incremental indexes and SQLite persistence.
 Command reads never scan transcripts, contact peers, or open the cache database.
 Live ownership checks before session actions remain uncached.
 
+MCP lists request only active records and use cached display fields when available.
+Search and detail read saved records in pages from the same cache generation.
+If the index changes between pages, the reader retries once. A second change
+reports the search as unavailable so callers never get mixed results.
+
 ## Saved-resume ownership checks
 
 After selection, saved resume uses a private ownership-only scan at each existing
@@ -50,22 +55,24 @@ Open and resume show retained results immediately, including while activity is
 refreshing or another peer has failed. The open picker incorporates newly observed local slots while preserving search,
 filters, marks, and focus. Each verified local selection carries its server and session ID. Incomplete views retain their warning and require selection.
 
-When the requested repository/host/slot/session scope has no eligible results
-and refresh is pending, session open, close, resume, move, list and slot history
-automatically observe one bounded refresh for up to 30 seconds. The automatic
-wait ends as soon as an observation contains eligible scoped results, even
+The `t session open` picker shows discovery status in its first frame, including
+for an empty scope, and updates as results arrive. When the requested scope has
+no eligible results and refresh is pending, close, resume, move, list and slot
+history observe one bounded refresh for up to 30 seconds. The automatic wait
+ends as soon as an observation contains eligible scoped results, even
 while another host or the local history catalog is still refreshing. This also applies
 to redirected output and history JSON. Available scoped results and settled
 empty/failure results return immediately. Explicit `--wait` starts or joins one request per selected host. It waits for
 those requests to complete or fail, including scans longer than 30 seconds.
-Local numbered slots use a foreground owner and transcript check for first-display
-details. The global history collector can continue independently. Ctrl-U requests
+Plain `t open` starts from the cached snapshot and checks local session details
+in the picker worker. Explicit `--wait` checks local details before display.
+The global history collector can continue independently. Ctrl-U requests
 another refresh in an active picker. Presentation-only filters use the displayed rows.
 
-Timeout or service loss retains the final available snapshot and incomplete notice;
-it never enters another waiting or retry rail. Incomplete emptiness never launches
-a new session. Ctrl-C returns 130 without cancelling shared work or resetting a
-host. Lists stay static and redirected waits never prompt. MCP and collectors
+Timeout or service loss retains the final available snapshot and incomplete notice.
+An empty picker requires an explicit action to start a session. Ctrl-C returns
+130 without cancelling shared work or resetting a host. Lists stay static and
+redirected waits never prompt. MCP and collectors
 remain immediate; ownership checks remain live and unaffected.
 
 If the service stops, views report its status and retain available rows. Manage

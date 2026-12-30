@@ -90,9 +90,10 @@ def test_issue_picker_uses_shared_multiselect_and_preserves_full_rows(tmp_path):
     assert "--with-nth=-1" in args
     assert "enter:accept,esc:abort,ctrl-c:abort,space:put,tab:toggle+down" in args
     assert "ctrl-/:toggle-preview" in args
-    assert 'ctrl-a:execute-silent(sh "$T_PICKER_TOGGLE" all)+reload-sync(cat "$T_PICKER_CURRENT")' in args
-    assert 'ctrl-f:execute-silent(sh "$T_PICKER_TOGGLE" default)+reload-sync(cat "$T_PICKER_CURRENT")' in args
-    assert 'transform-header(cat "$T_PICKER_CURRENT_HEADER")' in args
+    for key, action in [('ctrl-a', 'all'), ('ctrl-f', 'default')]:
+        binding = (f'{key}:execute-silent(sh "$T_PICKER_TOGGLE" {action})'
+                   '+transform-header(cat "$T_PICKER_CURRENT_HEADER")+reload-sync(cat "$T_PICKER_CURRENT")')
+        assert binding in args
     assert "--preview-window=hidden:wrap:down:40%" in args
     assert key_labels("Enter start · Esc · Tab mark ✓ · Ctrl-/ details") in (tmp_path / "default-header").read_text()
     assert key_labels("Open issues · Ctrl-A show all · Ctrl-F defaults · 1 hidden") in (tmp_path / "default-header").read_text()

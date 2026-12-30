@@ -135,6 +135,32 @@ def test_stage_and_runner_resets_are_scoped(workflow, t_mod):
     policy['runners'] = dict(copy.deepcopy(workflow.RUNNER_DEFAULT), timeout_seconds=42)
     policy['model_stages'] = ['planning']
     policy['stages_enabled'] = True
+    policy['stage_plan'] = {'workflow': ['planning']}
+    ui = ToolMenu(['stage_plan', 'reset', 'reset', 'back', 'back'])
+    t_mod._workflow_policy_menu(ui, cfg, vars(workflow), name='standard')
+    after = cfg._workflow_document['workflows']['standard']
+    assert after['planning'] == policy['planning']
+    assert workflow.stage_plan(after, 'workflow') == workflow.stage_plan(workflow.defaults()['workflows']['standard'], 'workflow')
+    assert after['model_stages'] == ['planning'] and after['stages_enabled']
+    assert after['behaviors'] == policy['behaviors']
+    t_mod._workflow_runners_menu(ToolMenu(['reset', 'back']), cfg, vars(workflow), name='standard')
+    assert 'runners' not in cfg._workflow_document['workflows']['standard']
+    default = workflow.reset_policy(after, 'inference')
+    assert 'inference' not in default
+    permission = dict(copy.deepcopy(workflow.DEFAULT), permissions={'codex': 'full', 'claude': 'manual'})
+    assert workflow.reset_policy(permission, 'permissions')['permissions'] == {'claude': 'manual'}
+    with pytest.raises(ValueError, match='reset scope'):
+        workflow.reset_policy(after, 'nope')
+
+
+def test_model_defaults_and_runner_resets_are_scoped(workflow, t_mod):
+    cfg = config(workflow)
+    policy = cfg._workflow_document['workflows']['standard']
+    policy['planning']['model'] = 'custom'
+    policy['behaviors'] = {'pr_review': 'skip'}
+    policy['runners'] = dict(copy.deepcopy(workflow.RUNNER_DEFAULT), timeout_seconds=42)
+    policy['model_stages'] = ['planning']
+    policy['stages_enabled'] = True
     menu = ToolMenu([('palette_stage', 'workflow', 'planning'), ('stage_model', 'planning'),
                      'reset', 'stages_enabled', ['__default__'], 'back'])
     t_mod._workflow_policy_menu(menu, cfg, vars(workflow), name='standard')
@@ -170,7 +196,7 @@ def test_grouped_workflow_viewport_and_reset_focus(workflow, t_mod, width, heigh
         assert sum(t_mod._term_rows(line, width) for line in plain) <= height
         assert any('▸' in line for line in plain)
     text = '\n'.join(t_mod._ANSI_RE.sub('', line) for frame in ui.frames for line in frame)
-    assert 'MODELS' in text and 'BEHAVIOR' in text and 'MANAGE' in text
+    assert 'STAGES' in text and 'BEHAVIOR' in text and 'MANAGE' in text
 
 
 @pytest.mark.parametrize('keys,expected', [(['j','j','j','j','space','enter'], ['default']),
@@ -217,7 +243,7 @@ def test_reset_review_shows_changes_and_keeps_transaction_baseline(workflow, t_m
     cfg._workflow_document['workflows']['standard']['behaviors'] = {'pr_review': 'skip', 'pr_merge': 'automatic'}
     cfg._workflow_initial = copy.deepcopy(cfg._workflow_document)
     monkeypatch.setattr(t_mod, '_workflow', lambda: vars(workflow))
-    t_mod._workflow_policy_menu(ToolMenu(['behaviors', 'pull_requests', 'reset', 'back', 'back', 'back']), cfg, vars(workflow), name='standard')
+    t_mod._workflow_policy_menu(ToolMenu(['behaviors', 'before_pr', 'reset', 'back', 'pull_requests', 'reset', 'back', 'back', 'back']), cfg, vars(workflow), name='standard')
     assert cfg._workflow_initial['workflows']['standard']['behaviors']['pr_review'] == 'skip'
     review = '\n'.join(t_mod._workflow_review(cfg._workflow_document, cfg._workflow_initial))
     assert 'Agent review before PR' in review and 'Merge pull request' in review

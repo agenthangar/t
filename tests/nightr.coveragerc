@@ -1,0 +1,9 @@
+[run]
+include =
+    */libexec/t_nightr.py
+    */libexec/nightr_install.py
+
+[report]
+exclude_also =
+    def main\(
+    def cmd_

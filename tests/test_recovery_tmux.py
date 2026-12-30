@@ -70,6 +70,28 @@ def until(check, timeout=5, detail=lambda: ""):
     pytest.fail("timed out waiting for isolated tmux state: " + detail())
 
 
+def test_login_owner_probe_preserves_menu_input(terminal):
+    _, tmux, _, _, home = terminal
+    probe = home / 'probe.py'
+    result = home / 'result'
+    probe.write_text("""
+import os, runpy, sys
+from pathlib import Path
+run = runpy.run_path(sys.argv[1])['run']
+result = Path(sys.argv[2])
+probe = run(['zsh', '-lic', 'if { : </dev/tty } 2>/dev/null; then print attached; else print isolated; fi'])
+probe.check_returncode()
+result.write_text(probe.stdout.strip() + ' ' + str(os.tcgetpgrp(0) == os.getpgrp()))
+answer = input()
+result.write_text(answer)
+""")
+    tmux('new-session', '-d', '-s', 'probe', sys.executable, str(probe),
+         str(REPO_ROOT / 'libexec/t_recovery.py'), str(result)).check_returncode()
+    assert until(lambda: result.exists() and result.read_text()) == 'isolated True'
+    tmux('send-keys', '-t', 'probe', 'confirmed', 'Enter').check_returncode()
+    until(lambda: result.read_text() == 'confirmed')
+
+
 def test_automatic_restore_uses_real_tmux_and_refuses_duplicate_owner(terminal):
     _, tmux, _, env, home = terminal
     auto = load_script(REPO_ROOT/'libexec/t_auto_recovery.py', 'auto_real')
@@ -106,7 +128,7 @@ _dev_recovery_watch() {{ :; }}
     launch = shlex.join([sys.executable, str(REPO_ROOT/'libexec/t_auto_recovery.py'), 'launch',
                         'claude', *auto.resume_argv(row)])
     script = '_dev_with_launch_locks ' + shlex.join([str(work), SID, '_t_auto_restore_claimed',
-                                                     'dev-api-1', str(work), SID, 'claude', launch])
+                                                     'dev-api-1', str(work), SID, 'claude', launch, row['generation']])
     started = subprocess.run(['zsh', '-lic', script], env=env, capture_output=True, text=True, timeout=20)
     assert started.returncode == 0, started.stderr
     until(lambda: (home/'restored.json').exists(), timeout=10,
@@ -614,8 +636,8 @@ def test_real_unverified_notice_is_visible_and_dismissible(terminal, width):
         os.close(master)
 
 
-@pytest.mark.parametrize("dismiss", [b"q", b"\x1b"])
-def test_real_verified_offer_follows_dismissed_unverified_notice(terminal, monkeypatch, dismiss):
+@pytest.mark.parametrize("dismiss_key", [b"q", b"\x1b", b"\r"])
+def test_real_verified_offer_follows_dismissed_unverified_notice(terminal, monkeypatch, dismiss_key):
     mod, tmux, command, env, home = terminal
     (home / ".zshrc").write_text(f'''
 _dev_agent_of_session() {{ print codex; }}
@@ -650,19 +672,20 @@ _t_restart_slot() {{ print -r -- "$*" > "$HOME/accepted"; }}
         until(lambda: visible_title(b"RECOVERY NEEDS ATTENTION"))
         visible.clear()
         known_owner[0] = True
-        watcher.poll()
-        assert not list(mod.cache(socket).glob("*.offer"))
-        os.write(master, dismiss)
-        if dismiss == b"\x1b":
-            # Modern tmux returns before menu dismissal. Escape leaves ownership
-            # unresolved; explicit recovery rechecks the owner and clears it.
-            until(lambda: visible_title(b"unsent draft"))
-            assert mod.reopen(socket, pane["pane"], mod.clients(socket, pane["pane"])[0]) == 0
-            assert not mod.notice_path(socket, pane["pane"]).exists()
-            until(lambda: visible_title(b"CONNECTION FAILED"))
-        else:
-            until(lambda: watcher.poll() and visible_title(b"CONNECTION FAILED"),
-                  detail=lambda: repr(bytes(visible[-1000:])))
+        for _ in range(3):
+            watcher.poll()
+            assert mod.notice_path(socket, pane["pane"]).exists()
+            assert not list(mod.cache(socket).glob("*.offer"))
+        os.write(master, dismiss_key)
+        until(lambda: watcher.poll() and visible_title(b"CONNECTION FAILED"),
+              detail=lambda: repr(bytes(visible[-1000:])))
+        if tmux("display-message", "-p", "#{version}").stdout.strip() == "3.8":
+            assert not list(mod.cache(socket).glob("*.closed"))
+            real_time = mod.time.time
+            monkeypatch.setattr(mod.time, "time", lambda: real_time() + 3600)
+            watcher.poll()
+            assert list(mod.cache(socket).glob("*.offer"))  # Still visible, not expired.
+            monkeypatch.setattr(mod.time, "time", real_time)
         os.write(master, b"q")
         until(lambda: not list(mod.cache(socket).glob("*.offer")))
         assert not (home / "accepted").exists()
@@ -836,3 +859,40 @@ _dev_app_slot_reserved() {{ return 1; }}
     finally:
         daemon.terminate()
         daemon.wait(timeout=5)
+
+
+@pytest.mark.parametrize("disappears", ["client", "pane"])
+def test_real_unverified_notice_cleans_up_after_viewer_or_pane_disappears(terminal, disappears):
+    mod, tmux, command, env, home = terminal
+    assert tmux("new-session", "-d", "-s", "dev-api-1", "sleep 60").returncode == 0
+    socket = tmux("display-message", "-p", "-t", "=dev-api-1:", "#{socket_path}").stdout.strip()
+    pane = mod.panes(socket)[0]
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+    client = subprocess.Popen(command + ["attach-session", "-t", "=dev-api-1"], env=env,
+                              stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+    os.close(slave)
+    os.set_blocking(master, False)
+    try:
+        until(lambda: mod.clients(socket, pane["pane"]))
+        assert mod.unverified_notice(socket, pane["pane"])
+        visible = bytearray()
+        def shown():
+            if select.select([master], [], [], .05)[0]:
+                visible.extend(os.read(master, 65536))
+            return b"RECOVERY NEEDS ATTENTION" in visible
+        until(shown)
+        assert mod.notice_path(socket, pane["pane"]).exists()
+        if disappears == "client":
+            viewer = mod.clients(socket, pane["pane"])[0]
+            tmux("detach-client", "-t", viewer)
+        else:
+            tmux("kill-pane", "-t", pane["pane"])
+        watcher = mod.Watcher(socket)
+        until(lambda: (watcher.poll(), not mod.notice_path(socket, pane["pane"]).exists())[1])
+        assert not (home / "accepted").exists()
+    finally:
+        if client.poll() is None:
+            client.kill()
+            client.wait(timeout=5)
+        os.close(master)

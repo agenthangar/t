@@ -185,6 +185,39 @@ def test_activity_is_optional_and_heartbeat_expires(status, tmp_path, monkeypatc
     with m.Activity('model') as unowned: assert unowned.path is None
 
 
+def test_session_ledger_bridge_reports_usage_without_terminal_ancestry(status,monkeypatch):
+    m=status;calls=[]
+    monkeypatch.delenv('T_RECOVERY_DISABLE',raising=False)
+    class Session:
+        def __init__(self,*args):calls.append(args)
+        def start(self):calls.append('start')
+        def update(self,*args):calls.append(args)
+    monkeypatch.setattr(m.runpy,'run_path',lambda *a:{'Activity':Session})
+    with m.Activity('Qwen',role='worker',workspace='/repo',sid='thread',ident='task') as activity:
+        assert activity.path is None
+        activity.update('inferring')
+        activity.usage({'input':3,'output':2,'total':5})
+    assert calls[0]==('Qwen','worker','/repo','thread','task')
+    assert ('inferring',{'input':3,'output':2,'total':5}) in calls
+    assert calls[-1]==('idle',)
+    def fail(*args):raise OSError('optional ledger unavailable')
+    monkeypatch.setattr(Session,'update',fail)
+    with m.Activity('Qwen',role='worker') as activity:
+        activity.update('working');activity.usage({'total':5})
+    monkeypatch.setattr(Session,'start',fail)
+    with m.Activity('Qwen',role='worker') as activity:assert activity.session is None
+
+
+def test_session_status_prefers_ledger_and_displays_installed_key(status,tmp_path,monkeypatch):
+    m=status
+    monkeypatch.setattr(m,'pane_info',lambda *a:info())
+    monkeypatch.setattr(m,'tmux',lambda *a:SimpleNamespace(stdout='M-m\n'))
+    monkeypatch.setattr(m.runpy,'run_path',lambda *a:{'snapshot':lambda *a:{'verified':'ledger'},
+                                                  'render':lambda data:'C 24.8k · L 8.2k ' if data else ''})
+    assert m.render('left',tmp_path,'/socket','%1')=='Parser fix t-13 [prefix M-m] '
+    assert m.render('right',tmp_path,'/socket','%1')=='C 24.8k · L 8.2k '
+
+
 def test_http_stream_activity_and_failures(status, tmp_path):
     m = status; observed = []; release = threading.Event(); entered = threading.Event()
     class Upstream(BaseHTTPRequestHandler):
@@ -329,5 +362,45 @@ def test_producer_cache_expires_and_rejects_reused_panes(status, tmp_path):
             assert render() == ''
             status.publish(socket, '%0', dict(data, **{'@t-local-pid': 'wrong-owner'}))
             assert render() == ''
+        finally:
+            tmux('kill-server')
+
+
+@pytest.mark.parametrize('old_prefix', ['PREVIOUS_NATIVE_RIGHT', 'PREVIOUS_BETA_RIGHT'])
+def test_old_cached_generic_watch_is_hidden_and_owned_prefix_upgrades(status, old_prefix):
+    import shutil
+    import tempfile
+    if not shutil.which('tmux'):
+        pytest.skip('tmux unavailable')
+    with tempfile.TemporaryDirectory(dir='/tmp', prefix='t-watch-style-') as folder:
+        socket = folder + '/socket'
+        tmux = lambda *args: status.tmux(socket, *args).stdout.strip()
+        try:
+            tmux('-f', '/dev/null', 'new-session', '-d', '-s', 'test', 'sleep 20')
+            pid = tmux('display-message', '-p', '-t', '%0', '#{pane_pid}')
+            tmux('set-environment', '-t', 'test', 'CLAUDE_RESUME_ID', 'thread')
+            tmux('set-option', '-t', 'test', 'status-right', getattr(status, old_prefix) + ' custom clock')
+            status.install(socket, 'test', migrate_only=True)
+            installed = tmux('show-options', '-v', '-t', 'test', 'status-right')
+            assert installed == status.NATIVE_RIGHT + ' custom clock'
+            status.install(socket, 'test', migrate_only=True)
+            assert tmux('show-options', '-v', '-t', 'test', 'status-right') == installed
+            status.publish(socket, '%0', {'@t-watch-pid': pid, '@t-watch-sid': 'thread'})
+            tmux('set-option', '-p', '-t', '%0', '@t-watch-until', str(int(time.time()) + 20))
+            def render():
+                return tmux('display-message', '-p', '-t', '%0', status.NATIVE_RIGHT)
+            for label in (' Checking job ', ' Checking job +3 ', ' Watching job +1 '):
+                status.publish(socket, '%0', {'@t-watch-label': label})
+                assert render() == ''
+            status.publish(socket, '%0', {'@t-watch-label': ' Checking PR #659 '})
+            assert render() == 'Checking PR #659'
+            tmux('set-option', '-p', '-t', '%0', '@t-watch-until', str(int(time.time()) - 1))
+            status.publish(socket, '%0', {'@t-watch-expired': ' Stale checks +3 '})
+            assert render() == ''
+            status.publish(socket, '%0', {'@t-watch-expired': ' Stale PR #659 '})
+            assert render() == 'Stale PR #659'
+            status.publish(socket, '%0', {'@t-watch-until': int(time.time()) + 20,
+                                         '@t-watch-label': ' Checking job '})
+            assert render() == 'Checking job'
         finally:
             tmux('kill-server')

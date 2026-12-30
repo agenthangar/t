@@ -25,6 +25,8 @@ def installed(lifecycle, tmp_path):
         pytest.skip('fzf required')
     source, home, binary = (tmp_path / name for name in ('installed-source', 'installed-home', 'installed-bin'))
     shutil.copytree(ROOT, source, ignore=shutil.ignore_patterns('.git', '__pycache__', '.pytest_cache', 'artifacts', '.coverage'))
+    # Exercise the stable installer in this synthetic release copy only.
+    (source / '.t-beta-channel').unlink(missing_ok=True)
     (source / '.t-release-version').write_text('v0.6.1\n')
     home.mkdir()
     # Ubuntu's global zshrc runs compinit before the installed user startup.
@@ -54,13 +56,16 @@ def installed(lifecycle, tmp_path):
         release = tmp_path / 'release-history'
         real_zsh = shutil.which('zsh')
         hold = tmp_path / 'hold-details'
+        details_fixture = shlex.quote(str(tmp_path / 'detail-rows'))
         wrapper = (
             '#!/bin/sh\ncase "$*" in\n'
             '*"_dev_session_rows --details"*)\n'
             f'  touch {shlex.quote(str(tmp_path / "collecting"))}\n'
             f'  while [ ! -f {shlex.quote(str(release))} ]; do sleep 0.05; done;;\n'
             '*"_dev_session_rows --lightweight"*)\n'
-            f'  while [ -f {shlex.quote(str(hold))} ]; do sleep 0.05; done;;\n'
+            f'  touch {shlex.quote(str(tmp_path / "reading-details"))}\n'
+            f'  while [ -f {shlex.quote(str(hold))} ]; do sleep 0.05; done\n'
+            f'  if [ -f {details_fixture} ]; then exec cat {details_fixture}; fi;;\n'
             f'esac\nexec {shlex.quote(real_zsh)} "$@"\n'
         )
         (binary / 'zsh').write_text(wrapper)
@@ -145,10 +150,21 @@ def test_installed_first_list_and_picker_have_metadata(installed):
         assert pending.read_text() == 'preserve these edits\n'
         assert installed['run']('tmux', 'has-session', '-t', '=dev-api-1:').returncode == 0
     run = installed['run']
-    hold = installed['root'] / 'hold-details'
+    # The unified picker reads lightweight details asynchronously, after
+    # the foreground spinner has stopped. Hold the actual foreground lookup
+    # until we see it repaint, then let the installed scanner run normally.
+    hold = installed['root'] / 'hold-discovery'
     hold.touch()
+    command = (
+        'functions[_fixture_history]=$functions[_t_resume_history_candidates]\n'
+        '_t_resume_history_candidates() {\n'
+        f'  while [[ -f {shlex.quote(str(hold))} ]]; do sleep 0.05; done\n'
+        '  _fixture_history "$@"\n'
+        '}\n'
+        't open api -w'
+    )
     launched = run('tmux', 'new-session', '-d', '-x', '180', '-y', '36', '-s', 'picker',
-                   installed['zsh'] + ' -lic ' + shlex.quote('t open api -w'))
+                   installed['zsh'] + ' -lic ' + shlex.quote(command))
     assert launched.returncode == 0, launched.stderr
     # Wait for actual repaint, including when the shell is capturing scanner stdout.
     frames = set()
@@ -156,12 +172,13 @@ def test_installed_first_list_and_picker_have_metadata(installed):
     try:
         while len(frames) < 2 and time.monotonic() < deadline:
             contents = run('tmux', 'capture-pane', '-p', '-t', 'picker:').stdout
-            frames.update(glyph for glyph in '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏' if glyph in contents)
+            if 'Reading session details' in contents:
+                frames.update(glyph for glyph in '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏' if glyph in contents)
             time.sleep(.05)
         assert len(frames) >= 2, contents
     finally:
         hold.unlink(missing_ok=True)
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + 45
     frame = ''
     while time.monotonic() < deadline:
         frame = run('tmux', 'capture-pane', '-p', '-t', 'picker:').stdout
@@ -178,6 +195,42 @@ def test_installed_first_list_and_picker_have_metadata(installed):
             break
         time.sleep(.05)
     assert 'gpt-6.2-sol' in details, details
+    run('tmux', 'send-keys', '-t', 'picker:', 'Escape')
+
+
+def test_installed_open_draws_before_local_detail_scan_finishes(installed):
+    title = create(installed, 1)
+    run = installed['run']
+    hold = installed['root'] / 'hold-details'
+    hold.touch()
+    (installed['root'] / 'detail-rows').write_text('\t'.join([
+        '11111111-1111-4111-8111-000000000001', str(installed['repo']),
+        'api-1', 'detached', 'active', title, 'codex', 'gpt-6.2-sol', '2026-11-27T20:00:00Z',
+    ]) + '\n')
+    launched = run('tmux', 'new-session', '-d', '-x', '120', '-y', '30', '-s', 'picker',
+                   installed['zsh'] + ' -lic ' + shlex.quote('t open api --local'))
+    assert launched.returncode == 0, launched.stderr
+    try:
+        deadline = time.monotonic() + 30
+        frame = ''
+        while time.monotonic() < deadline:
+            frame = run('tmux', 'capture-pane', '-p', '-t', 'picker:').stdout
+            if (installed['root'] / 'reading-details').exists() and all(
+                    text in frame for text in ('open api>', '1/1', 'STATUS', 'TITLE')):
+                break
+            time.sleep(.1)
+        assert (installed['root'] / 'reading-details').exists(), frame
+        assert all(text in frame for text in ('open api>', '1/1', 'STATUS', 'TITLE')), frame
+        assert title not in frame and not installed['release'].exists(), frame
+    finally:
+        hold.unlink(missing_ok=True)
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        frame = run('tmux', 'capture-pane', '-p', '-t', 'picker:').stdout
+        if title in frame:
+            break
+        time.sleep(.1)
+    assert 'open api>' in frame and title in frame, frame
     run('tmux', 'send-keys', '-t', 'picker:', 'Escape')
 
 

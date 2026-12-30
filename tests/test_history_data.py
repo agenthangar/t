@@ -493,6 +493,8 @@ def test_legacy_recorded_title_is_not_replaced_by_newer_prompt(store):
 @pytest.mark.parametrize('command,expected', [
     ('env SAFE=1 command gh pr checkout 8 -R Org/Repo', [('org/repo', 8)]),
     ('gh pr edit 9 --repo=Other/Repo', [('other/repo', 9)]),
+    ('env GH_REPO=Other/Repo gh pr merge 21', [('other/repo', 21)]),
+    ('GH_REPO=$TARGET gh pr merge 21', []),
     # Overall shell success cannot prove each conditional or mixed gh call succeeded.
     ('echo harmless && gh pr checkout 10; gh pr edit 11', []),
     ("printf 'gh pr checkout 8'", []), ('gh pr edit "unterminated', []),
@@ -501,6 +503,27 @@ def test_legacy_recorded_title_is_not_replaced_by_newer_prompt(store):
 def test_actual_gh_tool_commands_scope_explicit_numeric_targets(history, command, expected):
     evidence = history.tool_pr_command(command)
     assert [(number['repo'], number['number']) for item in evidence for number in item['numbers']] == expected
+
+
+@pytest.mark.parametrize('wrapped,workdir,explicit_repo,accepted', [
+    (False, '/elsewhere', False, False), (True, '/elsewhere', False, False),
+    (True, '/workspace', False, True), (True, '/elsewhere', True, True),
+])
+def test_numeric_pr_respects_exec_workdir(history, tmp_path, wrapped, workdir, explicit_repo, accepted):
+    args = dict(cmd='gh pr merge 21' + (' -R other/repo' if explicit_repo else ''), workdir=workdir)
+    if wrapped:
+        call = dict(type='custom_tool_call', name='exec',
+                    input='text(await tools.exec_command({cmd:' + json.dumps(args['cmd'])
+                    + ',"workdir":' + json.dumps(workdir) + '}))')
+    else:
+        call = dict(type='function_call', name='exec_command', arguments=json.dumps(args))
+    rows = codex_rows('/workspace') + [
+        dict(type='response_item', payload={**call, 'call_id': 'merge'}),
+        dict(type='response_item', payload=dict(type=call['type'] + '_output', call_id='merge',
+                                                output='Process exited with code 0')),
+    ]
+    result = history.transcript(transcript_file(tmp_path / 'rollout.jsonl', rows), 'codex')
+    assert [pr['number'] for pr in result.get('pr_numbers', [])] == ([21] if accepted else [])
 
 
 @pytest.mark.parametrize('agent', ['codex', 'claude'])

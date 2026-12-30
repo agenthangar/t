@@ -3,6 +3,12 @@
 emulate -LR zsh
 setopt no_aliases
 
+# Terminal echoes the launch command before this helper starts. Clear the
+# new window before loading the backend so its diagnostics remain visible.
+if [[ -t 1 && ${TERM:-dumb} != dumb ]]; then
+  printf '\033[2J\033[H'
+fi
+
 # Pure ownership verification. An empty expected SID only matches an empty SID.
 _rnnr_guard() {
   local actual_id actual_dir actual_sid actual_name attached

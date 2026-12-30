@@ -282,6 +282,11 @@ def test_install_migrates_standard_hook_names_preserving_options_and_trust(box, 
             turn_hook = {"hooks": [{"type": "command", "command": hook["command"] + " --status-turn"}]}
             data["hooks"]["UserPromptSubmit"] = [turn_hook]
             data["hooks"]["Stop"].append(turn_hook)
+        agent = "codex" if flags else "claude"
+        for event in ("UserPromptSubmit", "PreToolUse"):
+            command = f'"$HOME/bin/t-workflow-hook" {agent} {event}'
+            data["hooks"].setdefault(event, []).append(
+                {"hooks": [{"type": "command", "command": command, "timeout": 30}]})
         expected.append(data)
     result = run_install(checkout, home, T_LINKS_ONLY="1")
     assert result.returncode == 0, result.stderr

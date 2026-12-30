@@ -52,6 +52,10 @@ def test_registry_policy_and_parser(t_mod, remote):
     (['config', 'local', '--show'], 'query'), (['config', 'local', '--model', 'x'], 'single'),
     (['repo', 'cd', 'api'], 'unsupported'), (['session', 'open', 'api'], 'session'),
     (['system', 'advisories'], 'query'), (['system', 'advisories', 'refresh'], 'single'),
+    (['system', 'recovery', 'status'], 'query'),
+    (['session', 'recovery', 'status', 'api', '1', '--json'], 'query'),
+    (['session', 'recovery', 'pause', 'api', '1'], 'single'),
+    (['session', 'recovery', 'resume', 'api', '1'], 'single'),
 ])
 def test_mode_classification(t_mod, remote, words, expected):
     path, tail, _ = remote['split'](words, t_mod.COMMAND_GROUPS)
@@ -125,7 +129,10 @@ def test_repository_context_maps_only_selector(t_mod, remote, cfg):
     assert remote['repository_context'](api, cfg, ('repo', 'locate'), ['--all'], SimpleNamespace()) is None
 
 
-@pytest.mark.parametrize('words', [['session', 'ls'], ['workflow', 'list', '--json']])
+@pytest.mark.parametrize('words', [
+    ['session', 'ls'], ['workflow', 'list', '--json'],
+    ['system', 'recovery', 'status'], ['session', 'recovery', 'status', 'api', '1', '--json'],
+])
 def test_aggregate_queries_are_sorted_deduplicated_and_noninteractive(t_mod, remote, cfg, monkeypatch, capsys, words):
     seen = []
     def run(host, target, path, tail, context, **kw):

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import runpy
 import select
 import shlex
@@ -43,16 +44,18 @@ def lifecycle(tmp_path):
     bindir = base / "bin"
     remote = base / "origin.git"
     repo = base / "repo"
-    for directory in (home, bindir, base / "tmux", base / "codex"):
+    for directory in (home, bindir, base / "codex"):
         directory.mkdir()
     # Pin the checkout under test; an installed t earlier on the developer's
     # PATH otherwise makes the plugin select canonical main in this sandbox.
     (bindir / "t").symlink_to(ROOT / "bin/t")
     real_tmux = shutil.which("tmux")
-    # Unix socket paths have a small kernel length limit on macOS. Use a unique
-    # short /tmp name while keeping all server contents in the isolated HOME.
+    # The bridge can select a tmux beside its Python ahead of this wrapper.
+    # Point both clients at the same short, private default socket on macOS.
     socket_directory = tempfile.TemporaryDirectory(prefix="t-life-", dir="/tmp")
-    socket = Path(socket_directory.name) / "server.sock"
+    runtime = Path(socket_directory.name).resolve()
+    socket = runtime / f"tmux-{os.getuid()}" / "default"
+    socket.parent.mkdir(mode=0o700)
     tmux = bindir / "tmux"
     tmux.write_text("#!/bin/sh\n" +
                     "case \"$1\" in attach-session) shift; exec " +
@@ -69,7 +72,7 @@ def lifecycle(tmp_path):
                XDG_CACHE_HOME=str(base / "cache"),
                XDG_STATE_HOME=str(base / "state"),
                XDG_DATA_HOME=str(base / "data"),
-               CODEX_HOME=str(base / "codex"), TMUX_TMPDIR=str(base / "tmux"),
+               CODEX_HOME=str(base / "codex"), TMUX_TMPDIR=str(runtime),
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                T_NO_AUTORELOAD="1", T_NO_UPDATE_CHECK="1",
                T_RECOVERY_DISABLE="1", T_AUTO_TRUST="0",
@@ -352,6 +355,140 @@ def test_public_list_keeps_live_owner_and_worktree_unchanged(lifecycle, agent):
     assert before.stdout == after.stdout
     alive = _run([str(base / "bin/tmux"), "has-session", "-t", "=dev-repo-1:"], env=env, cwd=base)
     assert alive.returncode == 0, alive.stderr
+
+
+@pytest.fixture
+def discovery_servers(lifecycle):
+    base, env = lifecycle
+    env.pop("T_DISCOVERY_COLLECTOR", None)
+    real_tmux = shutil.which("tmux")
+    wrapper = base / "bin/tmux"
+    original_wrapper = wrapper.read_text()
+    wrapper.write_text("#!/bin/sh\nexec " + shlex.quote(real_tmux) + ' -f /dev/null "$@"\n')
+    with tempfile.TemporaryDirectory(prefix="t-list-", dir="/tmp") as directory:
+        env["TMUX_TMPDIR"] = directory
+        custom = str(Path(directory) / "custom.sock")
+        inside = {**env, "TMUX": custom + ",0,0"}
+        helpers = {}
+
+        def serve(shell_env, restart=False):
+            module = ROOT / "libexec/t_session_cache.py"
+            path = _run([sys.executable, "-c", "import runpy, sys; print(runpy.run_path(sys.argv[1])['_runtime']())",
+                         str(module)], env=shell_env, cwd=base)
+            assert path.returncode == 0, path.stderr
+            runtime = Path(path.stdout.strip())
+            if restart:
+                process = helpers.pop(runtime)
+                process.terminate()
+                process.wait(timeout=5)
+            if runtime not in helpers:
+                helpers[runtime] = subprocess.Popen([sys.executable, str(module), "serve-managed"],
+                                                    env=shell_env, cwd=base)
+                _until(lambda: (runtime / "service.sock").is_socket())
+
+        def tmux(args, shell_env=env):
+            result = _run([str(wrapper), *args], env=shell_env, cwd=base)
+            assert result.returncode == 0, result.stderr
+            return result.stdout.strip()
+
+        def add(slot, shell_env=env):
+            workspace = base / "worktrees" / "repo" / slot
+            workspace.mkdir(parents=True)
+            sid = str(uuid.uuid4())
+            project = base / "home/.claude/projects" / "".join(
+                char if char.isascii() and char.isalnum() else "-" for char in str(workspace))
+            project.mkdir(parents=True)
+            (project / (sid + ".jsonl")).write_text(json.dumps({
+                "type": "user", "cwd": str(workspace), "sessionId": sid,
+                "message": {"role": "user", "content": "Review session " + slot},
+            }, separators=(",", ":")) + "\n")
+            (base / "cache/claude-sessions").mkdir(parents=True, exist_ok=True)
+            agent = shlex.join([str(base / "bin/claude"), "resume", sid])
+            tmux(["new-session", "-d", "-s", "dev-" + slot, "-c", str(workspace), agent], shell_env)
+            _until(lambda: (base / "agents.log").exists() and
+                   str(workspace) in (base / "agents.log").read_text())
+            return sid
+
+        def listed(shell_env, command="t ls repo -l"):
+            result = _shell(base, shell_env, command, cwd=ROOT)
+            assert result.returncode == 0, result.stderr
+            return result
+
+        try:
+            yield env, inside, tmux, add, serve, listed
+        finally:
+            for process in helpers.values():
+                process.terminate()
+                process.wait(timeout=5)
+            for runtime in helpers:
+                shutil.rmtree(runtime, ignore_errors=True)
+            for shell_env in (inside, env):
+                _run([str(wrapper), "kill-server"], env=shell_env, cwd=base)
+            wrapper.write_text(original_wrapper)
+
+
+def test_public_list_uses_callers_tmux_server(discovery_servers):
+    env, inside, tmux, add, serve, listed = discovery_servers
+    add("repo-2", inside)
+    add("repo-1")
+    serve(inside)
+    assert "Review session repo-2" in listed(inside, "t ls repo -l -w").stdout
+    # Live inventory can render before the background catalog has observed
+    # this socket. Require a retained row before testing recovery after restart.
+    observe = """
+import runpy, sys, time
+api = runpy.run_path(sys.argv[1])
+discover = api['_session_discovery']()['discover']
+config = api['Config']()
+deadline = time.monotonic() + 12
+while True:
+    # Include MCP to read the catalog without projecting live tmux rows.
+    view = discover(config, local=True, fields=['rows', 'mcp'], observe=True)
+    host = view['hosts'][0]
+    if host.get('checked') and 'repo-2' in (host.get('value') or {}).get('rows', ''):
+        break
+    if time.monotonic() > deadline:
+        raise RuntimeError(host.get('error') or 'No retained custom socket row')
+    time.sleep(.05)
+"""
+    saved = _run([sys.executable, "-c", observe, str(ROOT / "bin/t")], env=inside, cwd=ROOT)
+    assert saved.returncode == 0, saved.stderr
+    tmux(["kill-server"], inside)
+    serve(env)
+    first = listed(env)
+    assert re.search(r"\brepo-1\s+Review session repo-1\b", first.stdout), first.stdout
+    assert "repo-2" not in first.stdout
+    default_inside = {**env, "TMUX": tmux(["display-message", "-p", "#{socket_path}"]) + ",0,0"}
+    assert "Review session repo-1" in listed(default_inside).stdout
+    serve(env, restart=True)
+    restarted = listed(env)
+    assert "Review session repo-1" in restarted.stdout and "repo-2" not in restarted.stdout
+    failed = listed(inside, "t ls repo -l -w")
+    assert re.search(r"\brepo-2\s+Review session repo-2\b", failed.stdout), failed.stdout
+    assert "refresh failed" in failed.stderr
+    # A process on another socket can appear as a foreground owner (repo:ID),
+    # but never as a numbered tmux slot belonging to this socket.
+    assert not re.search(r"\brepo-1\s+Review session repo-1\b", failed.stdout)
+
+
+def test_public_list_wait_rechecks_warm_tmux_inventory(discovery_servers):
+    env, _, _, add, serve, listed = discovery_servers
+    add("repo-1")
+    serve(env)
+    assert "Review session repo-1" in listed(env, "t ls repo -l -w").stdout
+    add("repo-2")
+    output = listed(env, "t ls repo -l -w").stdout
+    assert "Review session repo-1" in output and "Review session repo-2" in output
+    add("repo-3")
+    assert "Review session repo-3" in listed(env, "t session list repo -l --wait").stdout
+
+
+def test_public_list_without_default_tmux_shows_standalone_agent(discovery_servers):
+    env, inside, _, add, serve, listed = discovery_servers
+    sid = add("repo-1", inside)
+    serve(env)
+    result = listed(env, "t ls repo -l -w")
+    assert "repo:" + sid[:8] in result.stdout and "refresh failed" not in result.stderr
 
 
 @pytest.mark.parametrize("agent", ["codex", "claude"])

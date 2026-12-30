@@ -736,6 +736,80 @@ def test_watcher_reexecs_after_source_update(recovery, target, monkeypatch, publ
         recovery.fcntl.flock(lock, recovery.fcntl.LOCK_EX | recovery.fcntl.LOCK_NB)
 
 
+@pytest.mark.parametrize('case', ['superseded', 'adopted', 'unverified', 'multiple', 'invalid'])
+def test_watcher_start_preserves_existing_owners(recovery, target, monkeypatch, case):
+    monkeypatch.delenv('T_RECOVERY_DISABLE')
+    socket = target['socket']
+    previous = socket + '-legacy'
+    lockpath = recovery.cache(previous) / 'watch.lock'
+    witness = recovery.cache(previous) / 'watch.runtime.json'
+    calls = []
+
+    def canonical(value):
+        assert value == previous
+        if case == 'invalid':
+            raise ValueError('socket was replaced')
+        return socket
+
+    helper = dict(
+        canonical_socket=canonical, socket_aliases=lambda value: [socket, previous],
+        worker_paths=lambda *_: [previous, socket] if case == 'multiple' else [previous],
+        worker_lock=lambda path, _: path, lock_held=lambda path: True,
+        read=lambda path: {'token': 'existing', 'path': str(path)},
+        adopt_worker_record=lambda role, value, path: calls.append(('adopt', role, value, path))
+        or case != 'unverified',
+        complete_migration=lambda *args: calls.append(('verify', *args)) or case == 'adopted',
+        defer_migration=lambda *args: calls.append(('defer', *args)),
+    )
+    monkeypatch.setattr(recovery.runpy, 'run_path', lambda _: helper)
+    monkeypatch.setattr(recovery.subprocess, 'Popen', lambda *a, **kw: pytest.fail('started another watcher'))
+    with lockpath.open('w') as lock:
+        recovery.fcntl.flock(lock, recovery.fcntl.LOCK_EX | recovery.fcntl.LOCK_NB)
+        assert recovery.start(target['session'], previous) == int(case == 'invalid')
+    if case == 'invalid':
+        assert not calls
+    elif case == 'multiple':
+        assert calls == [('defer', 'recoverywatcher', socket, 'server',
+                          'multiple historical recovery owners are preserved')]
+    else:
+        assert calls.pop(0) == ('adopt', 'recoverywatcher', socket, witness)
+        if case != 'unverified':
+            assert calls.pop(0) == ('verify', 'recoverywatcher', socket, 'server',
+                                    {'token': 'existing', 'path': str(witness)}, (witness, socket, None))
+        assert calls == ([] if case == 'adopted' else [
+            ('defer', 'recoverywatcher', socket, 'server', 'waiting for the existing recovery watcher safe boundary'),
+        ])
+
+
+def test_watcher_discards_failed_reload_without_releasing_the_owner(recovery, target, monkeypatch):
+    socket = target['socket']
+    reload = recovery.cache(socket) / 'watch.reload.json'
+    reload.write_text('{}')
+    record = {'token': 'existing'}
+    attempts = []
+    helper = dict(
+        publish=lambda *args, **kwargs: record,
+        complete_migration=lambda *args: False,
+        replacement=lambda path, published, role: {'source': '/managed/new'},
+        dispatcher=lambda: '/managed/dispatch.py',
+    )
+
+    def execv(program, argv):
+        attempts.append(argv)
+        raise OSError('replacement disappeared')
+
+    def poll(_):
+        assert not reload.exists()
+        return False
+
+    monkeypatch.setattr(recovery.runpy, 'run_path', lambda _: helper)
+    monkeypatch.setattr(recovery.os, 'execv', execv)
+    monkeypatch.setattr(recovery.Watcher, 'poll', poll)
+    assert recovery.watch(socket, record['token']) == 0
+    assert attempts == [[recovery.sys.executable, '/managed/dispatch.py', '/managed/new',
+                         'libexec/t_recovery.py', 'watch-resume', socket, 'existing']]
+
+
 def test_source_version_ignores_missing_and_empty_file(recovery, tmp_path, monkeypatch):
     source = tmp_path / "temporarily-unavailable.py"
     monkeypatch.setattr(recovery, "__file__", str(source))
@@ -1106,3 +1180,64 @@ def test_menu_close_receipts_follow_tmux_wait_contract(recovery, target, monkeyp
     assert shlex.split(dismiss[2]) == ['rm', '-f', '--', str(notice)]
     assert (';' in argv) == waits
     assert (str(closed) in argv) == waits
+
+
+@pytest.mark.parametrize("version,popup", [("3.7a", False), ("3.8", True), ("3.9", True), ("4.0", True), ("", False)])
+def test_notice_uses_waiting_popup_only_after_menu_lifetime_changed(recovery, target, monkeypatch, version, popup):
+    calls = []
+    def tmux(socket, command, *args):
+        calls.append((command, *args))
+        if command == "display-message":
+            return result(version if args[-1] == "#{version}" else "40")
+        return result()
+    monkeypatch.setattr(recovery, "tmux", tmux)
+    monkeypatch.setattr(recovery, "clients", lambda *a: ["viewer"])
+    assert recovery.unverified_notice(target["socket"], target["pane"])
+    launch = next(call[2] for call in calls if call[0] == "run-shell")
+    argv = shlex.split(launch)
+    assert argv[3] == ("display-popup" if popup else "display-menu")
+    assert "rm -f --" in launch and str(recovery.notice_path(target["socket"], target["pane"])) in launch
+    if popup:
+        assert "-E" in argv
+        assert "Save draft and restart" not in launch
+        assert "os.read(0,1)" in launch
+
+
+@pytest.mark.parametrize("disappears", ["client", "pane"])
+def test_watcher_removes_notice_marker_when_scope_disappears(recovery, target, monkeypatch, disappears):
+    path = recovery.notice_path(target["socket"], target["pane"])
+    recovery.write_json(path, {"pane":target["pane"], "viewer":"viewer"})
+    monkeypatch.setattr(recovery, "panes", lambda *a: [] if disappears == "pane" else [target])
+    monkeypatch.setattr(recovery, "clients", lambda *a: [])
+    monkeypatch.setattr(recovery, "pane_failure", lambda *a: "")
+    watcher = recovery.Watcher(target["socket"])
+    watcher.unverified.add(target["pane"])
+    watcher.poll()
+    assert not path.exists()
+    assert target["pane"] not in watcher.unverified
+
+
+@pytest.mark.parametrize("version,closed", [("3.7a", True), ("3.8", False)])
+def test_verified_menu_does_not_expire_while_unobservably_visible(recovery, target, monkeypatch, version, closed):
+    calls = []
+    def tmux(socket, command, *args):
+        calls.append((command, *args))
+        return result(version if command == "display-message" and args[-1] == "#{version}" else "80")
+    monkeypatch.setattr(recovery, "tmux", tmux)
+    monkeypatch.setattr(recovery, "clients", lambda *a: ["viewer"])
+    assert recovery.offer(target, ERROR)
+    first = next(recovery.cache(target["socket"]).glob("*.offer"))
+    launch = next(call[2] for call in calls if call[0] == "run-shell")
+    assert "display-menu" in launch
+    assert ("touch --" in launch) == closed
+    assert recovery.offer(target, ERROR)
+    offers = list(recovery.cache(target["socket"]).glob("*.offer"))
+    assert len(offers) == 1 and offers[0] != first and not first.exists()
+    monkeypatch.setattr(recovery, "panes", lambda *a: [target])
+    monkeypatch.setattr(recovery, "pane_failure", lambda *a: "")
+    monkeypatch.setattr(recovery.time, "time", lambda: 10 ** 12)
+    recovery.Watcher(target["socket"]).poll()
+    assert offers[0].exists()  # No arbitrary age-based expiry without real close.
+    monkeypatch.setattr(recovery, "clients", lambda *a: [])
+    recovery.Watcher(target["socket"]).poll()
+    assert not offers[0].exists()

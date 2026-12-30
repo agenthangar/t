@@ -19,8 +19,9 @@ MARKER_COLORS = {'green': 92, 'purple': 95, 'amber': 33, 'red': 91, 'hint': 90}
 MARKERS = {item['icon']: MARKER_COLORS[item['color']]
            for item in [*MODEL_STATES.values(), *MEMORY_STATES.values()]}
 BENCHMARK_COLUMNS = {
-    'swe-bench-pro': 'SWE Pro', 'deepswe': 'DeepSWE', 'terminal-bench': 'Terminal',
-    'livebench-coding': 'LiveBench', 'gpqa': 'GPQA', 'swe-bench-verified-bash-only': 'SWE Verified',
+    'swe-bench-pro': 'SWE Pro', 'deepswe': 'DeepSWE', 'terminal-bench': 'Terminal 2',
+    'livebench-coding': 'LiveBench', 'gpqa': 'GPQA', 'swe-bench-verified-bash-only': 'SWE Verified Bash',
+    'swe-bench-verified': 'SWE Verified',
 }
 
 
@@ -30,6 +31,10 @@ def model_state(row):
     if row.get('installed'):
         return 'verified' if row.get('verified') else 'downloaded'
     return 'available'
+
+
+def model_fit(row):
+    return None if row.get('reason') == 'accelerator capacity unknown' else row.get('fit')
 
 
 def clean(value):
@@ -57,7 +62,7 @@ def local_models(rows, suite, selected=''):
     for row in rows:
         score = row.get('benchmarks', {}).get(suite) or row.get('benchmark') or {}
         name = row['model']
-        fit = None if row.get('reason') == 'accelerator capacity unknown' else row.get('fit')
+        fit = model_fit(row)
         models.append(dict(key=name, model=name.split('/')[-1], provider=row.get('provider', 'ollama'),
                            size=f"{row['bytes']/1e9:.1f}" if row.get('bytes') is not None else '—',
                            fit=MEMORY_STATES[fit]['icon'], ready=MODEL_STATES[model_state(row)]['icon'], selected=name == selected,

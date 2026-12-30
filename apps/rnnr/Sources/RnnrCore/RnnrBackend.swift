@@ -132,7 +132,7 @@ public struct SessionSnapshot: Decodable, Sendable {
         if fresh?.unavailable == true {
             status = "Session cache is unavailable. Open t config > Background agents > Session cache."
         } else if health.contains(where: { !($0.error ?? "").isEmpty || !($0.error_kind ?? "").isEmpty }) {
-            status = "Some hosts are unavailable. Showing cached sessions; actions verify ownership."
+            status = "Hosts unavailable."
         } else if fresh?.loading == true || health.contains(where: { $0.refreshing == true }) {
             status = "Refreshing sessions… Showing available results."
         } else if health.contains(where: { $0.stale == true }) {
@@ -184,11 +184,11 @@ public enum RnnrBackend {
     }
 
     public static func integration(source: URL, client: String, action: String) throws -> String {
-        guard ["codex", "claude"].contains(client), ["check", "connect", "migrate"].contains(action) else { throw BackendError.invalidTarget }
+        guard ["codex", "claude"].contains(client), (["check", "connect", "migrate"].contains(action) || (client == "codex" && action == "install")) else { throw BackendError.invalidTarget }
         let bin = source.appendingPathComponent("bin")
         let data = try run(executable: bin.appendingPathComponent("python3"), arguments: [
             bin.appendingPathComponent("integration.py").path, client, action
-        ], timeout: 90)
+        ], timeout: action == "install" ? 280 : 90)
         return try JSONDecoder().decode(String.self, from: data)
     }
 

@@ -1,8 +1,11 @@
 """Enrich display metadata without changing session identity or liveness."""
+import hashlib
 import json
 from pathlib import Path
 import runpy
 import sqlite3
+import socket
+import time
 
 import pytest
 
@@ -22,6 +25,27 @@ def details(tmp_path):
     ])
     db.commit(); db.close()
     return module, home, codex
+
+
+@pytest.mark.parametrize('lightweight', [False, True])
+def test_live_rows_carry_only_watcher_display_fields(details, tmp_path, monkeypatch, lightweight):
+    module, home, codex = details
+    state = tmp_path / 'state'
+    monkeypatch.setenv('XDG_STATE_HOME', str(state))
+    folder = state / 't/local-activity/watchers' / hashlib.sha256(b'saved').hexdigest()
+    folder.mkdir(parents=True)
+    now = time.time()
+    record = dict(id='watch-123456abcdef', active=True, state='waiting', run_id='run-01',
+                  session_id='saved', host=socket.gethostname(), created=now, updated=now,
+                  next_step='extended watcher context ' * 10000)
+    (folder / 'active.json').write_text(json.dumps(record))
+    row = 'saved\t/wt/3\tweb-3\tattached\tactive\tCurrent session title\tcodex'
+    result, = module['enrich']([row], home, codex, lightweight=lightweight)
+    assert len(result.encode()) < 512
+    assert json.loads(result.split('\t')[-1]) == [
+        dict(id='watch-123456abcdef', active=True, state='waiting', run_id='run-01')]
+    watch = runpy.run_path(str(Path(__file__).parents[1] / 'libexec/t_watch.py'))
+    assert watch['records']('saved') == [record]
 
 
 def test_inactive_desktop_gets_last_context_and_model_without_becoming_live(details):
@@ -295,3 +319,13 @@ def test_lightweight_details_read_older_thread_schema(tmp_path):
     raw = 'active\t/workspace\trepo-2\tattached\tactive\t-\tcodex'
     row, = helper['enrich']([raw], tmp_path, tmp_path, lightweight=True)
     assert row.split('\t')[5:8] == ['Retained conversation', 'codex', 'recorded model']
+
+
+@pytest.mark.parametrize(('tier', 'expected'), [('priority', 'fast'), ('ultrafast', 'ultrafast'),
+                                               ('default', 'standard'), (None, None), ({}, None)])
+def test_turn_model_only_shows_reported_speeds(details, tmp_path, tier, expected):
+    path = tmp_path / 'turn.jsonl'
+    path.write_text(json.dumps({'type': 'turn_context', 'payload': {
+        'model': 'gpt-6.2-sol', 'effort': 'high', 'service_tier': tier}}) + '\n')
+    module, _, _ = details
+    assert module['turn_model'](path, 'codex', 'thread').get('speed') == expected

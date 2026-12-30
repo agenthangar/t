@@ -23,6 +23,8 @@ import uuid
 
 AGENTS = ('opencode', 'aider', 'ori')
 HERE = Path(__file__).resolve().parent
+_progress = runpy.run_path(str(HERE / 't_progress.py'))
+_spinner = _progress['spinner']
 SID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 NATIVE_ID = re.compile(r'ses_[A-Za-z0-9]{1,128}')
 
@@ -175,11 +177,16 @@ def metadata(path, agent, sid=None):
                 associations=[dict(workspace=row['cwd'], branch='', commit='', evidence='transcript', observed=at)])
 
 
-def records():
+def records(selected=None):
     for agent in AGENTS:
-        for path in (root() / agent).glob('*.json'):
+        folder = root() / agent
+        if selected is not None and selected.parent != folder:
+            continue
+        for path in (selected,) if selected is not None else folder.glob('*.json'):
             try:
-                row = read(path_for(agent, path.stem), agent, path.stem)
+                if path != path_for(agent, path.stem):
+                    continue
+                row = read(path, agent, path.stem)
                 title, model, _, prompts = fields(row)
                 info = path.stat()
             except (OSError, ValueError):
@@ -207,6 +214,7 @@ def executable(agent):
     return binary
 
 
+@_spinner('Syncing OpenCode history')
 def opencode(*args, missing=False):
     try:
         result = subprocess.run([executable('opencode'), *args, '--standalone'],
@@ -352,6 +360,7 @@ def snapshot(path, row):
         write(path, encoded)
 
 
+@_spinner('Locating session storage')
 def change_source(path, agent, binary):
     """Locate change hints. Native CLI exports remain the source of truth."""
     if agent == 'aider':
@@ -446,6 +455,7 @@ def recover(path, agent, sid):
     return row
 
 
+@_spinner('Waiting for the client to release its session')
 def wait_released(agent, sid, timeout):
     path = path_for(agent, sid)
     deadline = time.monotonic() + timeout
@@ -472,7 +482,6 @@ def launch(agent, sid, mode, task=''):
     with claim(path) as fd, contextlib.ExitStack() as stack:
         if fresh and path.exists():
             raise ValueError('managed conversation already exists')
-        _spinner = runpy.run_path(str(HERE / 't_progress.py'))['spinner']
         label = {'opencode': 'OpenCode', 'aider': 'Aider', 'ori': 'Ori Code'}[agent]
         with _spinner(f'Preparing {label} session'):
             row = dict(agent=agent, sid=sid, version=1, cwd=cwd) if fresh else recover(path, agent, sid)
@@ -487,15 +496,13 @@ def launch(agent, sid, mode, task=''):
                     args += ['--', context + '\n\n' + prompt if context else prompt]
             else:
                 args = workflow(agent, cwd, path, env, stack)
-            if agent == 'opencode':
-                native_id = prepare_opencode(row, cwd, fresh)
-                args += ['--standalone', '--session', native_id]
-                if task:
-                    args += ['--prompt', Path(task).read_text()]
-            watched = [] if agent == 'ori' else change_source(path, agent, binary)
-            sync = OpenCodeSnapshots(watched, native_id) if agent == 'opencode' else None
         interactive = None
-        if agent == 'aider':
+        if agent == 'opencode':
+            native_id = prepare_opencode(row, cwd, fresh)
+            args += ['--standalone', '--session', native_id]
+            if task:
+                args += ['--prompt', Path(task).read_text()]
+        elif agent == 'aider':
             chat, inputs = path.with_suffix('.chat.md'), path.with_suffix('.input')
             has_chat, has_inputs = safe_file(chat), safe_file(inputs)
             if fresh:
@@ -523,6 +530,8 @@ def launch(agent, sid, mode, task=''):
         birth = native(os.getpid())['birth']
         pending = path.with_suffix('.pending')
         write(pending, '')
+        watched = [] if agent == 'ori' else change_source(path, agent, binary)
+        sync = OpenCodeSnapshots(watched, native_id) if agent == 'opencode' else None
         process = subprocess.Popen([binary, *args], env=env, pass_fds=(fd,))
         stopping = False
 
@@ -560,13 +569,15 @@ def launch(agent, sid, mode, task=''):
                     if agent == 'ori':
                         continue
                     try:
-                        if sync:
-                            sync.refresh(path, row)
-                            continue
-                        current = stamps(watched)
-                        if current and current == previous:
-                            continue
-                        snapshot(path, row)
+                        # The native client still owns the terminal during periodic exports.
+                        with _progress['quiet']():
+                            if sync:
+                                sync.refresh(path, row)
+                                continue
+                            current = stamps(watched)
+                            if current and current == previous:
+                                continue
+                            snapshot(path, row)
                         previous = current
                     except (OSError, ValueError):
                         pass  # a final synchronous export is required before transfer

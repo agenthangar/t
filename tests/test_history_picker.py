@@ -284,6 +284,10 @@ finally:
         command = shlex.join([sys.executable, str(harness), str(ROOT), str(snapshot), str(result)])
         try:
             tmux('new-session', '-d', '-s', 'picker', '-x', '220', '-y', '45', command)
+            # Recreate the picker several times on this private socket.
+            # Keep the server alive between the last session's exit and the
+            # next new-session request. The finally block owns its teardown.
+            tmux('set-option', '-s', 'exit-empty', 'off')
             tmux('set-option', '-t', 'picker', 'remain-on-exit', 'on')
             wait_for(lambda text: 'Conversation 0' in text and 'history repo>' in text and 'Page 1 · 120 conversations · 50 per page' in text, 'initial rows')
             tmux('send-keys', '-t', 'picker', 'C-f')

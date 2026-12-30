@@ -135,11 +135,14 @@ def test_public_wait_routes_and_plain_slot_alias(wait_flag):
     assert not cli._plain_slot_resume(['resume', 'api', '3', '--last', wait_flag])
 
 
+@pytest.mark.parametrize('picker_close', [False, True])
 @pytest.mark.parametrize('change', ['resume', 'close', 'missing'])
-def test_last_launch_refresh_refuses_invalidated_identity(app, history, store, monkeypatch, change):
+def test_last_launch_refresh_refuses_invalidated_identity(app, history, store, monkeypatch, change, picker_close):
     row = conversation(associations=[dict(workspace='/old/work', slot='3', host='local', evidence='close', observed=100)])
     store.merge(row)
     monkeypatch.setenv('T_RESUME_LAST_CLOSED', history._SORT['closed_time'](row))
+    if picker_close:
+        monkeypatch.setenv('T_RESUME_PICKER_CLOSE', '1')
     calls = []
     def refresh(alias):
         calls.append(alias)
@@ -195,6 +198,73 @@ def test_last_remote_metadata_failure_never_reuses_retained_close(app, history, 
     monkeypatch.setattr(app, 'owners', lambda *a: pytest.fail('metadata failure reached launch/ownership'))
     with pytest.raises(history.HistoryError, match='metadata unavailable'):
         app.resume('producer-only-alias' if catalog else 'repo', row, detached=True)
+
+
+@pytest.mark.parametrize('owner', [False, True])
+def test_picker_close_accepts_exact_local_evidence_despite_unrelated_offline_peer(app, history, store, monkeypatch, owner):
+    row = conversation(associations=[dict(workspace='/old/work', slot='3', host='local', evidence='close', observed=100)])
+    store.merge(row)
+    store.merge(conversation(sid='newer-close', associations=[dict(workspace='/new/work', slot='4', host='local', evidence='close', observed=200)]))
+    app.cfg.hosts = {'mini': 'user@mini'}
+    monkeypatch.setenv('T_RESUME_LAST_CLOSED', history._SORT['closed_time'](row))
+    monkeypatch.setenv('T_RESUME_PICKER_CLOSE', '1')
+    monkeypatch.setattr(app, 'discover', lambda *a, **kw: None)
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        if argv[0] == 'ssh':
+            raise history.HistoryError('peer offline')
+        return 'owner observation'
+
+    def parse_owners(*args, **kwargs):
+        return [{'sid': row['sid'], 'agent': row['agent'], 'host': 'local'}] if owner else []
+
+    def source(selected):
+        assert selected['sid'] == row['sid']
+        raise history.HistoryError('exact source checked')
+
+    app.api['_parse_rows'] = parse_owners
+    monkeypatch.setattr(history, 'run', run)
+    monkeypatch.setattr(app, 'source', pytest.fail if owner else source)
+    monkeypatch.setattr(app, 'existing_owner', lambda *a, **kw: pytest.fail('a stale saved action attached'))
+    with pytest.raises(history.HistoryError, match='became live' if owner else 'exact source checked'):
+        app.resume('repo', row, detached=True)
+    assert 'user@mini' in calls[0]
+    assert '_dev_rows_all --best-effort --ownership' in calls[1][-1]
+
+
+def test_picker_close_refuses_unavailable_exact_source(app, history, store, monkeypatch):
+    row = conversation(associations=[dict(workspace='/old/work', slot='3', host='mini', evidence='close', observed=100)])
+    store.merge(row)
+    app.cfg.hosts = {'mini': 'user@mini'}
+    monkeypatch.setenv('T_RESUME_LAST_CLOSED', history._SORT['closed_time'](row))
+    monkeypatch.setenv('T_RESUME_PICKER_CLOSE', '1')
+    monkeypatch.setattr(app, 'discover', lambda *a, **kw: None)
+    monkeypatch.setattr(history, 'run', lambda *a, **kw: (_ for _ in ()).throw(history.HistoryError('peer offline')))
+    monkeypatch.setattr(app, 'owners', lambda *a: pytest.fail('source failure reached ownership or launch'))
+    with pytest.raises(history.HistoryError, match='mini metadata unavailable'):
+        app.resume('repo', row, detached=True)
+
+
+def test_picker_close_refuses_conflicting_source_evidence(app, history, store, monkeypatch):
+    closed = dict(workspace='/old/work', slot='3', host='local', evidence='close', observed=100)
+    row = conversation(associations=[closed, {**closed, 'workspace': '/other/work'}])
+    store.merge(row)
+    monkeypatch.setenv('T_RESUME_LAST_CLOSED', history._SORT['closed_time'](row))
+    monkeypatch.setenv('T_RESUME_PICKER_CLOSE', '1')
+    monkeypatch.setattr(app, 'discover', lambda *a, **kw: None)
+    monkeypatch.setattr(app, 'owners', lambda *a: pytest.fail('conflicting evidence reached ownership or launch'))
+    with pytest.raises(history.HistoryError, match='associations conflict'):
+        app.resume('repo', row, detached=True)
+
+
+@pytest.mark.parametrize('required, exit_code', [('online', 0), ('offline', 1)])
+def test_picker_close_ownership_probe_requires_related_peers_only(zsh, required, exit_code):
+    result = zsh('REMOTE_HOSTS=(online online offline offline); _dev_session_rows() { :; }; '
+                 '_dev_remote_scan_with_timeout() { [[ $1 == online ]] || return 255; }; '
+                 '_T_RESUME_REQUIRED_HOSTS=' + required + ' _dev_rows_all_impl --best-effort --ownership')
+    assert result.returncode == exit_code, result.stdout + result.stderr
 
 
 def test_private_wait_uses_same_post_snapshot_for_candidates_and_owners(adapter, monkeypatch, t_mod, tmp_path, capsys):

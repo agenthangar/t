@@ -62,7 +62,7 @@ raise SystemExit(t.main(['config', 'open']))
     elif mode == 'interrupt':
         actions += [('Native SSH verification waiting', b'\x03')]
     result, output = run_terminal([sys.executable, str(harness), str(ROOT / 'bin/t')],
-                                  env, tmp_path, (44, 20), actions)
+                                  env, tmp_path, (44, 20), actions, measure_checkout=True)
     assert result == (130 if mode == 'interrupt' else 0), output
     assert 'REMOTE_HOSTS[first]=first.tail.test' in local.read_text()
     log = tmp_path / 'ssh.jsonl'
@@ -126,18 +126,18 @@ result = t.main(['config', 'open'])
 pathlib.Path(sys.argv[2]).write_text(json.dumps(seen))
 raise SystemExit(result)
 ''')
-    # Hosts follows session, agent/workflow, runners, MCP and repository settings in the hub.
-    actions = [('Local settings', b'j' * 11 + b'\r'), ('Hosts', b'j\r'),
+    # Hosts follows MCP servers and Computer Use under Advanced.
+    actions = [('Local settings', b'jjj\r'), ('Advanced', b'jj\r'), ('Hosts', b'j\r'),
                ('Add host', b'j\r'), ('Add host', b'\r'),
                ('Hosts', b'jj\r'), ('Add host', b'q'), ('Hosts', b'q'),
-               ('Local settings', b's'), ('Review local settings', b'y' if save else b'q')]
+               ('Advanced', b's'), ('Review local settings', b'y' if save else b'q')]
     if save:
         actions += [('Verify saved SSH hosts?', b'j\r')]
     else:
-        actions += [('Local settings', b'q'), ('unsaved change', b'jj\r')]
+        actions += [('Advanced', b'q'), ('Local settings', b'q'), ('unsaved change', b'jj\r')]
     trace = tmp_path / 'seen.json'
     result, output = run_terminal([sys.executable, str(harness), str(ROOT / 'bin/t'), str(trace)],
-                                  env, tmp_path, size, actions)
+                                  env, tmp_path, size, actions, measure_checkout=True)
     assert result == (0 if save else 130), output
     assert (tmp_path / 'calls').read_text() == '3'
     options = ['__manual__', '__refresh__', '__back__']
