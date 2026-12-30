@@ -281,6 +281,58 @@ def test_watcher_late_result_does_not_end_same_head_rerun(modules, monkeypatch):
         first.data['id']: 'failed', delayed.data['id']: 'failed', rerun.data['id']: 'succeeded'}
 
 
+def test_github_rerun_starts_during_final_head_verification(modules, monkeypatch):
+    watch = modules[2]
+    identity = dict(session_id='session', host=socket.gethostname(), socket='/isolated',
+                    pane='%1', pane_pid=123)
+    updates = []
+    monkeypatch.setattr(watch, 'owner', lambda: identity)
+    monkeypatch.setattr(watch, 'helper', lambda _: {'publish': lambda _, pane, opts: updates.append(opts)})
+    sha = 'a' * 40
+    rerun = None
+
+    def gh(argv, **kwargs):
+        nonlocal rerun
+        if argv[-1] == 'headRefOid':
+            rerun = watch.Activity('owner/repo#7@' + sha, 'remote checks')
+            rerun.update()
+            data = {'headRefOid': sha}
+        elif argv[1] == 'api':
+            data = {'total_count': 0, 'workflow_runs': []}
+        else:
+            data = {'headRefOid': sha, 'statusCheckRollup': [{'status': 'COMPLETED', 'conclusion': 'FAILURE'}]}
+        return SimpleNamespace(returncode=0, stdout=json.dumps(data))
+
+    monkeypatch.setattr(watch.subprocess, 'run', gh)
+    assert watch.github('owner/repo', 7, sha)['status'] == 'failed'
+    assert updates[-1]['@t-watch-label'].strip() == 'Checking PR #7'
+    rerun.update()
+    visible, ready = watch.pane_status('session', '/isolated', '%1', 123)
+    assert [item['id'] for item in visible] == [rerun.data['id']] and ready is None
+    rerun.finish({'status': 'succeeded'})
+    assert updates[-1]['@t-watch-label'].strip() == 'Result ready'
+
+
+@pytest.mark.parametrize('damage', ['missing', 'corrupt'])
+def test_all_active_observers_rejoin_rebuilt_pane_cache(modules, monkeypatch, damage):
+    watch = modules[2]
+    identity = dict(session_id='session', host=socket.gethostname(), socket='/isolated',
+                    pane='%1', pane_pid=123)
+    monkeypatch.setattr(watch, 'helper', lambda _: {'publish': lambda *args: None})
+    jobs = [watch.Activity(name, identity=identity) for name in ('one', 'two')]
+    for job in jobs:
+        job.update()
+    index = next(watch.root().glob('*/.pane-*'))
+    if damage == 'missing':
+        index.unlink()
+    else:
+        index.write_text('{')
+    for job in jobs:
+        job.update()
+    live, _ = watch.pane_status('session', '/isolated', '%1', 123)
+    assert {item['run_id'] for item in live} == {'one', 'two'}
+
+
 def test_watcher_resumes_after_sleep_with_another_job(modules, monkeypatch):
     watch = modules[2]
     identity = dict(session_id='session', host=socket.gethostname(), socket='/isolated',

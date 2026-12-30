@@ -147,7 +147,19 @@ def _observer_alive(pid):
         return False
 
 
-def pane_status(sid, transport, pane, pid, *, update=None, registered=False):
+def _read_index(index):
+    try:
+        data = json.loads(index.read_text())
+        if (isinstance(data, dict) and isinstance(data.get('generation'), str)
+                and isinstance(data.get('observers'), dict)):
+            return data['generation'], data['observers']
+    except (FileNotFoundError, ValueError):
+        pass
+    # A replacement cache must accept *all* existing observers on their next tick.
+    return uuid.uuid4().hex, {}
+
+
+def pane_status(sid, transport, pane, pid, *, observer=None):
     """Project only current observers and the latest result, never retained manifests.
 
     Writers hold .status.lock through publication. Readers see an atomic snapshot.
@@ -156,29 +168,28 @@ def pane_status(sid, transport, pane, pid, *, update=None, registered=False):
     folder = root() / hashlib.sha256(sid.encode()).hexdigest()
     owner = json.dumps([socket.gethostname(), transport, pane, pid])
     index = folder / ('.pane-' + hashlib.sha256(owner.encode()).hexdigest())
-    try:
-        items = json.loads(index.read_text())
-        if not isinstance(items, dict):
-            raise ValueError('invalid watcher index')
-    except (FileNotFoundError, ValueError):
-        items = {}
-        registered = False  # Rebuild a lost cache from live observers.
+    generation, items = _read_index(index)
+    update = observer.data if observer else None
     if update:
-        # Each observer registers once, under the writer lock. Completion removes
-        # the whole group. A retired ID cannot join a rerun or end it, even after
-        # the result notice expires. Stopping a bounded wait removes only itself.
-        if registered and update['id'] not in items:
+        # Only absence from the same cache means deliberate retirement. Keeping
+        # the registration on the observer avoids a growing list of retired IDs.
+        if observer.generation == generation and update['id'] not in items:
             return None
         entry = {key: update[key] for key in
                  ('id', 'kind', 'run_id', 'created', 'updated', 'state', 'active')}
-        items[entry['id']] = dict(entry, observer_pid=os.getpid())
+        items[entry['id']] = dict(entry, observer_pid=os.getpid(),
+                                  observed_ns=observer.probe_ns or observer.created_ns)
     now = time.time()
     retained, visible, ready = {}, [], None
     for item in items.values():
-        if not _valid_record(item) or not isinstance(item.get('run_id'), str):
+        if (not _valid_record(item) or not isinstance(item.get('run_id'), str)
+                or not isinstance(item.get('observed_ns'), int)):
             continue
         if update and item['id'] != update['id'] and item['run_id'] == update['run_id']:
-            if update['state'] == 'result ready' or not item.get('active'):
+            # A runner ID is immutable. A PR head can be rerun while an earlier
+            # GitHub request is in flight: its result cannot cover newer observers.
+            covered = observer.probe_ns is None or item['observed_ns'] <= observer.probe_ns
+            if not item.get('active') or (update['state'] == 'result ready' and covered):
                 continue
         age = now - item['updated']
         if item.get('active'):
@@ -191,9 +202,12 @@ def pane_status(sid, transport, pane, pid, *, update=None, registered=False):
             if ready is None or item['updated'] >= ready['updated']:
                 ready = item
     if update:
+        if ready and any(item['run_id'] == ready['run_id'] for item in visible):
+            ready = None
         if ready:
             retained[ready['id']] = ready
-        _write(index, retained)
+        _write(index, {'generation': generation, 'observers': retained})
+        observer.generation = generation
     # Keep a single publisher per run; a second observer takes over if the
     # first one times out, crashes, or stops while the job is still running.
     visible.sort(key=lambda item: (not item['active'], item['created'], item['id']))
@@ -213,7 +227,8 @@ class Activity:
         self.stop = threading.Event()
         self.thread = None
         self.cache_warning = False
-        self.registered = False
+        self.generation = self.probe_ns = None
+        self.created_ns = time.monotonic_ns()
         self.data = dict(self.identity or {}, id='watch-' + uuid.uuid4().hex[:12], run_id=run_id,
                          kind=kind, next_step=next_step, created=time.time(), active=True, state='waiting')
 
@@ -241,11 +256,10 @@ class Activity:
 
     def publish_status(self):
         status = pane_status(self.data['session_id'], self.data['socket'], self.data['pane'],
-                             self.data['pane_pid'], update=self.data, registered=self.registered)
+                             self.data['pane_pid'], observer=self)
         if status is None:
             self.local = None  # Superseded; keep the individual receipt only.
             return
-        self.registered = True
         visible, ready = status
         if self.data['active'] and any(item['run_id'] == self.data['run_id'] and item['id'] != self.data['id']
                                        for item in visible):
@@ -326,7 +340,10 @@ def runner(job_id, timeout=60, progress=None, next_step=''):
 def github(repository, number, sha, timeout=60, progress=None, next_step=''):
     """Pin the expected PR head; never accept an older head's green checks."""
     deadline = time.monotonic() + timeout
+    activity = Activity(f'{repository}#{number}@{sha}', 'remote checks', next_step)
+
     def read():
+        activity.probe_ns = time.monotonic_ns()
         try:
             output = subprocess.run(['gh', 'pr', 'view', str(number), '--repo', repository,
                                      '--json', 'headRefOid,statusCheckRollup'], capture_output=True, text=True,
@@ -388,4 +405,4 @@ def github(repository, number, sha, timeout=60, progress=None, next_step=''):
                         'error': 'PR head changed; restart validation', 'head': current_head}
         return {'id': f'{repository}#{number}@{sha}', 'status': 'running' if pending else 'failed' if failed else 'succeeded',
                 'exit_code': None if pending else 1 if failed else 0, 'head': sha, 'checks': checks, 'workflows': workflows}
-    return wait(read, timeout, progress, Activity(f'{repository}#{number}@{sha}', 'remote checks', next_step), interval=10)
+    return wait(read, timeout, progress, activity, interval=10)
