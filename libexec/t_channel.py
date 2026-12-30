@@ -19,11 +19,11 @@ import sys
 import tarfile
 import tempfile
 
-TAG = "v0.6.27-beta.3"
-COMMIT = "c305041fa54c4fad419c8ed9f413db99c1d962e4"
-ARCHIVE_SHA = "1183c138018862f315cdf4d9379cbb612b85eea7d20b12dae2ee7c61582aa819"
+TAG = "v0.6.27-beta.4"
+COMMIT = "92732ccc878f4999c1a6c0f16aeea83245cf3a11"
+ARCHIVE_SHA = "ad0ac6efa95239f24c74fff190cfeae4f2666e84bcbd702219b6ac4e88db7328"
 # gzip output can differ between platforms. The normalized tar must match.
-TAR_SHA = "797e55b3cc3b5bfb54bf2d77a80c89d13a97339dcd80a6401f3fb29b829fc8f9"
+TAR_SHA = "85aa57b509610ed8abb157d6b2f1f1a70700889469c7dc549b458f377424799a"
 # These launchers predate in-place upgrades. Check the installed bytes as well
 # as the receipt before replacing their startup entry.
 LEGACY = {

@@ -39,7 +39,7 @@ With Homebrew on macOS or Linux, run:
 brew install agenthangar/tap/t
 ```
 
-To try the [opt-in beta](#try-the-beta), use the same formula and command.
+The [opt-in beta](#try-the-beta) also uses the `t` command.
 
 To install the latest tagged release directly, run:
 
@@ -52,9 +52,10 @@ for dependencies and shell setup details.
 
 ### Try the beta
 
-Both stable and beta use `t`. Install the regular Homebrew formula above, or
-update your existing installation. Select or update
-the [verified beta](https://github.com/agenthangar/t/releases/tag/v0.6.27-beta.3):
+[v0.6.27-beta.4](https://github.com/agenthangar/t/releases/tag/v0.6.27-beta.4)
+limits session tails and MCP reads to 64 KiB of plain text, even when a terminal
+redraws without writing newlines. To select or update the beta from an
+installation built from current `main`, run:
 
 ```sh
 t system update --beta
@@ -64,8 +65,9 @@ If an older launcher reports that the beta is already selected, run
 `~/bin/t system update --beta` once from the updated installation. The upgrade
 keeps the original rollback target and the existing account settings.
 
-Alternatively, use the installer on an updated `main` checkout. It builds the
-pinned tag in a temporary directory without switching branches or changing local edits.
+Each release pins its own beta. If you use stable v0.6.26 or your installer
+selects an older beta, use the installer from current `main` instead. It builds
+the pinned tag in a temporary directory without switching branches or changing local edits.
 
 ```sh
 git clone https://github.com/agenthangar/t.git t-src
@@ -73,7 +75,7 @@ cd t-src
 ./install.sh --beta
 ```
 
-Open a **new zsh terminal** and run `t --version`. Expect `t v0.6.27-beta.3`.
+Open a **new zsh terminal** and run `t --version`. Expect `t v0.6.27-beta.4`.
 The installer adds a managed entry to `${ZDOTDIR:-$HOME}/.zshrc` and preserves
 your previous installation. If the new flags are missing, use `type -a t` and
 `t --version` to check which copy your shell selected.
@@ -81,6 +83,10 @@ your previous installation. If the new flags are missing, use `type -a t` and
 The beta uses your existing repositories, settings, sign-ins, history, cache and
 tmux sessions. Check them with `t repo list` and `t ls t -w`, substituting your
 repository alias. A fresh account can register checkouts with `t config setup ~/code`.
+
+An agent with a fixed MCP command keeps using that executable. To try beta
+reads, [point the sessions server at the beta launcher](https://github.com/agenthangar/t/blob/v0.6.27-beta.4/docs/beta.md#read-a-recent-terminal-row)
+and reconnect. Restore the previous command before rolling back.
 
 **Roll back from either installation** with the same command.
 
