@@ -462,6 +462,25 @@ def test_ssh_queue_saves_position_changes_and_periodic_samples(runners, tmp_path
     assert saved == [(1, 2), (3, 1), (13, 1)]
 
 
+def test_elapsed_time_includes_controller_sleep_during_remote_command(runners, tmp_path, monkeypatch):
+    r = runners
+    elapsed = 0
+    continuous = getattr(r.time, 'CLOCK_BOOTTIME', r.time.CLOCK_MONOTONIC)
+
+    def remote(receipt, name, target, directory, timeout):
+        nonlocal elapsed
+        elapsed += 120  # The laptop slept while the remote runner finished.
+        target.update(status='succeeded', exit_code=0, result={'timings': {'execute': 113}})
+
+    monkeypatch.setattr(r, '_helper', lambda: SimpleNamespace(create_snapshot=fake_snapshot))
+    monkeypatch.setattr(r, '_ssh_target', remote)
+    monkeypatch.setattr(r, '_cleanup_ssh', lambda *a: None)
+    monkeypatch.setattr(r.time, 'perf_counter', lambda: 0)
+    monkeypatch.setattr(r.time, 'clock_gettime', lambda clock: elapsed if clock == continuous else 0)
+    result = r.start(tmp_path, config(), ['true'])
+    assert result['timings']['total'] == result['targets']['worker']['timings']['elapsed'] == 120
+
+
 @pytest.mark.parametrize('local', [False, True])
 def test_watch_reuses_unchanged_receipt_but_not_detached_results(runners, tmp_path, monkeypatch, local):
     r = runners

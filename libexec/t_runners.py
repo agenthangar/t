@@ -37,14 +37,21 @@ _LOCK = threading.RLock()
 _CONNECTION = threading.local()
 
 
+def _elapsed_clock():
+    # A remote command keeps running when the controller sleeps. macOS
+    # CLOCK_MONOTONIC includes sleep (mach_absolute_time does not); Linux
+    # exposes the same semantics through CLOCK_BOOTTIME. Keep timeouts separate.
+    return time.clock_gettime(getattr(time, 'CLOCK_BOOTTIME', time.CLOCK_MONOTONIC))
+
+
 @contextmanager
 def _phase(record, name):
-    start = time.perf_counter()
+    start = _elapsed_clock()
     try:
         yield
     finally:
         timings = record.setdefault('timings', {})
-        timings[name] = round(timings.get(name, 0) + time.perf_counter() - start, 6)
+        timings[name] = round(timings.get(name, 0) + _elapsed_clock() - start, 6)
 
 
 @contextmanager
@@ -1042,7 +1049,7 @@ def start(root, config, command, targets=None, os_filter=None, capabilities=None
 
 
 def _submit(receipt, directory, state_dir, section, include, artifacts, progress):
-    started = time.perf_counter()
+    started = _elapsed_clock()
     root, job_id, command = Path(receipt['root']), receipt['id'], receipt['command']
     selected = receipt['targets']
     timeout, queue_timeout = receipt['timeout'], receipt['queue_timeout']
@@ -1095,7 +1102,7 @@ def _submit(receipt, directory, state_dir, section, include, artifacts, progress
         _save(receipt, directory)
 
         def execute(name, target):
-            began = time.perf_counter()
+            began = _elapsed_clock()
             try:
                 if (directory / "cancel.requested").exists():
                     target.update(status="cancelled", exit_code=130)
@@ -1115,7 +1122,7 @@ def _submit(receipt, directory, state_dir, section, include, artifacts, progress
                               error=str(exc), exit_code=1)
             finally:
                 timings = target.setdefault('timings', {})
-                timings['elapsed'] = round(time.perf_counter() - began - timings.get('cleanup', 0), 6)
+                timings['elapsed'] = round(_elapsed_clock() - began - timings.get('cleanup', 0), 6)
                 _save(receipt, directory)
 
         pool = ThreadPoolExecutor(max_workers=len(selected))
@@ -1147,7 +1154,7 @@ def _submit(receipt, directory, state_dir, section, include, artifacts, progress
     finally:
         _save(receipt, directory)
         _cleanup_receipt(receipt, directory, retry=False)
-        receipt.setdefault('timings', {})['total'] = round(time.perf_counter() - started, 6)
+        receipt.setdefault('timings', {})['total'] = round(_elapsed_clock() - started, 6)
         _save(receipt, directory)
     return receipt
 
