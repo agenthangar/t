@@ -1364,9 +1364,12 @@ _CURSOR_POSITION = re.compile(rb"\x1b\[(\d{0,5})(?:;(\d{0,5}))?[Hf]")
 
 
 def _tail_count(value):
-    count = int(value)
+    try:
+        count = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("tail line count must be a nonnegative integer") from None
     if count < 0:
-        raise argparse.ArgumentTypeError("tail line count must be nonnegative")
+        raise argparse.ArgumentTypeError("tail line count must be a nonnegative integer")
     return count
 
 
@@ -1384,7 +1387,8 @@ def _plain_capture(data):
             # A line ending or synchronized-output frame boundary.
             text += b"\n"
             row = None
-        elif not seq.startswith(b"\x1b["):
+        elif not seq.startswith(b"\x1b[") or seq in (b"\x1b[K", b"\x1b[0K"):
+            # Erase-to-end does not move the cursor. Colour grep uses it inline.
             continue
         elif seq[-1:] in b"ABDEFGJKSTd":  # vertical motion, return, erase or scroll
             text += b"\n"
@@ -13300,14 +13304,17 @@ _MCP_READ_FRAME_BYTES = 512 * 1024
 
 def _mcp_frame(msg, response):
     """Limit the actual JSON-RPC line, including escaping of the inner tool JSON."""
-    line = json.dumps(response, ensure_ascii=False) + "\n"
     params = msg.get("params") if isinstance(msg, dict) else None
-    if (isinstance(params, dict) and params.get("name") == "session_command"
-            and isinstance(params.get("arguments"), dict) and params["arguments"].get("command") == "read"
-            and len(line.encode("utf-8")) > _MCP_READ_FRAME_BYTES):
+    if not (isinstance(params, dict) and params.get("name") == "session_command"
+            and isinstance(params.get("arguments"), dict) and params["arguments"].get("command") == "read"):
+        return json.dumps(response, ensure_ascii=False) + "\n"
+    # ASCII JSON gives the exact wire byte count and safely escapes even an
+    # unpaired surrogate echoed in a read diagnostic or request ID.
+    line = json.dumps(response) + "\n"
+    if len(line) > _MCP_READ_FRAME_BYTES:
         error = _mcp_text("Session read exceeded the response byte limit.", is_error=True)
-        line = json.dumps(_mcp_result(msg.get("id"), error), ensure_ascii=False) + "\n"
-        if len(line.encode("utf-8")) > _MCP_READ_FRAME_BYTES:
+        line = json.dumps(_mcp_result(msg.get("id"), error)) + "\n"
+        if len(line) > _MCP_READ_FRAME_BYTES:
             return json.dumps(_mcp_error(None, -32600, "request id too large")) + "\n"
     return line
 

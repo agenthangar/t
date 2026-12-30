@@ -768,8 +768,10 @@ literal CLI `arguments`. For example:
 ```
 
 To read recent terminal output, use `{"command":"read","arguments":["api","3","--tail","20"]}`.
-Like `t session read api 3 --tail 20`, this recognizes cursor-driven redraws
-and returns up to 20 plain-text rows. CLI tails and all MCP reads (including
+Like `t session read api 3 --tail 20`, this returns up to 20 nonempty rows
+of plain text. In-place updates such as a timer can produce a row for each
+redraw. For remote slots, update `t` on the host that keeps the log.
+CLI tails and all MCP reads (including
 `--dump`) scan the newest 1 MiB of the log and keep at most 64 KiB of UTF-8.
 When a byte limit cuts the requested text short, MCP reports `truncated: true`
 and the CLI writes a notice to stderr. For the full log, run

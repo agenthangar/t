@@ -43,6 +43,9 @@ def test_read_tail_tracks_rows_and_redraws(capture):
     log.write_bytes(b"old\x1b[Hnew\x1b[H\x1b]0;title\x07latest\x1b[K\r\n")
     assert run("session", "read", "api", "1", "-n1").stdout == b"latest\n"
     assert run("session", "read", "api", "1", "--tail", "0").stdout == b""
+    # Colour grep emits erase-to-end immediately after each change in style.
+    log.write_bytes(b"file:12: foo \x1b[01;31m\x1b[Kmatch\x1b[m\x1b[0K bar\r\n")
+    assert run("session", "read", "api", "1", "-n1").stdout == b"file:12: foo match bar\n"
 
 
 def test_mcp_read_prioritizes_recent_complete_rows(capture, t_mod, monkeypatch):
@@ -63,6 +66,8 @@ def test_mcp_read_prioritizes_recent_complete_rows(capture, t_mod, monkeypatch):
     assert read("-n0")["output"] == ""
     with pytest.raises(ValueError, match="nonnegative"):
         read("-n", "-1")
+    with pytest.raises(ValueError, match="nonnegative integer"):
+        read("-n", "abc")
     log.write_bytes(b"\x1b[?25l\x1b[31m\x1b[")
     assert read()["output"] == ""
 
@@ -119,15 +124,23 @@ def test_mcp_read_wire_is_plain_and_bounded_for_all_read_modes(capture):
     assert json.loads(frames[-1]) == {"jsonrpc": "2.0", "id": 4, "result": {}}
 
 
-def test_mcp_read_oversized_error_cannot_break_stdio(capture):
+@pytest.mark.parametrize("invalid", ["界" * 180_000, "\ud800"], ids=["oversized", "unpaired-surrogate"])
+def test_mcp_read_error_cannot_break_stdio(capture, invalid):
     _, run = capture
-    # A diagnostic can exceed the wire limit independently of the log text.
-    args = {"command": "read", "arguments": ["api", "1", "--invalid=" + "界" * 180_000]}
+    # Diagnostics can contain escaped invalid Unicode or exceed the wire limit.
+    args = {"command": "read", "arguments": ["api", "1", "--invalid=" + invalid]}
     request = {"jsonrpc": "2.0", "id": 7, "method": "tools/call",
                "params": {"name": "session_command", "arguments": args}}
     ping = {"jsonrpc": "2.0", "id": 8, "method": "ping"}
-    frames = run("mcp", stdin=(json.dumps(request, ensure_ascii=False) + "\n" +
+    frames = run("mcp", stdin=(json.dumps(request) + "\n" +
                                json.dumps(ping) + "\n").encode()).stdout.splitlines(keepends=True)
     assert len(frames) == 2 and len(frames[0]) <= 512 * 1024
     assert json.loads(frames[0])["id"] == 7 and json.loads(frames[0])["result"]["isError"]
     assert json.loads(frames[1])["result"] == {}
+
+
+def test_mcp_read_oversized_id_cannot_exceed_wire_limit(t_mod):
+    msg = {"id": "界" * 180_000, "params": {"name": "session_command", "arguments": {"command": "read"}}}
+    line = t_mod._mcp_frame(msg, t_mod._mcp_result(msg["id"], t_mod._mcp_text("ok")))
+    assert len(line.encode()) <= 512 * 1024 and line.endswith("\n")
+    assert json.loads(line)["id"] is None and json.loads(line)["error"]["code"] == -32600
