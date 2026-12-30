@@ -6,11 +6,9 @@ same explicit pytest node IDs, including parameter IDs. New files, tests and
 parameter values do not silently enlarge smoke. Missing, skipped or unexpected
 cases fail the smoke gate. The list covers shell startup and Ctrl-C recovery,
 session discovery, open/reattach/resume, concurrent ownership, preservation of
-uncommitted work, and the remote `zsh -lic` contract. Two offline recovery cases
-drive a running session through cloud retry exhaustion and the keyboard picker
-to a local reply. One keeps worker delegation disabled. The other checks the
-text and bytes of a screenshot handed to the local model. Isolated protocol
-fixtures let both cases run on Linux without model weights or cloud credentials.
+uncommitted work, and the remote `zsh -lic` contract. Recovery checks cover
+resuming the right conversation with an offline peer and retrying ownership
+checks without consuming the launch retry budget.
 
 CLI, history, installer and CI changes all select smoke in routine PR/push CI.
 There is no changed-path escalation. Manual **CI** defaults to
@@ -39,8 +37,15 @@ It uses clean HOME/XDG and the tests' isolated tmux sockets; native desktop test
 remain opt-in. Do not replace this with a full local regression/coverage run.
 Run focused policy or regression checks when needed for the specific change.
 
-Workflow smoke replays the native Bash event produced by the custom `exec`
-wrapper, including the `curl && open` chain. When the Codex CLI is installed,
+The [integration beta](releases.md#production-integration-beta) package job
+also exercises two offline recovery journeys. Both drive a running session
+through cloud retry exhaustion and the keyboard picker to a local reply.
+One keeps worker delegation disabled. The other checks the text and bytes
+of a screenshot handed to the local model. Isolated protocol fixtures let
+both run on Linux without model weights or cloud credentials.
+
+The package job also replays the native Bash event produced by the custom
+`exec` wrapper, including the `curl && open` chain. When the Codex CLI is installed,
 `tests/test_workflow_native_hooks.py` also verifies that normalization through the
 actual client and managed hook using a disposable account and a local fake model
 provider. Its preview endpoint returns HTTP 503 so `curl -f` prevents the browser

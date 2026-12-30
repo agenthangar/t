@@ -124,13 +124,13 @@ def test_leaderboard_commands(sample, t_mod, capsys, monkeypatch):
     monkeypatch.setattr(s.local, 'catalogue', lambda *a: dict(models=[], hardware=s.machine, context_tokens=32768))
     helper = s.local.helper
     refreshed = []
-    monkeypatch.setattr(s.local, 'helper', lambda name: {'refresh': lambda: refreshed.append(1)}
+    monkeypatch.setattr(s.local, 'helper', lambda name: {'refresh': lambda *, published: refreshed.append(published)}
                         if name == 't_local_models' else helper(name))
     s.score['index'] = 75
     assert s.local.command(parser.parse_args(['config', 'models', 'refresh', '--json'])) == 0
     view = json.loads(capsys.readouterr().out)
     assert view['models'] == [] and view['leaderboard']['revision'] == SHA
-    assert refreshed == [1] and len(s.calls) == 9
+    assert refreshed == [True] and len(s.calls) == 9
 
 
 @pytest.mark.parametrize('width,height', [(120, 38), (80, 24), (44, 20), (32, 12)])
