@@ -54,7 +54,7 @@ for dependencies and shell setup details.
 
 Both stable and beta use `t`. Install the regular Homebrew formula above, or
 update your existing installation. Select or update
-the [verified beta](https://github.com/agenthangar/t/releases/tag/v0.6.27-beta.2):
+the [verified beta](https://github.com/agenthangar/t/releases/tag/v0.6.27-beta.3):
 
 ```sh
 t system update --beta
@@ -73,7 +73,7 @@ cd t-src
 ./install.sh --beta
 ```
 
-Open a **new zsh terminal** and run `t --version`. Expect `t v0.6.27-beta.2`.
+Open a **new zsh terminal** and run `t --version`. Expect `t v0.6.27-beta.3`.
 The installer adds a managed entry to `${ZDOTDIR:-$HOME}/.zshrc` and preserves
 your previous installation. If the new flags are missing, use `type -a t` and
 `t --version` to check which copy your shell selected.
