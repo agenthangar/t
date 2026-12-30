@@ -1314,9 +1314,8 @@ def cmd_on(cfg, args):
 # colour (final `m`, digit/semicolon params only) so `less -R` still renders colour,
 # strips OSC title sets / charset selects / lone control chars, and splits on BOTH
 # \r and \n so each repaint row becomes one display line. Shared by the less and the
-# --dump paths so they render identically. (Residual word-jamming — "monthpriceforecast"
-# — is the TUI positioning words with cursor moves we strip; reconstructing that needs a
-# terminal emulator and is out of scope.)
+# full --dump paths so they render identically. Tails and MCP use the bounded,
+# plain-text path below: cursor-addressed TUIs can go hours without a CR or LF.
 # All stripping runs on raw BYTES, before the utf-8 decode. A tmux capture interleaves
 # SO/SI charset-shift bytes (\x0e/\x0f) and escapes *inside* multibyte UTF-8 chars
 # (⏵, ─, ←), so decoding first and stripping after leaves the char already mangled into
@@ -1341,7 +1340,8 @@ def _keep_sgr(m):
 def _clean_capture(logfile):
     """Read a capture-pane log, strip non-colour escapes, return one display line per
     repaint row (split on \\r and \\n)."""
-    b = open(logfile, "rb").read()
+    with open(logfile, "rb") as stream:
+        b = stream.read()
     b = _OSC.sub(b"", b)
     b = _CSI.sub(_keep_sgr, b)
     b = _CHARSET.sub(b"", b)
@@ -1351,6 +1351,107 @@ def _clean_capture(logfile):
     # (the surviving SGR colour sequences start with it).
     b = _CTRL.sub(b"", b)
     return re.split(r"[\r\n]+", b.decode("utf-8", "replace"))
+
+
+_READ_WINDOW_BYTES = 1024 * 1024
+_READ_TEXT_BYTES = 64 * 1024
+# Strip OSC, DCS, SOS, PM and APC (including unfinished strings at the live
+# end) before removing BEL. Match CSI before generic escapes and partial CSI.
+_CAPTURE_STRING = re.compile(rb"\x1b(?:\]|P|X|\^|_)[^\x07\x1b]*(?:\x07|\x1b\\)?")
+_CAPTURE_TOKEN = re.compile(rb"[\r\n]+|" + _CSI.pattern +
+                            rb"|\x1b\[[0-?]*[ -/]*\Z|\x1b[ -/]*[0-~]?")
+_CURSOR_POSITION = re.compile(rb"\x1b\[(\d{0,5})(?:;(\d{0,5}))?[Hf]")
+
+
+def _tail_count(value):
+    try:
+        count = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("tail line count must be a nonnegative integer") from None
+    if count < 0:
+        raise argparse.ArgumentTypeError("tail line count must be a nonnegative integer")
+    return count
+
+
+def _plain_capture(data):
+    """Recover repaint rows without replaying a terminal or expanding cursor distances."""
+    data = _CTRL.sub(b"", _CAPTURE_STRING.sub(b"", data))
+    text = bytearray()
+    row, column = None, 1
+    start = positioned = 0
+    for match in _CAPTURE_TOKEN.finditer(data):
+        text.extend(data[start:match.start()])
+        start = match.end()
+        seq = match[0]
+        if seq.startswith((b"\r", b"\n")) or seq in (b"\x1b[?2026h", b"\x1b[?2026l"):
+            # A line ending or synchronized-output frame boundary.
+            text += b"\n"
+            row = None
+        elif not seq.startswith(b"\x1b[") or seq in (b"\x1b[K", b"\x1b[0K"):
+            # Erase-to-end does not move the cursor. Colour grep uses it inline.
+            continue
+        elif seq[-1:] in b"ABDEFGJKSTd":  # vertical motion, return, erase or scroll
+            text += b"\n"
+            row = None
+        elif seq[-1:] == b"C":
+            text += b" "
+        elif pos := _CURSOR_POSITION.fullmatch(seq):
+            # A row change or overwrite starts a repaint. Forward moves on
+            # the same row often just position the next styled word or glyph.
+            new_row, new_column = (int(n or 0) or 1 for n in pos.groups())
+            if row != new_row:
+                text += b"\n"
+            else:
+                end = column + _display_width(text[positioned:].decode("utf-8", "replace"))
+                if new_column != end:
+                    text += b" " if new_column > end else b"\n"
+            row, column, positioned = new_row, new_column, len(text)
+    text.extend(data[start:])
+    return re.sub(r"[\x80-\x9f]", "", text.decode("utf-8", "replace"))
+
+
+def _plain_tail(data, count=None, *, truncated=False):
+    """Keep the newest requested rows and report only truncation due to byte limits."""
+    if len(data) > _READ_WINDOW_BYTES:
+        data = data[-_READ_WINDOW_BYTES:]
+        truncated = True
+    if truncated:
+        # The left edge may land in the middle of a UTF-8 character.
+        data = re.sub(rb"^[\x80-\xbf]+", b"", data)
+    lines = [line for line in _plain_capture(data).split("\n") if line.strip()]
+    if count is not None and len(lines) > count:
+        lines = lines[len(lines) - count:]
+        truncated = False  # The requested rows were wholly inside the window.
+    output = "\n".join(lines) + "\n" if lines else ""
+    encoded = output.encode("utf-8")
+    if len(encoded) > _READ_TEXT_BYTES:
+        # Only the first code point can be partial: encoded is already valid UTF-8.
+        return encoded[-_READ_TEXT_BYTES:].decode("utf-8", "ignore"), True
+    return output, truncated
+
+
+def _capture_tail(logfile, count):
+    if count == 0:
+        return "", False
+    with open(logfile, "rb") as stream:
+        offset = max(0, stream.seek(0, os.SEEK_END) - _READ_WINDOW_BYTES)
+        stream.seek(offset)
+        data = stream.read(_READ_WINDOW_BYTES)
+    return _plain_tail(data, count, truncated=bool(offset))
+
+
+def _read_logfile(cfg, repo, slot):
+    """Prefer the requested alias, then an existing log for the same checkout."""
+    def path(alias):
+        return os.path.join(HOME, ".tmux-logs", f"dev-{alias}-{slot}.log")
+
+    logfile = path(repo)
+    directory = cfg.repos.get(repo)
+    if directory and not os.path.isfile(logfile):
+        for alias, other in cfg.repos.items():
+            if alias != repo and other == directory and os.path.isfile(path(alias)):
+                return path(alias)
+    return logfile
 
 
 def _infer_repo(cfg, slot=None):
@@ -1415,24 +1516,7 @@ def cmd_read(cfg, args):
         return 1
     args.repo = repo
     slot = slot or "1"
-    # --tail implies --dump (a tailed pager makes no sense on mobile).
-    dump = args.dump or args.tail is not None
-    logfile = os.path.join(HOME, ".tmux-logs", f"dev-{args.repo}-{slot}.log")
-    if not os.path.isfile(logfile):
-        # Same-dir sibling aliases (mirrors _dev_kill / _t_pop): `dot` and
-        # `dotfiles` both key ~/code/dotfiles, so `t read dotfiles 2` should
-        # also reach `dev-dot-2.log` here before delegating to a remote host.
-        # _infer_repo already does this when the repo arg is omitted; this
-        # handles an explicitly-named repo too.
-        d = cfg.repos.get(args.repo, "")
-        if d:
-            for k, v in cfg.repos.items():
-                if k == args.repo or v != d:
-                    continue
-                sib = os.path.join(HOME, ".tmux-logs", f"dev-{k}-{slot}.log")
-                if os.path.isfile(sib):
-                    args.repo, logfile = k, sib
-                    break
+    logfile = _read_logfile(cfg, repo, slot)
     if not os.path.isfile(logfile):
         # No log here — the slot may live on a remote host (tmux logs are host-local).
         # Try delegating the read to that
@@ -1446,22 +1530,23 @@ def cmd_read(cfg, args):
         extra = []
         if args.tail is not None:
             extra += ["--tail", str(args.tail)]
-        elif dump:
+        elif args.dump:
             extra.append("--dump")
-        if _try_remote_delegate(args.repo, "" if bare else slot, "read", extra) == 0:
+        if _try_remote_delegate(args.repo, "" if bare else slot, "read", extra).returncode == 0:
             return 0
         print(f"No log found: {logfile}")
         print(f"(start a session with 't open {args.repo} {slot}' first)")
         return 1
+    if args.tail is not None:
+        output, truncated = _capture_tail(logfile, args.tail)
+        sys.stdout.write(output)
+        if truncated:
+            print("t session read: tail truncated; use --dump for the full log", file=sys.stderr)
+        return 0
     lines = _clean_capture(logfile)
-    if dump:
+    if args.dump:
         # Print straight to stdout (no pager) so a mobile terminal's native touch-scroll
-        # can scroll it — `less` repaints one viewport and needs arrow/PageUp keys that
-        # are unusable on a phone. --tail N keeps only the last N lines (bare --dump
-        # prints all). SGR colour stays so the dump is still readable; the rest is
-        # stripped by _clean_capture.
-        if args.tail is not None:
-            lines = lines[-args.tail:]
+        # can scroll the full log with its SGR colour.
         sys.stdout.write("\n".join(lines) + "\n")
         return 0
     # Feed the same cleaned, repaint-split text to less -R (colour rendered, +G = tail).
@@ -1478,21 +1563,27 @@ def _delegate(snippet):
     _exec_foreground("zsh", ["zsh", "-lic", ZSH_PRELUDE + snippet])
 
 
-def _try_remote_delegate(repo, slot, verb, extra=None):
+def _try_remote_delegate(repo, slot, verb, extra=None, *, capture=False):
     """Run zsh `_dev_remote_delegate <repo> <slot> <verb> [extra…]` (login+interactive)
     so a slot that is live on a $REMOTE_HOSTS host is handled THERE over ssh -t — the
     same shared helper `t plan`/`t pop` use. Unlike _delegate() this does NOT exec: it
-    runs as a child (inheriting the TTY so the remote pager/attach works) and RETURNS the
-    rc, so a bin-native verb can fall back to its local path. `extra` forwards verb flags
+    runs as a child (inheriting the TTY for the pager, or capturing the no-TTY hint
+    for MCP). `extra` forwards verb flags
     (e.g. read's --dump/--tail) to the far-side `t <verb>`. rc 0 = handled (or a no-TTY
-    hint was printed); rc 1 = no remote slot. Returns 1 if zsh is unavailable."""
+    hint was printed); rc 1 = no remote slot or zsh unavailable."""
     toks = ["_dev_remote_delegate", shlex.quote(repo), shlex.quote(slot), shlex.quote(verb)]
     toks += [shlex.quote(a) for a in (extra or [])]
     snippet = " ".join(toks)
+    command = ["zsh", "-lic", ZSH_PRELUDE + snippet]
+    options = {}
+    if capture:
+        # No TTY: only the hint on stderr is meaningful, not shell startup output.
+        options = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.PIPE, start_new_session=True)
     try:
-        return subprocess.run(["zsh", "-lic", ZSH_PRELUDE + snippet]).returncode
+        return subprocess.run(command, **options)
     except OSError:
-        return 1
+        return subprocess.CompletedProcess(command, 1)
 
 
 def cmd_plan(cfg, args):
@@ -13208,6 +13299,26 @@ def _mcp_handle(msg, tools, call, server_info=None, instructions=None):
     return _mcp_error(mid, -32601, "method not found: %s" % method)
 
 
+_MCP_READ_FRAME_BYTES = 512 * 1024
+
+
+def _mcp_frame(msg, response):
+    """Limit the actual JSON-RPC line, including escaping of the inner tool JSON."""
+    params = msg.get("params") if isinstance(msg, dict) else None
+    if not (isinstance(params, dict) and params.get("name") == "session_command"
+            and isinstance(params.get("arguments"), dict) and params["arguments"].get("command") == "read"):
+        return json.dumps(response, ensure_ascii=False) + "\n"
+    # ASCII JSON gives the exact wire byte count and safely escapes even an
+    # unpaired surrogate echoed in a read diagnostic or request ID.
+    line = json.dumps(response) + "\n"
+    if len(line) > _MCP_READ_FRAME_BYTES:
+        error = _mcp_text("Session read exceeded the response byte limit.", is_error=True)
+        line = json.dumps(_mcp_result(msg.get("id"), error)) + "\n"
+        if len(line) > _MCP_READ_FRAME_BYTES:
+            return json.dumps(_mcp_error(None, -32600, "request id too large")) + "\n"
+    return line
+
+
 def _mcp_serve(cfg):
     """The stdio loop. stdout is the wire: one JSON line per request, nothing else."""
     try:
@@ -13231,7 +13342,7 @@ def _mcp_serve(cfg):
             continue
         resp = _mcp_handle(msg, _mcp_tools(), call, _MCP_SERVER_INFO, _MCP_INSTRUCTIONS)
         if resp is not None:
-            sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+            sys.stdout.write(_mcp_frame(msg, resp))
             sys.stdout.flush()
     return 0
 
@@ -15314,24 +15425,27 @@ EXAMPLES
 
     sp = sub.add_parser("read", help="read a dev slot's scrollable tmux log",
         description='Read a slot’s captured tmux output with less. Infer the current repository; read remote slots on '
-            'their host. --dump prints directly, and --tail prints the last N lines (default: 200) without a '
-            'pager.',
+            'their host. --dump prints the full log, and --tail prints up to N recent plain-text rows '
+            '(default: 200, maximum: 64 KiB) without a pager.',
         help_details="""DETAILS
 
   Page a dev slot's captured tmux log (its scrollback) — handy for checking on a
   backgrounded session without attaching.
 
   Defaults to `less`; `-d`/`--dump` prints straight to stdout and `-n N`/`--tail`
-  keeps only the last N lines (default 200, implies --dump) — both for phone
-  terminals that can only touch-scroll native output.
+  prints the last N plain-text rows (default 200, zero prints nothing).
+  Tails scan the newest 1 MiB of the capture and return up to 64 KiB of text.
+  If a byte limit cuts the requested rows short, a notice goes to stderr.
+
+  Example: `t session read api 1 --tail 20`
 
   Slot defaults to the cwd repo; a remote slot is read on its host.""")
     sp.add_argument("repo", nargs="?", help="repository alias, basename or origin name; defaults to the repo your cwd is in")
     sp.add_argument("slot", nargs="?", help="slot number; a lone slot implies the cwd repo")
     sp.add_argument("-d", "--dump", action="store_true",
                     help="print to stdout (no less) so a mobile terminal can touch-scroll it")
-    sp.add_argument("-n", "--tail", nargs="?", const=200, type=int, metavar="N",
-                    help="dump only the last N lines to stdout (default 200; implies --dump)")
+    sp.add_argument("-n", "--tail", nargs="?", const=200, type=_tail_count, metavar="N",
+                    help="print the last N plain-text rows to stdout (default 200; up to 64 KiB)")
 
     sp = sub.add_parser("plan", help="render the plan a session wrote",
         description="Render the plan a Claude session last wrote (the ExitPlanMode markdown). "
