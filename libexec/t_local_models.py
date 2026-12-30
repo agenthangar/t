@@ -31,9 +31,9 @@ def cache_path():
     return Path(os.environ.get('XDG_CACHE_HOME', Path.home() / '.cache')) / 't/local-models.json'
 
 
-def fetch(url):
+def fetch(url, timeout=5):
     req = urllib.request.Request(url, headers={'User-Agent': 't-local-model-catalog', 'Accept': '*/*'})
-    with urllib.request.urlopen(req, timeout=5) as response:
+    with urllib.request.urlopen(req, timeout=timeout) as response:
         data = response.read(LIMIT + 1)
     if len(data) > LIMIT:
         raise ValueError('metadata response exceeds 4 MiB')
@@ -137,7 +137,11 @@ def refresh():
     data = {'schema': 1, 'fetched_at': time.time(), 'models': sorted(models, key=lambda r: r['model']),
             'benchmarks': sorted(benchmarks, key=lambda r: r['release'], reverse=True),
             'coverage': 'Up to 64 Ollama tool-capable families, canonical parameter tags; latest 12 LiveBench v1 releases.'}
-    path = cache_path()
+    save_metadata(cache_path(), data)
+    return data
+
+
+def save_metadata(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(dir=path.parent, prefix='.local-models-')
     try:
@@ -147,7 +151,6 @@ def refresh():
         os.replace(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
-    return data
 
 
 def probe(command):

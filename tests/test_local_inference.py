@@ -13,7 +13,9 @@ def local(tmp_path, monkeypatch):
     monkeypatch.setenv('HOME', str(tmp_path))
     for key in ('XDG_CONFIG_HOME','XDG_STATE_HOME','XDG_CACHE_HOME','CODEX_HOME'):
         monkeypatch.setenv(key, str(tmp_path / key))
-    return load_script(Path(__file__).parents[1]/'libexec/t_local_inference.py', 'local_inference_test')
+    module = load_script(Path(__file__).parents[1]/'libexec/t_local_inference.py', 'local_inference_test')
+    monkeypatch.setattr(module, 'coding_board', lambda *args: {'rows': [], 'warning': None})
+    return module
 
 
 def hardware():

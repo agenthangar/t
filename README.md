@@ -687,6 +687,12 @@ without downloading them again. Benchmarks and artifact/runtime details have
 separate views. `t config models install MODEL --yes` also reuses completed files
 and verifies inference; downloaded weights alone do not mean Ready.
 
+**Coding leaderboard** in the model picker checks OpenEvals on first use
+and weekly thereafter. Compare published GGUF scores and estimated memory fit
+at 64K or 128K with `t config models list --suite openevals --context 65536`
+or `--context 131072`. Run `t config models refresh --suite openevals` to
+update the comparison immediately, without downloading weights.
+
 Interactive tests first list any sessions using the shared runtime. Choose
 **Wait for a turn**, **Interrupt all sessions**, or **Back**. Interruption acts on
 the displayed sessions without a second confirmation; their conversations stay

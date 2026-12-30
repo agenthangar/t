@@ -1841,6 +1841,11 @@ Clear the hub's painted frame before handing off to setup. Keep the current
 delegation state, provider and exact configured model inside the local-worker
 menu, not in a completed-step notice. Model selection starts on that worker's
 provider/model identity. Browsing and cancelling never change worker settings.
+Choosing a local model checks the public OpenEvals comparison at most weekly
+after success. **Coding leaderboard** uses the shared table and opens source
+details, never an install action. `t config models list --suite openevals`
+is cache-only; `refresh --suite openevals` explicitly updates this comparison.
+Keep the last complete snapshot on failure and show its age and a retry action.
 `t config local --model NAME --yes` applies explicit setup without prompting;
 `--disable --yes` disables delegation while retaining models and registration.
 `t config local --show` is a read-only detail mode: no server startup, download,

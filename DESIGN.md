@@ -136,6 +136,14 @@ memory column shows only ✓ fits (green), ✕ blocked (red), or ? unknown (mute
 Use matching colors in the legend and review. Give each available benchmark
 its own column and retain its provenance. Missing scores render as a dash.
 
+The local **Coding leaderboard** is a comparison, separate from model
+selection. Keep quantization, estimated memory fit and the published index
+visible on narrow screens. Show DeepSWE and Terminal-Bench separately when
+space permits, and in focused details at every width. Enter shows the exact
+run and source. Omit readiness and installation actions for published builds.
+Retain focus when returning from details or the leaderboard. Label stale or
+missing data and keep **Refresh leaderboard** available offline.
+
 In install and verification review, show the model, runtime, memory, size,
 state, and applicable plan. Start on the primary action using the displayed
 runtime. Offer Change runtime only for another eligible choice. With blocked

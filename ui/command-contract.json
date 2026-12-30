@@ -5648,6 +5648,7 @@
       "scope": "local machine",
       "confirmation": "review",
       "tests": [
+        "tests/test_openevals.py::test_setup_keyboard_comparison_refresh_and_return",
         "tests/test_local_setup.py::test_setup_and_disable",
         "tests/test_local_setup.py::test_status_readonly",
         "tests/test_model_display.py::test_shared_picker_one_row_focus_and_actions",
@@ -6815,7 +6816,7 @@
         "machine"
       ],
       "renderer": "mixed",
-      "scope": "local machine; cached public metadata",
+      "scope": "local machine; cached public metadata including comparison-only OpenEvals GGUF scores",
       "confirmation": "none",
       "tests": [
         "tests/test_local_models.py::test_commands",
@@ -6823,6 +6824,14 @@
         "tests/test_local_inference.py::test_time_limits_defaults_validation_and_scoped_reset"
       ],
       "modes": {
+        "openevals": {
+          "argv": ["config", "models", "list", "--suite", "openevals"],
+          "patterns": ["list"],
+          "read_only": true,
+          "terminal": false,
+          "tests": ["tests/test_openevals.py::test_leaderboard_commands"],
+          "layout": "inherit"
+        },
         "default": {
           "argv": [
             "config",
@@ -6866,7 +6875,7 @@
         "machine"
       ],
       "renderer": "mixed",
-      "scope": "local machine; cached public metadata",
+      "scope": "local machine; update public metadata or refresh only the OpenEvals comparison",
       "confirmation": "none",
       "tests": [
         "tests/test_local_models.py::test_commands",
@@ -6874,6 +6883,14 @@
         "tests/test_local_inference.py::test_time_limits_defaults_validation_and_scoped_reset"
       ],
       "modes": {
+        "openevals": {
+          "argv": ["config", "models", "refresh", "--suite", "openevals"],
+          "patterns": ["action"],
+          "read_only": false,
+          "terminal": false,
+          "tests": ["tests/test_openevals.py::test_leaderboard_commands"],
+          "layout": "inherit"
+        },
         "default": {
           "argv": [
             "config",

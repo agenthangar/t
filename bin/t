@@ -13961,6 +13961,8 @@ SCOPE
   User-wide catalog for this machine; no repository inference or picker.
   Select local models in t workflow → Inference & routing.
   Use --suite to select an evaluation; unavailable scores show —.
+  Use --suite openevals for published GGUF results and estimated context fit.
+  Model setup checks weekly; refresh updates public data on demand.
   Lists align model, size, provider, memory fit, readiness and benchmark score.
 
 LEARN MORE
@@ -15527,13 +15529,14 @@ EXAMPLES
             description="User-wide local model catalog. Explicit model selection; no repository inference. "
                         "Memory fit is estimated. Publisher benchmarks are not local measurements." +
                         (" Install reuses downloaded files and verifies a response at the requested context." if verb == "install" else ""),
-            epilog=f"EXAMPLES\n  t config models {verb}" + (" mlx-community/Qwen3.8-27B-8bit" if verb not in ("list", "refresh") else ""))
+            epilog=f"EXAMPLES\n  t config models {verb}" + (" mlx-community/Qwen3.8-27B-8bit" if verb not in ("list", "refresh")
+                  else f"\n  t config models {verb} --suite openevals --context 131072"))
         leaf.add_argument("--provider", choices=("ollama", "lmstudio", "mlx-vlm"), help="filter or select the local runtime")
         leaf.add_argument("--context", type=int, default=32768, metavar="TOKENS", help="context capacity for fit and inference; default: 32768")
         leaf.add_argument("--json", action="store_true", help="print structured artifact metadata")
         if verb in ("list", "refresh"):
             leaf.add_argument("--benchmark", metavar="DATE", help="choose a LiveBench release (YYYY-MM-DD)")
-            leaf.add_argument("--suite", choices=("swe-bench-verified-bash-only", "swe-bench-pro", "deepswe", "gpqa", "terminal-bench", "livebench-coding"), help="select one evaluation suite; default: SWE-bench Verified bash-only")
+            leaf.add_argument("--suite", choices=("swe-bench-verified-bash-only", "swe-bench-pro", "deepswe", "gpqa", "terminal-bench", "livebench-coding", "openevals"), help="select an evaluation (default: SWE-bench Pro); openevals compares published GGUF builds")
         else:
             leaf.add_argument("model_name", metavar="MODEL", help="exact artifact ID from models list")
         if verb == "install":
