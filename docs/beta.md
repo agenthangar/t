@@ -9,10 +9,19 @@ repositories persist after rollback. Earlier beta homes remain available.
 
 ### Select the beta
 
-For the version listed by the [main installer](https://github.com/agenthangar/t#try-the-beta),
-run `t system update --beta` from the updated installation or `./install.sh --beta`
-from an updated main checkout. The checkout installer builds the pinned tag
-in a temporary directory. Open a new zsh terminal.
+Each installation pins a verified beta. Run `t system update --beta` to select
+that version. If your installer selects an older build than the one listed on
+[main](https://github.com/agenthangar/t#try-the-beta), use an up-to-date `main`
+checkout instead. The installer builds the pinned tag in a temporary directory
+without switching branches or changing local edits.
+
+```sh
+git clone https://github.com/agenthangar/t.git t-src
+cd t-src
+./install.sh --beta
+```
+
+Open a new zsh terminal and check `t --version`.
 
 An existing beta can upgrade in place and keep the original rollback target.
 If an older launcher says the beta is already selected, run the updated

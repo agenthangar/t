@@ -10,11 +10,17 @@ another machine over SSH.
 
 ### Try the beta
 
-`main` is the integration branch. Use `t system update --beta` to select the
-[verified beta](https://github.com/agenthangar/t/releases/tag/v0.6.27-beta.3)
-in new zsh terminals, or `t system update --rollback` to restore your previous
-installation. The beta shares your repositories, settings, agent data and tmux
-sessions. See the [beta install and rollback guide](docs/beta.md).
+`main` is the integration branch. From an installation built from current
+`main`, run `t system update --beta` to select
+[v0.6.27-beta.4](https://github.com/agenthangar/t/releases/tag/v0.6.27-beta.4).
+Open a new zsh terminal and check `t --version`. The beta shares your
+repositories, settings, agent data and tmux sessions. Run
+`t system update --rollback` to restore your previous installation.
+
+This beta limits session tails and MCP reads to 64 KiB of plain text, even
+when a terminal redraws without writing newlines. See the [beta guide](docs/beta.md)
+if your installer selects an older beta or your agent uses a
+[fixed MCP command](docs/beta.md#read-a-recent-terminal-row).
 
 ### Stable release
 
