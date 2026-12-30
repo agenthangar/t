@@ -552,7 +552,8 @@ def validate_runners(value):
         provider = target.get('provider')
         required = {'provider', 'os', 'arch', 'capabilities'}
         required |= {'repository', 'label'} if provider == 'github' else {'host'} if provider == 'ssh' else set()
-        if provider not in ('github', 'ssh') or set(target) != required:
+        optional = {'weight', 'cache_scope', 'source_cache_scope'} if provider == 'ssh' else set()
+        if provider not in ('github', 'ssh') or set(target) - optional != required:
             raise ValueError('runner target requires provider github or ssh and its connection fields')
         if target['os'] not in ('linux', 'macos') or target['arch'] not in ('x64', 'arm64'):
             raise ValueError('runner OS/architecture must be linux or macos and x64 or arm64; Windows is not yet supported')
@@ -564,6 +565,12 @@ def validate_runners(value):
                 raise ValueError('GitHub runner label must match a supported OS/architecture')
         elif not isinstance(target['host'], str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.@-]{0,252}', target['host']):
             raise ValueError('SSH runner host must be a host alias or user@host without options')
+        weight = target.get('weight', 'auto')
+        if weight != 'auto' and (type(weight) is not int or not 1 <= weight <= 4):
+            raise ValueError('SSH runner weight must be auto or an integer from 1 to 4')
+        for key in ('cache_scope', 'source_cache_scope'):
+            if key in target:
+                validate_name(target[key])
         capabilities = target['capabilities']
         if not isinstance(capabilities, list) or len(capabilities) > 32:
             raise ValueError('runner capabilities must be a list with at most 32 entries')

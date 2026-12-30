@@ -243,6 +243,9 @@ def test_start_concurrent_ssh_and_failure_cleanup(runners, monkeypatch, tmp_path
     value = r.start(tmp_path, data, ['printf', 'space;$(literal)'], artifacts=['extra.txt'])
     assert value['exit_code'] == 17 and value['status'] == 'failed'
     assert len(value['targets']) == 2
+    sockets = {arg for call in calls if isinstance(call, list) and call[0] == 'scp'
+               for arg in call if arg.startswith('ControlPath=')}
+    assert len(sockets) == 2 and all(not Path(option.split('=', 1)[1]).parent.exists() for option in sockets)
     directory = r._job_dir(value['id'])
     assert not (directory/'snapshot.tar').exists()
     assert all(t['cleaned'] for t in value['targets'].values())
@@ -258,6 +261,100 @@ def test_start_concurrent_ssh_and_failure_cleanup(runners, monkeypatch, tmp_path
     value = r.start(tmp_path, config(), ['true'])
     assert value['targets']['worker']['status'] == 'error'
     assert 'OS/architecture' in value['targets']['worker']['error']
+
+
+@pytest.mark.parametrize('failure,expected', [('upload', 'error'), ('startup-failed', 'error'), ('exited', 'unknown')])
+def test_ssh_failed_start_does_not_wait_for_command_deadline(runners, tmp_path, monkeypatch, failure, expected):
+    r = runners
+    monkeypatch.setattr(r, '_helper', lambda: SimpleNamespace(create_snapshot=fake_snapshot))
+    calls = []
+
+    def ssh(host, command, **kw):
+        calls.append(command)
+        if command.startswith('uname'):
+            return 'Linux\nx86_64\n'
+        if command.startswith('test -f'):
+            return failure
+        return ''
+
+    def scp(args, **kw):
+        if failure == 'upload':
+            raise r.RunnerError('upload failed')
+
+    monkeypatch.setattr(r, '_ssh', ssh)
+    monkeypatch.setattr(r, '_run', scp)
+    monkeypatch.setattr(r.time, 'sleep', lambda _: pytest.fail('helper already exited'))
+    value = r.start(tmp_path, config(), ['true'])
+    t = value['targets']['worker']
+    assert t['status'] == expected and t['exit_code'] == 1
+    assert bool(t.get('cleaned')) == (expected == 'error')
+    assert any(c.startswith('nohup') for c in calls) == (failure != 'upload')
+
+
+def test_ssh_progress_requires_matching_identity_and_capacity(runners, tmp_path, monkeypatch):
+    r = runners
+    value, directory, target = receipt(r, tmp_path, status='queued')
+    value.update(root=str(tmp_path), created_at=r.time.time(), command=['true'])
+    info = dict(weight=4, capacity=4, used=3, position=2, waiting=2, running=2, wait_seconds=4)
+    sample = dict(id=target['token'], snapshot_id=target['snapshot_id'], status='queued', scheduler=info)
+    for change in (dict(id='another'), dict(snapshot_id='other'), dict(status='running'),
+                   dict(scheduler={**info, 'used': 5}), dict(scheduler={**info, 'weight': 0})):
+        with pytest.raises(ValueError, match='invalid SSH'):
+            r._observe_ssh(target, json.dumps({**sample, **change}))
+    r._observe_ssh(target, json.dumps(sample))
+    r._save(value, directory)
+    monkeypatch.setattr(r, '_test_processes', lambda: ({}, {}, {}))
+    assert r.active_jobs({})[0]['scheduler'] == info
+    target['observed_at'] -= 86400
+    r._save(value, directory)
+    stale = r.active_jobs({})[0]
+    assert stale['status'] == 'unknown' and 'scheduler' not in stale
+
+
+def test_delta_transport_uses_exact_snapshot_or_full_fallback(runners, tmp_path, monkeypatch):
+    r = runners
+    value, directory, target = receipt(r, tmp_path)
+    (directory / 'snapshot.tar').write_bytes(b'new archive data')
+    (directory / 'manifest.json').write_bytes(b'manifest')
+    (directory / 'worker.json').write_bytes(b'{}')
+    calls = []
+    monkeypatch.setattr(r.shutil, 'which', lambda _: '/usr/bin/rsync')
+    monkeypatch.setattr(r, '_ssh', lambda *args: 'warm')
+    def transfer(args, **kw):
+        calls.append(args)
+        if args[:2] == ['rsync', '--version']:
+            return 'openrsync: protocol version 29'
+        if args[0] == 'rsync':
+            assert 'zsh -lic' in args[-3] and '--ignore-times' in args
+            if fail:
+                raise r.RunnerError('rsync unavailable')
+            return 'Matched data: 7 B\n'
+
+    monkeypatch.setattr(r, '_run', transfer)
+    target['cache_key'] = 'a' * 64
+    r._upload(target, directory, 'worker')
+    assert len(calls) == 1 and calls[0][0] == 'scp'
+    for fail in (True, False):
+        calls.clear()
+        target['source_key'] = 'b' * 64
+        r._upload(target, directory, 'worker')
+        assert str(directory / 'snapshot.tar') not in calls[0]
+        assert calls[-1][0] == ('scp' if fail else 'rsync')
+        assert target['transfer'] == ('full' if fail else 'delta')
+        assert target.get('reused_bytes', 0) == (0 if fail else 7)
+
+
+def test_cache_scope_follows_linked_worktrees_only(runners, tmp_path):
+    root = local_repo(tmp_path)
+    second = tmp_path / 'linked'
+    subprocess.run(['git', '-C', str(root), 'worktree', 'add', '-q', '--detach', str(second)], check=True)
+    helper = runners._helper()
+    key = runners._cache_namespace(root, helper, 'test')
+    assert runners._cache_namespace(second, helper, 'test') == key
+    assert runners._cache_namespace(root, helper, 'other') != key
+    other = tmp_path / 'other'
+    subprocess.run(['git', 'init', '-q', str(other)], check=True)
+    assert runners._cache_namespace(other, helper, 'test') != key
 
 
 def test_start_snapshot_error_and_interrupt(runners, monkeypatch, tmp_path):
@@ -660,6 +757,12 @@ def test_real_helper_through_fake_ssh_preserves_argv(runners,tmp_path,monkeypatc
     output=r.artifacts(value['id'],destination=tmp_path/'out')
     assert (Path(output['worker'])/'report.txt').read_text()==literal
     assert value['targets']['worker']['cleaned']
+    target = value['targets']['worker']
+    assert {'connect', 'upload', 'download', 'cleanup'} <= target['timings'].keys()
+    assert {'queue', 'prepare', 'execute', 'artifacts', 'workspace_cleanup'} <= target['result']['timings'].keys()
+    assert target['result']['cache']['state'] == 'off'
+    assert not (home / '.local/share/t/runners/sources').exists()
+    assert value['timings']['total'] >= target['result']['timings']['execute']
 
 
 def test_partial_setup_retry_and_permission_diagnostic(runners,monkeypatch):

@@ -3658,6 +3658,12 @@ def _workflow_behavior_runners(ui, cfg, helper, policy, repository=None, name=No
             helper["resolved"](cfg._workflow_document, repository))
 
 
+def _runner_ssh_settings(targets):
+    return [f"{key}: weight {target.get('weight', 'auto')} · cache {target.get('cache_scope', 'off')}"
+            f" · source cache {target.get('source_cache_scope', 'off')}"
+            for key, target in sorted(targets.items()) if target['provider'] == 'ssh']
+
+
 def _workflow_runners_menu(ui, cfg, helper, repository=None, name=None):
     while True:
         document = cfg._workflow_document
@@ -3681,6 +3687,7 @@ def _workflow_runners_menu(ui, cfg, helper, repository=None, name=None):
                      f"Timeout: {value['timeout_seconds']}s · queue: {value['queue_timeout_seconds']}s",
                      "Artifacts: " + (", ".join(value["artifacts"]) or "none")]
             lines += [f"{key}: {target['provider']} · {target['os']}/{target['arch']}" for key, target in value["targets"].items()]
+            lines += _runner_ssh_settings(value['targets'])
             lines += ["Use t runners setup --github-repo OWNER/REPO --create to bootstrap a private broker.",
                       "Edits stay pending until config Review and Save. No machines are provisioned on save."]
             ui.page("Test runners", lines)
@@ -5753,6 +5760,8 @@ def _cmd_workflow_runners(cfg, args):
                     print("\n".join(_table_lines(("TARGET", "PROVIDER", "OS / ARCH", "CAPABILITIES"), [
                         (key, target["provider"], target["os"] + " / " + target["arch"], ", ".join(target["capabilities"]) or "—")
                         for key, target in sorted(value["targets"].items())])))
+                    for line in _runner_ssh_settings(value['targets']):
+                        print(line)
                 else:
                     print("Local snapshot runner (default). Use t runners edit to configure remote targets.")
             return 0
@@ -5843,10 +5852,12 @@ def _cmd_workflow_runs(cfg, args):
                 print('Wait: ' + result['wait_status'])
             return (int(result.get('exit_code', 0 if result['status'] in ('succeeded', 'completed') else 1))
                     if result['wait_status'] == 'complete' else 2)
-        if action == "inspect":
+        if action in ('inspect', 'list'):
             inspection = runpy.run_path(os.path.join(_t_source_root(), 'libexec/t_run_inspect.py'))
+        if action == "inspect":
             result = inspection['inspect_run'](args.run_id, target=args.runner_target)
-            print(json.dumps(result, indent=2) if args.json else inspection['render'](result))
+            print(json.dumps(result, indent=2) if args.json else inspection['render'](
+                result, width=_columns() if sys.stdout.isatty() else 80, style=Style()))
             return 0 if result['available'] else 1
         if action == "logs":
             logs = helper["logs"](args.run_id, target=args.runner_target)
@@ -5862,12 +5873,7 @@ def _cmd_workflow_runs(cfg, args):
                     if args.json:
                         print(json.dumps(jobs, indent=2))
                     elif jobs:
-                        print("\n".join(_table_lines(("ID / PID", "TARGET", "WORKTREE", "AGE", "STATUS", "COMMAND"), [
-                            (j["id"] or str(j["pid"]), j["target"], Path(j["worktree"]).name,
-                             str(j["elapsed_seconds"]) + "s", j["status"] + (
-                                 f" (reported {max(0, int(time.time() - j['observed_at']))}s ago)"
-                                 if j["provider"] in ("ssh", "github") else ""), shlex.join(j["command"]))
-                            for j in jobs])))
+                        print("\n".join(inspection['active_lines'](jobs, _table_lines, Style())))
                     else:
                         print("No active test jobs.")
                     return 0
@@ -5883,8 +5889,7 @@ def _cmd_workflow_runs(cfg, args):
         if not getattr(args, "json", False) and action == "list":
             print("Test runs · local receipts")
             if result:
-                print("\n".join(_table_lines(("ID", "STATUS", "TARGETS"), [
-                    (receipt["id"], receipt["status"], ", ".join(receipt["targets"])) for receipt in result])))
+                print("\n".join(inspection['history_lines'](result, _table_lines, Style())))
             else:
                 print("No test runs recorded.")
         elif not getattr(args, "json", False) and action == "status":
@@ -5901,6 +5906,11 @@ def _cmd_workflow_runs(cfg, args):
 
 def _runner_receipt_lines(receipt):
     lines = ["Run: " + receipt["id"], "Status: " + receipt.get("status", "unknown")]
+    if receipt.get('timings'):
+        inspection = runpy.run_path(os.path.join(_t_source_root(), 'libexec/t_run_inspect.py'))
+        summary = inspection['receipt_summary'](receipt, Style())
+        if summary:
+            lines.insert(0, summary)
     if "exit_code" in receipt:
         lines.append("Exit code: " + str(receipt["exit_code"]))
     targets = receipt.get("targets", {})
@@ -5920,6 +5930,8 @@ def _runner_receipt_lines(receipt):
     for resource in receipt.get("resources", []):
         if resource.get("cleanup_error"):
             lines.append("Cleanup: " + resource["cleanup_error"])
+    if receipt.get('timings'):
+        lines.append('Inspect: t runners runs inspect ' + receipt['id'])
     return lines
 
 
@@ -13977,7 +13989,7 @@ LEARN MORE
   t runners runs <verb> [arguments] [flags]
 
 COMMANDS
-  list   Print configured targets, defaults, timeouts and artifact paths
+  list   Print configured targets, timeouts, SSH weights and cache scopes
   edit   Edit test runner JSON with VISUAL/EDITOR in a terminal
   setup  Bootstrap helper workflows in a dedicated private GitHub repository
   runs   Start tests and inspect retained run results
@@ -13990,6 +14002,9 @@ SCOPE
   List reads local configuration without network access, prompts or writes.
   Execution defaults to the local snapshot runner, even with remote targets.
   Select remote defaults explicitly or pass --target NAME.
+  SSH targets accept weight (auto or 1–4) and an optional cache_scope for
+  sharing dependency downloads across trusted worktrees of a repository.
+  Set source_cache_scope separately to retain a snapshot for rsync deltas.
   Saving configuration never provisions runners. Setup uses gh authentication;
   --create explicitly permits creating the private broker repository.
 
@@ -14010,10 +14025,10 @@ LEARN MORE
 
 COMMANDS
   start      Snapshot current worktree files and wait for concurrent test targets
-  list       Print run history or active runner and local test jobs with --active
+  list       Print durations or use --active for queue positions and free slots
   status     Inspect a local receipt without contacting providers
   watch      Wait for receipt changes or pinned GitHub checks
-  inspect    Show bounded test evidence and retained-log references
+  inspect    Show phase timings, queue wait, resource usage and test evidence
   logs       Print retained local target logs
   artifacts  Extract bounded retained artifacts into a local directory
   cancel     Request cancellation and verify terminal provider state

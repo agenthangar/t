@@ -26,6 +26,74 @@ def inspection(tmp_path, monkeypatch):
     return m, folder, receipt
 
 
+def test_timing_graph_uses_two_scales_without_changing_evidence(inspection, t_mod, monkeypatch):
+    m, folder, receipt = inspection
+    receipt['timings'] = {'total': 100.0, 'snapshot': .5}
+    target = receipt['targets']['local']
+    target['timings'] = {'upload': .5, 'download': 1}
+    target['result'].update(timings={'queue': 4, 'execute': 90, 'prepare': 1},
+                            resources={'user_seconds': 5, 'system_seconds': 2, 'peak_rss_bytes': 1048576})
+    (folder / 'receipt.json').write_text(json.dumps(receipt))
+    (folder / 'local/output.log').write_text('1 failed in 90s')
+    report = m.inspect_run(ID)
+    assert report['targets'][0]['timings']['execute'] == 90
+    summary = t_mod._runner_receipt_lines(receipt)
+    assert m.ANSI.sub('', summary[0]) == 'Time: total 100.00s · execute 90.00s · queue 4.00s'
+    assert summary[-1] == 'Inspect: t runners runs inspect ' + ID
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    monkeypatch.setenv('TERM', 'xterm-256color')
+    for width in (36, 80):
+        plain = m.render(report, width=width)
+        painted = m.render(report, width=width, style=t_mod.Style(True))
+        assert m.ANSI.sub('', painted) == plain and '\033[33m' in painted
+        assert plain.index('90.00s') < plain.index('source_head') < plain.index('1 failed')
+        assert 'Outside command · 10.00s' in plain and '1.50s' in plain
+        bars = [line for line in plain.splitlines() if '█' in line]
+        assert len(bars) >= 4 and max(map(len, bars)) <= width
+        assert bars[0].count('█') == round(len(bars[0]) * .9)
+        assert 'CPU 7.00s' in plain and '1.0 MiB' in plain
+    monkeypatch.setenv('NO_COLOR', '1')
+    assert '\033' not in m.render(report, style=t_mod.Style(True))
+
+
+def test_active_slots_fifo_color_and_historical_times(inspection, t_mod, monkeypatch):
+    m, folder, receipt = inspection
+    monkeypatch.setenv('TERM', 'xterm-256color')
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    monkeypatch.setattr(m.time, 'time', lambda: 101)
+    info = dict(weight=4, capacity=4, used=3, running=2, waiting=2, position=2, wait_seconds=14.)
+    job = dict(target='worker', provider='ssh', worktree='/tmp/demo', status='queued', command=['pytest'],
+               elapsed_seconds=14, id=ID, observed_at=100, scheduler=info)
+    older = {**job, 'id': 'older', 'observed_at': 98, 'scheduler': {**info, 'position': 1, 'used': 4}}
+    for width in (36, 150):
+        rendered = '\n'.join(m.active_lines([job, older], t_mod._table_lines, t_mod.Style(True), width))
+        plain = m.ANSI.sub('', rendered)
+        assert '███░' in plain and '1/4 slots free · reported 1s ago' in plain
+        assert '2 running · 2 waiting' in plain and '\033[33mqueued #1' in rendered
+        assert plain.index('queued #1') < plain.index('queued #2')
+        assert 'older' in plain and ID in plain
+    rows = '\n'.join(m.history_lines([receipt, {**receipt, 'timings': {'total': 3.75}}],
+                                     t_mod._table_lines, t_mod.Style(False)))
+    assert 'ELAPSED' in rows and '3.8s' in rows and '—' in rows
+    receipt['targets']['local'].update(status='queued', scheduler=info, observed_at=100)
+    (folder / 'receipt.json').write_text(json.dumps(receipt))
+    assert '#2 of 2 · waited 14.00s · needs 4 slots' in m.render(m.inspect_run(ID))
+
+
+def test_queued_timeout_and_fanout_do_not_invent_command_time(inspection):
+    m, folder, receipt = inspection
+    receipt.update(timings={'total': 300., 'snapshot': 1.})
+    item = receipt['targets']['local']
+    item.update(status='timed_out', timings={'elapsed': 7.5, 'cleanup': .5})
+    item['result'].update(timings={'queue': 7.})
+    receipt['targets']['other'] = dict(type='ssh', status='unknown')
+    (folder / 'receipt.json').write_text(json.dumps(receipt))
+    text = m.render(m.inspect_run(ID, target='local'))
+    assert 'total 300.0s' in text and 'Outside command · 8.00s' in text
+    assert 'Command did not start' in text and 'Execute ' not in text
+    assert '█' not in m.render(m.inspect_run(ID, target='other'))
+
+
 def test_large_failing_log_keeps_status_failure_lines_and_retrieval(inspection):
     m, folder, _ = inspection
     output = 'ordinary progress\n' * 30000 + '___ test_example ___\n> assert actual == expected\nE AssertionError: mismatch\n\nFAILED test_sample.py::test_example\n=== 1 failed, 92 passed in 2s ===\n'

@@ -3,7 +3,9 @@ import os
 from pathlib import Path
 import re
 import runpy
+import shlex
 import stat
+import time
 
 SCAN_LIMIT = 8 * 1024 * 1024
 EVIDENCE_BUDGET = 4800  # Leaves ordinary text room for identities and notices.
@@ -14,6 +16,40 @@ DIAGNOSTIC = re.compile(r'^(?:E\s+|_{3,}.+_{3,}|Traceback\b)|\b(?:AssertionError
 
 def clean(value):
     return ''.join(c for c in ANSI.sub('', str(value)) if c in '\n\t' or 32 <= ord(c) < 127 or ord(c) >= 160)
+
+
+def _numbers(data, fields):
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if k in fields and type(v) in (float, int) and 0 <= v < 2**60}
+
+
+def _scheduler(data):
+    fields = ('weight', 'capacity', 'running', 'waiting', 'used', 'position')
+    values = _numbers(data, (*fields, 'wait_seconds'))
+    if (all(type(values.get(k)) is int for k in fields)
+            and 1 <= values['weight'] <= values['capacity'] <= 64
+            and values['used'] <= values['capacity'] and values['position'] <= values['waiting']):
+        return values
+    return {}
+
+
+def _metrics(record, details):
+    timings = _numbers(record.get('timings'), ('connect', 'upload', 'download', 'cleanup', 'elapsed'))
+    timings.update(_numbers(details.get('timings'), ('queue', 'prepare', 'dependencies', 'execute',
+                                                    'artifacts', 'workspace_cleanup')))
+    result = _numbers(record, ('transfer_bytes', 'reused_bytes', 'observed_at'))
+    if record.get('transfer') in ('full', 'delta'):
+        result['transfer'] = record['transfer']
+    if details.get('source_cache') in ('stored', 'off', 'busy', 'unavailable', 'disk limit'):
+        result['source_cache'] = details['source_cache']
+    result['timings'] = timings
+    result['resources'] = _numbers(details.get('resources'), ('user_seconds', 'system_seconds', 'peak_rss_bytes'))
+    result['scheduler'] = _scheduler(details.get('scheduler') or record.get('scheduler'))
+    cache = details.get('cache')
+    if isinstance(cache, dict) and cache.get('state') in ('cold', 'warm', 'busy', 'off', 'unavailable', 'disk limit'):
+        result['cache'] = dict(state=cache['state'], **_numbers(cache, ('bytes',)))
+    return result
 
 
 def extract(output, budget=EVIDENCE_BUDGET):
@@ -69,6 +105,8 @@ def inspect_run(job_id, target=None, state_dir=None):
     snapshot = receipt.get('snapshot') or {}
     result = dict(id=job_id, available=True, status=receipt.get('status', 'unknown'),
                   exit_code=receipt.get('exit_code'),
+                  timings=_numbers(receipt.get('timings'), ('total', 'snapshot')),
+                  target_count=len(targets),
                   snapshot={k: snapshot[k] for k in ('id', 'source_head', 'archive_sha256') if k in snapshot},
                   targets=[])
     for name in names:
@@ -82,6 +120,9 @@ def inspect_run(job_id, target=None, state_dir=None):
                     log_state='available', storage_content_lost=lost if type(lost) is bool else None,
                     response_content_omitted=False, scan_limited=False, evidence=[], recognized=False,
                     retrieval=f't runners runs logs {job_id} --target {name}')
+        item.update(_metrics(record, details))
+        if record.get('error'):
+            item['error'] = clean(record['error'])[:1000]
         path = directory / name / 'output.log'
         item['log_path'] = str(path)
         try:
@@ -99,34 +140,238 @@ def inspect_run(job_id, target=None, state_dir=None):
             if not raw:
                 item['log_state'] = 'empty'
         except FileNotFoundError:
-            item['log_state'] = 'pending' if item['status'] in ('queued', 'running', 'pending') else 'missing'
+            item['log_state'] = 'pending' if item['status'] in ('queued', 'running', 'pending', 'uploading', 'preparing') else 'missing'
         except OSError as exc:
             item.update(log_state='unavailable', error=clean(exc))
         result['targets'].append(item)
     return result
 
 
-def render(result):
+def _paint(style, color, text, bold=False):
+    if not style:
+        return text
+    return (style.b if bold else '') + getattr(style, color) + text + style.r
+
+
+def _status(style, value):
+    color = 'g' if value in ('succeeded', 'running') else 'c' if value in ('uploading', 'preparing') else 'w'
+    return _paint(style, color, clean(value), True)
+
+
+def _capacity(info, style, observed):
+    cap, used = info['capacity'], info['used']
+    slots = _paint(style, 'g', '█' * used) + _paint(style, 'y', '░' * (cap - used))
+    parts = [_paint(style, 'g', f"{info['running']} running", True),
+             _paint(style, 'w', f"{info['waiting']} waiting", True),
+             _paint(style, 'g' if used < cap else 'w', f'{cap-used}/{cap} slots free', True)]
+    if observed:
+        parts.append(f'reported {max(0, int(time.time() - observed))}s ago')
+    return slots + '  ' + ' · '.join(parts)
+
+
+def _colored_rows(lines, style):
+    """Color plain table cells after the shared renderer measures and wraps them."""
+    def paint(match):
+        text = match.group()
+        if text.endswith('s') and text[0].isdigit():
+            return _paint(style, 'c', text)
+        return _status(style, text)
+
+    for line in lines:
+        if line.startswith(('  TARGET  ', '  STATUS  ', '  ID  ')):
+            yield _paint(style, 'c', line, True)
+        else:
+            yield re.sub(r'(?<!\S)(?:running|uploading|preparing|queued(?: #\d+)?|succeeded|timed_out|failed|error|unknown|'
+                         r'cancelled|\d+(?:\.\d+)?s)(?=\s|$)', paint, line)
+
+
+def history_lines(receipts, table, style):
+    rows = []
+    for receipt in receipts:
+        elapsed = _numbers(receipt.get('timings'), ('total',)).get('total')
+        rows.append((receipt['id'], receipt['status'], '—' if elapsed is None else f'{elapsed:.1f}s',
+                     ', '.join(receipt['targets'])))
+    return _colored_rows(table(('ID', 'STATUS', 'ELAPSED', 'TARGETS'), rows), style)
+
+
+def receipt_summary(receipt, style):
+    """Keep start/status short; inspect owns the full graph and evidence."""
+    total = _numbers(receipt.get('timings'), ('total',)).get('total')
+    parts = [] if total is None else [_paint(style, 'c', f'total {total:.2f}s', True)]
+    targets = receipt.get('targets', {})
+    if len(targets) == 1:
+        target = next(iter(targets.values()))
+        metrics = _metrics(target, target.get('result') or {})
+        for phase, color in (('execute', 'g'), ('queue', 'w')):
+            if phase in metrics['timings']:
+                parts.append(_paint(style, color, f"{phase} {metrics['timings'][phase]:.2f}s"))
+        queue = metrics['scheduler']
+        if target.get('status') == 'queued' and queue and queue['position']:
+            parts.append(_paint(style, 'w', f"queued #{queue['position']} of {queue['waiting']}"))
+    return 'Time: ' + ' · '.join(parts) if parts else ''
+
+
+def active_lines(jobs, table, style, width=None):
+    """Roll up the newest account-wide sample; individual rows are local observations."""
+    samples, rows = {}, []
+    now = time.time()
+    for item in jobs:
+        name, state = item['target'], item['status']
+        info = _scheduler(item.get('scheduler'))
+        observed = item['observed_at']
+        if info:
+            if name not in samples or observed > samples[name][0]:
+                samples[name] = observed, info
+            if state == 'queued' and info['position']:
+                state += f" #{info['position']}"
+        elif item['provider'] in ('ssh', 'github'):
+            state += f" (reported {max(0, int(now - observed))}s ago)"
+        minutes, seconds = divmod(item['elapsed_seconds'], 60)
+        age = f'{minutes}m {seconds:02d}s' if minutes else f'{seconds}s'
+        rows.append((name, state, str(info.get('weight', '—')), age,
+                     Path(item['worktree']).name, shlex.join(item['command']), item['id'] or str(item['pid'])))
+    lines = [f"{name} · {_capacity(info, style, observed)}" for name, (observed, info) in sorted(samples.items())]
+    if lines:
+        lines.append('')
+        rows.sort(key=lambda row: (row[0], row[1].startswith('queued'),
+                                   int(row[1][8:]) if row[1].startswith('queued #') else 0))
+    headings = ('TARGET', 'STATUS', 'SLOTS', 'AGE', 'WORKTREE', 'COMMAND', 'ID / PID')
+    formatted = table(headings, rows, width=width)
+    if formatted and formatted[0].startswith('  TARGET:'):
+        lines.extend(_colored_rows(table(headings[1:5], [row[1:5] for row in rows], width=width), style))
+        for row in rows:
+            lines.extend(['', f'{row[4]} · {row[0]}', row[5], row[6]])
+    else:
+        lines.extend(_colored_rows(formatted, style))
+    return lines
+
+
+def _chart(total, timing, width, style, no_start):
+    """A wall-clock split, then a magnified scale for non-command time."""
+    execute = timing.get('execute')
+    if execute is None and not no_start:
+        return []
+    execute = execute or 0
+    if not total or execute > total or width < 24:
+        return []
+    outside = total - execute
+    span = min(76, width)
+    filled = round(span * execute / total)
+    lines = [_paint(style, 'g', '█' * filled) + _paint(style, 'c', '░' * (span - filled)),
+             _paint(style, 'g', f'Execute   {execute:.2f}s · {execute/total:.0%}', True)
+             if not no_start else _paint(style, 'w', 'Command did not start')]
+    if outside < .005:
+        return lines
+    groups = [('Queue', 'w', ('queue',)), ('Transfer', 'c', ('upload', 'download')),
+              ('Setup', 'c', ('snapshot', 'connect', 'prepare', 'dependencies')),
+              ('Results', 'c', ('artifacts', 'workspace_cleanup', 'cleanup'))]
+    phases = [(name, color, sum(timing.get(key, 0) for key in keys))
+              for name, color, keys in groups if any(key in timing for key in keys)]
+    other = outside - sum(n for _, _, n in phases)
+    if other < -.005:
+        return lines  # An incomplete or recovered observation may use different clocks.
+    if other >= .005:
+        phases.append(('Other', 'y', other))
+    lines += ['', _paint(style, 'c', f'Outside command · {outside:.2f}s', True)]
+    for name, color, seconds in phases:
+        prefix = f'{name:9} {seconds:7.2f}s  '
+        units = round(max(0, span - len(prefix)) * 8 * seconds / outside)
+        bar = '█' * (units // 8) + ' ▏▎▍▌▋▊▉'[units % 8].rstrip()
+        lines.append(_paint(style, color, (prefix + bar).rstrip()))
+    return lines
+
+
+def _performance(item, result, width, style):
+    timing = {**result.get('timings', {}), **item.get('timings', {})}
+    queue = item.get('scheduler')
+    lines = []
+    if queue and item['status'] in ('queued', 'running'):
+        position = queue['position']
+        wait = queue.get('wait_seconds')
+        parts = [f"#{position} of {queue['waiting']}"] if position else ['executing']
+        if wait is not None:
+            parts.append(f'waited {wait:.2f}s')
+        parts.append(('needs' if position else 'using') + f" {queue['weight']} slot" + ('s' if queue['weight'] != 1 else ''))
+        lines.extend([('Queue     ' if position else 'Timing    ') + _paint(style, 'w' if position else 'g', ' · '.join(parts), True),
+                      'Capacity  ' + _capacity(queue, style, item.get('observed_at'))])
+    # Use the target's own elapsed interval for fanout. Sibling targets overlap.
+    total = timing.get('total')
+    if result.get('target_count', 1) > 1:
+        total = timing.get('elapsed')
+        if total is not None:
+            total += timing.get('cleanup', 0)
+        timing.pop('snapshot', None)
+    no_start = 'queue' in timing and 'execute' not in timing and item['status'] in ('timed_out', 'cancelled')
+    chart = _chart(total, timing, width, style, no_start)
+    if chart:
+        lines.extend([*chart, ''])
+    else:
+        phases = [f"{key} " + _paint(style, 'w' if key == 'queue' else 'c', f'{timing[key]:.2f}s')
+                  for key in ('execute', 'queue', 'elapsed') if key in timing]
+        if phases:
+            lines.append('Timing    ' + ' · '.join(phases))
+    for label, keys in [('Setup', ('snapshot', 'connect', 'upload')), ('Work', ('prepare', 'dependencies')),
+                        ('Results', ('artifacts', 'download', 'workspace_cleanup', 'cleanup'))]:
+        parts = []
+        for key in keys:
+            if key not in timing:
+                continue
+            value = _paint(style, 'c', f'{timing[key]:.2f}s')
+            if key == 'upload' and 'transfer_bytes' in item:
+                suffix = ' delta' if item.get('transfer') == 'delta' else ''
+                value += f" ({item['transfer_bytes']/2**20:.1f} MiB{suffix})"
+            parts.append(f"{key.replace('_', ' ')} {value}")
+        if label == 'Work' and queue and 'execute' in timing:
+            parts.append(f"{queue['weight']}/{queue['capacity']} slots")
+        if parts:
+            lines.append(label.ljust(10) + ' · '.join(parts))
+    usage, parts = item.get('resources', {}), []
+    if 'user_seconds' in usage and 'system_seconds' in usage:
+        parts.append('CPU ' + _paint(style, 'c', f"{usage['user_seconds'] + usage['system_seconds']:.2f}s"))
+    if 'peak_rss_bytes' in usage:
+        parts.append(f"peak RSS {usage['peak_rss_bytes']/2**20:.1f} MiB")
+    if item.get('cache'):
+        state = item['cache']['state']
+        parts.append('dependency cache ' + _paint(style, 'g' if state == 'warm' else 'y', state))
+    if parts:
+        lines.append('Usage     ' + ' · '.join(parts))
+    if item.get('source_cache'):
+        detail = 'source cache ' + item['source_cache']
+        if item.get('reused_bytes') is not None:
+            detail += ' · ' + _paint(style, 'g', f"{item['reused_bytes']/2**20:.1f} MiB reused")
+        lines.append('Source    ' + detail)
+    return lines
+
+
+def render(result, width=80, style=None):
     """Metadata/notices always precede excerpts, even for unusually large fanout."""
-    lines = [f"Run       {result['id']}", f"Status    {clean(result['status'])} · exit {result.get('exit_code') if result.get('exit_code') is not None else 'unavailable'}"]
+    lines = [f"Status    {_status(style, result['status'])} · exit {result.get('exit_code') if result.get('exit_code') is not None else 'unavailable'}"]
+    total = result.get('timings', {}).get('total')
+    if total is not None:
+        lines[0] += ' · ' + _paint(style, 'c', f'total {total:.1f}s', True)
     if not result['available']:
-        return '\n'.join(lines + ['Evidence unavailable: ' + result['error'], 'No outcome inferred.'])
+        return '\n'.join(lines + [f"Run       {result['id']}", 'Evidence unavailable: ' + result['error'], 'No outcome inferred.'])
+    for item in result['targets']:
+        lines.append(f"Target    {item['name']} · {_status(style, item['status'])} · exit {item['exit_code'] if item['exit_code'] is not None else 'unavailable'}")
+        lines.extend(_performance(item, result, width, style))
+        if item.get('error'):
+            lines.append(_paint(style, 'w', item['error']))
+    lines.extend(['', _paint(style, 'y', f"Run       {result['id']}")])
     for key, value in result['snapshot'].items():
-        lines.append(f'{key}  {clean(value)}')
+        lines.append(_paint(style, 'y', f'{key}  {clean(value)}'))
     for item in result['targets']:
         lost = {True: 'yes', False: 'no', None: 'unknown'}[item['storage_content_lost']]
-        lines.extend(['', f"Target    {item['name']} · {clean(item['status'])} · exit {item['exit_code'] if item['exit_code'] is not None else 'unavailable'}",
-                      f"Snapshot  {clean(item['snapshot_id'] or 'unavailable')} · revision {clean(item['source_head'] or 'unavailable')}",
+        if len(result['targets']) > 1:
+            lines.extend(['', f"Target    {item['name']}"])
+        lines.extend([f"Snapshot  {clean(item['snapshot_id'] or 'unavailable')} · revision {clean(item['source_head'] or 'unavailable')}",
                       'Log       ' + item['log_state'],
                       'Omitted from this response  ' + ('yes' if item['response_content_omitted'] else 'no'),
                       'Lost at storage limit      ' + lost,
                       'Full retained log  ' + item['retrieval']])
         if item['scan_limited']:
             lines.append('Scan limited to first 8 MiB; inspect retained log for additional evidence.')
-        if item.get('error'):
-            lines.append(item['error'])
     for item in result['targets']:
-        lines.extend(['', 'Evidence · ' + item['name']])
+        lines.extend(['', _paint(style, 'c', 'Evidence · ' + item['name'], True)])
         if not item['recognized']:
             lines.append('No recognized test summary or diagnostic; no outcome inferred from log content.')
         lines.extend(f"{e['line']} | [{e['kind']}] {e['text']}" for e in item['evidence'])

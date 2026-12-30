@@ -76,6 +76,72 @@ resolved at execution. GitHub labels must match their OS and architecture:
 arm64, and `macos-15-intel` uses macOS x64. Capabilities are explicit selection
 attributes, not installed-software probes. SSH refuses a mismatched OS or CPU.
 
+### Shared SSH capacity
+
+Jobs submitted to the same SSH account share **four slots** by default. Once
+uploaded, each job takes a ticket. The first waiting job must fit before any
+later job can start, even if a smaller job would fit now. This prevents a
+stream of short tests from starving a smoke run. These are admission weights,
+not CPU limits; unrelated processes and older helpers don't participate.
+
+`weight` is optional on an SSH target. `auto` uses one slot for recognized
+linters, two for ordinary commands, and the full pool for `smoke.py`,
+`local_smoke.py`, `design_check.py` and `check_design.sh`. To override
+classification, set `weight` to an integer from 1 to 4. A request larger
+than the host's capacity fails before running. `queue_timeout_seconds` starts
+at admission request, separately from the command's `timeout_seconds`.
+Cancelling a queued job prevents execution. The detached runner holds a
+kernel lock for each live ticket and reclaims abandoned tickets on the next
+scan. Disconnecting the controller does not release a running job's slots.
+
+### Optional reuse
+
+Both caches are **off by default**. Use `t runners edit --repo api` to set
+either or both keys on a trusted SSH target. For example:
+
+```json
+{
+  "provider": "ssh", "host": "mini", "os": "macos", "arch": "arm64",
+  "capabilities": ["tests"], "weight": "auto", "cache_scope": "api-deps"
+}
+```
+
+- `cache_scope` reuses pip, uv, npm, pnpm and Playwright download stores.
+  A new scope, changed dependency inputs or a changed toolchain selects a new
+  store. A busy cache is bypassed. Jobs retain separate workspaces, HOME,
+  temporary directories and project installations. Install into the workspace
+  or a job-specific environment. **Warm** means a compatible nonempty store
+  was available, not that a particular download hit. A failed or interrupted
+  writer's store cannot be reused.
+- **`source_cache_scope` permits source retention.** Adding, for example,
+  `"source_cache_scope": "api-source"` allows the SSH account to keep the last
+  verified snapshot tar for that scope, including uncommitted and explicitly
+  included files. With rsync on both machines, the next job starts with a
+  private copy and transfers differences from the new immutable tar. A cold
+  cache, unavailable rsync or delta transport failure uses the full upload.
+  The helper verifies the expected archive and manifest hashes, paths, modes
+  and file contents before execution. A mismatch fails the job.
+
+Scope names follow the target-name rules. Sharing is limited to linked
+worktrees of the same repository on the same controller and the same runner
+account. Use separate scopes for separate trust groups. Removing a key stops
+future use; it does not erase prior data. To purge existing data, remove the
+appropriate `cache/v1` (dependencies) or `sources/v1` (source) directory under
+`~/.local/share/t/runners` on the runner while idle.
+
+The runner owner can set `~/.local/share/t/runners/limits.json` on the host.
+All fields are optional; these are the defaults:
+
+```json
+{"capacity": 4, "cache_bytes": 10737418240, "cache_days": 14,
+ "source_bytes": 1073741824, "source_hours": 24, "reserve_bytes": 10737418240}
+```
+
+Change capacity (1–64) while idle. Zero bytes disables the corresponding
+cache. Size and age limits are applied on cache access, not by a background
+service. Active stores are protected from eviction; a low free-space reserve
+skips reuse. These limits govern retained data, not a running command's writes.
+
 A dedicated **private** GitHub control repository is required even when the
 source repository is public. Bootstrap it explicitly:
 
@@ -110,6 +176,7 @@ t runners runs start --os macos --capability tests --timeout 1200 -- python3 -m 
 t runners runs list --active
 t runners runs list --json
 t runners runs status RUN_UUID --json
+t runners runs inspect RUN_UUID --target mini
 t runners runs logs RUN_UUID --target linux
 t runners runs artifacts RUN_UUID --output ./downloaded-results
 t runners runs cancel RUN_UUID
@@ -147,6 +214,23 @@ caches or test-created credentials.
 
 The active list reads receipts and the current user’s local process table. It groups test workers under their parent and shows direct pytest, smoke and design commands in registered checkouts and worktrees. Recognizable foreground Docker test clients appear under their worktree. Remote state is the last local observation. Unknown means execution could not be confirmed. Add `--json` for structured rows.
 
+`runs list` includes elapsed time for measured runs. With `--active`, `███░`
+means three of four slots are occupied. The summary counts all participating
+jobs observed on that account; the rows identify jobs known locally. `queued #1`
+is next in line. The report age shows how recently the controller observed
+the runner. `runs inspect` shows the selected job's wait time and slot request.
+
+For completed snapshots, the first graph splits total time into execution and
+everything else. The second scales queue, transfer, setup, results and other
+overhead against **only** the time outside the command. For parallel targets,
+each graph uses that target's interval; total wall time includes shared snapshot
+creation. Other includes observation and coordination time. Upload size is
+logical payload before SSH compression, less matched data when rsync reports
+it. CPU is child user plus system time; peak RSS is the OS-reported child peak,
+not a sum of concurrent processes. Local and SSH jobs report these metrics;
+older receipts and GitHub jobs show only available measurements. JSON contains
+numeric seconds and bytes. Redirect output or set `NO_COLOR` for plain text.
+
 On an SSH host, a virtual environment at `~/.local/share/t/runners/venv` supplies executables to isolated jobs. Install the project’s test dependencies there for commands such as `python3 -m pytest`.
 
 History, status, inspect and logs read local receipts only: they never contact providers,
@@ -176,6 +260,8 @@ that sweep or explicit `runs cleanup`. Local bounded logs and artifacts remain
 available after remote workspace cleanup.
 
 SSH invokes the portable helper through `zsh -lic`, outside any existing checkout.
+Where supported, the controller reuses a private, short-lived compressed SSH
+connection per target for setup, transfer, observation and cleanup.
 The helper enforces the command deadline locally, uses a job-specific cancellation
 token, and removes its workspace and isolated home. Cleanup removes only the
 exact recorded job directory. Network failure can prevent confirmation; retry
