@@ -1,3 +1,55 @@
+# The lifecycle bridge owns this private scratch directory. Keep data even if
+# the controller loses its reply pipe. Never copy arbitrary command arguments.
+_t_trace_setting() {
+  [[ -n ${_t_launch_trace:-} && -n $2 && $2 != *[[:cntrl:]]* ]] || return 0
+  print -r -- "$1"$'\t'"${2[1,320]}" 2>/dev/null >> "$_t_launch_trace" || :
+}
+
+_t_trace_start() {
+  local agent=$1 word binary
+  _t_trace_setting source "${_T_LOADED_HEAD:-}"
+  _t_trace_setting platform "$OSTYPE/$MACHTYPE"
+  _t_trace_setting zsh "$ZSH_VERSION"
+  _t_trace_setting lock_seconds "${_t_lock_wait:-}"
+  if [[ -z ${T_OPEN_RECOVERY_ACTIVE:-} && -n ${_T_OPEN_FAILED_REPO:-} && ${_T_OPEN_FAILED_SLOT:-} == <-> ]]; then
+    _t_trace_setting repair_enabled yes
+  fi
+  _t_trace_setting tmux "$(tmux -V 2>/dev/null)"
+  binary=$(whence -p "$agent" 2>/dev/null)
+  [[ -n $binary ]] || binary="$HOME/.local/bin/$agent"
+  if [[ -x $binary ]]; then
+    _t_trace_setting agent_binary "${binary:A:t}"
+    if [[ ${binary:A} =~ '/v?([0-9]+\.[0-9]+\.[0-9]+)(/|$)' ]]; then
+      _t_trace_setting agent_version "$match[1]"
+    fi
+  fi
+  (( ${+_t_launch_invocation} )) || return 0
+  for word in "${_t_launch_invocation[@]}"; do
+    case $word in
+      t|session|open|new|<->|--new|--cli|--local|--here|-l|--codex|--claude|--opencode|--ori|--aider|--repo|--attached|--all|-a) ;;
+      *) [[ -n ${DEV_REPOS[$word]:-} && $word != *[^a-zA-Z0-9_.-]* ]] || return 0 ;;
+    esac
+  done
+  _t_trace_setting command "${(j: :)_t_launch_invocation}"
+}
+
+# One compact row per fresh readiness decision. Never write pane text or argv.
+_t_trace_probe() {
+  [[ -n ${_t_launch_trace:-} ]] || return 0
+  local -a observed=("${(@s:|:)current}")
+  local workspace=unknown observed_session=- observed_pane=- observed_pid=-
+  if (( $#observed >= 4 )); then
+    [[ ${observed[1]} == \$<-> ]] && observed_session=${observed[1]}
+    [[ ${observed[-2]} == \%<-> ]] && observed_pane=${observed[-2]}
+    [[ ${observed[-1]} == <-> ]] && observed_pid=${observed[-1]}
+    if [[ ${(j:|:)observed[2,-3]} == "$owner_dir" ]]; then workspace=match
+    else workspace=changed; fi
+  fi
+  printf 'probe\t%.4f\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$SECONDS" "$1" "$probe_rc" "$observed_session" "$observed_pane" "$observed_pid" \
+    "${pid:--}" "${observed_agent:--}" "$workspace" "${2:--}" "${3:--}" 2>/dev/null >> "$_t_launch_trace" || :
+}
+
 # Private adapter: Python owns operation order; effects retain the calling shell.
 _t_lifecycle_run() {
   # Nested peers carry machine frames, so only the public controller draws progress.
@@ -21,6 +73,13 @@ _t_lifecycle_run_impl() {
   local scratch frame code=1 worker_rc=0 action count argument rx tx worker_pid index
   local -a arguments
   scratch=$(mktemp -d) || return 1
+  local _t_launch_trace=
+  if [[ $1 == (new|resume|replace) ]]; then
+    scratch=${scratch:A}
+    _t_launch_trace="$scratch/trace"
+    if [[ $1 == new ]]; then _t_trace_start "${6:-claude}"
+    else _t_trace_start "${5:-claude}"; fi
+  fi
   coproc python3 "$T_HOME/libexec/t_lifecycle.py" bridge-shell "$scratch" "$@"
   worker_pid=$!
   exec {rx}<&p {tx}>&p
@@ -103,23 +162,33 @@ _t_lifecycle_effect() {
         [[ ${owner_parts[1]} == \$<-> && $pane == \%<-> && $pane_pid == <-> && ${owner_dir:A} == ${dir:A} ]] || {
           print -u2 "t open: could not verify the launch identity for $session"; return 1
         }
+        local probe_rc observed_agent dead session_rc
         local -F SECONDS=0
         while (( SECONDS < 15 )); do
           _DEV_PS_AT=0
           _dev_ps_snapshot
           pid=$(_dev_session_claude_pid "$session")
-          current=$(tmux display-message -p -t "=$session:" '#{session_id}|#{session_path}|#{pane_id}|#{pane_pid}') || current=
-          if [[ -z $current ]]; then
-            tmux has-session -t "=$session:" 2>/dev/null || {
+          probe_rc=0
+          observed_agent=
+          current=$(tmux display-message -p -t "=$session:" '#{session_id}|#{session_path}|#{pane_id}|#{pane_pid}') || probe_rc=$?
+          if (( probe_rc )) || [[ -z $current ]]; then
+            session_rc=0
+            tmux has-session -t "=$session:" 2>/dev/null || session_rc=$?
+            if (( probe_rc )); then _t_trace_probe read-error - "$session_rc"
+            else _t_trace_probe empty - "$session_rc"; fi
+            if (( session_rc )); then
               print -u2 "t: $session exited during startup; inspect $HOME/.tmux-logs/$session.log"; return 1
-            }
+            fi
             sleep 0.1
             continue
           fi
           [[ $current == "$identity" ]] || {
+            _t_trace_probe identity-changed
             print -u2 "t open: $session changed during startup"; return 1
           }
-          if [[ -n $pid && $(_dev_agent_of_session "$session") == "$agent" ]]; then
+          [[ -z $pid ]] || observed_agent=$(_dev_agent_of_session "$session")
+          if [[ -n $pid && $observed_agent == "$agent" ]]; then
+            _t_trace_probe ready
             print -r -- "${owner_parts[1]}|$owner_dir"; return 0
           fi
           if [[ $agent == codex ]]; then
@@ -127,13 +196,20 @@ _t_lifecycle_effect() {
             if [[ -n $recovery ]] && python3 "$T_HOME/libexec/t_offline.py" --recovery-ready "$recovery" "$pane_pid" "$dir"; then
               # Recheck after inspecting processes; never follow a replaced pane.
               [[ $(tmux display-message -p -t "=$session:" '#{session_id}|#{session_path}|#{pane_id}|#{pane_pid}') == "$identity" &&
-                 $(tmux show-options -pqv -t "$pane" @t_recovery_ui 2>/dev/null) == "$recovery" ]] || return 1
+                 $(tmux show-options -pqv -t "$pane" @t_recovery_ui 2>/dev/null) == "$recovery" ]] || {
+                _t_trace_probe recovery-changed
+                print -u2 "t open: recovery identity changed for $session"; return 1
+              }
               print -r -- "${owner_parts[1]}|$owner_dir"; return 0
             fi
           fi
-          [[ $(tmux display-message -p -t "=$session:" '#{pane_dead}') == 0 ]] || {
+          dead=$(tmux display-message -p -t "=$session:" '#{pane_dead}')
+          [[ $dead == 0 ]] || {
+            _t_trace_probe pane-unavailable "$dead"
             print -u2 "t: $session exited during startup; inspect $HOME/.tmux-logs/$session.log"; return 1
           }
+          if [[ -n $pid ]]; then _t_trace_probe wrong-agent 0
+          else _t_trace_probe agent-absent 0; fi
           sleep 0.1
         done
         print -u2 "t open: agent startup is not ready; inspect $HOME/.tmux-logs/$session.log"

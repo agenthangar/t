@@ -190,6 +190,8 @@ For an older or incomplete installation, run:
 
 ```sh
 t doctor                    # read-only setup and launch-resource diagnostics
+t doctor --debug            # inspect the last recorded failed session launch
+t doctor --debug --json     # get the sanitized record for a regression test
 t doctor --repair           # repair zsh startup and a missing ~/bin/t link
 # Then run the exact source command printed by repair, or open a new terminal.
 ```
@@ -215,7 +217,16 @@ If local slots are missing, run `t ls --local -w` on that machine, then `t docto
 **Session discovery** reports tmux and cached slot counts, the collector socket,
 and any recorded failure.
 
-Doctor also shows the latest five **Recent session attempts**, including recorded
+Run `t doctor --debug` on the launch host after a failed open. It finds the
+latest recorded failure among the 100 newest session receipts, even after
+later successful opens. Check the stage, operation exit code, overlapping
+attempts and saved log excerpt. For fresh launches, compare the original pane
+with the observed pane and agent process. Older records can lack probe data.
+Use `t system diagnose --debug --json` for the full recorded probe sequence.
+The report includes local workspace paths and session identifiers.
+
+The terminal summary puts findings first. Use `t doctor --recent 5` for the
+full installation and resource details. Doctor also shows the latest five **Recent session attempts**, including recorded
 failures before an agent or pane log existed. Use `t doctor --recent 20` (or
 `t system diagnose --recent 20`) for more. Each receipt shows the operation,
 timestamp, agent, workspace, conversation identity, last stage, operation exit

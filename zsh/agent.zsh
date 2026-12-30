@@ -157,6 +157,7 @@ _dev_agent_default_args() {
 _dev_agent_new_cmd() {
   local agent="$1" target="${4:-$PWD}" encoded count defaults_text
   if [[ $agent == (opencode|aider|ori) ]]; then
+    [[ -z ${_t_launch_trace:-} ]] || _t_trace_setting route managed
     local managed_sid=${2:-$(uuidgen | tr 'A-Z' 'a-z')}
     local -a managed_args=(python3 "$T_HOME/libexec/t_managed_agent.py" launch "$agent" "$managed_sid" new)
     [[ -z $3 ]] || managed_args+=("$3")
@@ -190,6 +191,28 @@ _dev_agent_new_cmd() {
       claude:1) launch_args+=(--settings '{"fastMode":true}') ;;
       claude:0) launch_args+=(--settings '{"fastMode":false}') ;;
     esac
+  fi
+  if [[ -n ${_t_launch_trace:-} ]]; then
+    local option previous=
+    for option in "${launch_args[@]}"; do
+      case $previous in
+        --model) _t_trace_setting model "$option" ;;
+        --effort) _t_trace_setting effort "$option" ;;
+        --settings)
+          case $option in
+            '{"fastMode":true}') _t_trace_setting speed fast ;;
+            '{"fastMode":false}') _t_trace_setting speed default ;;
+          esac ;;
+        -c)
+          case $option in
+            model_reasoning_effort=*) _t_trace_setting effort "${option#*=}" ;;
+            service_tier=*) _t_trace_setting speed "${option#*=}" ;;
+          esac ;;
+      esac
+      previous=$option
+    done
+    if (( count )); then _t_trace_setting route supervised
+    else _t_trace_setting route direct; fi
   fi
   [[ $agent == codex ]] && launch_args+=(--no-daemon)
   if [[ $agent == claude ]]; then
