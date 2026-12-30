@@ -72,6 +72,7 @@ def test_machine_titles_are_quiet(t_mod, argv):
 @pytest.mark.parametrize('args', [
     'session read api 1 --tail 20', 'session read api 1 -n1',
     'read api 1 --tail=20', 'read api 1 -n 1', 'read api 1 --tail',
+    'read api 1 --tai 1', 'session read api 1 -dn1',
 ])
 def test_read_tail_has_no_terminal_title(zsh, t_mod, args):
     assert t_mod._command_title(shlex.split(args)) is None
