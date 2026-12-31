@@ -1611,6 +1611,7 @@ target. Explicit close targets retain live-agent confirmation unless `-y` is
 supplied.
 
 Managed close requests a graceful client exit before removing its tmux session.
+It also removes the verified dead pane when tmux keeps it after the client exits.
 If the client outlives the wait, keep its pane available. An interactive local
 close can then offer **Force stop / Cancel** for the verified client. A timed-out
 automatic or noninteractive close reports the incomplete stop. The close is
