@@ -58,6 +58,8 @@ def test_session_watch_never_uses_prompt_as_title(t_mod, capsys, monkeypatch, tm
     assert watch['session_title'](item) == 'Untitled session'
     item['title'] = 'Review pipeline'
     assert watch['session_title'](item) == 'Review pipeline'
+    item['title'] = '(no transcript yet)'
+    assert watch['session_title'](item) == 'Untitled session'
 
 
 def test_session_watch_keeps_verified_launch_title(t_mod, monkeypatch, tmp_path):
@@ -1535,6 +1537,32 @@ def test_watch_session_pages_follow_selection_through_resize(t_mod):
     assert not view.key('q', 80)
 
 
+def test_paged_sessions_keep_named_waits_and_mark_stale_activity(t_mod):
+    view = dashboard['View']('session', vars(t_mod), False)
+    item = watch['row']('s', 'demo-1', 'inference', 'Build packaging', 135)
+    item.update(action='Thinking · reply #2', action_seconds=5, previous_action='Edited app.py',
+                totals=dict(Inference=33000, Tools=4000, Dependencies=98000),
+                counts=Counter(patch=2, edit=1), shells=Counter(Git=1), reply_tokens=(19, 5),
+                waits=Counter({'Pre-push smoke suite · 11111111': 52000,
+                               'Design adherence · 22222222': 31000,
+                               'Worker result · 33333333': 15000}),
+                contributors=[dict(name=name, role=role, owner=role, task='', input=200, output=25,
+                                   replies=1, ms=16000) for name, role in
+                              [('Opus 5.6 · Claude Agent', 'Lead'), ('Nano 128K · Studio', 'Worker')]])
+    other = [watch['row'](i, f'demo-{i}', 'idle', f'Check task {i}') for i in range(2, 16)]
+    now = time.time()
+    for count, height in [(8, 32), (12, 35), (12, 36), (12, 37)]:
+        view.update([item, *other[:count-1]], now)
+        lines = screen(view, 97, height).split('WAITS THIS TURN', 1)[1]
+        assert all(ref in lines for ref in ('11111111', '22222222', '33333333'))
+    overview = screen(view, 120, 59)
+    assert all(label in overview for label in ('↻ Inference', '↻ INFERENCE', '3 edits', 'TIME BREAKDOWN'))
+    view.update([item, *other], now, 'Stale')
+    stale = screen(view, 120, 59)
+    assert '? Stale' in stale and 'LAST KNOWN' in stale and '? Last known' in stale
+    assert '↻ Inference' not in stale and '↻ INFERENCE' not in stale
+
+
 def test_selection_follows_identity(t_mod):
     v = dashboard['View']('session', vars(t_mod), False)
     a, b = [dict(key=k) for k in 'ab']
@@ -1572,6 +1600,8 @@ def test_background_activity_filters_provider_and_private_content(tmp_path):
     assert task['active'] and task['phase'] == 'generating' and task['phase_seconds'] == 5
     assert task['responses'] == task['tools'] == 1 and task['last_context'] == 200
     assert task['last_tokens_per_second'] == 20 and 'PRIVATE' not in str(task)
+    expired, = activity['tasks'](path, ['device'], 130)
+    assert not expired['active'] and expired['phase'] == 'stale'
     with sqlite3.connect(path) as db:
         pending = dict(name='read', state=dict(status='pending', input=dict(path='/work/check.py')))
         db.execute("INSERT INTO session_part VALUES (2,'s','tool',4000,4000,?)", (json.dumps(pending),))
@@ -1977,7 +2007,8 @@ def test_model_watch_retains_partial_session_evidence(tmp_path, monkeypatch):
     assert task['active'] and partial and task['model'] == 'nano-128k'
 
 
-def test_model_watch_does_not_infer_request_owner_when_another_source_is_incomplete(tmp_path, monkeypatch):
+@pytest.mark.parametrize('cutoff', ['source error', 'session limit', 'assignment limit'])
+def test_model_watch_does_not_infer_request_owner_when_another_source_is_incomplete(tmp_path, monkeypatch, cutoff):
     for key in ('XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME'):
         monkeypatch.setenv(key, str(tmp_path))
     monkeypatch.setenv('T_RUNNERS_OFFLINE', '1')
@@ -1989,33 +2020,72 @@ def test_model_watch_does_not_infer_request_owner_when_another_source_is_incompl
     (tmp_path/'opencode/opencode.json').write_text(json.dumps(dict(
         providers=dict(device=dict(settings=settings, models={'muse': {}})))))
     main = tmp_path/'opencode/opencode.db'
-    main.touch()  # The first source fails before yielding any session.
     assignment = tmp_path/'t/assignments/work/data/opencode/opencode.db'
-    assignment.parent.mkdir(parents=True)
+    newer = tmp_path/'t/assignments/new/data/opencode/opencode.db'
     stamp = int(time.time()*1000)
-    model = dict(providerID='device', id='muse')
-    with sqlite3.connect(assignment) as db:
-        db.executescript("""
-            CREATE TABLE session_v2(id,directory,title,model,time_busy,time_idle,time_updated,time_archived,idle_outcome);
-            CREATE TABLE session_message(id,session_id,type,time_created,seq,data);
-            CREATE TABLE session_part(message_id,session_id,type,time_created,time_updated,data);
-        """)
-        db.execute("INSERT INTO session_v2 VALUES ('s','/work','Check results',?,?,NULL,?,NULL,NULL)",
-                   (json.dumps(model), stamp-2000, stamp))
-        db.execute("INSERT INTO session_message VALUES ('m','s','assistant',?,1,?)",
-                   (stamp-1000, json.dumps(dict(model=model, time=dict(firstToken=stamp-500)))))
+
+    def create_source(path, *profiles):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(path) as db:
+            db.executescript("""
+                CREATE TABLE session_v2(id,directory,title,model,time_busy,time_idle,time_updated,time_archived,idle_outcome);
+                CREATE TABLE session_message(id,session_id,type,time_created,seq,data);
+                CREATE TABLE session_part(message_id,session_id,type,time_created,time_updated,data);
+            """)
+            for i, profile in enumerate(profiles):
+                model = dict(providerID='device', id=profile)
+                db.execute("INSERT INTO session_v2 VALUES (?,'/work','Check results',?,?,NULL,?,NULL,NULL)",
+                           (f's{i}', json.dumps(model), stamp-2000, stamp-i))
+                db.execute("INSERT INTO session_message VALUES (?,?,'assistant',?,1,?)",
+                           (f'm{i}', f's{i}', stamp-1000, json.dumps(dict(model=model, time=dict(firstToken=stamp-500)))))
+
+    g = activity['snapshot'].__globals__
+    create_source(assignment, 'muse')
+    if cutoff == 'source error':
+        main.touch()
+    elif cutoff == 'session limit':
+        monkeypatch.setitem(g, 'SESSION_SCAN_LIMIT', 1)
+        create_source(main, 'other', 'muse')
+    else:
+        monkeypatch.setitem(g, 'ASSIGNMENT_SCAN_LIMIT', 1)
+        create_source(main, 'muse')
+        create_source(newer)
+        os.utime(assignment, (stamp/1000-5, stamp/1000-5))
     router = SimpleNamespace(states=lambda: dict(muse=dict(state='loaded')),
                              read=lambda _: b'llamacpp:requests_processing 1\nllamacpp:requests_deferred 0\n')
-    monkeypatch.setitem(activity['snapshot'].__globals__, 'Router', lambda *_: router)
-    monkeypatch.setitem(activity['snapshot'].__globals__, 'memory', lambda *_: {})
+    monkeypatch.setitem(g, 'Router', lambda *_: router)
+    monkeypatch.setitem(g, 'memory', lambda *_: {})
     host, = activity['snapshot']({})
-    task, = host['tasks']
+    task, = [task for task in host['tasks'] if task['model'] == 'muse']
     assert task['active'] and not task['confirmed'] and task['phase'] == 'activity unconfirmed'
     item, = watch['model_rows']([host])
     assert not item['task'] and item['candidates'] == [task]
     assert 'Session scan incomplete. Request owner unconfirmed.' in item['details']
-    main.unlink()
+    if cutoff == 'session limit':
+        # A cap on historical results does not limit active-session coverage.
+        with sqlite3.connect(main) as db:
+            db.execute('UPDATE session_v2 SET time_idle=?', (stamp,))
+    else:
+        main.unlink()
+    if cutoff == 'assignment limit':
+        # Old stores no longer compete with sources in the observation window.
+        os.utime(newer, (stamp/1000-90000, stamp/1000-90000))
     assert activity['snapshot']({})[0]['tasks'][0]['confirmed']
+
+
+@pytest.mark.parametrize('has_candidate', [False, True])
+def test_idle_model_discloses_incomplete_session_scan(t_mod, has_candidate):
+    task = dict(active=True, model='muse', phase='tool: read', title='Check packaging',
+                session='demo', workspace='demo')
+    host = dict(name='Studio', models=[dict(id='muse', state='loaded')], partial_scan=True,
+                tasks=[task] if has_candidate else [])
+    item, = watch['model_rows']([host])
+    assert not item['task'] and 'Session scan incomplete. Showing observed activity only.' in item['details']
+    view = dashboard['View']('models', vars(t_mod), False)
+    view.update([item], time.time())
+    text = screen(view, 97, 37)
+    assert 'Session scan incomplete' in text and 'No recent session on this profile' not in text
+    assert ('Observed session · Check packaging' in text) == has_candidate
 
 
 def test_activity_summaries_omit_sensitive_or_ambiguous_input():

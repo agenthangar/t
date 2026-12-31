@@ -94,6 +94,9 @@ results = [sp.call(argv) for argv in commands]
 """
     assert describe(['python3', '-c', source]) == (
         'CLI and pytest checks', 'Planned: CLI lint, Progress lint, pytest ×2, Inline Python')
+    mixed = source.replace('commands = [', "sp.run([sys.executable, 'scripts/smoke.py'])\ncommands = [")
+    assert describe(['python3', '-c', mixed]) == (
+        'Combined checks', 'Planned: Pre-push smoke suite, CLI lint, Progress lint, pytest ×2, Inline Python')
     for dynamic in (
         source.replace("'pytest', 'test_example.py::test_case[PRIVATE]'", "'pytest', *selectors"),
         source.replace('sp.call(argv)', 'sp.call(argv, shell=True)'),

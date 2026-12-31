@@ -1,4 +1,5 @@
 """Shared terminal dashboard. Collection never owns the keyboard or the screen."""
+from collections import Counter
 from pathlib import Path
 import queue
 import re
@@ -19,14 +20,15 @@ ACTIVE_ACTIONS = ('Reading ', 'Running ', 'Searching ', 'Editing ', 'Checking ',
 STATUS_MARKS = {
     **dict.fromkeys(('ready', 'attached', 'foreground', 'external'), ('●', 'success')),
     **dict.fromkeys(('idle', 'sleeping', 'unloaded', 'detached', 'stopped', 'dead'), ('○', 'action')),
-    **dict.fromkeys(('running', 'working', 'loading', 'unloading', 'uploading', 'preparing'), ('↻', 'warning')),
+    **dict.fromkeys(('running', 'working', 'loading', 'unloading', 'uploading', 'preparing', 'cancelling'), ('↻', 'warning')),
     **dict.fromkeys(('succeeded', 'complete'), ('✓', 'success')),
     **dict.fromkeys(('failed', 'timed out', 'blocked', 'unavailable', 'error'), ('✕', 'error')),
     'waiting': ('◷', 'warning'), 'inference': ('↻', 'inference'), 'cancelled': ('✕', 'warning'),
 }
 SHORT_STATES = {'Last known': 'Stale', 'Metrics unknown': 'Unknown', 'Unobserved': 'Unknown',
                 'Unconfirmed': 'Unknown', 'No reading': 'No data', 'Unavailable': 'No data', 'Upload wait': 'Waiting',
-                'Preparing': 'Setup', 'Uploading': 'Upload', 'Unloading': 'Unload'}
+                'Preparing': 'Setup', 'Uploading': 'Upload', 'Unloading': 'Unload', 'Foreground': 'FG',
+                'Cancelling': 'Stopping'}
 
 
 def snapshot(cfg, args, api, cache):
@@ -92,11 +94,14 @@ def wait_total(totals):
 
 def tool_counts(counts):
     nouns = {'shell': ('shell', 'shell'), 'grep': ('search', 'searches'), 'glob': ('file search', 'file searches'),
-             'read': ('read', 'reads'), 'patch': ('edit', 'edits'), 'edit': ('edit', 'edits'),
+             'read': ('read', 'reads'), 'edit': ('edit', 'edits'),
              'execute': ('execute', 'execute'),
              'wait_task': ('worker wait', 'worker waits'), 'question': ('question', 'questions'),
              'wait_for_capacity': ('capacity wait', 'capacity waits'), 'subagent': ('worker', 'workers')}
-    return ' · '.join(f'{n} {nouns.get(key, (key, key))[n != 1]}' for key, n in counts.most_common())
+    tools = Counter()
+    for name, count in counts.items():
+        tools['edit' if name in ('patch', 'apply_patch', 'edit', 'write') else name] += count
+    return ' · '.join(f'{n} {nouns.get(key, (key, key))[n != 1]}' for key, n in tools.most_common())
 
 
 def run_summary(run):
@@ -256,7 +261,7 @@ class View:
         return self.paint(role, mark+' ')
 
     def last_known(self, row):
-        return (row.get('retained') or self.failed or self.source == 'Unavailable'
+        return (row.get('retained') or self.failed or self.source in ('Unavailable', 'Stale')
                 or self.at is not None and time.time()-self.at > 12)
 
     def cell(self, text, width):
@@ -454,7 +459,7 @@ class View:
             by_session = self.latest_actions(feed)
         heading = 'RECENT ACTIVITY · '+r['name']
         count = len(by_session)
-        summary = f'{count} session' + ('' if count == 1 else 's')
+        summary = f'{count} observed' if r.get('partial_scan') else f'{count} session' + ('' if count == 1 else 's')
         yield self.pair(heading, summary if self.width(heading)+len(summary)+2 <= w else '', w, 'heading', 'hint')
         if self.detail:
             yield self.paint('heading', 'SESSIONS')
@@ -478,7 +483,8 @@ class View:
             labels = 'TIME   ' + self.cell('SESSION', slot_width) + self.cell('TASK', title_width)
             yield self.paint('hint', labels + ('MODEL'.ljust(model_width) if model_width else '') + 'LATEST ACTION')
         if not feed:
-            yield self.paint('hint', 'No recent activity')
+            message = 'No activity observed' if r.get('partial_scan') else 'No recent activity'
+            yield self.paint('hint', message)
             return
         for i in indexes:
             stamp, action, task = feed[i]
@@ -564,8 +570,9 @@ class View:
             if r.get('running') or r.get('queued'):
                 work = ('Possible match · '+candidates[0]['title'] if len(candidates) == 1
                         else f'{len(candidates)} possible sessions')
-            elif r['state'] == 'ready':
-                work = candidates[0]['title'] if len(candidates) == 1 else f'{len(candidates)} active OpenCode sessions'
+            elif r['state'] in ('ready', 'sleeping'):
+                work = ('Observed session · '+candidates[0]['title'] if len(candidates) == 1
+                        else f'{len(candidates)} observed sessions')
         if task and task.get('slot') and task.get('session') and room < 10:
             work = self.session_tag(task, w)+' · '+work
         if task.get('active') and task.get('confirmed'):
@@ -624,9 +631,12 @@ class View:
                 else:
                     stats = 'No request linked to a single session'
             elif model.get('state') in ('loaded', 'sleeping') and not model.get('error'):
-                phase = 'No recent session on this profile'
-                if candidates:
+                if r.get('partial_scan'):
+                    phase = 'Session scan incomplete'
+                elif candidates:
                     phase = 'Model sleeping' if model['state'] == 'sleeping' else 'Model ready · no active request'
+                else:
+                    phase = 'No recent session on this profile'
                 if len(candidates) == 1 and candidates[0].get('slot'):
                     meta = self.session_tag(candidates[0], w)+' · '+meta
             if not stats and model.get('decodes_per_second') is not None:
@@ -1186,12 +1196,12 @@ class View:
             if run.get('times'):
                 yield from self.wrapped(' · '.join(key+' '+clock(value) for key, value in run['times']), w)
 
-    def session_body(self, r, w, room):
+    def session_context(self, r, w, room):
         idle = r['state'] == 'idle'
         totals = r.get('totals', {})
         title = 'LAST TURN' if idle else 'CURRENT WORK'
         status = {'complete': '✓ Work complete', 'unfinished': 'Work unfinished'}.get(r.get('work_status'), '')
-        if self.last_known(r) or self.source == 'Stale':
+        if self.last_known(r):
             title, status = 'LAST KNOWN', ''
         if w >= 42:
             title += ' · '+r['name']
@@ -1238,6 +1248,11 @@ class View:
             yield self.paint('hint', self.clip('Last tool · '+r['previous_action'], w))
         elif r.get('worker_task') and room >= 11:
             yield self.paint('hint', self.clip('Worker · '+r['worker_task'], w))
+
+    def session_body(self, r, w, room):
+        totals = r.get('totals', {})
+        context = list(self.session_context(r, w, room))
+        yield from context
         if room < 9 and totals:
             if r.get('contributors'):
                 elapsed = measured_clock(totals.get('Inference'))
@@ -1253,17 +1268,26 @@ class View:
             elif r.get('previous_action'):
                 yield self.clip(r['previous_action'], w)
             return
+        # A larger table reduces room for details. Reserve named waits before
+        # adding optional gaps, per-model usage rows or the time chart.
+        waits = list(self.wait_lines(r, w))
+        space = room-len(context)-len(waits)
+        activity_lines = []
         if r.get('contributors') or r.get('counts'):
+            activity_lines = list(self.contributors(r, w, short=room < 19, spaced=room >= 15))
             if room >= 15:
-                yield ''
-            yield from self.contributors(r, w, short=room < 19, spaced=room >= 15)
+                activity_lines.insert(0, '')
+            if not self.snapshot and len(activity_lines)+1 > space:
+                activity_lines = list(self.contributors(r, w, short=True))
         elif room >= 10+len(r['facts']) or not totals:
             for name, value in r['facts']:
-                yield self.paint('hint', self.clip(clean(value if name == 'Agent' else name+' · '+value), w))
-        if room >= 19 or not totals:
+                activity_lines.append(self.paint('hint', self.clip(clean(value if name == 'Agent' else name+' · '+value), w)))
+        yield from activity_lines
+        show_chart = room >= 19 and (self.snapshot or space-len(activity_lines) >= 7)
+        if show_chart or not totals:
             yield ''
             yield self.paint('heading', 'TIME BREAKDOWN')
-        if totals and room >= 19:
+        if totals and show_chart:
             for name, role in [('Inference', 'inference'), ('Tools', 'success'), ('Waiting', 'warning'),
                                ('Unattributed', 'hint')]:
                 seconds = wait_total(totals) if name == 'Waiting' else totals.get(name, 0)/1000
@@ -1271,7 +1295,7 @@ class View:
         elif not totals:
             yield self.paint('hint', 'Timing unavailable')
         yield ''
-        yield from self.wait_lines(r, w)
+        yield from waits
         if r.get('events') and room >= 11:
             if room >= 18:
                 yield ''

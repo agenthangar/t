@@ -16,6 +16,13 @@ import urllib.error
 import urllib.request
 
 
+ACTIVITY_WINDOW = 86400
+ACTIVE_AGE = 120
+SESSION_SCAN_LIMIT = 32
+ASSIGNMENT_SCAN_LIMIT = 32
+UNNAMED_TITLES = ('New session', '(no transcript yet)')
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
@@ -165,7 +172,7 @@ def prompt_copy(title, prompt):
 def native_title(db, sid, name, prompts=()):
     """Only return native metadata. Keep the prompt comparison inside the projection."""
     title = clean(name)
-    if not title or title == 'New session' or any(prompt_copy(title, p) for p in prompts):
+    if not title or title in UNNAMED_TITLES or any(prompt_copy(title, p) for p in prompts):
         return ''
     copied = db.execute("""SELECT 1 FROM session_message WHERE session_id=? AND type='user'
                            AND prompt_copy(?, substr(json_extract(data,'$.text'),1,1024)) LIMIT 1""",
@@ -322,7 +329,7 @@ def activity_query(db, prefix=''):
             json_array_length({data},'$.state.metadata.files')) END)"""
 
 
-def tasks(path, providers, now):
+def tasks(path, providers, now, scan=None):
     """Project only public session metadata, plus counts and timings for the selected model."""
     with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=.1)) as db:
         db.execute('PRAGMA trusted_schema=OFF')
@@ -339,14 +346,19 @@ def tasks(path, providers, now):
             FROM session_v2 WHERE time_updated >= ? AND time_archived IS NULL
             AND json_valid(model) AND json_extract(model,'$.providerID') IN (''' +
             ','.join('?' for _ in providers) + ''')
-            ORDER BY time_busy>coalesce(time_idle,0) DESC, time_updated DESC LIMIT 32''',
-            [int((now - 86400) * 1000), *providers])
-        for row in rows:
-            info = json.loads(row['model'])
+            ORDER BY time_busy>coalesce(time_idle,0) DESC, time_updated DESC LIMIT ?''',
+            [int((now - ACTIVITY_WINDOW) * 1000), *providers, SESSION_SCAN_LIMIT+1])
+        for index, row in enumerate(rows):
             busy = row['time_busy'] or 0
             ended = row['time_idle'] or 0
+            if index == SESSION_SCAN_LIMIT:
+                # Busy rows sort first. Omitted history cannot change request matching.
+                if scan is not None and busy > ended:
+                    scan['partial'] = True
+                break
             if not busy:
                 continue
+            info = json.loads(row['model'])
             # V2 sets time_suspended even for streaming background workers.
             # Use the busy/idle pair and corroborate with the host below.
             active = busy > ended
@@ -401,7 +413,7 @@ def tasks(path, providers, now):
                         WHERE session_id=? AND message_id=? AND type IN ('text','reasoning')""",
                         (sid, step['id'])).fetchone()
                     observed = max(observed, stamp or 0)
-                if now - observed/1000 > 120 and (current_tool or phase == 'waiting'):
+                if now - observed/1000 >= ACTIVE_AGE:
                     active, ended, phase = False, observed, 'stale'
             previous = next((s for s in last if s['done'] and s['tokens']), None)
             rate = context = reply = None
@@ -448,24 +460,42 @@ def tasks(path, providers, now):
 
 
 def recent(providers, now):
-    """Return observed sessions and whether any source scan stopped early."""
+    """Return observed sessions and whether active-session coverage was incomplete."""
     data = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share')
     state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
     folder = state / 't/assignments'
     files = [data / 'opencode/opencode.db']
+    scan = {'partial': False}
     if folder.is_dir() and not os.environ.get('T_ASSIGNMENT_ACTIVE'):
-        files += sorted(folder.glob('*/data/opencode/opencode.db'),
-                        key=lambda path: path.parent.parent.parent.stat().st_mtime, reverse=True)[:32]
-    rows, partial = [], False
+        sources = []
+        for path in folder.glob('*/data/opencode/opencode.db'):
+            if path.is_symlink():
+                continue
+            try:
+                updated = path.stat().st_mtime
+                wal = path.with_name(path.name+'-wal')
+                if not wal.is_symlink():
+                    try:
+                        updated = max(updated, wal.stat().st_mtime)
+                    except FileNotFoundError:
+                        pass
+            except OSError:
+                scan['partial'] = True
+                continue
+            if updated >= now-ACTIVITY_WINDOW:
+                sources.append((updated, path))
+        scan['partial'] |= len(sources) > ASSIGNMENT_SCAN_LIMIT
+        files.extend(path for _, path in sorted(sources, reverse=True)[:ASSIGNMENT_SCAN_LIMIT])
+    rows = []
     for path in files:
         if path.is_file() and not path.is_symlink():
             observed = []
             try:
-                observed.extend(tasks(path, providers, now))
+                observed.extend(tasks(path, providers, now, scan))
             except (sqlite3.Error, OSError, KeyError, ValueError, TypeError):
                 # Keep the active rows yielded before the bounded scan stopped.
                 # Missing rows can also change whether a match on another DB is unique.
-                partial = True
+                scan['partial'] = True
             if observed and path != files[0]:
                 status = path.parents[2] / 'status.json'
                 if status.is_file() and not status.is_symlink():
@@ -479,7 +509,7 @@ def recent(providers, now):
                     except (OSError, ValueError, KeyError, TypeError, AttributeError):
                         pass
             rows.extend(observed)
-    return sorted(rows, key=lambda row: (row['active'], row['updated']), reverse=True), partial
+    return sorted(rows, key=lambda row: (row['active'], row['updated']), reverse=True), scan['partial']
 
 
 def remote_probe(target, script, *args):
@@ -586,7 +616,8 @@ def snapshot(cache):
         if not specs:
             return []
         providers = json.loads((base / 'opencode/opencode.json').read_bytes())['providers']
-        rows, partial_scan = recent([spec['provider'] for _, spec in specs], time.time())
+        now = time.time()
+        rows, partial_scan = recent([spec['provider'] for _, spec in specs], now)
     except (OSError, ValueError, KeyError, TypeError):
         return [dict(name='Local inference', error='Cannot read assignment profiles')]
     hosts = []
@@ -669,7 +700,7 @@ def snapshot(cache):
             if row['phase'] in ('generating', 'awaiting first token'):
                 matches = [item for item in host['models'] if item['id'] == row['model']]
                 unique = sum(t['model'] == row['model'] for t in live) == 1
-                if unique and matches and not partial_scan and time.time() - row.get('updated', time.time()) < 120:
+                if unique and matches and not partial_scan and now - row.get('updated', now) < ACTIVE_AGE:
                     model = matches[0]
                     if model.get('running') == 1 and model.get('queued') == 0:
                         row['confirmed'] = True

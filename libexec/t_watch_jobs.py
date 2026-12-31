@@ -166,47 +166,51 @@ def _wrapper(source):
                 break
         return _entry(prefix) if prefix else None
 
-    planned = Counter()
+    observed, has_batch = [], False
     for call, commands in _command_batches(body):
         entries = [command(call, argv, literal=True) for argv in commands]
         if all(entry is not None for entry in entries):
-            planned.update(label for label, _ in entries)
-    known = planned.keys()-{'', 'Python command'}
-    if known:
-        label = ('CLI and pytest checks' if {'CLI lint', 'pytest'} <= known
-                 else 'Combined checks' if len(known) > 1 else next(iter(known)))
-        names = {'Python command': 'Inline Python', '': 'Other step'}
-        scope = ', '.join(names.get(name, name)+(f' ×{count}' if count > 1 else '')
-                          for name, count in planned.items())
-        return label, 'Planned: '+scope
-
-    checks, versions = set(), set()
+            has_batch = True
+            observed.extend((call, label, args) for label, args in entries)
     for call in _calls(body):
         if symbol(call.func) == 'py_compile.compile':
-            checks.add('Python compilation')
-        if symbol(call.func) == 'os.execv' and len(call.args) == 2 and isinstance(call.args[0], ast.Constant):
-            if call.args[0].value == 'scripts/check_design.sh':
-                checks.add('Design adherence')
-                args = call.args[1]
-                if (isinstance(args, (ast.List, ast.Tuple)) and len(args.elts) == 2
-                        and isinstance(args.elts[1], ast.Constant) and args.elts[1].value in ('0.44.1', '0.74.5')):
-                    versions.add(args.elts[1].value)
+            observed.append((call, 'Python compilation', []))
+            continue
+        if (symbol(call.func) == 'os.execv' and len(call.args) == 2 and isinstance(call.args[0], ast.Constant)
+                and call.args[0].value == 'scripts/check_design.sh'):
+            args = call.args[1]
+            version = []
+            if (isinstance(args, (ast.List, ast.Tuple)) and len(args.elts) == 2
+                    and isinstance(args.elts[1], ast.Constant) and args.elts[1].value in ('0.44.1', '0.74.5')):
+                version = [args.elts[1].value]
+            observed.append((call, 'Design adherence', version))
             continue
         entry = command(call, call.args[0]) if call.args else None
         if entry:
-            label, args = entry
-            if label and label != 'Python command':
-                checks.add(label)
-                if label == 'Design adherence' and args in (['0.44.1'], ['0.74.5']):
-                    versions.add(args[0])
+            observed.append((call, *entry))
+
+    checks = {label for _, label, _ in observed} - {'', 'Python command'}
     if not checks:
         return unknown
-    if len(checks) == 1:
-        return checks.pop(), 'fzf '+versions.pop() if len(versions) == 1 else ''
     label = 'Combined checks'
-    if {'Python compilation', 'CLI lint'} <= checks and checks & {'Shell syntax', 'ShellCheck'}:
+    if len(checks) == 1:
+        label = next(iter(checks))
+    elif {'Python compilation', 'CLI lint'} <= checks and checks & {'Shell syntax', 'ShellCheck'}:
         label = 'Python, shell and CLI checks'
-    return label, 'Includes pytest' if 'pytest' in checks else ''
+    elif has_batch and {'CLI lint', 'pytest'} <= checks <= {'CLI lint', 'Progress lint', 'pytest'}:
+        label = 'CLI and pytest checks'
+    if has_batch:
+        ordered = sorted(observed, key=lambda entry: (entry[0].lineno, entry[0].col_offset))
+        planned = Counter(name for _, name, _ in ordered)
+        names = {'Python command': 'Inline Python', '': 'Other step'}
+        scope = 'Planned: '+', '.join(names.get(name, name)+(f' ×{count}' if count > 1 else '')
+                                     for name, count in planned.items())
+        return label, scope if len(scope) <= 160 else scope[:157].rsplit(', ', 1)[0]+', …'
+    versions = {args[0] for _, name, args in observed
+                if name == 'Design adherence' and args in (['0.44.1'], ['0.74.5'])}
+    if label == 'Design adherence' and len(versions) == 1:
+        return label, 'fzf '+versions.pop()
+    return label, 'Includes pytest' if label != 'pytest' and 'pytest' in checks else ''
 
 
 def describe(command):

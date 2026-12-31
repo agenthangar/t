@@ -299,6 +299,7 @@ def profiles(hosts, seen):
 def model_rows(hosts, seen=None):
     for host, profile in profiles(hosts, seen if seen is not None else {}):
         model = profile or {}
+        partial_scan = bool(host.get('partial_scan'))
         loaded = model.get('state') == 'loaded'
         running, waiting = model.get('running', 0), model.get('queued', 0)
         state = host.get('error') or ('running' if running else 'queued' if waiting else
@@ -306,7 +307,7 @@ def model_rows(hosts, seen=None):
         tasks = [t for t in host.get('tasks', []) if not profile or t['model'] == model['id']]
         active = [t for t in tasks if t['active']]
         task = {}
-        if len(active) == 1 and profile:
+        if len(active) == 1 and profile and not partial_scan:
             current = active[0]
             if ((current.get('confirmed') and state in ('running', 'queued')) or
                     (current['phase'].startswith('tool:') and state in ('ready', 'sleeping'))):
@@ -324,13 +325,14 @@ def model_rows(hosts, seen=None):
         item = row((provider, model.get('id')), host['name'], state, work, task.get('elapsed'))
         item.update(model=model_name(model.get('id')) or '—', task=task, profile=model,
                     connection=host.get('connection'), queued=waiting if loaded and not model.get('error') else None,
-                    running=running, sampled_at=host.get('sampled_at'), feed=host_events(host.get('tasks', [])))
+                    running=running, sampled_at=host.get('sampled_at'), partial_scan=partial_scan,
+                    feed=host_events(host.get('tasks', [])))
         item['vram'], item['buffers'] = allocation(model)
         if active and not task:
             item['candidates'] = active
-        if (running or waiting) and not task and host.get('partial_scan'):
-            item['partial_scan'] = True
-            item['details'].append('Session scan incomplete. Request owner unconfirmed.')
+        if partial_scan:
+            item['details'].append('Session scan incomplete. Request owner unconfirmed.' if running or waiting
+                                   else 'Session scan incomplete. Showing observed activity only.')
         if host.get('connection'):
             item['facts'].append(('Connection', host['connection']))
         if host.get('diagnostic'):
@@ -793,7 +795,7 @@ def session_title(s):
         return 'No active conversation'
     title = clean(s.get('title'))
     prompts = s.get('first_prompts')
-    if not isinstance(prompts, list) or s.get('agent') == 'aider' or title == 'New session':
+    if not isinstance(prompts, list) or s.get('agent') == 'aider' or title in inference['UNNAMED_TITLES']:
         return 'Untitled session'
     prompts = prompts + (s.get('last_prompts') or [])
     # Discovery carries only the first/last three messages. When the middle

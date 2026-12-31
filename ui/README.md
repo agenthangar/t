@@ -44,6 +44,8 @@ summaries, use safe basenames from structured edit metadata when available.
 Session details explain which models contributed, what tools ran and which
 jobs, workers or decisions blocked the turn. Count overlapping time once;
 show missing readings as a dash, never as measured zero.
+Keep named waits visible above optional detail such as the time chart when
+session rows take up more of the terminal.
 Separate inference and tools by one blank row when height permits. Show
 thinking, writing or first-token waits only when supported by current reply
 metadata. Separate live token counts from completed reply counts. Do not
