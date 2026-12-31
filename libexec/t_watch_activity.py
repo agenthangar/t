@@ -195,8 +195,10 @@ def admitted_model(previous, rows):
 
 
 def model_name(value):
+    # Claude Code uses dashes for the version, sometimes followed by a build date.
+    value = re.sub(r'^(claude-(?:opus|sonnet|haiku|fable)-\d+)-(\d{1,2})(?=-|$)', r'\1.\2', clean(value))
     name = ' '.join(part.upper() if part[:1].isdigit() else part.capitalize()
-                    for part in clean(value).split('-'))
+                    for part in value.split('-'))
     return name.replace('Gpt ', 'GPT-')
 
 
@@ -556,7 +558,8 @@ def shell_category(command):
 
 def model_label(provider, model, variant):
     name = model_name(model.rsplit('/', 1)[-1])
-    host = {'openai': 'OpenAI', 'openrouter': 'OpenRouter', 'studio': 'Studio', 'm5-max': 'M5 Max'}.get(provider, clean(provider))
+    host = {'claude-agent': 'Claude Agent', 'openai': 'OpenAI', 'openrouter': 'OpenRouter',
+            'studio': 'Studio', 'm5-max': 'M5 Max'}.get(provider, clean(provider))
     effort = {'xhigh': 'XHigh'}.get(variant, clean(variant).capitalize())
     return ' · '.join(filter(None, (name or 'Unknown model', effort, host)))
 

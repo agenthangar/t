@@ -97,7 +97,14 @@ def test_concurrent_work_not_waiting():
         'Inference': 4, 'Tools': 3, 'Resources': 1, 'Human': 2, 'Unattributed': 1}
 
 
-def test_turn_breakdown_links_model_tool_and_exclusive_wait(t_mod):
+@pytest.mark.parametrize('worker,host,model_name,route', [
+    ('nano-128k', 'studio', 'Nano 128K', 'Studio'),
+    ('claude-opus-5-6', 'claude-agent', 'Claude Opus 5.6', 'Claude Agent'),
+    ('anthropic/claude-opus-5.6', 'openrouter', 'Claude Opus 5.6', 'OpenRouter'),
+    ('opus', 'claude-agent', 'Opus', 'Claude Agent'),
+    ('local-3-4', 'lab-host', 'Local 3 4', 'lab-host'),
+])
+def test_turn_breakdown_links_model_tool_and_exclusive_wait(t_mod, worker, host, model_name, route):
     with sqlite3.connect(':memory:') as db:
         db.executescript("""
             CREATE TABLE session_v2(id,directory,time_busy,time_idle,parent_id,title);
@@ -108,7 +115,7 @@ def test_turn_breakdown_links_model_tool_and_exclusive_wait(t_mod):
             CREATE TABLE session_part(session_id,type,time_created,data);
         """)
         for sid, start, model, provider, done in [('s', 1000, 'gpt-6.3-astra', 'openai', 2000),
-                                                 ('child', 5000, 'nano-128k', 'studio', None),
+                                                 ('child', 5000, worker, host, None),
                                                  ('other', 5000, 'PRIVATE', 'PRIVATE', None)]:
             reply = dict(model=dict(id=model, providerID=provider, variant='max'),
                          time=dict(firstToken=start+500, streamed=done, completed=done),
@@ -130,15 +137,20 @@ def test_turn_breakdown_links_model_tool_and_exclusive_wait(t_mod):
         v = dashboard['View']('session', vars(t_mod), False)
         v.update([item], time.time())
         text = screen(v, 97, 37)
-        assert 'Nano 128K' in text and 'Studio' in text and 'GPT-6.3 Astra' in text
+        label = f'Worker #1 · {model_name} · Max · {route}'
+        assert label in text and 'GPT-6.3 Astra' in text
         assert '00:18' in next(line for line in text.splitlines() if 'Generating' in line)
         assert 'PR #32' in text and 'capacity.py' in text and 'Phase ' not in text
         assert '2 shell' in text and '1 read' in text and '1 worker wait' in text
         assert 'bbbbbbbb' in text and '26 in' in text
         for size in [(80, 24), (44, 20), (32, 12), (120, 12)]:
             assert '00:18' in screen(v, *size)
+        compact = 'Worker #1 · '+model_name.removeprefix('Claude ')
+        assert compact+' · '+route in screen(v, 44, 20)
+        assert compact in screen(v, 32, 20)
         v.detail = True
         assert 'Review capacity' in screen(v, 97, 37)
+        assert label in ' '.join(screen(v, 32, 37).split())
 
 
 def test_turn_bounds_worker_evidence_and_keeps_distinct_siblings(t_mod):

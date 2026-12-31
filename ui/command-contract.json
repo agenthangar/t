@@ -13990,8 +13990,8 @@
       }, "layout": "mixed"
     },
     "session watch": {
-      "patterns": ["detail"], "renderer": "mixed", "scope": "local live sessions, contributors and waits across repositories",
-      "confirmation": "none", "tests": ["tests/test_dashboard.py::test_watch_commands"],
+      "patterns": ["detail"], "renderer": "mixed", "scope": "local live sessions, contributing models and providers, tools and waits across repositories",
+      "confirmation": "none", "tests": ["tests/test_dashboard.py::test_watch_commands", "tests/test_dashboard.py::test_turn_breakdown_links_model_tool_and_exclusive_wait"],
       "modes": {
         "default": {"argv": ["session","watch"], "patterns": ["detail"], "read_only": true, "terminal": true, "tests": ["tests/test_dashboard.py::test_watch_commands"], "layout": "inherit"},
         "redirected": {"argv": ["session","watch"], "patterns": ["detail"], "read_only": true, "terminal": false, "tests": ["tests/test_dashboard.py::test_watch_commands"], "layout": "plain"}

@@ -792,6 +792,19 @@ class View:
         yield from body
         yield from self.runner_recent(r, w, room-len(body))
 
+    def contributor_label(self, role, name, space):
+        prefix = role+' · ' if role else ''
+        if self.width(prefix+name) <= space:
+            return prefix+name
+        # Keep the version and provider together when the full label won't fit.
+        model, *settings = name.split(' · ')
+        model = model.removeprefix('Claude ')
+        for suffix in (settings, settings[-1:]):
+            label = prefix+' · '.join([model, *suffix])
+            if self.width(label) <= space:
+                return label
+        return prefix+model
+
     def contributors(self, r, w, *, detail=False, short=False):
         groups = r.get('contributors') or []
         if groups:
@@ -819,24 +832,24 @@ class View:
                 usage = (f"{count} {'reply' if count == 1 else 'replies'} · {inputs} in · {outputs} out"
                          if count else 'No completed reply')
                 role = g['role']+(f" #{numbers[g['owner']]}" if g['role'] == 'Worker' else '')
-                label = role+' · '+g['name']
                 if detail:
-                    yield from self.wrapped(label, w)
+                    yield from self.wrapped(role+' · '+g['name'], w)
                     if g['task']:
                         yield from self.wrapped(g['task'], w)
                     yield from self.wrapped(f"{measured_clock(g['ms'])} · {usage}", w)
                     if g['role'] == 'Worker':
                         yield from self.wrapped(g['owner'], w)
                 else:
-                    if w < 44 and len(groups) == 1:
-                        label = g['name']
+                    elapsed = measured_clock(g['ms'])
+                    label = self.contributor_label('' if w < 44 and len(groups) == 1 else role,
+                                                   g['name'], w-len(elapsed)-1)
                     if short and w >= 48:
                         available = w-self.width(label)-11
                         if self.width(usage) <= available:
                             label += ' · '+usage
                         elif available >= 10:
                             label += ' · '+usage.split(' · ')[0]
-                    yield self.pair(label, measured_clock(g['ms']), w, 'inference')
+                    yield self.pair(label, elapsed, w, 'inference')
                     if not short:
                         yield self.paint('hint', self.clip('  '+usage, w))
             if not detail and len(groups) > 2:

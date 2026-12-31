@@ -2126,8 +2126,11 @@ shows its last reported state and age until the job's time budget expires.
 An unobserved host may still be running.
 
 Session meters partition the current or last measured OpenCode turn. **Inference**
-lists lead and direct worker models, reply counts and tokens. Individual models
-can run concurrently, so their times need not add up to the turn's inference
+lists lead and direct worker models, reply counts and tokens. Press Enter to
+see the recorded model, effort and provider, for example **Claude Opus 5.6 ·
+Max · Claude Agent**. An alias such as **Opus** stays unversioned. The provider
+identifies the route, not the billing method. Individual models can run
+concurrently, so their times need not add up to the turn's inference
 time. **Tools** breaks down calls by type. **Waits** names the runner job,
 PR checks, worker result, capacity or user input that blocked work. A direct
 foreground runner start or watch can block the session. A matching queue
