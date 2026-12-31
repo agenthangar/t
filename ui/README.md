@@ -705,7 +705,8 @@ unavailable report restart-required. When updating the installed checkout,
 their old database writers. For a live conversation that predates adoption,
 update verifies its native owner and resumes the same conversation in its
 existing pane. Cache migration still reports unverifiable conversation owners.
-For locally edited cache helpers, name each preserved file once on stderr.
+For edits blocking cache migration, name each preserved file once on stderr.
+Keep unrelated edits to already managed helpers in the private receipt only.
 Keep routine hook deferrals for unverified owners and pinned sources, and
 observers waiting for attachment, in the private receipt only. Other deferrals,
 restart requirements and failures stay visible.

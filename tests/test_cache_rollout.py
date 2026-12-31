@@ -163,6 +163,42 @@ def test_user_edits_and_unrecognized_clients_are_preserved(installation, tmp_pat
     assert path.read_bytes() == original and git(tree, 'write-tree') == index
 
 
+def test_update_quietly_preserves_managed_edits_but_reports_blocked_migration(
+        installation, t_mod, monkeypatch, capsys):
+    repo, legacy, rollout = installation
+    (repo/rollout.HELPER).write_bytes((REPO_ROOT/rollout.HELPER).read_bytes())
+    git(repo, 'commit', '-qam', 'managed startup')
+    managed = add_tree(repo, 'HEAD', 'managed')
+    old = add_tree(repo, legacy, 'legacy')
+    changed = add_tree(repo, 'HEAD', 'changed-launcher')
+    edits = {}
+    for tree in (managed, old, changed):
+        path = tree/rollout.HELPER
+        data = b'# work in progress\n' + path.read_bytes()
+        if tree == changed:
+            data = data.replace(rollout.MANAGED_REJECTION, rollout.DUAL_SERVE)
+        path.write_bytes(data)
+        edits[path] = data
+
+    runtime = load_script(REPO_ROOT/'libexec/t_runtime.py', 'edited_cache_runtime')
+    monkeypatch.setattr(runtime, 'ROOT', repo)
+    retired = []
+    modules = {'t_cache_rollout.py': vars(rollout),
+               't_session_cache.py': dict(retire_enrolled_writers=lambda sources: retired.extend(sources) or [],
+                                          retire_obsolete=lambda *a, **kw: dict(status='current')),
+               't_cache_session_restart.py': dict(restart_enrolled=lambda *a: [])}
+    monkeypatch.setattr(runtime, 'module', modules.__getitem__)
+    context = dict(registered_repos=(), previous_sources=())
+    runtime.Discovery().apply(context, None)
+    rows = context['cache_results']
+    assert len(rows) == 3 and all(r['status'] == 'deferred' for r in rows)
+    assert not retired and all(path.read_bytes() == data for path, data in edits.items())
+    t_mod._t_runtime_report({'results': rows})
+    err = capsys.readouterr().err
+    assert str(managed) not in err
+    assert str(old/rollout.HELPER) in err and str(changed/rollout.HELPER) in err
+
+
 def test_prior_backports_use_stable_commit_cutoff_and_native_is_current(installation):
     repo, rev, rollout = installation
     native = add_tree(repo, 'HEAD', 'native')

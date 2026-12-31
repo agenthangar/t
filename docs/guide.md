@@ -1864,7 +1864,9 @@ acknowledges the installed fingerprint, never from package installation alone.
 owner or the hooks belong to another installation. Observers waiting for normal
 attachment are also quiet. The latest per-target results are in
 `${XDG_STATE_HOME:-$HOME/.local/state}/t/runtime/last-reconcile.json`.
-If a worktree has local cache edits, you'll see the file once, for example:
+Edits to an already managed cache helper stay quiet when the startup guard
+is intact and there's no prior migration to finish. If local edits prevent
+`t` from migrating an old helper, you'll see the file once, for example:
 
 ```text
 t update: kept local edits to ~/work/t-2/libexec/t_session_cache.py

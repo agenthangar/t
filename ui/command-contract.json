@@ -4355,6 +4355,7 @@
         "tests/test_update.py::test_runtime_report_dims_deferred_inventory_details",
         "tests/test_update.py::test_runtime_report_quiet_session_skips_and_preserved_edits",
         "tests/test_update.py::test_runtime_report_keeps_actionable_problems_among_skips",
+        "tests/test_cache_rollout.py::test_update_quietly_preserves_managed_edits_but_reports_blocked_migration",
         "tests/test_runtime.py::test_real_noop_update_repairs_hooks_without_agent_or_job_signals",
         "tests/test_runtime.py::test_update_enrolls_before_retirement_and_reopens_only_migrated_clients",
         "tests/test_runtime.py::test_discovery_skips_refused_default_socket_but_reports_failed_live_inventory",
@@ -4379,7 +4380,7 @@
             "tests/test_update.py::test_update_local_switches_packaged_install_to_updated_main",
             "tests/test_data_migrations.py::test_upgrade_worker_election_and_completion"
           ],
-          "notes": "Successful setup and already-current upgrades queue pending local data migrations. Checkout updates warn on stderr when PATH or a noninteractive zsh login shell misses the managed executable or resolves a different one. They also migrate legacy cache helpers and resume verified affected conversations in place. Keep routine unverified-owner and pinned-source hook deferrals and observers waiting for attachment in the private receipt only. Name each locally edited cache helper once. Preserve other diagnostics and exit status.",
+          "notes": "Successful setup and already-current upgrades queue pending local data migrations. Checkout updates warn on stderr when PATH or a noninteractive zsh login shell misses the managed executable or resolves a different one. They also migrate legacy cache helpers and resume verified affected conversations in place. Keep routine unverified-owner and pinned-source hook deferrals, observers waiting for attachment and unrelated edits to managed cache helpers in the private receipt only. Name each file blocking cache migration once. Preserve other diagnostics and exit status.",
           "layout": "inherit"
         },
         "check": {

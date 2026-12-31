@@ -210,7 +210,15 @@ def _enroll(tree, common, state, installed):
                 return _result(tree, 'current')
     elif BROKER in before and b"'serve-managed'" in before:
         if actual != before:
-            return _result(tree, 'deferred', 'cache helper has local edits')
+            result = _result(tree, 'deferred', 'cache helper has local edits')
+            # An unrelated edit to a managed client needs no message. Never
+            # enroll it or authorize retirement/restart based on edited bytes.
+            entry = b"if __name__ == '__main__':\n    " + MANAGED_REJECTION
+            if (entry in before and entry in actual and BROKER in actual
+                    and SPAWN not in actual and DUAL_SERVE not in actual
+                    and _receipt(state, tree, before, before, None, save=False) is None):
+                result['reason_code'] = 'managed-local-edits'
+            return result
         return _result(tree, 'current', migration_at=_receipt(state, tree, before, before, None))
     elif before.count(MAIN) == 1 and SPAWN in before and b'def request(' in before:
         enrolled = before.replace(MAIN, BRIDGE + MAIN, 1)
