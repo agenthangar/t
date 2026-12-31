@@ -1075,7 +1075,7 @@ _t() {
   local group=${words[2]} action=${words[3]} first=4
   if [[ $group == help ]]; then
     if (( CURRENT == 3 )); then
-      local -a topics=($nouns agents aliases)
+      local -a topics=($nouns aliases)
       _describe -t topics 't help topic' topics
       return
     fi

@@ -151,7 +151,7 @@ _dev_agent_default_args() {
   return 0
 }
 
-# _dev_agent_new_cmd <agent> [sid] [task-file] [cwd] — a FRESH slot.
+# _dev_agent_new_cmd <agent> [sid] [task-file] [cwd] [title-file] — a FRESH slot.
 # Select the executable and apply account fallbacks outside the scoped-policy
 # cache. A cache failure cannot silently omit permissions or change providers.
 _dev_agent_new_cmd() {
@@ -161,6 +161,7 @@ _dev_agent_new_cmd() {
     local managed_sid=${2:-$(uuidgen | tr 'A-Z' 'a-z')}
     local -a managed_args=(python3 "$T_HOME/libexec/t_managed_agent.py" launch "$agent" "$managed_sid" new)
     [[ -z $3 ]] || managed_args+=("$3")
+    [[ -z $5 ]] || managed_args+=("$5")
     print -r -- "${(j: :)${(@q)managed_args}}"
     return
   fi
@@ -179,6 +180,7 @@ _dev_agent_new_cmd() {
   policy_args=("${(@)bundle[$((count + 2)),-1]}")
   launch_args=("${local_prefix[@]}" "$executable")
   [[ $agent == claude && -n $2 ]] && launch_args+=(--session-id "$2")
+  [[ $agent == claude && -n $5 ]] && launch_args+=(--name "$(<"$5")")
   defaults_text=$(_dev_agent_default_args "$agent" "$target" --resolved "${policy_args[@]}") || return 1
   defaults=("${(@f)defaults_text}")
   defaults=("${(@)defaults:#}")
@@ -225,6 +227,11 @@ _dev_agent_new_cmd() {
   # out of the command sent to tmux and the interactive shell's history.
   local brief_arg=""
   [[ -n $3 ]] && brief_arg=" -- \"\$(cat -- ${(q)3})\""
+  if [[ -n $5 ]]; then
+    # Preserve trailing newlines; fail before launching if the request was lost.
+    print -r -- "_t_brief=\$(cat -- ${(q)3} && print -rn .) || exit 1; ${(j: :)${(@q)launch_args}} -- \"\${_t_brief%.}\""
+    return
+  fi
   print -r -- "${(j: :)${(@q)launch_args}}${brief_arg}"
 }
 # Live attach preserves the existing owner. Retry through the supported service

@@ -212,11 +212,15 @@ def test_completion_exposes_groups_and_group_actions(tmp_path):
         words=(t session '') CURRENT=3; _t
         words=(t repo '') CURRENT=3; _t
         words=(t hosts run '') CURRENT=4; _t
+        _describe() { print -r -- "${(j: :)topics}"; }
+        words=(t help '') CURRENT=3; _t
     ''')
     assert result.returncode == 0, result.stderr
     lines = result.stdout.splitlines()
     assert lines[:3] == ["describe:nouns", "describe:actions", "describe:actions"]
     assert lines[3].startswith("values:")
+    topics = lines[4].split()
+    assert "agent" in topics and "aliases" in topics and "agents" not in topics
     source = (ROOT / "zsh" / "shim.zsh").read_text()
     assert "local -a nouns=(session move issue share ideate idea remote repo cursor hosts agentcore workflow runners eval config models mcp profile policy agent system login version help)" in source
 

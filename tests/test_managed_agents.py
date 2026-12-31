@@ -158,7 +158,7 @@ def test_opencode_live_export_budget_and_final_flush(managed, tmp_path, monkeypa
     monkeypatch.setenv('TMUX_PANE', '%1')
     monkeypatch.setenv('CLAUDE_RESUME_ID', SID)
     monkeypatch.setitem(env, 'executable', lambda _: 'opencode')
-    monkeypatch.setitem(env, 'workflow', lambda *a: [])
+    monkeypatch.setitem(env, 'workflow', lambda *a, resume=None: [])
     monkeypatch.setitem(env, 'change_source', lambda *a: [database])
     monkeypatch.setitem(env, 'opencode', lambda *a: json.dumps({'data': {'id': NATIVE}}))
     monkeypatch.setitem(env, 'export', export)
@@ -279,6 +279,28 @@ def test_pending_export_preserves_newer_or_divergent_history(managed, monkeypatc
     assert pending.exists()
 
 
+def test_pending_handoff_cannot_replace_a_saved_reply_before_reboot(managed, monkeypatch):
+    path = managed.path_for('opencode', SID)
+    row = archive('opencode')
+    row['native']['messages'][1]['text'] = 'Original response'
+    original = json.dumps(row)
+    managed.write(path, original)
+    pending = path.with_suffix('.pending')
+    managed.write(pending, '')
+    native = json.loads(original)['native']
+    native['messages'][1]['text'] = 'Different response'
+    native['messages'].append(dict(type='user', text='Another question'))
+    monkeypatch.setitem(managed.recover.__globals__, 'export', lambda *a, **kw: native)
+    for preview in (True, False):
+        with pytest.raises(ValueError, match='Both copies retained'):
+            managed.install('opencode', SID, original, check_only=preview)
+        assert pending.exists() and path.read_text() == original
+    expected = dict(cwd=row['cwd'], native_id=NATIVE)
+    with managed.claim(path), pytest.raises(ValueError, match='Both copies retained'):
+        managed.recover(path, 'opencode', SID, expected=expected)
+    assert pending.exists() and path.read_text() == original
+
+
 def test_opencode_destination_never_overwrites_native_history(managed, monkeypatch):
     row = archive('opencode')
     existing = archive('opencode')['native']
@@ -287,6 +309,96 @@ def test_opencode_destination_never_overwrites_native_history(managed, monkeypat
     with pytest.raises(ValueError, match='different copy'):
         managed.install('opencode', SID, json.dumps(row), check_only=True)
     assert not managed.path_for('opencode', SID).exists()
+
+
+@pytest.mark.parametrize('agent', AGENTS)
+@pytest.mark.parametrize('previous', ['relative', '/tmp/old\n', '/tmp/\x1bold', 42])
+def test_previous_workspace_is_strict_path_data(managed, agent, previous):
+    with pytest.raises(ValueError, match='previous'):
+        managed.validate(dict(archive(agent), resumed_from=previous), agent, SID)
+
+
+def test_interrupted_native_drift_never_adopts_stale_directory(managed, monkeypatch):
+    path = managed.path_for('opencode', SID)
+    row = dict(archive('opencode', '/owner'), resumed_from='/old')
+    managed.write(path, json.dumps(row))
+    managed.write(path.with_suffix('.pending'), '')
+    native = archive('opencode', '/old')['native']
+    native['messages'].append(dict(type='user', text='work after interruption'))
+    monkeypatch.setitem(managed.snapshot.__globals__, 'export', lambda sid: native)
+    with pytest.raises(ValueError, match='workspace'):
+        managed.snapshot(path, row)
+    # Failed background exports must not poison the supervisor's in-memory copy.
+    assert managed.read(path, 'opencode', SID) == row
+    with pytest.raises(ValueError, match='workspace'):
+        managed.wait_released('opencode', SID, 0)
+    assert path.with_suffix('.pending').exists()
+    native['info']['location']['directory'] = '/owner'
+    managed.wait_released('opencode', SID, 0)
+    recovered = managed.read(path, 'opencode', SID)
+    assert recovered['native'] == native and recovered['resumed_from'] == '/old'
+
+
+@pytest.mark.parametrize('agent', AGENTS)
+def test_interrupted_recovery_retains_snapshot_when_native_history_is_truncated(managed, agent, monkeypatch):
+    path = managed.path_for(agent, SID)
+    row = archive(agent)
+    managed.write(path, json.dumps(row))
+    managed.write(path.with_suffix('.pending'), '')
+    if agent == 'opencode':
+        native = dict(row['native'], messages=[])
+        monkeypatch.setitem(managed.recover.__globals__, 'export', lambda sid: native)
+    else:
+        managed.write(path.with_suffix('.chat.md'), '')
+    with pytest.raises(ValueError, match='history'):
+        managed.wait_released(agent, SID, 0)
+    assert managed.read(path, agent, SID) == row
+    assert path.with_suffix('.pending').exists()
+
+
+@pytest.mark.parametrize('agent', AGENTS)
+def test_install_current_snapshot_after_interruption_keeps_new_native_turn(managed, agent, monkeypatch):
+    # History selected this exact local archive just before taking the writer lock.
+    path = managed.path_for(agent, SID)
+    row = archive(agent)
+    managed.write(path, json.dumps(row))
+    selected = path.read_bytes()
+    managed.write(path.with_suffix('.pending'), '')
+    if agent == 'opencode':
+        row['native']['messages'].append(dict(type='user', text='Newest prompt'))
+        monkeypatch.setitem(managed.install.__globals__, 'export', lambda *a, **kw: row['native'])
+    else:
+        row['chat'] += '#### Newest prompt\n'
+        managed.write(path.with_suffix('.chat.md'), row['chat'])
+    managed.install(agent, SID, selected, check_only=True)
+    assert path.with_suffix('.pending').exists()
+    assert path.read_bytes() == selected
+    managed.install(agent, SID, selected)
+    assert managed.read(path, agent, SID) == row
+    assert not path.with_suffix('.pending').exists()
+    with pytest.raises(ValueError, match='diverge'):
+        managed.install(agent, SID, selected)
+
+
+def test_opencode_rechecks_history_after_move_and_retries_only_at_destination(managed, tmp_path, monkeypatch):
+    row = archive('opencode')
+    destination = str(tmp_path.resolve())
+    moved = archive('opencode', destination)['native']
+    moved['messages'] = []
+    exports = iter([archive('opencode')['native'], moved])
+    calls = []
+    monkeypatch.setitem(managed.prepare_opencode.__globals__, 'export', lambda *a, **kw: next(exports))
+    monkeypatch.setitem(managed.prepare_opencode.__globals__, 'opencode', lambda *a: calls.append(a))
+    with pytest.raises(ValueError, match='history'):
+        managed.prepare_opencode(row, destination, False)
+    assert row == archive('opencode')
+    # Crash after session.move but before t recorded the new cwd.
+    moved = archive('opencode', destination)['native']
+    monkeypatch.setitem(managed.prepare_opencode.__globals__, 'export', lambda *a, **kw: moved)
+    with pytest.raises(ValueError, match='workspace changed'):
+        managed.prepare_opencode(row, '/unrelated', False)
+    managed.prepare_opencode(row, destination, False)
+    assert len(calls) == 1 and row['resumed_from'] == '/source'
 
 
 @pytest.mark.parametrize('agent', AGENTS)
@@ -346,7 +458,7 @@ def test_mcp_search_and_detail_only_managed_chats(t_mod, managed, agent, tmp_pat
     cfg.repos = {'api': str(home / 'code/api')}
     cfg.worktree_root = str(home / 'code/.worktrees')
     cwd = home / 'code/.worktrees/api/api-3'
-    row = archive(agent, str(cwd))
+    row = dict(archive(agent, str(cwd)), resumed_from='/prior workspace')
     if agent == 'opencode':
         row['native']['messages'][1]['content'] = [
             dict(type='reasoning', text='private'), dict(type='text', text='Looks good')]
@@ -363,8 +475,29 @@ def test_mcp_search_and_detail_only_managed_chats(t_mod, managed, agent, tmp_pat
     assert len(found) == 1 and found[0]['agent'] == agent and found[0]['this_session']
     detail = t_mod._tool_detail(cfg, ctx, {'session': SID})
     assert detail['first_prompts'][0]['text'] == 'Check this diff'
+    assert detail['resumed_from'] == '/prior workspace'
     if agent == 'opencode':
+        assert detail['native_session_id'] == NATIVE
         assert detail['last_assistant'] == 'Looks good' and detail['model'] == 'openrouter/two'
+    ctx['live'] = {SID: dict(cwd='/different', slot='api-8', state='attached')}
+    split = t_mod._tool_detail(cfg, ctx, {'session': SID})
+    assert split['cwd'] == '/different' and 'resumed_from' not in split
+    assert 'native_session_id' not in split
+
+
+def test_old_transcript_slot_cannot_stand_in_for_moved_live_owner(t_mod, tmp_path):
+    cfg = t_mod.Config()
+    cfg.repos = {'api': str(tmp_path / 'api')}
+    cfg.worktree_root = str(tmp_path / 'trees')
+    old, current = (str(tmp_path / f'trees/api/api-{n}') for n in (1, 2))
+    record = dict(agent='opencode', sid=SID, cwd=old, branch='dev/api-1', n_prompts=1,
+                  prompts=[dict(text='Continue in ' + old)])
+    live = {SID: dict(cwd=current, slot='api-2', state='detached')}
+    with pytest.raises(ValueError, match='no transcript for slot'):
+        t_mod._session_ref_resolve('api-1', cfg, [record], live)
+    resolved = t_mod._session_ref_resolve('api-2', cfg, [record], live)
+    row = t_mod._session_row(cfg, resolved, live, 1)
+    assert row['cwd'] == current and row['branch'] == 'dev/api-2'
 
 
 @pytest.mark.parametrize('agent,location,command', [
@@ -406,10 +539,15 @@ def test_ori_native_identity_stays_on_original_host_and_worktree(managed, tmp_pa
     row = dict(version=1, sid=SID, agent='ori', cwd='/original')
     path = managed.path_for('ori', SID)
     managed.write(path, json.dumps(row))
+    pending = path.with_suffix('.pending')
+    managed.write(pending, '')
+    monkeypatch.setitem(managed.current_snapshot.__globals__, 'ori_summary',
+                        lambda _: pytest.fail('read Ori store before checking workspace'))
     monkeypatch.setattr(managed.shutil, 'which', lambda _: '/fake/ori')
     monkeypatch.chdir(tmp_path)
     with pytest.raises(ValueError, match='original worktree'):
         managed.launch('ori', SID, 'resume')
+    assert pending.exists()
     with pytest.raises(ValueError, match='original host'):
         managed.install('ori', SID, json.dumps(row))
     with pytest.raises(ValueError, match='metadata'):

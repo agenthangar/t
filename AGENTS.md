@@ -85,6 +85,13 @@ context handoff, `t ideate` private-idea menu, `t move` alias for `t session mov
 and `t models` library.
 Run `python3 scripts/lint_cli.py`
 after CLI changes; CI enforces this command contract.
+Onboarding an agent requires implementation tests, including explicit refusals
+for unsupported actions. Update the guide's support matrix and the affected
+commands' help. Exercise discovery, fresh allocation with a title and brief,
+identity, sending messages, changing tasks, interrupting replies, restart
+and resume. For managed clients test interrupted worktree handoff or
+original-worktree refusal. Use isolated Git and tmux fixtures; registration,
+help text and schema checks alone do not establish support.
 Command-group help must show repository argument positions and explain inference
 and selection. Keep `--repo` consistent across issue verbs. `t issue list` is a
 read-only display: scope to an explicit or current repo,

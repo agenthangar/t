@@ -861,7 +861,7 @@ def mcp_page(context, payload):
     records = context.get('recs') or []
     if payload.get('mcp_live'):
         live = context.get('live') or {}
-        records = [dict(sid=r['sid'], _cached_row=r['_cached_row']) if r.get('_cached_row') else r
+        records = [{k: r[k] for k in ('sid', '_cached_row', '_no_transcript') if k in r} if r.get('_cached_row') else r
                    for r in records if r.get('sid') in live]
     page = {k: copy.deepcopy(v) for k, v in context.items()
             if k not in ('recs', 'live_rows', '_next_offset')}

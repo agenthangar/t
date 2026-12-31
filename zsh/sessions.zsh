@@ -2614,8 +2614,12 @@ _dev_new_session_effect() {
   _dev_auto_trust "$dir" "$agent" && trust_checked=1
   local logfile="$HOME/.tmux-logs/${session}.log"
   local sid; sid="$(uuidgen | tr 'A-Z' 'a-z')"
-  local launch_command
-  launch_command=$(_dev_agent_new_cmd "$agent" "$sid" "$6" "$dir") || return 1
+  local launch_command title_file= pane= target="=$session" launched
+  if [[ $8 == mcp ]]; then
+    [[ -n $_t_mcp_request && $6 == "$_t_mcp_request/brief" ]] || return 1
+    title_file="$_t_mcp_request/title"
+  fi
+  launch_command=$(_dev_agent_new_cmd "$agent" "$sid" "$6" "$dir" "$title_file") || return 1
   mkdir -p "$HOME/.tmux-logs"
   # No fixed -x/-y geometry: a session seeded oversized (was 220x50) stays bigger
   # than a narrow client until it resizes, so attaching from a phone (Termius)
@@ -2624,25 +2628,34 @@ _dev_new_session_effect() {
   # client is active, so it fits the phone on attach. (latest is tmux's default,
   # but we set it explicitly so it holds on machines with a different default.)
   # The trailing colon keeps dots in repo names out of tmux window/pane parsing.
-  tmux new-session -d -s "$session" -c "$dir" sleep 86400 || {
-    print -u2 't: tmux could not create the session; keep the error above and run t doctor on this host'
-    return 1
-  }
-  tmux set-option -t "=$session:" window-size latest 2>/dev/null || { tmux kill-session -t "=$session:"; return 1; }
+  if [[ $8 == mcp ]]; then
+    # Never follow a recycled name, even during placeholder setup or cleanup.
+    launched=$(tmux new-session -P -F '#{session_id}:#{pane_id}' -d -s "$session" -c "$dir" sleep 86400) || return 1
+    [[ $launched == \$<->:%<-> ]] || return 1
+    target=${launched%%:*}
+    pane=${launched#*:}
+    print -r -- "$launched:$sid" > "$_t_mcp_request/owner" || return 1
+  else
+    tmux new-session -d -s "$session" -c "$dir" sleep 86400 || {
+      print -u2 't: tmux could not create the session; keep the error above and run t doctor on this host'
+      return 1
+    }
+  fi
+  tmux set-option -t "$target:" window-size latest 2>/dev/null || { tmux kill-session -t "$target:"; return 1; }
   # Claude and t-managed clients start with an assigned ID. Codex supplies
   # its own ID later via the SessionStart hook.
-  tmux set-environment -t "=$session" DEV_AGENT "$agent" || { tmux kill-session -t "=$session:"; return 1; }
+  tmux set-environment -t "$target" DEV_AGENT "$agent" || { tmux kill-session -t "$target:"; return 1; }
   # tmux's server environment may predate this launch. Transfer creation
   # evidence explicitly so the SessionStart hook receives the pinned revision.
-  tmux set-environment -t "=$session" T_LAUNCH_CONTEXT "${T_LAUNCH_CONTEXT:-}" || { tmux kill-session -t "=$session:"; return 1; }
+  tmux set-environment -t "$target" T_LAUNCH_CONTEXT "${T_LAUNCH_CONTEXT:-}" || { tmux kill-session -t "$target:"; return 1; }
   if [[ $trust_checked == 1 ]]; then
-    tmux set-environment -t "=$session" _T_LAUNCH_TRUST_DONE "$dir" || { tmux kill-session -t "=$session:"; return 1; }
+    tmux set-environment -t "$target" _T_LAUNCH_TRUST_DONE "$dir" || { tmux kill-session -t "$target:"; return 1; }
   fi
   if [[ -n $7 ]]; then
-    tmux set-environment -t "=$session" T_ISSUE_TOKEN "$7" || { tmux kill-session -t "=$session:"; return 1; }
+    tmux set-environment -t "$target" T_ISSUE_TOKEN "$7" || { tmux kill-session -t "$target:"; return 1; }
   fi
   if [[ $agent == (claude|opencode|aider|ori) ]]; then
-    tmux set-environment -t "=$session" CLAUDE_RESUME_ID "$sid" || { tmux kill-session -t "=$session:"; return 1; }
+    tmux set-environment -t "$target" CLAUDE_RESUME_ID "$sid" || { tmux kill-session -t "$target:"; return 1; }
   fi
   # Keep the pane quiet while logging and metadata are installed. Replace only
   # this newly created placeholder with a command shell: no prompt, typed launch
@@ -2654,16 +2667,26 @@ _dev_new_session_effect() {
   if [[ $8 == share ]]; then
     local clear_identity='unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_RESUME_ID CODEX_THREAD_ID CODEX_SESSION_ID CURSOR_SESSION_ID CURSOR_AGENT T_ISSUE_TOKEN; '
     prep="${clear_identity}${prep}"
+  elif [[ $8 == mcp ]]; then
+    prep='unset CLAUDECODE CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID CODEX_SESSION_ID CURSOR_SESSION_ID CURSOR_AGENT T_MANAGED_AGENT T_MANAGED_SID OPENCODE_SESSION_ID T_ISSUE_TOKEN; '
+    [[ $agent != codex ]] || prep+='unset CLAUDE_RESUME_ID; '
   fi
   # A failed barrier may mean the pane changed. Retain it for inspection rather
   # than killing whatever now occupies the session name.
   # The wrapper in this new pane may skip its duplicate sync. It consumes the
   # marker before running the agent, so later independent launches check again.
-  _dev_start_session_command "$session" "${prep}$launch_command" "$logfile" || launch_rc=$?
+  if [[ $8 == mcp ]]; then
+    local receipt
+    receipt=$(_dev_start_session_command "$session" "${prep}$launch_command" "$logfile" "$pane") || launch_rc=$?
+    print -r -- "$receipt" > "$_t_mcp_request/terminal" || return 1
+    print -r -- "$receipt"
+  else
+    _dev_start_session_command "$session" "${prep}$launch_command" "$logfile" || launch_rc=$?
+  fi
   # The new process already copied these values. Future panes/respawns in this
   # tmux session must perform their own trust checks and capture fresh evidence.
-  tmux set-environment -r -t "=$session" _T_LAUNCH_TRUST_DONE 2>/dev/null || true
-  tmux set-environment -r -t "=$session" T_LAUNCH_CONTEXT 2>/dev/null || true
+  tmux set-environment -r -t "$target" _T_LAUNCH_TRUST_DONE 2>/dev/null || true
+  tmux set-environment -r -t "$target" T_LAUNCH_CONTEXT 2>/dev/null || true
   (( launch_rc == 0 )) || return $launch_rc
   # The lifecycle controller immediately verifies the actual agent process and
   # immutable pane. Direct legacy callers retain the early-exit check.

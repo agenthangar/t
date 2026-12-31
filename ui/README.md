@@ -2191,7 +2191,7 @@ or option explanation has at most 24 words. Keep defaults, repository inference,
 selection behavior, and ownership requirements visible where they affect use.
 Use uppercase section headings and at least two spaces of indentation for rows.
 All help headings use bold cyan in a color-capable stdout terminal, including
-root, group, command, detailed, agent-support, and alias-reference help. Only
+root, group, command, detailed, and alias-reference help. Only
 heading labels are styled; an inline `usage:` label resets before the command.
 Body text and commands stay plain. Color is disabled when stdout is redirected,
 `NO_COLOR` is present (even empty), `TERM=dumb`, or `CLICOLOR=0`; `CLICOLOR=1`
@@ -2204,8 +2204,8 @@ names, flags, paths, or other tokens. A single unbreakable token may exceed the
 terminal width. Never truncate help or hide usable options to meet a budget.
 Each page points to `t help <command>` for further information. Keep longer
 explanations in explicit paragraphs and topical sections in `help_details`,
-using the existing parser and renderer. Detailed topics and the agent-support
-and alias-reference topics have no quick-help line limit.
+using the existing parser and renderer. Detailed topics and the alias reference
+have no quick-help line limit.
 
 The executable budgets live in `command-contract.json` under `help_style`.
 `scripts/lint_cli.py` renders root, group, nested native parser, canonical,
@@ -2226,8 +2226,18 @@ failures, missing `gh`, permission errors and rate limits do not imply invalid
 credentials. Private machine protocols retain their original output unless
 diagnostics are explicitly requested.
 
-The internal `t mcp` machine interface discovers saved Codex and Claude sessions.
-Its explicit `--install` action registers installed clients additively, preserving
+The internal `t mcp` machine interface discovers saved Codex and Claude sessions
+and managed OpenCode, Aider and Ori Code sessions (Ori: metadata only).
+`create_session` is a mutating tool with a required repo, agent, title and brief
+(`instructions`); it has no slot argument. Return verified launch identity and
+delivery evidence separately from acknowledgement. Sending another message or
+asking the agent to change tasks requires a recognized, empty Claude or Codex input box.
+`t mcp --list-tools` groups the exact tool names by task, with short descriptions
+separate from the protocol schemas. Use the shared static help layout, with
+aligned names and indented descriptions on narrow terminals. Explain agent
+limits in the affected commands' help. Keep the [full support matrix](../docs/guide.md#support-matrix)
+in the guide.
+The explicit `--install` action registers installed clients additively, preserving
 existing entries; `--call`, `--list-tools`, and stdio never install clients.
 
 `t runners` is the test-runner noun family: `list`, `edit`, `setup`, and nested

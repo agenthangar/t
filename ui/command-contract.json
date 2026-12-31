@@ -4702,10 +4702,12 @@
         "machine"
       ],
       "renderer": "plain",
-      "scope": "explicit local repository and slot",
+      "scope": "explicit local repository and slot, verified Claude or Codex with an empty composer",
       "confirmation": "none",
       "tests": [
-        "tests/test_mcp_controls.py::test_goal_command_and_contract"
+        "tests/test_mcp_controls.py::test_goal_command_and_contract",
+        "tests/test_mcp_controls.py::test_live_input_preserves_drafts_and_unknown_dialogs",
+        "tests/test_mcp_controls.py::test_unimplemented_live_modes_are_explicit"
       ],
       "modes": {
         "json": {
@@ -14935,6 +14937,16 @@
     "max_summary_words": 60,
     "max_argument_words": 24,
     "max_examples": 3,
+    "session_references": {
+      "commands": ["t mcp --list-tools"],
+      "read_only": true,
+      "terminal": false,
+      "layout": "Group session tools by task. Align names and descriptions; stack them at 32 columns. Explain agent limits in the affected command help.",
+      "tests": [
+        "tests/test_help_style.py::test_agent_limits_are_in_session_help",
+        "tests/test_help_style.py::test_session_tool_reference_keeps_each_name_and_description_together"
+      ]
+    },
     "headings": [
       "USAGE",
       "WORK",
@@ -14957,7 +14969,7 @@
     ],
     "color": {
       "headings": "bold cyan",
-      "scope": "all quick and detailed help, including agent support and compatibility aliases",
+      "scope": "all quick and detailed help, including compatibility aliases",
       "enabled": "stdout is a TTY; NO_COLOR absent; TERM != dumb; CLICOLOR != 0",
       "body": "plain",
       "layout": "ANSI-stripped colored output exactly equals plain output, including newlines; style after wrapping"

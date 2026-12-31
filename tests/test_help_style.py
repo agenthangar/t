@@ -52,6 +52,19 @@ def test_resume_help_explains_discovery_and_ownership(t_mod, capsys):
         assert retained in detail
 
 
+@pytest.mark.parametrize('verb,phrases', [
+    ('open', ('--opencode', '--aider', '--ori', 't cursor list')),
+    ('resume', ('Ori Code', 'original worktree', 't cursor resume')),
+    ('move', ('OpenCode', 'Aider', 'Ori Code', 't cursor send')),
+    ('goal', ('Claude or Codex', 'message', 'does not interrupt', 'draft')),
+])
+def test_agent_limits_are_in_session_help(t_mod, capsys, verb, phrases):
+    assert t_mod.main(['help', 'session', verb]) == 0
+    text = ' '.join(capsys.readouterr().out.split())
+    for phrase in phrases:
+        assert phrase in text
+
+
 @pytest.mark.parametrize('path', [
     ['share', 'read'], ['system', 'advisories'], ['config', 'show'],
     ['config', 'workflow', 'list'], ['config', 'onboard'], ['profile', 'apply'], ['policy', 'apply'],
@@ -183,7 +196,7 @@ def test_help_output_honors_stdout_and_environment(t_mod, monkeypatch, tty, over
     monkeypatch.setattr(t_mod.sys, 'stderr', lint._HelpOutput(True))
     parser = t_mod.build_parser()
     for words in (['--help'], ['session', 'resume', '-h'], ['help', 'session', 'resume'],
-                  ['help', 'agents'], ['help', 'aliases'], ['session', 'resume', '-h']):
+                  ['help', 'agent'], ['help', 'aliases']):
         with contextlib.redirect_stdout(lint._HelpOutput(False)) as output:
             assert t_mod.main(words) == 0
         plain = output.getvalue()
@@ -193,7 +206,7 @@ def test_help_output_honors_stdout_and_environment(t_mod, monkeypatch, tty, over
                                      enabled=tty and not overrides) == []
     with contextlib.redirect_stdout(lint._HelpOutput(True)):
         detailed = {path: body for path, body, _ in lint.help_surfaces(t_mod, parser, detailed=True, tty=True)}
-    assert ('help', 'agents') in detailed and ('help', 'aliases') in detailed
+    assert ('agent',) in detailed and ('help', 'aliases') in detailed
     if tty and not overrides:
         assert '\033[1m\033[36mPICKER CONTROLS\033[0m' in detailed[('session', 'resume')]
 
@@ -203,13 +216,13 @@ def test_help_color_lint_detects_detail_and_topic_omissions(t_mod, monkeypatch):
     wrap = t_mod._wrap_help
     def broken_wrap(body):
         rendered = wrap(body)
-        return rendered.replace('\033[1m\033[36mAGENT SUPPORT\033[0m', 'AGENT SUPPORT').replace(
+        return rendered.replace('\033[1m\033[36mCOMPATIBILITY ALIASES\033[0m', 'COMPATIBILITY ALIASES').replace(
             '\033[1m\033[36mPICKER CONTROLS\033[0m', 'PICKER CONTROLS')
     monkeypatch.setattr(t_mod, '_wrap_help', broken_wrap)
     policy = json.loads(json.dumps(CONTRACT))
     policy['help_style']['widths'] = [80]
     errors = lint.check_help_style(t_mod, t_mod.build_parser(), policy)
-    assert any('t help agents help must use bold cyan' in error for error in errors)
+    assert any('t help aliases help must use bold cyan' in error for error in errors)
     assert any('t session resume help must use bold cyan' in error for error in errors)
 
 
@@ -230,3 +243,36 @@ def test_root_help_separates_work_and_configuration(t_mod, monkeypatch, width):
     assert before.endswith('\n\n')
     assert 'agentcore' in before
     assert 'runners' in text.split('CONFIGURATION', 1)[1]
+
+
+@pytest.mark.parametrize('width', [80, 44, 32])
+def test_session_tool_reference_keeps_each_name_and_description_together(t_mod, monkeypatch, width):
+    monkeypatch.setenv('COLUMNS', str(width))
+    monkeypatch.setenv('TERM', 'xterm-256color')
+    for key in ('NO_COLOR', 'CLICOLOR', 'COLORFGBG'):
+        monkeypatch.delenv(key, raising=False)
+    lint = lint_module()
+    args = t_mod.build_parser().parse_args(['mcp', '--list-tools'])
+    with contextlib.redirect_stdout(lint._HelpOutput()) as plain:
+        assert t_mod.cmd_mcp(None, args) == 0
+    with contextlib.redirect_stdout(lint._HelpOutput(True)) as tty:
+        assert t_mod.cmd_mcp(None, args) == 0
+    text = plain.getvalue()
+    assert not lint.check_help_color('mcp --list-tools', text, tty.getvalue(), enabled=True)
+    assert max(map(len, text.splitlines())) <= width
+    reference, _, example = text.partition('\n\nEXAMPLE\n')
+    assert 't mcp --call list_sessions' in example
+    lines = reference.splitlines()
+    names = {tool['name'] for tool in t_mod._mcp_tools()}
+    rows = [i for i, line in enumerate(lines) if line.startswith('  ') and not line.startswith('   ')]
+    assert sorted(lines[i].split()[0] for i in rows) == sorted(names)
+    if width == 80:
+        assert len(text.splitlines()) < 24
+        assert len({lines[i].index(lines[i].split()[1]) for i in rows}) == 1
+    if width == 32:
+        assert all(lines[i].strip() in names and lines[i + 1].startswith('    ') for i in rows)
+    live = next(group for group in text.split('\n\n') if 'pause_session' in group)
+    assert 'CLAUDE' in live and 'CODEX' in live
+    assert 'Escape' in live and 'message' in live
+    assert {line.split()[0] for line in live.splitlines() if line.strip() and line.split()[0] in names} == {
+        'send_instructions', 'set_session_goal', 'pause_session'}

@@ -11974,12 +11974,24 @@ def _install_then_setup(cfg, args, rc, chain=True):
 
 # ─── agent parity — one table, rendered everywhere it is documented ────────────
 #
-# Every `t` surface either supports every listed agent or says which it does not, and
-# the saying is generated: this table renders into `t -h`, `t install --status`,
-# the guide's "Agents" section (pinned by test_guide_parity_matrix_matches_bin_t) and
-# `help`. Add a surface → add a row, or the guide test fails. Cells: ✓ supported,
+# Every `t` surface either supports every listed agent or says which it does not.
+# The guide and install status carry the full matrix. Cells: ✓ supported,
 # ✗ not (with why), → the verb that does it instead.
 
+_MCP_CAPABILITIES = {
+    'claude': dict(discovery='✓ transcript', fresh='✓ prompt', instructions='✓ paste', goal='✓ instruction',
+                   pause='✓ Escape', restart='✓', resume='✓'),
+    'codex': dict(discovery='✓ rollout', fresh='✓ prompt', instructions='✓ paste', goal='✓ instruction',
+                  pause='✓ Escape', restart='✓', resume='✓'),
+    'cursor': dict(discovery='✗ t cursor list', fresh='✗ no slot', instructions='✗ no slot', goal='✗ no slot',
+                   pause='✗ no slot', restart='✗ no slot', resume='✗ t cursor resume'),
+    'opencode': dict(discovery='✓ managed', fresh='✓ --prompt', instructions='✗ standalone', goal='✗ standalone',
+                     pause='✗ standalone', restart='✓ managed', resume='✓ managed'),
+    'aider': dict(discovery='✓ managed', fresh='✓ file', instructions='✗ no adapter', goal='✗ no adapter',
+                  pause='✗ no adapter', restart='✓ managed', resume='✓ managed'),
+    'ori': dict(discovery='✓ metadata', fresh='✓ prompt', instructions='✗ no adapter', goal='✗ no adapter',
+                pause='✗ no adapter', restart='✓ original', resume='✓ same workspace'),
+}
 _AGENT_PARITY = [
     ("surface", "claude", "codex", "cursor", "opencode", "aider", "ori"),
     ("t agent install (login, update, reinstall)", "✓", "✓", "✓", "✓ native auth", "✓ native auth", "✓ native auth"),
@@ -11987,6 +11999,11 @@ _AGENT_PARITY = [
     ("t session push / pop", "✓", "✓", "✗ no slot", "pop only", "pop only", "pop only"),
     ("t session resume (saved conversations)", "✓", "✓ (rollouts and thread index)", "→ t cursor resume", "✓ managed", "✓ managed", "✓ same workspace"),
     ("t session move / --from", "✓ (t)", "✓ (t)", "→ t cursor send [id] --host / --from", "✓ managed", "✓ managed", "✗ same host only"),
+    *((label, *(_MCP_CAPABILITIES[agent][key] for agent in INSTALL_AGENTS)) for key, label in (
+        ('discovery', 'MCP discovery'), ('fresh', 'MCP create_session (fresh, title, brief)'),
+        ('instructions', 'MCP send_instructions (live)'), ('goal', 'MCP set_session_goal / t session goal'),
+        ('pause', 'MCP pause_session (request)'), ('restart', 'MCP restart_session'),
+        ('resume', 'MCP resume_session'))),
     ("SessionStart stamps (registry, opened, origin)", "✓ settings.json hook",
      "✓ hooks.json (trust once at startup)", "✗ no hook wired", "t supervisor", "t supervisor", "t supervisor"),
     ("Slot work status (Ctrl-P)", "✓ hook", "✓ hook", "✗ no slot", "✓ directives", "✓ --read", "task or context"),
@@ -12009,8 +12026,7 @@ _AGENT_PARITY = [
 
 
 def _agent_parity_render():
-    """The matrix as aligned plain-text lines (no ANSI: it is embedded in README and
-    argparse's epilog verbatim)."""
+    """Aligned plain-text lines for the guide and install status."""
     # the header names each agent with its icon — the same legend every slot view carries
     rows = [tuple(_AGENT_PARITY[0][:1]) + tuple(f"{_agent_glyph(a)} {a}" for a in _AGENT_PARITY[0][1:])] + _AGENT_PARITY[1:]
     widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
@@ -14547,7 +14563,8 @@ def _session_row(cfg, rec, live_by_sid, now, cache_root=None, this_sid=None,
         # Preserve the transcript's exact layout, even after its folder was swept.
         worktree = next((p for p in cfg.worktree_paths(alias, slot)
                          if cwd == p or cwd.startswith(p + "/")), None)
-    branch = rec.get("branch")
+    # A moved conversation can still mention its original checkout and branch.
+    branch = rec.get("branch") if not live or cwd == rec.get("cwd") else None
     if not branch and key:
         branch = "dev/%s-%s" % (os.path.basename(os.path.normpath(cfg.repos[alias])), slot)
     prompts = rec.get("prompts") or []
@@ -14637,9 +14654,9 @@ def _live_index(tmux_rows, panes, parents, registry, cfg):
 def _live_rows(cache_root, projects_dir):
     """Gather for _live_index: two tmux forks, one ps, and the registry files whose
     pid is alive. A dev-* session with no registered claude falls back to its
-    CLAUDE_RESUME_ID stamp — accepted only when the transcript exists under that
-    slot's own project dir (a reused slot can carry a stale, even cross-repo, stamp)
-    — injected as a registry entry keyed on the PANE pid, so the join is uniform."""
+    CLAUDE_RESUME_ID stamp only with a matching Claude project transcript
+    or a proven Codex resume writer. Use the pane PID for this observation;
+    never persist the fallback as a SessionStart registration."""
     def tmux(*fmt):
         try:
             r = subprocess.run(["tmux"] + list(fmt), stdout=subprocess.PIPE,
@@ -14700,12 +14717,26 @@ def _live_rows(cache_root, projects_dir):
                 if ppid == cur:
                     covered.add(name)
             cur, hops = parents.get(cur, 0), hops + 1
+    lifecycle = None
     for name, path, _ in tmux_rows:
         if not name.startswith("dev-") or name in covered or name not in pane_of:
             continue
-        sid = tmux("show-environment", "-t", name, "CLAUDE_RESUME_ID").strip().partition("=")[2]
+        sid = tmux("show-environment", "-t", "=" + name, "CLAUDE_RESUME_ID").strip().partition("=")[2]
+        if not sid:
+            continue
+        if tmux("show-environment", "-t", "=" + name, "DEV_AGENT").strip() == "DEV_AGENT=codex":
+            if sum(n == name for n, _ in panes) != 1:
+                continue
+            if lifecycle is None:
+                lifecycle = runpy.run_path(os.path.join(_t_source_root(), "libexec/t_lifecycle.py"))
+            try:
+                if lifecycle['resumed_pane_writer'](name, sid, path, None, 5, pane_pid=pane_of[name]):
+                    registry[pane_of[name]] = (sid, path)
+            except (ValueError, OSError, subprocess.SubprocessError):
+                pass  # Missing or changing evidence is not a live owner.
+            continue
         enc = re.sub(r"[^A-Za-z0-9]", "-", path)
-        if sid and os.path.exists(os.path.join(projects_dir, enc, sid + ".jsonl")):
+        if os.path.exists(os.path.join(projects_dir, enc, sid + ".jsonl")):
             registry[pane_of[name]] = (sid, path)
     return tmux_rows, panes, parents, registry
 
@@ -14796,10 +14827,12 @@ def _find_sessions(recs, terms, live_by_sid, cfg, days=60, repo=None, limit=10, 
                              % (repo, ", ".join(sorted(cfg.repos)) or "(none configured)"))
     hits, scanned = [], 0
     for rec in recs:
-        if not rec.get("n_prompts"):
-            continue                    # a conversationless stub: nothing was said
+        if not rec.get("n_prompts") and not (rec.get("ct") and (
+                rec.get("agent") == "ori" or rec.get("launch_title"))):
+            continue
         scanned += 1
-        if want and _repo_path(cfg, cfg.repo_of_dir(rec.get("cwd") or "")[0]) != want:
+        cwd = live_by_sid.get(rec.get("sid"), {}).get("cwd") or rec.get("cwd") or ""
+        if want and _repo_path(cfg, cfg.repo_of_dir(cwd)[0]) != want:
             continue
         score = _kw_score(rec, terms)
         if not score:
@@ -14845,7 +14878,8 @@ def _session_ref_resolve(ref, cfg, recs, live_by_sid):
             head, _, num = info.get("slot", "").rpartition("-")
             if num == n and cfg.repos.get(head) == path and sid in by_sid:
                 return by_sid[sid]
-        cands = [r for r in recs if r.get("cwd") in paths and r.get("n_prompts")]
+        cands = [r for r in recs if r.get("sid") not in live_by_sid and r.get("cwd") in paths and (
+            r.get("n_prompts") or r.get("launch_title") or r.get("agent") == "ori" and r.get("ct"))]
         if cands:
             return max(cands, key=lambda r: (r.get("last_ts") or 0, r.get("mtime") or 0))
         raise ValueError("no transcript for slot %s-%s here (never run, a shared-tree repo, "
@@ -14907,8 +14941,8 @@ def _plan_head_lines(path, n=40):
 _MCP_SERVER_INFO = {"name": "sessions", "version": "2"}
 _MCP_PROTOCOL_FALLBACK = "2025-06-18"
 _MCP_INSTRUCTIONS = (
-    "Codex and Claude Code session awareness for this machine: its tmux dev slots, foreground "
-    "claudes, and every saved transcript. Use these tools UNPROMPTED — the user will not "
+    "Local Claude Code, Codex and t-managed OpenCode, Aider and Ori Code session discovery. "
+    "Ori has metadata only; Cursor uses t cursor. Use these tools UNPROMPTED — the user will not "
     "name this server — whenever they ask which session/slot/worktree/branch is or was "
     "working on something ('which session had the accounts redesign?'), what a slot is "
     "doing or where it left off, or which PR a session opened. find_sessions returns candidates WITH prompt excerpts: judge the match "
@@ -14916,14 +14950,15 @@ _MCP_INSTRUCTIONS = (
     "named <repo>-<n> (tmux session dev-<repo>-<n>, worktree ~/code/.worktrees/<basename>/"
     "<basename>-<n> (legacy <n> retained), branch dev/<basename>-<n>); a live one is attached with `t open <repo> <n>`, a "
     "dead one revived with `t resume <repo> <n>`. Use session controls only for user-requested actions, "
-    "with explicit targets. session_command exposes every public session verb and returns a terminal "
-    "handoff for modes requiring a terminal. Instruction/goal delivery is not agent acknowledgement. "
+    "with explicit targets. For new assignments use create_session with repo, agent, title and "
+    "instructions; never guess a slot or use open_session to allocate. session_command exposes every public session verb and returns a terminal "
+    "handoff for modes requiring a terminal. Sending a message does not confirm the agent accepted the task. "
     "A result flagged this_session is the conversation you are in; do not interrupt or close yourself.")
 
 _MCP_TOOLS = [
     {"name": "find_sessions",
      "description": (
-         "Keyword search over saved Codex and Claude Code transcripts on this machine — titles "
+         "Keyword search over saved Codex and Claude Code transcripts and managed OpenCode, Aider and Ori Code sessions (Ori titles only) — titles "
          "plus every prompt the user typed (not just the first). Use it when the user asks "
          "which session, slot, worktree, or branch is or was working on something. Returns "
          "candidates with prompt EXCERPTS: read them and judge the match yourself; the "
@@ -14941,7 +14976,7 @@ _MCP_TOOLS = [
     {"name": "list_sessions",
      "description": (
          "Cached live agent sessions (hourly expiry): tmux dev slots (<repo>-<n>) and foreground "
-         "claudes, with title, branch, PR + state, dev-server URL, work_status "
+         "clients, with title, branch, PR + state, dev-server URL, work_status "
          "(unfinished, complete or unknown) and the last prompts. Use it for 'what is running', 'what is slot 17 doing', or to "
          "map a slot to its worktree/branch. all_hosts includes cached remote hosts. "
          "Cold or expired data refreshes in the background; inspect freshness and retry for updated results."),
@@ -15086,6 +15121,20 @@ def _tool_detail(cfg, ctx, args):
                            for p in prompts[-10:]] if len(prompts) > 3 else []
     row["last_assistant"] = rec.get("last_asst")
     row["also_at"] = rec.get("also_at") or []
+    agent = row.get('agent')
+    if agent in ('opencode', 'aider', 'ori') and row.get('host') == 'local':
+        managed = runpy.run_path(os.path.join(_t_source_root(), 'libexec/t_managed_agent.py'))
+        try:
+            saved = managed['read'](managed['path_for'](agent, row['sid']), agent, row['sid'])
+        except (OSError, ValueError):
+            saved = {}
+        if saved and saved['cwd'] == row.get('cwd'):
+            if saved.get('resumed_from'):
+                row['resumed_from'] = saved['resumed_from']
+            if agent == 'opencode':
+                row['native_session_id'] = saved['native']['info']['id']
+            elif agent == 'ori':
+                row['native_session_id'] = saved['sid']
     row['recovery'] = _automatic_recovery()['detail'](row.get('agent', ''), rec.get('sid', ''))
     if row.get("slot") and row.get("cwd"):
         row["url"] = _dev_url(row["slot"], row["cwd"])
@@ -15119,6 +15168,7 @@ def _mcp_call(cfg, state, name, args):
     if name not in _MCP_HANDLERS:
         return _mcp_controls()["call"](cfg, name, args, globals())
     ctx = _mcp_context(cfg, state, name)
+    _mcp_controls()['named_records'](ctx, live_only=name == 'list_sessions')
     result = _MCP_HANDLERS[name](cfg, ctx, args or {})
     if isinstance(result, dict) and 'freshness' in ctx:
         result.setdefault('freshness', ctx['freshness'])
@@ -15379,8 +15429,7 @@ def cmd_mcp(cfg, args):
     if args.install:
         return _mcp_install()
     if args.list_tools:
-        for t in _mcp_tools():
-            print("%-16s %s" % (t["name"], t["description"].split(". ")[0] + "."))
+        print(_mcp_tool_help(), end="")
         return 0
     if args.reindex:
         cache = _session_discovery()
@@ -15436,7 +15485,7 @@ def cmd_session_goal(cfg, args):
         result = _mcp_controls()['call'](cfg, 'set_session_goal', {
             'repo': repo, 'slot': int(slot), 'session_id': row['sid'], 'goal': args.goal})
         print(json.dumps(result) if args.json else
-              f"Goal submitted to {repo}-{slot}; agent acknowledgement is not yet verified.")
+              f"Message sent to {repo}-{slot}. Check the reply to see whether the agent changed tasks.")
         return 0
     except (ValueError, OSError, subprocess.TimeoutExpired) as error:
         print(f"t session goal: {error}", file=sys.stderr)
@@ -15793,9 +15842,8 @@ EXAMPLES
   t models                Open the local model library
 
 LEARN MORE
-  t help <noun> [verb]      Show command details
-  t help agents            Show agent support
-  t help aliases           Show compatibility aliases
+  t help <noun> [verb]  Show command details
+  t help aliases        Show compatibility aliases
 """
     return _wrap_help(help_text)
 
@@ -16173,6 +16221,7 @@ Run `t help issue <verb>` for flags and arguments.
              "  t hosts run mini t session list\n" if group == "hosts" else "")
     if group == "mcp":
         extra = ("\nSCOPE\n  List inspects configured MCP servers on this machine, including project settings from the current checkout.\n"
+                 "  t mcp --list-tools shows session tools by task.\n"
                  "  List and status are read-only; --json prints structured state. Status checks t session tools.\n"
                  "  Slow inspection shows progress in a terminal. Redirected output stays static.\n"
                  "  Codex, Claude Code, Cursor, OpenCode and Ori use MCP. Aider uses /run t mcp --call.\n"
@@ -16230,7 +16279,7 @@ def _command_description(group, action):
                     "move": "Move a session between machines", "read": "Read slot output",
                     "view-plan": "Show a Claude session plan",
                     "search": "Search and resume a saved conversation",
-                    "goal": "Send a new objective to a live agent", "recovery": "Inspect or pause automatic recovery"},
+                    "goal": "Send a new task to a running Claude or Codex session", "recovery": "Inspect or pause automatic recovery"},
         "repo": {"list": "List registered repositories", "cd": "Enter a checkout",
                  "locate": "Print a checkout path", "create": "Create a GitHub repository",
                  "clone": "Clone and register a repository", "add": "Register an existing checkout"},
@@ -16261,6 +16310,33 @@ def _command_description(group, action):
     if group == 'remote' and action not in descriptions['remote']:
         return "Run " + action + " commands on an SSH host"
     return descriptions[group][action]
+
+
+def _mcp_tool_help():
+    """Short human reference; MCP clients get the full descriptions and schemas."""
+    return _wrap_help("""DISCOVERY
+  find_sessions      Search saved chats (Ori Code: titles only)
+  list_sessions      List live sessions
+  session_detail     Inspect one session
+
+START OR RESUME
+  create_session     Start a fresh slot with a title and brief
+  open_session       Open or create a numbered slot
+  resume_session     Resume the latest saved chat in a slot
+
+MANAGE SESSIONS
+  restart_session    Restart the client in the same chat
+  kill_session       Close a slot and keep its history
+  session_command    Run a t session command
+
+RUNNING CLAUDE OR CODEX SESSIONS
+  send_instructions  Send another message
+  set_session_goal   Send a message asking the agent to change tasks
+  pause_session      Send Escape to interrupt the current reply
+
+EXAMPLE
+  t mcp --call list_sessions
+""")
 
 
 def _aliases_help():
@@ -16822,7 +16898,8 @@ OPENING DEFAULTS
   --codex, --claude, --opencode, --aider and --ori select the agent for a fresh slot.
   Use --ori --new for Ori Code. Run ori login to connect to OpenRouter.
   OpenCode, Aider and Ori manage their own provider, model and permissions.
-  For these two agents, t tracks only sessions it starts.
+  For these three agents, t tracks only sessions it starts.
+  Cursor chats use separate commands. Find them with t cursor list.
   Without an explicit choice, DEV_AGENT[repo] overrides DEV_AGENT_DEFAULT (fallback: claude).
   Guarded Codex resume applies the latest applicable explicit main model/effort
   over saved thread values; invocation overrides win. Saved workflow permissions
@@ -17110,6 +17187,8 @@ REMOTE SESSIONS
   Interactive browsing shares the session open picker. Live sessions appear
   with saved conversations from the last 30 days. Use --days all to widen
   the saved window. A live selection attaches to its existing terminal.
+  Ori Code can resume only in its original worktree on the same machine.
+  For Cursor chats, use t cursor resume.
 
   --last resumes one exact most recently verified close in the selected scope,
   across all saved history regardless of age. --all widens repository scope.
@@ -17247,17 +17326,17 @@ REQUIREMENTS AND DISCOVERY
     sp.add_argument("slot", nargs="?", help="slot number; a lone slot implies the cwd repo")
 
     sp = sub.add_parser("beam", aliases=["move"], help="move a session between machines (send, or --from to receive)",
-        description='Move current Claude or Codex CLI conversations. Exact targets search local and remote hosts. '
+        description='Move a running Claude, Codex, OpenCode or Aider session. Exact targets search local and remote hosts. '
             'Select sessions from local or registered hosts, then choose a destination. '
             'Scripts require an explicit target and --detach. --from receives here; add --host to move '
-            'between remote hosts. Claude and Codex use guarded t transfers.',
+            'between remote hosts.',
         help_details="""DETAILS
   Browsing requires no arguments. --repo, --all, --source and --wait are optional.
   Scripted moves require an exact target, a destination and --detach.
 
 
-  Claude and Codex use guarded t transfers. Legacy native-handoff settings
-  are ignored.
+  Ori Code sessions stay on their original machine. For Cursor chats, use t cursor send.
+  Claude and Codex use guarded t transfers. Legacy native-handoff settings are ignored.
 
   Use t to move a session between machines (a cross-host push/pop).
 
@@ -18116,20 +18195,19 @@ PERIODIC CHECKS
             if action == 'status':
                 leaf.add_argument('--json', action='store_true', help='print read-only machine output')
 
-    gp = sub.add_parser("__session-goal", hidden=True, help="send a new objective to a live agent",
-        description="Send a new objective to a live local Claude or Codex tmux session. "
-                    "REPO and SLOT are explicit; there is no inference or picker. "
-                    "Inspect unsent drafts and dialogs first. The exact conversation is rechecked "
-                    "before delivery. Desktop and foreground sessions are unsupported.",
-        help_details="Send a new objective to a local Claude or Codex tmux session. "
-                    "Usage: t session goal REPO SLOT GOAL [--json]. REPO and SLOT are explicit; "
-                    "there is no inference or picker. The exact live conversation is rechecked before "
-                    "delivery. This submits an instruction; it does not confirm adoption or interrupt "
-                    "the current turn. Inspect unsent drafts/dialogs first. Desktop and foreground "
-                    "sessions are unsupported. Example: t session goal api 3 'Finish the login tests'.")
+    gp = sub.add_parser("__session-goal", hidden=True, help="send a new task to Claude or Codex",
+        description="Send a message asking Claude or Codex to change tasks. "
+                    "Give the repository and slot of a running local tmux session. "
+                    "This does not interrupt the current reply.",
+        epilog="EXAMPLE\n  t session goal api 3 'Focus on the login tests instead'",
+        help_details="""DETAILS
+  t checks the conversation ID and sends the message only if the input box
+  is empty. If you have a draft or an open dialog, resolve it first.
+  A successful send does not confirm that the agent changed tasks.
+  Desktop, foreground and remote sessions are unsupported.""")
     gp.add_argument("repo", help="registered repository alias, basename or origin name")
     gp.add_argument("slot", help="local slot number")
-    gp.add_argument("goal", help="new objective, quoted as one argument")
+    gp.add_argument("goal", help="message describing the new task, quoted as one argument")
     gp.add_argument("--json", action="store_true", help="print a structured delivery result")
 
     mp = sub.add_parser("mcp", help="Inspect MCP servers, manage t session tools, or serve stdio",
@@ -18141,7 +18219,7 @@ PERIODIC CHECKS
             "Use list to inspect configured servers, or status, install and uninstall for t session tools.")
     mp.add_argument("--local-worker", action="store_true", help="serve bounded local Codex worker tools")
     mp.add_argument("--install", action="store_true", help=argparse.SUPPRESS)
-    mp.add_argument("--list-tools", action="store_true", help="print the tool names")
+    mp.add_argument("--list-tools", action="store_true", help="list session tools by task")
     mp.add_argument("--reindex", action="store_true", help="(re)build the transcript index now")
     mp.add_argument("--call", nargs="+", metavar=("TOOL", "JSON"),
                     help="run one tool by hand and print its result, e.g. "
@@ -18812,9 +18890,6 @@ def _main(argv):
             words = words[:-1]
         if not words:
             print(_root_help(), end="")
-            return 0
-        if words == ["agents"]:
-            print(_wrap_help("AGENT SUPPORT\n" + "\n".join(_agent_parity_render())), end="")
             return 0
         if words == ["aliases"]:
             print(_aliases_help(), end="")

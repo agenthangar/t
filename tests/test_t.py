@@ -1978,7 +1978,7 @@ def test_mcp_handle_misc_methods(t_mod):
     assert _handle(t_mod, {"id": 1, "method": "ping"})["result"] == {}
     tools = _handle(t_mod, {"id": 2, "method": "tools/list"})["result"]["tools"]
     assert [t["name"] for t in tools][:3] == ["find_sessions", "list_sessions", "session_detail"]
-    assert {t["name"] for t in tools[3:]} == {"open_session", "resume_session", "kill_session", "restart_session", "send_instructions", "pause_session", "set_session_goal", "session_command"}
+    assert {t["name"] for t in tools[3:]} == {"create_session", "open_session", "resume_session", "kill_session", "restart_session", "send_instructions", "pause_session", "set_session_goal", "session_command"}
     assert all({"name", "description", "inputSchema"} <= set(t) for t in tools)
     assert _handle(t_mod, {"id": 3, "method": "prompts/list"})["result"] == {"prompts": []}
     assert _handle(t_mod, {"id": 4, "method": "resources/list"})["result"] == {"resources": []}

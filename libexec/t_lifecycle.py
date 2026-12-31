@@ -242,9 +242,16 @@ def _fresh_holder(path, *, inspect=None):
         raise LifecycleError('could not verify fresh-resume sibling writer holders') from error
 
 
-def resumed_pane_writer(session, sid, workspace, pid, budget):
-    """Prove the standalone history launch owns the selected thread in this pane."""
-    if not OWNERSHIP['_UUID'].fullmatch(sid) or not pid.isdecimal() or not os.path.isabs(workspace):
+def resumed_pane_writer(session, sid, workspace, pid, budget, *, pane_pid=None):
+    """Prove a Codex resume owns the selected thread in this pane.
+
+    History supplies a candidate client and requires its explicit destination.
+    Read-only discovery can instead supply the observed pane root when Codex
+    resumes without running SessionStart.
+    """
+    discover = pid is None and pane_pid is not None
+    if (not OWNERSHIP['_UUID'].fullmatch(sid) or not os.path.isabs(workspace)
+            or not discover and not (pid and pid.isdecimal())):
         return False
     home = os.environ.get('CODEX_HOME') or str(Path.home() / '.codex')
     folder = OWNERSHIP['_lock_dir'](home)
@@ -265,6 +272,12 @@ def resumed_pane_writer(session, sid, workspace, pid, budget):
     def inspect(argv, *, timeout):
         return run(argv, timeout=min(timeout, remaining()))
 
+    if discover:
+        candidate = inspect(['lsof', '-nP', '-t', str(lock)], timeout=2)
+        pid = candidate.stdout.strip()
+        if candidate.returncode or candidate.stderr.strip() or not pid.isdecimal():
+            return False
+
     workspace = os.path.realpath(workspace)
     native = runpy.run_path(str(ROOT / 'libexec/t_terminal_close.py'))
 
@@ -273,7 +286,8 @@ def resumed_pane_writer(session, sid, workspace, pid, budget):
                             '#{session_id}:#{pane_id}|#{pane_pid}|#{pane_tty}|#{session_path}'], timeout=2)
         fields = terminal.stdout.rstrip('\n').split('|', 3)
         if (terminal.returncode or len(fields) != 4 or not re.fullmatch(r'\$[0-9]+:%[0-9]+', fields[0])
-                or not fields[1].isdecimal() or os.path.realpath(fields[3]) != workspace):
+                or not fields[1].isdecimal() or os.path.realpath(fields[3]) != workspace
+                or discover and fields[1] != str(pane_pid)):
             return None
         # The shell's candidate PID may come from any pane in the session.
         # Follow only the selected terminal's process tree, including its root.
@@ -290,16 +304,21 @@ def resumed_pane_writer(session, sid, workspace, pid, budget):
             return None
         detail = native['process_detail'](int(pid), timeout=min(2, remaining()))
         argv = detail['argv']
-        # The history launcher explicitly supplies the destination to the native
-        # resume command. Read kernel argv so paths containing spaces stay exact.
+        # Read kernel argv so paths containing spaces stay exact. A same-slot
+        # restart can omit --cd; never allow that for a history handoff.
         if (not re.fullmatch(r'codex(?:-(?:aarch64|x86_64)-[\w.-]+)?', Path(detail['executable']).name)
-                or argv[1:3] != ['resume', sid] or len(argv) < 6 or argv[-3] != '--cd'
-                or argv[-1] != '--no-daemon' or '--' in argv or not os.path.isabs(argv[-2])
-                or os.path.realpath(argv[-2]) != workspace or os.path.realpath(detail['cwd']) != workspace):
+                or argv[1:3] != ['resume', sid] or argv[-1] != '--no-daemon' or '--' in argv
+                or os.path.realpath(detail['cwd']) != workspace):
+            return None
+        overrides = argv[3:-1]
+        if len(overrides) >= 2 and overrides[-2] == '--cd':
+            if not os.path.isabs(overrides[-1]) or os.path.realpath(overrides[-1]) != workspace:
+                return None
+            overrides = overrides[:-2]
+        elif not discover:
             return None
         # Saved workflow overrides emitted between the SID and destination are
         # option/value pairs. Other modes may route the thread to another root.
-        overrides = argv[3:-3]
         if (len(overrides) % 2 or any(option not in {'--model', '-c', '--enable', '--sandbox', '--ask-for-approval'}
                                      for option in overrides[::2])):
             return None
@@ -431,9 +450,7 @@ def native_preflight(agent, sid, workspace, rollout=None, *, retry='Retry: t ses
                 MANAGED['install'](agent, sid, data, check_only=True)
             else:
                 with MANAGED['claim'](path):
-                    row = MANAGED['recover'](path, agent, sid)
-                    if agent == 'ori' and Path(row['cwd']).resolve() != Path(workspace).resolve():
-                        raise LifecycleError('Resume Ori Code in its original worktree')
+                    MANAGED['recover'](path, agent, sid, destination=workspace)
         return
     if agent != 'codex':
         return

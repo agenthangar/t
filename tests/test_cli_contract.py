@@ -91,6 +91,18 @@ def test_issue_help_shows_repository_resolution_on_every_verb(t_mod, capsys):
             assert "--all" in help_text
 
 
+def test_agent_gate_rejects_registration_without_lifecycle_checks(t_mod, monkeypatch):
+    lint = lint_module()
+    assert not lint.check_agent_implementation(t_mod)
+    monkeypatch.setattr(t_mod, 'INSTALL_AGENTS', (*t_mod.INSTALL_AGENTS, 'trial'))
+    monkeypatch.setattr(t_mod, 'MANAGED_AGENTS', (*t_mod.MANAGED_AGENTS, 'trial'))
+    monkeypatch.setattr(t_mod, 'AGENTS', (*t_mod.AGENTS, 'trial'))
+    # A filled-in matrix alone must not satisfy the implementation gate.
+    monkeypatch.setitem(t_mod._MCP_CAPABILITIES, 'trial', dict(t_mod._MCP_CAPABILITIES['aider']))
+    errors = '\n'.join(lint.check_agent_implementation(t_mod))
+    assert 'trial' in errors and 'fresh' in errors and 'handoff' in errors and 'resume' in errors
+
+
 def test_cli_lint_passes_and_detects_contract_regressions(t_mod):
     lint = lint_module()
     parser = t_mod.build_parser()

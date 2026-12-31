@@ -109,9 +109,21 @@ def test_cursor_list_retains_legacy_forwarding(t_mod, monkeypatch):
     assert seen[0][-3:] == ["--ls", "--host", "mini"]
 
 
-def test_agent_support_and_aliases_live_under_help(t_mod, capsys):
-    assert t_mod.main(["help", "agents"]) == 0
-    assert "t session open" in capsys.readouterr().out
+def test_help_uses_agent_group_and_rejects_retired_topic(t_mod, capsys, monkeypatch):
+    monkeypatch.setattr(t_mod, "Config", lambda: pytest.fail("help loaded config"))
+    assert t_mod.main(["help", "agents"]) == 2
+    result = capsys.readouterr()
+    assert not result.out and "unknown command: agents" in result.err
+    for words in (["help"], ["help", "mcp"]):
+        assert t_mod.main(words) == 0
+        text = " ".join(capsys.readouterr().out.split())
+        assert "t help agents" not in text
+    assert t_mod.main(["help", "agent"]) == 0
+    text = capsys.readouterr().out
+    assert "t agent <verb>" in text and "install" in text
+
+
+def test_aliases_live_under_help(t_mod, capsys):
     assert t_mod.main(["help", "aliases"]) == 0
     aliases = capsys.readouterr().out
     assert "t beam" in aliases
