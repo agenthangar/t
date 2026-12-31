@@ -16551,7 +16551,6 @@ EXAMPLES
   %(prog)s api 2 3 4
   %(prog)s api --codex --new
   %(prog)s api --opencode --new
-  %(prog)s api --aider --new
 """,
         help_details="""SESSION TARGETS
   Browsing requires no arguments. --repo, --all, --source and --wait are optional.
