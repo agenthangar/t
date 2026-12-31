@@ -21,6 +21,18 @@
     ["libexec/t_session_discovery.py", "bounded_snapshot", "discover"]
   ],
   "exceptions": {
+    "libexec/t_inference_activity.py:studio_status:subprocess.check_output": {
+      "kind": "protocol",
+      "reason": "One bounded read-only SSH request when the local inference forward is unavailable; runs off the live input thread."
+    },
+    "libexec/t_dashboard.py:run:select.select": {
+      "kind": "passthrough",
+      "reason": "The live dashboard owns the terminal and checks input between refreshes."
+    },
+    "libexec/t_inference_activity.py:memory:subprocess.check_output": {
+      "kind": "protocol",
+      "reason": "Bounded read-only capacity probe; interactive watches sample off the input thread."
+    },
     "libexec/t_core.py:Core._run_shell:subprocess.run": {
       "kind": "protocol",
       "reason": "The desktop bridge returns a single JSON result. Its client displays progress while the bounded action runs."

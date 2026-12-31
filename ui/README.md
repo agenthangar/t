@@ -4,6 +4,25 @@ This is the repository's terminal design system, indexed by [DESIGN.md](../DESIG
 
 ## Interface copy
 
+Operational watches (`t models watch`, `t runners watch`, `t session watch`)
+use `_RailUI` chrome and input with a single table above the selected item.
+Use the shared `inference` and `memory` roles for context and memory meters;
+retain units and labels without color. Keep focus by identity, including after
+resize. Enter toggles the scrollable detail view, Esc returns and q exits.
+Separate current host capacity from last-work metrics. Reply context belongs
+to a named session and model; when idle, show it only under details. Timelines
+name the session and observable actions, never prompts, raw command lines or
+inferred intentions. Keep model-specific counters on separate selectable rows
+and label GPU and CPU readings as host-wide. Pair phase time with the operation
+and label total turn time separately. Preserve queue counts and run IDs in
+compact layouts; mark retained observations with their last known status.
+The selected profile shows its model name, version, parameter count and provider.
+Choose initial focus once. Keep the selected profile and row positions stable
+through load, sleep, unload, missing samples and recovery. Size the table and
+the work, meter, usage and activity areas by terminal height. Show one recent
+action per session on the selected host, with a readable task title. Give
+workers sharing a slot stable numbers and show full IDs in details.
+
 Show the action, current value, and only the context needed to choose. Omit
 extraneous prose, implementation details, policy reminders, and repeated caveats
 from routine settings screens. Add a short subtext when a control would otherwise

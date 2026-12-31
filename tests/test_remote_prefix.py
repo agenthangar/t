@@ -220,7 +220,10 @@ def test_peer_maps_context_and_quotes_payload(t_mod, remote, cfg, monkeypatch):
     assert cfg.repos['api'] in words and 'T_REMOTE_QUERY_LOCAL=1;' not in calls[0][2]
 
 
-@pytest.mark.parametrize('path,args,local', [(['session','list'], [], True), (['hosts','list'], [], False), (['session','close'], ['api','2'], False), (['session','resume'], ['api','2'], False)])
+@pytest.mark.parametrize('path,args,local', [
+    (['session','list'], [], True), (['hosts','list'], [], False),
+    (['config','models','runtime','status'], ['--json'], True),
+    (['session','close'], ['api','2'], False), (['session','resume'], ['api','2'], False)])
 def test_peer_query_confinement_preserves_host_inventory_and_lifecycle(t_mod, remote, cfg, monkeypatch, path, args, local):
     calls = []
     monkeypatch.setattr(remote['subprocess'], 'call', lambda argv: calls.append(argv) or 0)

@@ -1,0 +1,1012 @@
+from pathlib import Path
+import os
+import plistlib
+import runpy
+import shlex
+import sqlite3
+import json
+import time
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1] / 'libexec'
+activity = runpy.run_path(str(ROOT / 't_inference_activity.py'))
+dashboard = runpy.run_path(str(ROOT / 't_dashboard.py'))
+watch = dashboard['activity']
+
+
+def screen(view, width=80, height=24):
+    ui = SimpleNamespace(terminal_size=lambda: os.terminal_size((width, height)))
+    lines = view.render(ui)
+    assert len(lines) <= height and all(view.width(line) < width for line in lines)
+    return '\n'.join(lines)
+
+
+@pytest.mark.parametrize('family', ['models', 'session', 'runners'])
+def test_watch_commands(t_mod, monkeypatch, capsys, family, tmp_path):
+    for key in ('HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME'):
+        monkeypatch.setenv(key, str(tmp_path))
+    monkeypatch.setattr(t_mod, 'HOME', str(tmp_path))
+    monkeypatch.setattr(t_mod, '_mcp_context', lambda *_: {})
+    monkeypatch.setattr(t_mod, '_tool_list', lambda *_: {'sessions': []})
+    monkeypatch.setenv('T_RUNNERS_OFFLINE', '1')
+    monkeypatch.setattr(t_mod, '_t_auto_update', lambda *_: pytest.fail('unexpected update'))
+    assert t_mod.main([family, 'watch']) == 0
+    result = capsys.readouterr().out
+    assert result.startswith(dashboard['TITLES'][family]) and '\033' not in result
+
+
+@pytest.mark.parametrize('size', [80, 160])
+def test_session_watch_never_uses_prompt_as_title(t_mod, capsys, monkeypatch, tmp_path, size):
+    prompt = 'PRIVATE diagnostic prompt ' * 10
+    item = dict(sid='demo', slot='demo-1', agent='claude', state='attached', title=prompt[:size],
+                first_prompts=[prompt])
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path))
+    api = dict(vars(t_mod), _mcp_context=lambda *_: {}, _tool_list=lambda *_: dict(sessions=[item]))
+    args = SimpleNamespace(dashboard='session')
+    rows, source = dashboard['snapshot'](None, args, api, {})
+    view = dashboard['View']('session', api, False)
+    view.update(rows, time.time(), source)
+    assert 'Untitled session' in screen(view) and 'PRIVATE' not in str(rows)
+    assert dashboard['run'](None, args, api) == 0
+    assert 'PRIVATE' not in capsys.readouterr().out
+    item['title'] = 'Review pipeline'
+    assert watch['session_title'](item) == 'Review pipeline'
+
+
+def test_discovery_health_and_selection_survive_failed_refresh(t_mod, capsys):
+    ctx = dict(freshness=dict(unavailable=True))
+    api = dict(vars(t_mod), _mcp_context=lambda *_: ctx, _tool_list=lambda *_: dict(sessions=[]))
+    args = SimpleNamespace(dashboard='session')
+    view = dashboard['View']('session', api, False)
+    def refresh():
+        rows, source = dashboard['snapshot'](None, args, api, {})
+        view.update(rows, time.time(), source)
+        return screen(view)
+    assert 'Unavailable' in refresh() and 'No live sessions' not in refresh()
+    dashboard['run'](None, args, api)
+    assert 'Unavailable' in capsys.readouterr().out
+    ctx['freshness'] = dict(loading=True)
+    assert 'Refreshing' in refresh() and '● Live' not in refresh()
+    view.update([watch['row']('x', 'demo-1', 'idle', 'Saved work')], time.time())
+    ctx['freshness'] = dict(hosts=[dict(checked=1, stale=True)])
+    assert 'Stale' in refresh() and 'Saved work' in refresh()
+    ctx['freshness'] = dict(hosts=[dict(checked=2)])
+    assert 'No live sessions' in refresh()
+
+
+def test_idle_session_has_historical_wait_totals(t_mod):
+    item = watch['row']('x', 'demo-1', 'idle', 'Review the scheduler', 45)
+    item['totals'] = {'Human': 14000, 'Inference': 31000}
+    view = dashboard['View']('session', vars(t_mod), False)
+    view.update([item], time.time())
+    text = screen(view)
+    assert 'WAITS LAST TURN' in text and 'User input' in text and '00:14' in text
+    assert 'CURRENT WORK' not in text and 'WAITING ON' not in text
+
+
+def test_concurrent_work_not_waiting():
+    spans = [(0, 4, 'Inference'), (2, 7, 'Tools'), (3, 8, 'Dependencies'),
+             (6, 9, 'Resources'), (8, 10, 'Human')]
+    assert dashboard['activity']['partition'](0, 11, spans) == {
+        'Inference': 4, 'Tools': 3, 'Resources': 1, 'Human': 2, 'Unattributed': 1}
+
+
+def test_session_output_needs_a_measurement_for_every_reply():
+    with sqlite3.connect(':memory:') as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,time_busy,time_idle);
+            INSERT INTO session_v2 VALUES('s','/work',1000,10000);
+            CREATE TABLE session_message(session_id,type,time_created,seq,data);
+            CREATE TABLE session_part(session_id,type,time_created,data);
+        """)
+        def output():
+            return watch['number'](watch['timing'](db, 's', '/work', 20)[3])
+        for i, count in enumerate([0, 12, None]):
+            data = dict(time=dict(completed=2000+i*1000), tokens=dict(output=count))
+            db.execute("INSERT INTO session_message VALUES('s','assistant',?,?,?)",
+                       (1000+i*1000, i, json.dumps(data)))
+            assert output() == ('0', '12', '—')[i]
+
+
+def test_foreground_vs_background_wait():
+    job_id = '11111111-2222-4333-8444-555555555555'
+    with sqlite3.connect(':memory:') as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,time_busy,time_idle);
+            INSERT INTO session_v2 VALUES('s','/work',1000,10000);
+            CREATE TABLE session_message(session_id,type,time_created,seq,data);
+            CREATE TABLE session_part(session_id,type,time_created,data);
+        """)
+        for a, b, background in [(1000, 7000, False), (3000, 4000, True)]:
+            data = dict(name='shell', time=dict(ran=a, completed=b),
+                        state=dict(status='completed', input=dict(background=background,
+                                   command=f't runners runs watch {job_id} --json')))
+            db.execute("INSERT INTO session_part VALUES('s','tool',?,?)", (a, json.dumps(data)))
+        timing = dashboard['activity']['timing']
+        result = timing(db, 's', '/work', 20)
+        assert result[2] == {'Dependencies': 5000, 'Tools': 1000, 'Unattributed': 3000}
+        assert job_id not in str(result)
+        target = dict(status='queued', observed_at=6, scheduler=dict(wait_seconds=4))
+        runner = {'_job_dir': lambda job: Path(job), '_summary': lambda path: dict(id=job_id, targets=dict(studio=target))}
+        history = {}
+        before = timing(db, 's', '/work', 20, runner, history)[2]
+        assert before == {
+            'Dependencies': 2000, 'Resources': 3000, 'Tools': 1000, 'Unattributed': 3000}
+        for state in ('running', 'succeeded'):
+            target.update(status=state, observed_at=12)
+            assert timing(db, 's', '/work', 20, runner, history)[2] == before
+            assert timing(db, 's', '/work', 20, runner, {})[2]['Resources'] == 0
+        assert timing(db, 's', '/previous', 20) is None
+        for background in (False, True):
+            db.execute('DELETE FROM session_part')
+            data = dict(name='shell', time=dict(ran=1000, completed=9000),
+                        state=dict(status='completed', input=dict(background=background,
+                                   command='t runners runs start -- python3 -m pytest')))
+            db.execute("INSERT INTO session_part VALUES('s','tool',1000,?)", (json.dumps(data),))
+            totals = timing(db, 's', '/work', 20)[2]
+            assert totals['Dependencies'] == (0 if background else 8000)
+
+
+def test_current_capacity_wait_agrees_with_exclusive_time(t_mod):
+    job = '11111111-2222-4333-8444-555555555555'
+    target = dict(status='queued', observed_at=61, scheduler=dict(wait_seconds=60))
+    runner = dict(_job_dir=Path, _summary=lambda _: dict(id=job, targets=dict(studio=target)))
+    history = {}
+    with sqlite3.connect(':memory:') as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,time_busy,time_idle);
+            INSERT INTO session_v2 VALUES('s','/work',1000,NULL);
+            CREATE TABLE session_message(session_id,type,time_created,seq,data);
+            CREATE TABLE session_part(session_id,type,time_created,data);
+        """)
+        waiting = dict(name='shell', time=dict(ran=1000), state=dict(status='running',
+                       input=dict(command=f't runners runs watch {job} --json')))
+        db.execute("INSERT INTO session_part VALUES('s','tool',1000,?)", (json.dumps(waiting),))
+        def sample(now):
+            return watch['timing'](db, 's', '/work', now, runner, history)
+        phase, seconds, totals, *_ = sample(61)
+        item = watch['row']('s', 'demo-1', phase, 'Check runner', seconds)
+        item['totals'] = totals
+        view = dashboard['View']('session', vars(t_mod), False)
+        view.update([item], time.time())
+        assert 'Waiting for runner capacity' in screen(view, 32, 12)
+        assert totals == {'Resources': 60000}
+        assert sample(110)[0] == 'waiting: dependencies'  # no fresh queue observation
+        target.update(status='running', observed_at=64)
+        after = sample(64)
+        assert after[0] == 'waiting: dependencies'
+        assert after[2] == {'Resources': 60000, 'Dependencies': 3000}
+        other = dict(name='read', time=dict(ran=62000), state=dict(status='running', input=dict(path='check.py')))
+        db.execute("INSERT INTO session_part VALUES('s','tool',62000,?)", (json.dumps(other),))
+        assert sample(64)[0] == 'Reading check.py'
+
+
+def test_short_session_does_not_confuse_turn_and_wait(t_mod):
+    item = watch['row']('s', 'demo-7', 'waiting: resources', 'Run focused checks', 132)
+    item.update(totals={'Inference': 44000, 'Tools': 18000, 'Resources': 70000},
+                facts=[('Agent', 'opencode · reviewer'), ('This turn', '32 tokens out · 3 tools')])
+    view = dashboard['View']('session', vars(t_mod), False)
+    view.update([item], time.time())
+    overview = screen(view, 32, 12)
+    assert 'Waiting for runner capacity' in overview and 'Turn 02:12' in overview
+    assert any('Waiting' in line and '01:10' in line for line in overview.splitlines())
+    view.key('enter', 12)
+    detail = screen(view, 32, 12)
+    assert 'Turn 02:12' in detail and 'Wait 01:10' in detail
+    assert 'waiting: resources · 2m 12s' not in detail
+
+
+def test_receipt_lifecycle_and_privacy(tmp_path):
+    path = tmp_path/'jobs'/'id'/'receipt.json'
+    path.parent.mkdir(parents=True)
+    runners = runpy.run_path(str(ROOT / 't_runners.py'))
+    runners['state_path'] = lambda: tmp_path
+    cache = {}
+    for state in ('queued', 'running', 'succeeded'):
+        temp = path.with_suffix('.tmp')
+        temp.write_text(json.dumps(dict(id='id', command=['pytest', 'tests/test_feature.py', '--secret=PRIVATE'],
+                                       created_at=1, targets=dict(studio=dict(status=state, token='PRIVATE')))))
+        temp.replace(path)
+        entry, = dashboard['activity']['receipts'](runners, cache)
+        assert state == entry[3] and 'test_feature.py' in entry[2] and 'PRIVATE' not in str(cache)
+    path.unlink()
+    assert dashboard['activity']['receipts'](runners, cache) == []
+
+
+def test_detached_local_result_refreshes_without_a_receipt_write(tmp_path):
+    runner = runpy.run_path(str(ROOT / 't_runners.py'))
+    runner['state_path'] = lambda: tmp_path
+    folder = tmp_path/'jobs'/'demo'
+    (folder/'local').mkdir(parents=True)
+    path = folder/'receipt.json'
+    target = dict(type='local', token='PRIVATE', snapshot_id='snapshot', status='running')
+    path.write_text(json.dumps(dict(id='demo', created_at=1, updated_at=2, targets=dict(local=target))))
+    before, cache = path.read_bytes(), {}
+    def refresh():
+        entry, = watch['receipts'](runner, cache)
+        assert path.read_bytes() == before and 'PRIVATE' not in str(cache)
+        return entry
+    assert refresh().state == 'running'
+    result = folder/'local/result.json'
+    record = dict(id='PRIVATE', snapshot_id='snapshot', status='succeeded', exit_code=0)
+    result.write_text(json.dumps(record))
+    finished = refresh()
+    assert finished.state == 'succeeded' and finished.observed == result.stat().st_mtime
+    result.write_text(json.dumps(dict(record, snapshot_id='other')))
+    assert refresh().state == 'unknown'
+
+
+def test_slow_receipts_and_compact_queue_retain_job_identity(t_mod, tmp_path):
+    runner = runpy.run_path(str(ROOT / 't_runners.py'))
+    runner['state_path'] = lambda: tmp_path
+    now = time.time()
+    for i, state in enumerate(('running', 'queued', 'queued')):
+        key = f'1234567{i}-2222-4333-8444-555555555555'
+        path = tmp_path/'jobs'/key/'receipt.json'
+        path.parent.mkdir(parents=True)
+        target = dict(status=state, observed_at=now if i else now-104, scheduler=dict(wait_seconds=38))
+        path.write_text(json.dumps(dict(id=key, root='/work/demo-1', command=['pytest', 'test_fairness.py'],
+                                        created_at=now-120, targets=dict(local=target))))
+    workflow = dict(load=lambda: ({},), tool_document=lambda *_: {},
+                    runners=lambda *_: dict(targets={}, default_targets=[]))
+    api = dict(vars(t_mod), _workflow=lambda: workflow, _runners=lambda: runner,
+               _runner_scope=lambda *_: None, _infer_repo=lambda *_: None, _runner_tool=lambda *_: 'opencode')
+    item, = watch['runners'](None, None, api, {})
+    view = dashboard['View']('runners', api, False)
+    view.update([item], time.time())
+    normal = screen(view)
+    assert '12345670 · running' in normal.split('UNCONFIRMED')[1] and 'Seen 1m' in normal
+    assert '12345671' in normal and '12345672' in normal
+    assert '2 queued' in screen(view, 32, 12)
+    view.key('enter', 12)
+    detail = '\n'.join(view.body(item, 29))
+    assert '12345671' in detail and '12345672' in detail and 'wait 38s' in detail
+    assert 'last seen running' in detail and 'test_fairness.py' in detail
+
+
+def test_runner_receipts_match_destination_and_keep_host_queue(t_mod, monkeypatch, tmp_path):
+    monkeypatch.delenv('T_RUNNERS_OFFLINE', raising=False)
+    runner = runpy.run_path(str(ROOT / 't_runners.py'))
+    runner['state_path'] = lambda: tmp_path
+    now = time.time()
+    for name, host, state in [('old-run', 'host-a', 'running'), ('new-run', 'host-b', 'queued'),
+                              ('finished', 'host-b', 'succeeded')]:
+        path = tmp_path/'jobs'/name/'receipt.json'
+        path.parent.mkdir(parents=True)
+        target = dict(type='ssh', host=host, status=state, observed_at=now if state != 'succeeded' else now-50)
+        if state == 'succeeded':
+            target['result'] = dict(timings=dict(execute=44))
+        path.write_text(json.dumps(dict(id=name, root='/work/demo-1', command=['pytest'], created_at=now-60,
+                                        updated_at=now-1, targets=dict(fast=target))))
+    probes = []
+    def sample(host, mode):
+        probes.append(host)
+        return dict(used=1, capacity=2, queued=4)
+    monkeypatch.setitem(watch['inference'], 'memory', sample)
+    workflow = dict(load=lambda: ({},), tool_document=lambda *_: {},
+                    runners=lambda *_: dict(targets=dict(fast=dict(provider='ssh', host='beta')), default_targets=[]))
+    api = dict(vars(t_mod), _workflow=lambda: workflow, _runners=lambda: runner,
+               _runner_scope=lambda *_: None, _infer_repo=lambda *_: None, _runner_tool=lambda *_: 'opencode')
+    cfg = SimpleNamespace(hosts={'alpha': 'host-a', 'beta': 'host-b'})
+    current, historical = watch['runners'](cfg, None, api, {})
+    assert probes == ['host-b'] and not historical['sample'] and historical['jobs'][0].id == 'old-run'
+    assert current['jobs'][0].id == 'new-run' and 'old-run' not in str(current)
+    assert current['recent'][0].observed == now-1
+    view = dashboard['View']('runners', api, False)
+    view.update([current], now)
+    assert '4 queued' in screen(view, 32, 12) and '00:44' in screen(view)
+    assert '1 matching' in str(current['facts'])
+
+
+def test_probe_counts_active_weight_and_waiters_but_not_abandoned_tickets(tmp_path, monkeypatch):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.syspath_prepend(str(ROOT))
+    admission = runpy.run_path(str(ROOT / 't_runner_host.py'))['Admission']
+    root = tmp_path / '.local/share/t/runners'
+    running = admission(root, 4, 3, tmp_path, 'a', 'a'*36)
+    waiting = admission(root, 4, 2, tmp_path, 'b', 'b'*36)
+    try:
+        assert running.scan()['used'] == 3
+        assert waiting.scan()['position'] == 1
+        abandoned = running.queue / '00000000000000000003-1.ticket'
+        abandoned.write_bytes(b'1')
+        sample = activity['memory'](None, 'runner')
+        assert (sample['used'], sample['capacity'], sample['queued']) == (3, 4, 1)
+        assert abandoned.exists() and waiting.ticket.stat().st_size == 0
+        running.close()
+        assert waiting.scan()['position'] == 0
+        sample = activity['memory'](None, 'runner')
+        assert (sample['used'], sample['queued']) == (2, 0)
+    finally:
+        running.close()
+        waiting.close()
+
+
+@pytest.mark.parametrize('automatic', [True, False])
+def test_snapshot_before_placement_is_distinct_from_fanout(tmp_path, monkeypatch, automatic):
+    runner = runpy.run_path(str(ROOT / 't_runners.py'))
+    runner['state_path'] = lambda: tmp_path
+    monkeypatch.delenv('T_RUNNERS_OFFLINE', raising=False)
+    targets = {name: dict(provider='ssh', host=name, os='macos', arch='arm64') for name in ('first', 'second')}
+    # A macOS filter leaves only SSH candidates in the placement order.
+    config = dict(placement=['first', 'second', 'cloud'], targets=targets, default_targets=['first'])
+    def fail(*args, **kwargs):
+        raise ValueError('snapshot failed')
+    monkeypatch.setitem(runner['start'].__globals__, '_helper', lambda: SimpleNamespace(create_snapshot=fail))
+    cache, initial = {}, []
+    def observe(_):
+        initial.extend(watch['receipts'](runner, cache))
+    result = runner['start'](tmp_path, config, ['python3', '-m', 'pytest'], state_dir=tmp_path,
+                             targets=None if automatic else list(targets), os_filter='macos', progress=observe)
+    assert result['status'] == 'error'
+    expected = ['Unassigned'] if automatic else ['first', 'second']
+    assert sorted(j.host for j in initial) == expected
+    assert all(j.state == 'preparing' for j in initial)
+    failed = watch['receipts'](runner, cache)
+    assert sorted(j.host for j in failed) == expected
+    assert all(j.state == 'error' for j in failed)
+    if automatic:
+        # A failed snapshot from before placement intent was persisted.
+        result.pop('placement')
+        result['targets']['cloud'] = dict(provider='ec2', type='ssh', status='error')
+        assert list(watch['receipt_targets'](result, runner['TERMINAL'])) == ['Unassigned']
+
+
+def test_placement_is_one_wait_then_one_assigned_pool(t_mod, monkeypatch, tmp_path):
+    runner = runpy.run_path(str(ROOT / 't_runners.py'))
+    runner['state_path'] = lambda: tmp_path
+    monkeypatch.setenv('T_RUNNERS_OFFLINE', '1')
+    cloud = dict(provider='ec2', account='test', region='region', pool='workers', config='current')
+    targets = dict(studio=dict(provider='ssh', host='first'), mini=dict(provider='ssh', host='second'), ec2=cloud)
+    policy = dict(targets=targets, placement=list(targets), default_targets=['studio'])
+    workflow = dict(load=lambda: ({},), tool_document=lambda *_: {}, runners=lambda *_: policy)
+    api = dict(vars(t_mod), _workflow=lambda: workflow, _runners=lambda: runner,
+               _runner_scope=lambda *_: None, _infer_repo=lambda *_: None, _runner_tool=lambda *_: 'opencode')
+    cfg = SimpleNamespace(hosts={'first': 'host-a', 'second': 'host-b'})
+    now, cache = time.time(), {}
+    path = tmp_path/'jobs'/'12345678'/'receipt.json'
+    path.parent.mkdir(parents=True)
+    options = {name: dict(spec, type='ssh', status='preparing', host=cfg.hosts.get(spec.get('host')))
+               for name, spec in targets.items()}
+    job = dict(id='12345678', created_at=now-45, updated_at=now, status='preparing', targets=options,
+               placement=dict(order=list(targets), state='waiting', weight=2))
+    view = dashboard['View']('runners', api, False)
+    def refresh():
+        temp = path.with_suffix('.tmp')
+        temp.write_text(json.dumps(job))
+        temp.replace(path)
+        rows = list(watch['runners'](cfg, None, api, cache))
+        view.update(rows, now)
+        assert sum(len(r['jobs']) for r in rows) == 1
+        return rows
+    rows = refresh()
+    assert not any(r['jobs'] for r in rows if r['name'] in ('Studio', 'Mini', 'EC2'))
+    assert 'Waiting for runner' in screen(view, 32, 12)
+    job['placement'].update(state='requesting', selected='ec2')
+    refresh()
+    assert 'Waiting for EC2' in screen(view)
+    view.key('enter', 24)
+    job['placement'].update(state='assigned')
+    job['targets'] = dict(ec2=dict(options['ec2'], host='tjob@temporary', status='running'))
+    rows = refresh()
+    assert [r['name'] for r in rows] == ['Studio', 'Mini', 'EC2']
+    assert view.detail and view.index == 2 and '12345678 · Running' in screen(view)
+    job['targets']['ec2'].update(config='former')
+    rows = refresh()
+    assert not rows[2]['jobs'] and 'prior' in rows[-1]['name']
+
+
+def test_open_placement_details_follow_original_run_among_newer_jobs(t_mod, monkeypatch):
+    now = time.time()
+    runner = runpy.run_path(str(ROOT / 't_runners.py'))
+    workflow = dict(load=lambda: ({},), tool_document=lambda *_: {},
+                    runners=lambda *_: dict(targets={}, default_targets=[]))
+    api = dict(vars(t_mod), _workflow=lambda: workflow, _runners=lambda: runner,
+               _runner_scope=lambda *_: None, _infer_repo=lambda *_: None, _runner_tool=lambda *_: 'opencode')
+    view = dashboard['View']('runners', api, False)
+    original = watch['Job']('Unassigned', 'original', 'checks', 'placement_wait', now-80, now-3,
+                            dict(weight=2), None, now+300, ('placement', None))
+    other = original._replace(id='newerjob', created=now-10, observed=now, scheduler=dict(weight=1))
+    def refresh(*jobs):
+        monkeypatch.setitem(watch['runners'].__globals__, 'receipts', lambda *_: jobs)
+        view.update(list(watch['runners'](None, None, api, {})), now)
+        return screen(view)
+    refresh(original)
+    view.key('enter', 24)
+    text = refresh(other, original)
+    assert 'original · Waiting for runner' in text and 'Weight 2' in text
+    assigned = original._replace(host='studio', state='running', route=('ssh', 'host-a'))
+    text = refresh(other, assigned)
+    assert view.detail and 'Studio' in text and 'original · Running' in text
+    busy = other._replace(host='studio', state='running', route=assigned.route)
+    text = refresh(busy, assigned)
+    assert 'original · Running' in text and 'Weight 2' in text
+    finished = [busy._replace(id=f'done-{i}', state='succeeded') for i in range(6)]
+    text = refresh(busy, *finished, assigned._replace(state='succeeded', execute=23))
+    assert 'original · Succeeded' in text and '23s' in text and 'Job age' not in text
+    view.key('esc', 24)
+    view.key('enter', 24)
+    assert 'newerjob · Running' in screen(view)
+
+
+def test_runner_upload_and_unknown_receipts_are_not_running(t_mod, tmp_path):
+    runner = runpy.run_path(str(ROOT / 't_runners.py'))
+    runner['state_path'] = lambda: tmp_path
+    now = time.time()
+    for name, status in [('run-job', 'running'), ('upload', 'upload_wait'), ('missing', 'unknown')]:
+        path = tmp_path/'jobs'/name/'receipt.json'
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(dict(id=name, root='/work/demo-2', command=['pytest'], created_at=now-10,
+                                        updated_at=now, targets=dict(fast=dict(status=status, type='ssh', host='a')))))
+    workflow = dict(load=lambda: ({},), tool_document=lambda *_: {},
+                    runners=lambda *_: dict(targets={}, default_targets=[]))
+    api = dict(vars(t_mod), _workflow=lambda: workflow, _runners=lambda: runner,
+               _runner_scope=lambda *_: None, _infer_repo=lambda *_: None, _runner_tool=lambda *_: 'opencode')
+    item, = watch['runners'](None, None, api, {})
+    view = dashboard['View']('runners', api, False)
+    view.update([item], now)
+    text = screen(view)
+    running, remainder = text.split('ACTIVE JOBS')[1].split('CAPACITY')
+    assert 'run-job' in running and 'Total' in running and 'missing' not in running and 'upload' not in running
+    assert 'Waiting to upload' in remainder.split('WAITING')[1] and 'missing' in remainder
+    assert 'UNCONFIRMED' in remainder and text.count('Total') == 1 and not item['queued']
+    compact = screen(view, 32, 12)
+    assert 'Waiting to upload' in compact and 'missing · unknown' in compact
+
+
+@pytest.mark.parametrize('status', ['queued', 'upload_wait'])
+def test_compact_runner_does_not_pair_host_state_with_job_age(t_mod, monkeypatch, status):
+    monkeypatch.delenv('T_RUNNERS_OFFLINE', raising=False)
+    runner = runpy.run_path(str(ROOT / 't_runners.py'))
+    now = time.time()
+    job = watch['Job']('fast', '12345678', 'demo-2 · checks', status, now-245, now,
+                       dict(position=1, weight=2, wait_seconds=47) if status == 'queued' else {},
+                       None, now+300, ('ssh', 'host-a'))
+    monkeypatch.setitem(watch['runners'].__globals__, 'receipts', lambda *_: [job])
+    monkeypatch.setitem(watch['inference'], 'memory', lambda *_: dict(used=4, capacity=4, queued=1))
+    workflow = dict(load=lambda: ({},), tool_document=lambda *_: {},
+                    runners=lambda *_: dict(targets=dict(fast=dict(provider='ssh', host='alpha')), default_targets=[]))
+    api = dict(vars(t_mod), _workflow=lambda: workflow, _runners=lambda: runner,
+               _runner_scope=lambda *_: None, _infer_repo=lambda *_: None, _runner_tool=lambda *_: 'opencode')
+    view = dashboard['View']('runners', api, False)
+    view.update(list(watch['runners'](SimpleNamespace(hosts={'alpha': 'host-a'}), None, api, {})), now)
+    view.key('enter', 12)
+    for size in ((32, 12), (44, 20)):
+        text = screen(view, *size)
+        assert 'running · 4m' not in text
+        assert any('Job age' in line and '4m 05s' in line for line in text.splitlines())
+        assert any('Host state' in line and 'Running' in line for line in text.splitlines())
+        if status == 'queued':
+            assert any('Queue wait' in line and '47s' in line for line in text.splitlines())
+        else:
+            assert 'Waiting to upload' in text and 'Queue wait' not in text
+
+
+@pytest.mark.parametrize('width,height', [(29, 6), (36, 9), (52, 14), (88, 24)])
+def test_keyboard_and_resize(t_mod, width, height):
+    import os
+    ui = object.__new__(t_mod._RailUI)
+    ui.st, ui.rail = t_mod.Style(False), '  '
+    ui.terminal_size = lambda: os.terminal_size((width, height))
+    v = dashboard['View']('models', vars(t_mod), False)
+    rows = [dashboard['activity']['row'](i, f'機器 {i}', 'running', 'Build ' * 30) for i in range(10)]
+    rows[1]['meters'].append(('Memory', 12.2, 32, 'GiB', 'memory'))
+    v.update(rows, 1)
+    for key in ('down', 'enter', 'pagedown', 'esc'):
+        assert v.key(key, height)
+        lines = v.render(ui)
+        assert len(lines) <= height and all(v.width(line) < width for line in lines)
+        assert v.index == 1
+    assert not v.key('q', height)
+
+
+def test_selection_follows_identity(t_mod):
+    v = dashboard['View']('session', vars(t_mod), False)
+    a, b = [dict(key=k) for k in 'ab']
+    v.update([a, b], 1)
+    v.key('down', 10)
+    v.key('enter', 10)
+    v.update([b, a], 2)
+    assert v.index == 0 and v.detail
+    v.update(None, 3)
+    assert v.failed and v.detail and v.rows[0] == b
+    v.update([a], 4)
+    assert not v.detail and v.rows[0] == a
+
+
+def test_background_activity_filters_provider_and_private_content(tmp_path):
+    path = tmp_path / 'opencode.db'
+    with sqlite3.connect(path) as db:
+        db.executescript('''
+            CREATE TABLE session_v2(id,directory,title,model,time_busy,time_idle,time_updated,
+                                    time_suspended,time_archived,idle_outcome);
+            CREATE TABLE session_message(id,session_id,type,seq,time_created,data);
+            CREATE TABLE session_part(message_id,session_id,type,time_created,time_updated,data);
+        ''')
+        model = dict(providerID='device', id='nano-128k', variant='max')
+        db.execute("INSERT INTO session_v2 VALUES ('s','/tmp/app','Check app',?,1000,NULL,9000,1000,NULL,NULL)",
+                   (json.dumps(model),))
+        for i, provider in enumerate(['other', 'device', 'device']):
+            times = dict(firstToken=5000) if i == 2 else dict(firstToken=2000, completed=4000)
+            msg = dict(model=dict(model, providerID=provider), time=times, content='PRIVATE',
+                       tokens=dict(input=100, output=40, cache=dict(read=60)))
+            db.execute("INSERT INTO session_message VALUES (?,'s','assistant',?,1000,?)", (i,i,json.dumps(msg)))
+        db.execute("INSERT INTO session_part VALUES (1,'s','tool',3000,4000,?)",
+                   (json.dumps(dict(name='shell', state=dict(status='completed', input='PRIVATE'))),))
+    task, = activity['tasks'](path, ['device'], 10)
+    assert task['active'] and task['phase'] == 'generating' and task['phase_seconds'] == 5
+    assert task['responses'] == task['tools'] == 1 and task['last_context'] == 200
+    assert task['last_tokens_per_second'] == 20 and 'PRIVATE' not in str(task)
+
+
+def test_sleeping_host_separates_capacity_from_last_reply(t_mod, tmp_path):
+    path = tmp_path / 'opencode.db'
+    with sqlite3.connect(path) as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,title,model,time_busy,time_idle,time_updated,
+                                    time_suspended,time_archived,idle_outcome);
+            CREATE TABLE session_message(id,session_id,type,seq,time_created,data);
+            CREATE TABLE session_part(message_id,session_id,type,time_created,time_updated,data);
+        """)
+        model = dict(providerID='studio', id='nano-128k', variant='max')
+        db.execute("INSERT INTO session_v2 VALUES ('s','/tmp/demo','Check scheduler',?,1000,12000,90000,NULL,NULL,'succeeded')",
+                   (json.dumps(model),))
+        db.execute('ALTER TABLE session_v2 ADD COLUMN parent_id TEXT')
+        db.execute("UPDATE session_v2 SET parent_id='ses_owner'")
+        for i in (1, 2):
+            reply = dict(model=model, time=dict(firstToken=i*5000, completed=i*5000+1000),
+                         tokens=dict(input=i*10, output=i*20, cache=dict(read=100, write=5)))
+            db.execute("INSERT INTO session_message VALUES (?,'s','assistant',?,?,?)",
+                       (i, i, i*5000, json.dumps(reply)))
+        for i, cmd in enumerate(('git diff -- tests/test_jobs.py', 'git show abc123:libexec/scheduler.py | sed -n 1,40p',
+                                 'printf PRIVATE', 'git status --short')):
+            tool = dict(name='shell', time=dict(completed=7000+i),
+                        state=dict(status='completed', input=dict(command=cmd), output='PRIVATE',
+                                   metadata=dict(exit=1 if i == 3 else 0)))
+            db.execute("INSERT INTO session_part VALUES (1,'s','tool',?,?,?)", (6000+i, 7000+i, json.dumps(tool)))
+    task, = activity['tasks'](path, ['studio'], 100)
+    assert task['updated'] == 12 and task['elapsed'] == 11
+    assert task['parent_session'] == 'ses_owner'
+    assert task['last_context'] == 165 and task['input'] == 30 and task['output'] == 60
+    assert 'PRIVATE' not in str(task) and 'git show' not in str(task)
+    assert task['events'][0][0] == 12
+    host = dict(name='Studio', models=[dict(id='nano-128k', state='sleeping', context=131072)],
+                tasks=[task], free_gib=66, total_gib=96, pressure=1)
+    item, = dashboard['activity']['model_rows']([host])
+    v = dashboard['View']('models', vars(t_mod), False)
+    overview = '\n'.join(v.body(item, 78))
+    assert '66 GiB available' in overview and 'LAST WORK' in overview
+    assert 'Context' not in overview and 'CURRENT WORK' not in overview
+    v.detail = True
+    detail = '\n'.join(v.body(item, 78))
+    assert '165 / 131,072 tokens' in detail and 'scheduler.py' in detail and 'test_jobs.py' in detail
+    assert 'failed' in detail.lower() and 'shell completed' not in detail.lower()
+
+
+def test_queued_request_does_not_inherit_previous_usage(t_mod):
+    previous = dict(active=False, title='Previous task', updated=10, workspace='old', model='nano', phase='succeeded')
+    host = dict(name='Studio', models=[dict(id='nano', state='loaded', queued=2, running=0)], tasks=[previous])
+    item, = dashboard['activity']['model_rows']([host])
+    view = dashboard['View']('models', vars(t_mod), False)
+    text = '\n'.join(view.body(item, 66))
+    assert '2 queued' in text and 'Waiting' in text
+    assert 'Previous task' not in text and 'Last speed' not in text
+
+
+def test_manager_is_not_a_request(t_mod):
+    manager = watch['managed_row']
+    runtime = dict(manager='running', models=[])
+    idle = manager(runtime, [])
+    studio, = watch['model_rows']([dict(name='Studio', models=[dict(id='nano', state='loaded', queued=1)])])
+    view = dashboard['View']('models', vars(t_mod), False)
+    view.update([idle, studio], time.time())
+    assert idle['state'] == 'idle' and view.index == 1
+    waiting = manager(runtime, [dict(state='queued', owner_label='Terminal pane 3', model='reviewer',
+                                     queue_position=1, queue_seconds=34)])
+    view.update([waiting], time.time())
+    text = screen(view)
+    assert 'Terminal pane 3' in text and 'reviewer' in text and '00:34' in text and '1 queued' in text
+
+
+def test_manager_keeps_each_profile_selectable_and_separates_requests(t_mod):
+    profiles = [dict(provider=provider, model='reviewer', alias=f'instance-{n}', revision=f'rev-{n}')
+                for n, provider in enumerate(['ollama', 'lmstudio'])]
+    runtime = dict(manager='running', models=profiles)
+    view = dashboard['View']('models', vars(t_mod), False)
+    view.update(list(watch['managed_rows'](runtime, [])), time.time())
+    assert len(view.rows) == 2 and all(row['state'] == 'ready' for row in view.rows)
+    view.key('j', 24)
+    view.key('enter', 24)
+    active = dict(state='running', model='reviewer', provider='ollama', revision='rev-0',
+                  owner_label='Build client', execution_seconds=18)
+    view.update(list(watch['managed_rows'](runtime, [active])), time.time())
+    detail = screen(view)
+    assert 'lmstudio' in detail and 'rev-1' in detail and 'Build client' not in detail
+    assert view.rows[0]['state'] == 'running' and view.rows[0]['seconds'] == 18
+    assert view.rows[1]['state'] == 'ready'
+    profiles[1].update(provider='ollama')
+    rows = list(watch['managed_rows'](runtime, [active]))
+    assert rows[0]['key'] != rows[1]['key'] and rows[1]['state'] == 'ready'
+
+
+@pytest.mark.parametrize('state,reason', [('waiting_for_memory', 'memory'), ('waiting_for_legacy', 'older worker')])
+def test_managed_requests_waiting_to_retry_remain_in_queue(t_mod, state, reason):
+    pending = [dict(state=state, owner_label='Review', provider='ollama', model='reviewer',
+                    queue_position=1, queue_seconds=57)]
+    view = dashboard['View']('models', vars(t_mod), False)
+    view.update(list(watch['managed_rows'](dict(manager='running', models=[]), pending)), time.time())
+    overview = screen(view)
+    assert '1 queued' in overview and '00:57' in overview and 'Waiting for '+reason in overview
+    assert 'Queue #1' in screen(view, 32, 12)
+
+
+@pytest.mark.parametrize('size', [(97, 37), (80, 24), (44, 20), (32, 12), (120, 12)])
+@pytest.mark.parametrize('external', [False, True])
+def test_queued_model_keeps_focus_during_admission(t_mod, size, external):
+    view = dashboard['View']('models', vars(t_mod), False)
+    pending = [dict(id=f'id-{name}', model=name, provider='ollama', owner_label=f'Client {name}',
+                    state='waiting_for_memory', queue_position=i+1, queue_seconds=57)
+               for i, name in enumerate(['first', 'second'])]
+    runtime = dict(manager='running', models=[])
+    if external:
+        runtime['models'].append(dict(provider='ollama', model='first', alias='first',
+                                      owned=False, memory_bytes=4096))
+    def refresh():
+        view.update(list(watch['managed_rows'](runtime, pending)), time.time())
+    refresh()
+    if external:
+        outside, = [row for row in view.rows if row['state'] == 'external']
+        assert outside['queued'] == 0 and not outside['request_ids']
+        assert view.rows[view.index]['request_ids'] == {'id-first'}
+    view.key('enter', size[1])
+    runtime['models'].clear()
+    pending[0].update(state='loading', queue_position=None)
+    refresh()
+    assert view.detail and view.rows[view.index]['state'] == 'loading'
+    runtime['models'] = [dict(provider='ollama', model='first', alias='installed', revision='rev-1',
+                              context=65536, owned=not external, active=True)]
+    pending[0].update(state='running', execution_seconds=1, revision='rev-1')
+    refresh()
+    assert view.index == 0 and view.detail and 'Client first' in screen(view, *size)
+    assert 'Client second' not in screen(view, *size)
+    pending.pop(0)
+    runtime['models'][0]['active'] = False
+    refresh()
+    assert view.detail and 'rev-1' in screen(view, *size)
+    view.key('esc', size[1])
+    assert 'first' in next(line for line in screen(view, *size).splitlines() if line.startswith('› '))
+
+
+def test_first_reply_and_completed_actions_identify_each_worker(t_mod, tmp_path):
+    path = tmp_path / 'opencode.db'
+    with sqlite3.connect(path) as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,title,model,time_busy,time_idle,time_updated,
+                                    time_archived,idle_outcome,parent_id);
+            CREATE TABLE session_message(id,session_id,type,seq,time_created,data);
+            CREATE TABLE session_part(message_id,session_id,type,time_created,time_updated,data);
+        """)
+        model = dict(providerID='studio', id='nano')
+        for i in (1, 2):
+            sid = f'ses_child{i}'
+            db.execute("INSERT INTO session_v2 VALUES(?, '/demo', ?, ?, 1000, NULL, 3000, NULL, NULL, 'parent')",
+                       (sid, f'Inspect job {i}', json.dumps(model)))
+            response = dict(model=model, time=dict(firstToken=2000+i))
+            db.execute("INSERT INTO session_message VALUES(?, ?, 'assistant', 1, 1200, ?)",
+                       (i, sid, json.dumps(response)))
+        db.commit()
+        view = dashboard['View']('models', vars(t_mod), False)
+        def overview():
+            tasks = list(activity['tasks'](path, ['studio'], 20))
+            for task in tasks:
+                task.update(slot='demo-1', managed_sid='owner')
+            host = dict(name='Studio', provider='studio', models=[dict(id='nano', state='loaded')], tasks=tasks)
+            view.update(list(watch['model_rows']([host])), time.time())
+            return screen(view).split('RECENT ACTIVITY')[1]
+        first = overview()
+        assert '2 sessions' in first and first.count('First token') == 2
+        for i in (1, 2):
+            tool = dict(name='read', time=dict(completed=5000+i),
+                        state=dict(status='completed', input=dict(path=f'/work/job_{i}.py')))
+            db.execute("INSERT INTO session_part VALUES(?, ?, 'tool', 4000, 5000, ?)",
+                       (i, f'ses_child{i}', json.dumps(tool)))
+        db.execute("UPDATE session_v2 SET time_idle=16000, idle_outcome='succeeded'")
+        db.execute("UPDATE session_message SET data=json_set(data, '$.time.completed', 15000)")
+        db.commit()
+        finished = overview()
+        for i in (1, 2):
+            assert any(f'Inspect job {i}' in line and f'Read job_{i}.py' in line for line in finished.splitlines())
+        view.key('enter', 24)
+        assert 'Completed' in '\n'.join(view.body(view.rows[0], 77))
+
+
+def test_two_profiles_have_independent_sessions_and_phase_timers(t_mod, monkeypatch):
+    models, tasks = [], []
+    for n, name in enumerate(['nano-128k', 'muse-128k']):
+        models.append(dict(id=name, state='loaded', running=1, queued=0, tokens_per_second=25+n))
+        tasks.append(dict(confirmed=True, active=True, title=f'Work {n}', model=name, workspace='same',
+                          variant='max', session=f'ses_child{n}', parent_session=f'ses_parent{n}',
+                          phase='awaiting first token', elapsed=842, phase_seconds=4, responses=0,
+                          tools=0, events=[(time.time(), f'Read file{n}.py')], last_context=None))
+    host = dict(name='Studio', models=models, tasks=tasks, total_gib=96, free_gib=25,
+                gpu_percent=83, cpu_percent=17, swap_gib=0.5)
+    owners = {'a': dict(slot='demo-11', cwd='/same'), 'b': dict(slot='demo-12', cwd='/same')}
+    api = dict(vars(t_mod), _live_rows=lambda *_: (), _live_index=lambda *_: (owners, []))
+    monkeypatch.setitem(watch['link_sessions'].__globals__, 'native_id',
+                        lambda entry: {'a': 'ses_parent0', 'b': 'ses_parent1'}[entry['sid']])
+    watch['link_sessions']([host], None, api)
+    rows = list(watch['model_rows']([host]))
+    assert len(rows) == 2 and rows[0]['key'] != rows[1]['key']
+    view = dashboard['View']('models', api, False)
+    view.update(rows, time.time())
+    text = screen(view)
+    assert 'Host GPU 83% · CPU 17% · Swap 0.5 GiB' in text
+    assert 'RECENT ACTIVITY · Studio' in text and 'file1.py' in text and 'file0.py' in text
+    work, feed = text.split('RECENT ACTIVITY')
+    assert 'demo-11' in feed and 'demo-12' in feed and 'Work 0' in feed and 'Work 1' in feed
+    assert 'Work 0' in work and 'Work 1' not in work
+    assert '00:04' in next(line for line in text.splitlines() if 'Waiting for first token' in line)
+    assert 'Turn 14:02' in text
+    view.key('j', 24)
+    view.update(list(reversed(rows)), time.time())
+    text = screen(view)
+    work = text.split('RECENT ACTIVITY')[0]
+    assert 'Work 1' in work and 'Work 0' not in work and '26 tok/s' in text and '25 tok/s' not in text
+    view.key('enter', 24)
+    assert 'ses_parent1' in screen(view) and 'ses_parent0' not in screen(view)
+    assert '26 tok/s' in '\n'.join(view.body(rows[1], 29))
+
+
+def test_host_feed_has_multiple_sibling_sessions_without_mixing_usage(t_mod):
+    model = dict(id='muse-128k', name='Muse Glimmer 1.5 · Q5 XL · 128K', state='sleeping',
+                 params='30B', n_params=27854794240, quant='UD-Q5_K_XL')
+    tasks = [dict(session=f'ses_demo00000{i}', workspace='demo-1', slot='demo-1', managed_sid='owner',
+                  model=model['id'], title=f'Check {i}', phase='succeeded', updated=100-10*i, elapsed=3,
+                  active=False, tools=3, responses=1, last_context=None, variant='xhigh',
+                  input=None if i == 0 else 900, output=None, last_tokens_per_second=None,
+                  events=[(100-10*i-j, f'Read file{i}{j}.py') for j in range(4)]) for i in range(3)]
+    host = dict(name='Laptop', provider='device', models=[model], tasks=tasks)
+    item, = watch['model_rows']([host])
+    v = dashboard['View']('models', vars(t_mod), False)
+    v.update([item], time.time())
+    text = screen(v)
+    feed = text.split('RECENT ACTIVITY')[1]
+    assert 'SESSION' in feed and 'TASK' in feed and 'LATEST ACTION' in feed
+    assert all(f'demo-1 #{i+1}' in feed and f'Check {i}' in feed and f'file{i}0.py' in feed for i in range(3))
+    assert '00000' not in feed and feed.count('Read') == 3
+    assert 'Muse Glimmer 1.5' in text and '30B · device' in text
+    v.detail = True
+    detail = '\n'.join(v.body(item, 77))
+    assert '27,854,794,240 in runtime' in detail and 'UD-Q5_K_XL' in detail
+    assert '0 in · 0 out' not in detail and '0 cached input' not in detail and '900 in' not in detail
+    assert all(t['session'] in detail for t in tasks)
+
+
+@pytest.mark.parametrize('size', [(97, 37), (80, 24), (44, 20), (32, 12), (120, 12)])
+def test_model_positions_and_focus_survive_refresh(t_mod, size):
+    view = dashboard['View']('models', vars(t_mod), False)
+    task = dict(session='ses_demo1', slot='notification-12', workspace='demo', managed_sid='s',
+                model='nano', phase='generating', variant='max', title='Check the queue', confirmed=True,
+                active=True, elapsed=72, phase_seconds=8, tools=1, responses=0, last_context=None,
+                last_operation=(89, 'Read queue.py'),
+                events=[(90, 'Response completed'), (89, 'Read queue.py')])
+    nano = dict(id='nano', state='loaded', context=131072, running=1, queued=0)
+    muse = dict(id='muse', state='unloaded')
+    host = dict(name='Studio', models=[muse, nano], tasks=[task], total_gib=96, free_gib=23, pressure=1)
+    laptop = dict(name='Laptop', models=[dict(id='small', state='sleeping')])
+    seen = {}
+    def refresh():
+        view.update(list(watch['model_rows']([host, laptop], seen)), time.time())
+        assert view.rows[view.index]['key'] == ('Studio', 'nano')
+        return screen(view, *size).splitlines()
+    def positions(lines):
+        markers = ['› ', 'Host GPU', 'RECENT ACTIVITY', 'Host memory', 'CURRENT WORK', 'LAST WORK']
+        return [n for n, line in enumerate(lines) if any(label in line for label in markers)]
+    first = refresh()
+    if size[1] >= 20:
+        assert any('Read queue.py' in line for line in first)
+    task.update(responses=1, last_context=1400, input=510, output=900, last_tokens_per_second=31)
+    nano.update(tokens_per_second=46.9)
+    both = refresh()
+    assert positions(first) == positions(both) and any('46.9 tok/s' in line for line in both)
+    muse.update(state='loaded', running=1, queued=0)
+    nano.update(running=0, state='sleeping')
+    task.update(active=False, phase='succeeded', updated=100)
+    host.update(connection='Studio online via SSH · OpenCode connection failed')
+    previous = refresh()
+    assert positions(first) == positions(previous)
+    assert any('LAST WORK' in line for line in previous)
+    nano.update(state='unloaded')
+    assert positions(first) == positions(refresh())
+    view.key('enter', size[1])
+    host.update(error='No reading', models=[])
+    outage = refresh()
+    assert view.detail and 'No reading' in '\n'.join(outage)
+    assert all(not r.get('running') for r in view.rows if r['name'] == 'Studio')
+    host.pop('error')
+    host.update(models=[nano, muse])
+    refresh()
+    assert view.detail and view.rows[view.index]['state'] == 'unloaded'
+
+
+def test_worker_labels_are_stable_across_events_and_narrow_columns(t_mod):
+    view = dashboard['View']('models', vars(t_mod), False)
+    tasks = [dict(session=f'ses_{i}', slot='notification-12', title='Review snapshot', model='nano',
+                  events=[(100-i, f'Read test_{i}.py')]) for i in range(3)]
+    def activity_lines(width):
+        item = dict(name='Studio', feed=watch['host_events'](tasks))
+        return '\n'.join(view.model_events(item, width, 10))
+    for width in (86, 77, 51, 29):
+        text = activity_lines(width)
+        assert all(f'-12 #{i+1}' in text for i in range(3))
+    tasks[-1]['events'] = [(200, 'Read new.py')]
+    text = activity_lines(77)
+    assert '#3' in next(line for line in text.splitlines() if 'Read new.py' in line)
+
+
+def test_model_projection_omits_private_paths_and_arguments():
+    data = dict(status=dict(value='sleeping', args=['--api-key', 'PRIVATE', '--model',
+                     '/private/weights/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf']),
+                meta=dict(n_params=95192439439))
+    assert activity['profile_info'](data) == dict(state='sleeping', params='95B', active_params='7B',
+                                                  quant='UD-Q4_K_XL', n_params=95192439439)
+
+
+@pytest.mark.parametrize('gpu,expected', [(0, 0), (77, 77), (None, None), (105, None)])
+def test_device_probe_reports_host_not_renderer_usage(gpu, expected, monkeypatch, tmp_path, capsys):
+    import subprocess
+    import sys
+    def read(cmd, **kwargs):
+        if cmd[0].endswith('ioreg'):
+            stats = {'Renderer Utilization %': 93}
+            if gpu is not None:
+                stats['Device Utilization %'] = gpu
+            return plistlib.dumps([dict(PerformanceStatistics=stats)])
+        if cmd[0].endswith('vm_stat'):
+            return 'page size of 16384\nPages free: 1\nPages inactive: 1\nPages speculative: 1\n'
+        if cmd[0].endswith('ps'):
+            return '100 100.0 /bin/llama-server\n100 100.0 /bin/other\n'
+        return {'hw.memsize': '103079215104', 'kern.memorystatus_vm_pressure_level': '1',
+                'hw.logicalcpu': '8', 'vm.swapusage': 'total = 2048M used = 512M free = 1536M'}[cmd[-1]]
+    with monkeypatch.context() as m:
+        m.setenv('HOME', str(tmp_path))
+        m.setattr(sys, 'platform', 'darwin')
+        m.setattr(sys, 'argv', ['-', 'model'])
+        m.setattr(subprocess, 'check_output', read)
+        exec(activity['PROBE'], {})
+    result = json.loads(capsys.readouterr().out)
+    assert result.get('gpu_percent') == expected
+    assert result['cpu_percent'] == 25 and result['cpu'] == 100 and result['swap_gib'] == 0.5
+
+
+def test_live_rate_is_from_output_tokens_not_decode_calls(monkeypatch):
+    cache = {}
+    at = iter([10, 12, 14, 16])
+    monkeypatch.setitem(activity['metrics'].__globals__, 'time', SimpleNamespace(monotonic=lambda: next(at)))
+    def sample(tokens, calls):
+        return activity['metrics']('llamacpp:requests_processing 1\nllamacpp:requests_deferred 0\n'
+                                   f'llamacpp:tokens_predicted_total {tokens}\nllamacpp:n_decode_total {calls}',
+                                   'muse', cache)
+    assert 'tokens_per_second' not in sample(100, 100)
+    second = sample(130, 110)
+    assert second['tokens_per_second'] == 15 and second['decodes_per_second'] == 5
+    assert 'tokens_per_second' not in sample(130, 120)
+    assert 'tokens_per_second' not in sample(1, 1)
+
+
+def test_activity_summaries_omit_sensitive_or_ambiguous_input():
+    summarize = activity['tool_activity']
+    assert summarize('shell', 'completed', 0, 'echo "git diff -- tests/test_x.py"', None) is None
+    assert summarize('shell', 'completed', 0, 'git diff -- x.py && do-other-work', None) is None
+    assert summarize('shell', 'running', None, 'python3 -m pytest tests/test_jobs.py', None) == 'Running test_jobs.py'
+    assert summarize('read', 'completed', None, None, '/private/demo/lib/action.py') == 'Read action.py'
+    assert summarize('shell', 'completed', 0, 'rg "do not show this" .', None) == 'Searched files'
+    assert 'secret' not in summarize('read', 'completed', None, None, '/demo/secrets.md')
+
+
+@pytest.mark.parametrize('local_only', ['T_RUNNERS_OFFLINE', 'T_REMOTE_QUERY_LOCAL'])
+def test_activity_offline_sleep_and_ambiguity(tmp_path, monkeypatch, local_only):
+    g = activity['snapshot'].__globals__
+    monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path))
+    monkeypatch.delenv('T_RUNNERS_OFFLINE', raising=False)
+    monkeypatch.delenv('T_REMOTE_QUERY_LOCAL', raising=False)
+    monkeypatch.setenv(local_only, '1')
+    for name in ['opencode', 't']:
+        (tmp_path / name).mkdir()
+    (tmp_path / 't/assignments.json').write_text(json.dumps(dict(
+        studio=dict(provider='remote', destination='peer', forward=1234), local=dict(provider='device', port=1234))))
+    spec = dict(settings=dict(baseURL='http://127.0.0.1:1234/v1', apiKey='{file:~/key}'),
+                models={'nano': {}, 'muse': {}})
+    (tmp_path / 'opencode/opencode.json').write_text(json.dumps(dict(providers=dict(device=spec, remote=spec))))
+    calls = []
+    def read(path):
+        calls.append(path)
+        return b'llamacpp:requests_processing 1\nllamacpp:requests_deferred 0\n'
+    router = SimpleNamespace(states=lambda: dict(nano=dict(state='sleeping'), muse=dict(state='loaded')), read=read)
+    monkeypatch.setitem(g, 'Router', lambda *_: router)
+    monkeypatch.setitem(g, 'memory', lambda target: {} if target is None else pytest.fail())
+    task = dict(provider='device', model='muse', active=True, phase='generating')
+    monkeypatch.setitem(g, 'recent', lambda *_: [task.copy(), task.copy()])
+    host, = activity['snapshot']({})
+    assert calls == ['metrics?autoload=false&model=muse']
+    assert all(t['phase'] == 'activity unconfirmed' for t in host['tasks'])
+    monkeypatch.setitem(g, 'recent', lambda *_: [task.copy()])
+    assert activity['snapshot']({})[0]['tasks'][0]['confirmed']
+
+
+def test_remote_observations_use_login_shell_and_preserve_arguments(monkeypatch):
+    commands = []
+    def ssh(argv, **options):
+        assert argv[0] == 'ssh' and argv[-3:-1] == ['--', 'test-host']
+        assert 'BatchMode=yes' in argv and 'ClearAllForwardings=yes' in argv
+        shell, flags, command = shlex.split(argv[-1])
+        assert (shell, flags) == ('zsh', '-lic')
+        words = shlex.split(command)
+        assert words[:4] == ['exec', 'python3', '-IB', '-c']
+        compile(words[4], '<probe>', 'exec')
+        commands.append(words[5:])
+        return '{}'
+    monkeypatch.setattr(activity['subprocess'], 'check_output', ssh)
+    key = "~/monitor's keys/$(example)"
+    activity['memory']('test-host', 'runner')
+    activity['studio_status']('test-host', dict(port=18081, key=key), ['nano-128k', 'muse-128k'])
+    assert commands == [['runner'], ['18081', key, 'nano-128k', 'muse-128k']]
+
+
+def test_closed_forward_reads_studio_without_loading_sleepers(tmp_path, monkeypatch):
+    g = activity['snapshot'].__globals__
+    monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path))
+    monkeypatch.delenv('T_RUNNERS_OFFLINE', raising=False)
+    for name in ['opencode', 't']:
+        (tmp_path/name).mkdir()
+    spec = dict(provider='studio', destination='studio', forward=18082, port=18081, key='~/key')
+    (tmp_path/'t/assignments.json').write_text(json.dumps(dict(studio=spec)))
+    settings = dict(baseURL='http://127.0.0.1:18082/v1', apiKey='{file:~/key}')
+    config = dict(settings=settings, models={'nano-128k': {}, 'muse-128k': {}})
+    (tmp_path/'opencode/opencode.json').write_text(json.dumps(dict(providers=dict(studio=config))))
+    monkeypatch.setitem(g, 'memory', lambda target: dict(total_gib=96, free_gib=66))
+    monkeypatch.setitem(g, 'recent', lambda *_: [])
+    def closed():
+        raise ConnectionRefusedError()
+    monkeypatch.setitem(g, 'Router', lambda *_: SimpleNamespace(states=closed))
+    def direct(target, request, models):
+        assert target == 'studio' and request['port'] == 18081
+        return {'nano-128k': dict(state='sleeping'), 'muse-128k': dict(state='unloaded')}, {}
+    monkeypatch.setitem(g, 'studio_status', direct)
+    host, = activity['snapshot']({})
+    item, = dashboard['activity']['model_rows']([host])
+    assert item['state'] == 'sleeping' and item['model'] == 'Nano 128K'
+    assert item['memory'] == '30/96 GiB' and 'SSH' in item['connection']
+    assert '18082' in str(item['facts']) and 'OpenCode' in str(item['facts'])
+    assert 'forward down' not in item['connection']
+
+
+def test_running_model_layout_and_focus(t_mod):
+    import os
+    import time
+    ui = object.__new__(t_mod._RailUI)
+    ui.terminal_size = lambda: os.terminal_size((54, 24))
+    view = dashboard['View']('models', vars(t_mod), False)
+    task = dict(confirmed=True, active=True, title='Review snapshot', workspace='demo-1', model='muse-128k',
+                phase='generating', variant='xhigh', role='review', tools=16, responses=13, elapsed=842, phase_seconds=75,
+                last_context=81920, input=73600, output=12900, last_tokens_per_second=20.6,
+                events=[(time.time(), 'Read test_runner_job.py')])
+    hosts = [dict(name='Studio', models=[dict(id='nano-128k', state='sleeping')]),
+             dict(name='M5 Max', models=[dict(id='muse-128k', state='loaded', context=131072,
+                                             running=1, queued=0)], tasks=[task], total_gib=128, free_gib=73)]
+    rows = list(dashboard['activity']['model_rows'](hosts))
+    view.update(rows, time.time())
+    lines = view.render(ui)
+    assert view.index == 1 and '› M5 Max' in lines[4]
+    assert lines[2].split() == ['HOST', 'MODEL', 'STATE', 'MEMORY']
+    assert '55/128 GiB' in lines[4]
+    text = '\n'.join(lines)
+    for part in ('CURRENT WORK', 'Independent review · Muse 128K · XHigh', 'Generating response', '14:02',
+                 '13 responses · 16 tool calls · 0 queued', 'Reply context', 'Host memory', '█', '░',
+                 '73.6k', '12.9k', '20.6 tok/s', 'RECENT ACTIVITY', view.key_labels('Enter Details')):
+        assert part in text
+    view.key('up', 24)
+    view.update(rows, time.time())
+    assert view.index == 0

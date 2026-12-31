@@ -18,7 +18,7 @@ _SORT = runpy.run_path(str(Path(__file__).with_name('t_session_sort.py')))
 
 ROLES = {'heading': '36', 'action': '39', 'hint': '2', 'active': '1;4;36',
          'success': '32', 'warning': '33', 'error': '31', 'bold': '1', 'reverse': '7',
-         'focus': '48;5;23;97', 'reset': '0'}
+         'focus': '48;5;23;97', 'reset': '0', 'inference': '95', 'memory': '94'}
 
 clip_columns = _DISPLAY['clip_columns']
 
@@ -223,7 +223,8 @@ def ansi(role, tty=True):
 def role_code(role):
     code = ROLES[role]
     if light_background():
-        code = {'heading': '34', 'active': '1;4;34', 'focus': '48;5;153;30'}.get(role, code)
+        code = {'heading': '34', 'active': '1;4;34', 'focus': '48;5;153;30',
+                'inference': '35', 'memory': '34'}.get(role, code)
     return code
 
 
