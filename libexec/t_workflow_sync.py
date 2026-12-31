@@ -432,7 +432,11 @@ def verified_settings(text, cached):
 def desired(previous, document, *, settings=None, context=None):
     """Build a durable intent under the caller's propagation lock, before publication."""
     context = context or {}
-    scopes = changed_scopes(previous, document)
+    # Local placement affects session context, not the host propagation contract.
+    portable_previous, portable_document = copy.copy(previous), copy.copy(document)
+    portable_previous.pop('runner_routes', None)
+    portable_document.pop('runner_routes', None)
+    scopes = changed_scopes(portable_previous, portable_document)
     old = status()
     inherited_context = old.get('context', {})
     if not settings and 'settings_source' not in context and (old.get('main_settings') or old.get('settings')) and inherited_context.get('settings_source'):
@@ -445,7 +449,7 @@ def desired(previous, document, *, settings=None, context=None):
         if settings:
             remote_settings[target] = {**remote_settings.get(target, {}), **settings}
     state = {'revision': old['revision'] + 1, 'origin': old.get('origin', uuid.uuid4().hex),
-             'received': old.get('received', {}), 'identity_scan': old.get('identity_scan', {}), 'workflow_hash': digest(document),
+             'received': old.get('received', {}), 'identity_scan': old.get('identity_scan', {}), 'workflow_hash': digest(portable_document),
              'native': 'published',
              'coverage': 'only loaded root threads in the connected owning runtime are supported; other sessions and runtimes remain unverified',
              'instructions': 'runtime refresh unverified; native files apply when the agent reloads them',
@@ -552,6 +556,8 @@ class Proxy:
 def current(state):
     w = workflow()
     document, stored = w['load']()
+    # Device-local placement participates in session refresh, never host propagation.
+    document.pop('runner_routes', None)
     if not w['global_enabled'](document):
         return False
     if digest(document) != state['workflow_hash']:

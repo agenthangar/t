@@ -4714,6 +4714,9 @@ def _workflow_runners_menu(ui, cfg, helper, repository=None, name=None):
         if choice in (None, "back"):
             return
         if choice == 'reset':
+            if repository in helper['runner_routes'](document):
+                cfg._workflow_document = helper['reset_runner_route'](document, repository)
+                continue
             current = document['workflows'][name] if name else helper['resolved'](document, repository)
             after = helper['reset_policy'](current, 'runners', helper.get('TOOL', 'codex'))
             if after != current:
@@ -5675,11 +5678,17 @@ def _workflow_changed_review(helper, document, before, activate=False):
     def source_label(doc, entry):
         return ('Custom copy' if 'inline' in entry else 'Named workflow ' + entry['workflow']
                 if 'workflow' in entry else 'Global default ' + doc['default'])
-    for repository in sorted(before['repositories'].keys() | document['repositories'].keys()):
+    old_routes, new_routes = helper['runner_routes'](before), helper['runner_routes'](document)
+    for repository in sorted(before['repositories'].keys() | document['repositories'].keys() |
+                             old_routes.keys() | new_routes.keys()):
         old, new = before['repositories'].get(repository, {}), document['repositories'].get(repository, {})
-        if old == new:
+        route_changed = old_routes.get(repository) != new_routes.get(repository)
+        if old == new and not route_changed:
             continue
         changes = []
+        if route_changed:
+            changes.extend(policy_changes({'runners': helper['runners'](before, repository)},
+                                          {'runners': helper['runners'](document, repository)}))
         old_source, new_source = source_label(before, old), source_label(document, new)
         if old_source != new_source:
             changes.append('Source: ' + old_source + ' → ' + new_source)
@@ -5688,7 +5697,7 @@ def _workflow_changed_review(helper, document, before, activate=False):
         if old.get('design_system') != new.get('design_system'):
             changes.append('Frontend · Design system: ' + _workflow_saved_design_label(old.get('design_system')) +
                            ' → ' + _workflow_saved_design_label(new.get('design_system')))
-        if 'inline' in new:
+        if 'inline' in new and old != new:
             changes.extend(policy_changes(helper['resolved'](before, repository), new['inline']))
         if changes:
             lines.append('Repository ' + repository)
@@ -5703,6 +5712,7 @@ def _workflow_review(document, before=None, activate=False):
         scoped = helper["tool_document"](document, tool)
         previous = helper["tool_document"](before, tool) if before is not None else None
         if (document.get("shared_catalogue") and before is not None and tool != "codex" and
+                helper["runner_routes"](scoped) == helper["runner_routes"](previous) and
                 document.get("tools", {}).get(tool) == before.get("tools", {}).get(tool)):
             continue
         if previous is not None and scoped == previous:
@@ -7116,7 +7126,7 @@ def _runner_workflow_rows(helper, document, repos, repository, name, targets):
     for alias, path in sorted(repos.items()):
         repo = os.path.realpath(path)
         entry = document['repositories'].get(repo, {})
-        if 'inline' in entry:
+        if 'inline' in entry or repo in helper['runner_routes'](document):
             policy = helper['effective'](document, repo)
             if related(policy):
                 rows.append(row('Repo ' + alias, policy, entry.get('excluded', False)))

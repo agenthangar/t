@@ -138,6 +138,15 @@ credential sources, renew access with your usual tool and choose **Retry**.
    Esc goes back and Ctrl-C discards pending settings. Confirmed AWS changes
    remain available for reuse.
 
+Repository EC2 settings are local to this controller and tool. They override
+the repository's runner settings without copying its workflow. Named assignments,
+test timing, exclusions and other preferences continue to follow the workflow.
+The private file `$XDG_CONFIG_HOME/t/runner-routes.json` (by default
+`~/.config/t/runner-routes.json`) stays out of host workflow sync. Older clients
+use the underlying workflow settings. To restore those settings, choose
+**Test runners → tool → Registered repository → Reset to defaults** in
+`t config`, then review and save. Resetting a route does not remove AWS resources.
+
 For example, in the registered repository:
 
 ```sh

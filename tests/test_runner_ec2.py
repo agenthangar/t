@@ -477,6 +477,56 @@ def test_runner_list_distinguishes_repository_fallback(workflow, t_mod, tmp_path
     assert json.loads(show('--repo', 'demo', '--json'))['runners'] == routed
 
 
+@pytest.mark.parametrize('shared', [False, True])
+def test_route_save_preserves_assignments_timing_and_host_sync(workflow, tmp_path, monkeypatch, shared):
+    w = workflow
+    monkeypatch.setattr(w, 'refresh_sessions', lambda: None)
+    repo = str(tmp_path.resolve())
+    common = tmp_path.resolve() / '.git'
+    common.mkdir()
+    base = w.defaults()
+    base['repositories'][repo] = {'workflow': 'standard'}
+    if shared:
+        base = w.share_catalogue(base)
+    w.save(base, None, propagate=False)
+    original, before = w.load()
+    native = [w.snapshot(path) for path in w.native_paths()]
+    settings = dict(w.RUNNER_DEFAULT, default_targets=['studio'], placement=['studio', 'mini', 'ec2'],
+                    targets=dict(studio=dict(provider='ssh', host='a', os='macos', arch='arm64', capabilities=[]),
+                                 mini=dict(provider='ssh', host='b', os='macos', arch='arm64', capabilities=[]), ec2=EC2))
+    edited = original
+    for tool in ('codex', 'opencode'):
+        selected = w.set_runners(w.tool_document(edited, tool), settings, repo)
+        edited = w.with_tool_document(edited, tool, selected)
+    w.save(edited, before)
+    loaded, saved = w.load()
+    assert saved == before and [w.snapshot(path) for path in w.native_paths()] == native
+    assert loaded == edited and loaded['repositories'] == original['repositories']
+    assert w.runner_routes_path().stat().st_mode & 0o777 == 0o600
+    assert 'runner_routes' not in json.loads(saved[0]) and POOL not in saved[0]
+    sync = w.propagation()
+    intent = sync['desired'](original, loaded)
+    assert not intent['scopes'] and sync['current'](intent)
+    payload, missing = sync['portable'](loaded, [repo, sync['scope_key']('opencode', repo)], {repo: 'example/repo'})
+    assert not missing and POOL not in json.dumps(payload)
+    for tool in ('codex', 'opencode'):
+        ctx = w.resolve_context(loaded, tool=tool, common_dir=common)
+        assert ctx['repository'] == repo and ctx['workflow']['runners'] == settings
+    assert w.runners(w.tool_document(loaded, 'claude'), repo) == w.RUNNER_DEFAULT
+    assert w.runners(loaded, repo + '-other') == w.RUNNER_DEFAULT
+    loaded['workflows']['standard'].setdefault('behaviors', {})['test_timing'] = 'pr_ci'
+    w.save(loaded, saved, propagate=False)
+    latest, stored = w.load()
+    assert w.runners(latest, repo) == settings and 'Not used for PR CI' in w.render(latest, repository=repo)
+    assert not w.effective(w.action(latest, 'exclude', repository=repo), repo)['enabled']
+    w.save(w.reset_runner_route(latest, repo), stored)
+    restored, _ = w.load()
+    assert w.runners(restored, repo) == w.RUNNER_DEFAULT
+    assert w.runners(w.tool_document(restored, 'opencode'), repo) == settings
+    with pytest.raises(ValueError, match='runner routes changed'):
+        w.save(latest, stored)
+
+
 def test_scoped_route_rejects_ambiguous_hosts_and_offline_remote_work(workflow, t_mod, tmp_path, monkeypatch):
     w = workflow
     repo = str(tmp_path.resolve())
