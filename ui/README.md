@@ -1372,6 +1372,20 @@ every marked session in a separate window in Terminal.app or iTerm2, including
 marks outside the current view. A single focused selection also opens in a
 new window in these apps.
 
+After a successful multi-selection in `t open`, rediscover sessions in the
+original scope and reopen the picker with no marks. For example, in
+`t open api --days all`, mark two saved conversations with Tab and press Enter.
+The original terminal shows all history for api again. Select another batch or
+press Esc to finish successfully. Canceling before any launch returns 130.
+If window creation fails, leave the exact attach commands visible and return
+nonzero. Numbered saved-only recovery keeps its restrictions on every pass.
+
+`t session open api 2 3 4` and `t open api 2 3 4` request separate windows
+directly. Resolve the repository before opening windows, validate all slots,
+and dispatch each distinct number in argument order. Each window runs a normal
+numbered open. The invoking terminal returns to its prompt. If creation fails,
+print the failed command, continue with the other slots and return nonzero.
+
 Filter, History period, Sort, Legend and Session actions each have a shaded section. Ctrl-T cycles
 from Open + Resume to Resume only, Open only, Attached, Unattached, Resume +
 Unattached, then back to both. Open only includes every live session.
@@ -1902,7 +1916,8 @@ Compact rows use the shared Unicode width helpers; full task text and metadata
 remain searchable. Hidden host/session/state identity fields remain unchanged.
 One selection attaches in the invoking terminal. With multiple selections, every
 selected session, including the first, opens in its own new Terminal or iTerm2
-window; leave the invoking terminal available. Commands target only new windows:
+window. After a successful batch, `t open` refreshes the picker in the
+invoking terminal with no marks. Commands target only new windows:
 both Terminal and iTerm create the window with its command atomically. iTerm's
 command runs through `zsh -lic`. Do not send keystrokes or activate an existing
 window. If creation fails or the terminal is unsupported, report the exact attach

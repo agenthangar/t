@@ -399,7 +399,8 @@ def test_resume_merged_badge_survives_long_title_and_toggle_keeps_other_rows(zsh
 
 @pytest.mark.parametrize('in_tmux', [False, True])
 @pytest.mark.parametrize('saved_first', [False, True])
-def test_unified_mixed_picks_dispatch_to_separate_exact_owner_windows(zsh, tmp_path, in_tmux, saved_first):
+@pytest.mark.parametrize('fail_window', [False, True])
+def test_unified_mixed_picks_dispatch_to_separate_exact_owner_windows(zsh, tmp_path, in_tmux, saved_first, fail_window):
     import shlex
 
     from test_resume_history import history_row, shell_candidates
@@ -418,6 +419,11 @@ def test_unified_mixed_picks_dispatch_to_separate_exact_owner_windows(zsh, tmp_p
       }}
       _t_fzf_filtered() {{
         [[ $T_PICKER_UNIFIED == 1 && $6 == 1 ]] || return 48
+        print -u2 PICKER
+        if [[ -s {shlex.quote(str(picked))} ]]; then
+          [[ $2 == api$'\t'* && $2 != *$'\nweb\t'* ]] || return 46
+          return 130
+        fi
         local sid row
         local -a fields
         for sid in {' '.join(selection)}; do
@@ -439,7 +445,10 @@ def test_unified_mixed_picks_dispatch_to_separate_exact_owner_windows(zsh, tmp_p
       _t_history_attach() {{ print -u2 'unexpected inline attach'; return 47; }}
       _t_resume_live_attach() {{ print -u2 'unexpected inline live attach'; return 47; }}
       _dev_open_tab() {{ print -u2 'unexpected tab'; return 47; }}
-      _dev_open_window() {{ print -r -- "WINDOW $*"; }}
+      _dev_open_window() {{
+        print -r -- "WINDOW $*"
+        [[ $FAIL_WINDOW != 1 || $* != *api-98* ]]
+      }}
       caller_pid=$$ caller_dir=$PWD caller_tmux=$TMUX
     '''
     result = zsh(setup + '''
@@ -450,8 +459,9 @@ def test_unified_mixed_picks_dispatch_to_separate_exact_owner_windows(zsh, tmp_p
       exit $launch_rc
     ''', _tty=True, TERM_PROGRAM='Apple_Terminal', SSH_CONNECTION='', FAKE_SESSIONS='dev-api-4',
                  FAKE_SESSION_PATH=str(wt),
-                 TMUX='fixture' if in_tmux else '')
-    assert result.returncode == 0, result.stdout
+                 TMUX='fixture' if in_tmux else '', FAIL_WINDOW=str(int(fail_window)))
+    expected_status = int(fail_window)
+    assert result.returncode == expected_status, result.stdout
     assert picked.read_text().splitlines() == selection
     commands = [shlex.split(line.removeprefix('WINDOW '))
                 for line in result.stdout.splitlines() if line.startswith('WINDOW ')]
@@ -463,7 +473,16 @@ def test_unified_mixed_picks_dispatch_to_separate_exact_owner_windows(zsh, tmp_p
     assert [command[command.index('&&') + 1:] for command in commands] == [
         expected[sid] for sid in selection
     ]
-    assert result.stdout.splitlines()[-1] == 'CALLER 0'
+    lines = result.stdout.splitlines()
+    assert lines[-1] == f'CALLER {expected_status}'
+    picker_positions = [i for i, line in enumerate(lines) if line == 'PICKER']
+    window_positions = [i for i, line in enumerate(lines) if line.startswith('WINDOW ')]
+    assert picker_positions[0] < window_positions[0]
+    if fail_window:
+        assert len(picker_positions) == 1
+        assert any(line.startswith('Attach with:') and 'api-98' in line for line in lines)
+    else:
+        assert len(picker_positions) == 2 and window_positions[-1] < picker_positions[1]
     assert 'unexpected' not in result.stdout
     tmux_log = zsh.log.read_text() if zsh.log.exists() else ''
     assert not any(action in tmux_log for action in ('attach-session', 'switch-client', 'send-keys'))

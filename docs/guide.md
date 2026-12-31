@@ -205,6 +205,13 @@ worktrees and agent history should not be manually renamed to bridge hosts.
 checkout. `t open my-project` selects a repository and `--all` widens the scope. Attached CLI sessions are hidden by default; `--attached` includes them. Idle sessions and
 inactive CLI sessions remain visible. An explicit slot still opens directly.
 
+Run `t open api 2 3 4` or `t session open api 2 3 4` to open three numbered
+sessions in separate Terminal or iTerm2 windows. Inside the checkout, use
+`t open 2 3 4`. Each distinct number runs the usual single-slot open, including
+any saved-conversation choice, in its own window. The original prompt returns
+after the windows open. Add `--local`, `--remote` or `--host HOST` to set the
+location for the whole batch.
+
 `t resume 5` browses every saved conversation associated with slot 5 in the
 current repository. `t resume t 5` and `t session resume t 5` name the repository
 explicitly. The slot browser uses retained conversation history internally. It retains inactive and live conversations, archived records, and records
@@ -361,9 +368,10 @@ requires a clean worktree and proof that its commits have landed; open/unknown
 PRs and uncertain work stay hidden until Ctrl-P or Ctrl-A. `t resume --live`
 and `t open --attached` start with all rows; Ctrl-F restores their defaults.
 
-With `t open`, one selection opens in this terminal. Mark several sessions with
-Tab and press Enter to open every selection, including the first, in its own new
-window in Terminal or iTerm2. The invoking terminal stays free. If window creation
+In `t open api`, mark several sessions with **Tab** and press **Enter**.
+Terminal and iTerm2 open each selection in its own new window. After a successful
+batch, the picker refreshes in the original terminal with the same scope and
+no marks. Select another batch or press **Esc** to finish. If window creation
 is unavailable or fails, each unopened selection prints its exact attach command
 and the batch returns a failure status. Commands never target an existing window.
 `--fg` opens one session. In `t kill`, mark sessions with Tab and

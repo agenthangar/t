@@ -26,6 +26,9 @@ from pathlib import Path
 if '--help' in sys.argv:
     print('--id-nth')
     sys.exit()
+if os.environ.get('ESC_AFTER_BATCH') and Path(os.environ['PICKER_LOG']).exists():
+    Path(os.environ['PICKER_LOG'] + '.reopened').touch()
+    sys.exit(130)
 rows = sys.stdin.read().splitlines()
 open(os.environ['PICKER_LOG'], 'w').write('\n'.join(rows))
 Path(os.environ['PICKER_LOG'] + '.all').write_text(Path(os.environ['T_PICKER_ALL']).read_text())
@@ -135,6 +138,58 @@ def test_explicit_open_target_bypasses_picker(zsh, tmp_path, args):
     assert 'DIRECT' in result.stdout and 'UNEXPECTED' not in result.stdout
 
 
+@pytest.mark.parametrize('command,scope', [
+    ('t open api 155 156 157 155', ''),
+    ('t session open --repo api 155 156 157 --local', ' --local'),
+    ('t open 155 156 157', ''),
+    ('t open --host mini api 155 156 157', ' --host mini'),
+    ('t open api 155 156 157 --source mini', ' --host mini'),
+    ('t open api 155 156 157 --remote', ' --remote'),
+    ('t open 155 156 157 --source local --wait', ' --local --wait'),
+])
+def test_open_numbered_batch_in_order(zsh, command, scope):
+    result = zsh(r'''
+      REMOTE_HOSTS[mini]=mini.invalid
+      _t_infer_repo() { print api; }
+      _t_dev() { print UNEXPECTED; }
+      _dev_remote_open() { print UNEXPECTED; }
+      _t_fzf_filtered() { print -u2 UNEXPECTED; return 130; }
+      _dev_open_window() { print -r -- "WINDOW $*"; }
+    ''' + command, _tty=True)
+    assert result.returncode == 0, result.stdout
+    assert result.stdout.splitlines() == [
+        f'WINDOW t open api {slot} --cli{scope}' for slot in (155, 156, 157)
+    ]
+
+
+@pytest.mark.parametrize('args', [
+    'api 2 bad', 'api 2 0', 'api 2 3 --force --yes', 'api 2 3 --new',
+    'api 2 3 --fg', 'api 2 3 --days all', 'unknown 2 3', 'api 2 3 --unsupported',
+    'api 2 fg --source remote', 'api 2 3 --local --host mini',
+])
+def test_open_numbered_batch_rejects_invalid_input_before_launch(zsh, args):
+    result = zsh(r'''
+      _t_dev() { print UNEXPECTED; }
+      _dev_remote_fg_open() { print UNEXPECTED; }
+      _dev_open_window() { print UNEXPECTED; }
+      _t_resume_history_candidates() { print -u2 UNEXPECTED; return 1; }
+    ''' + 't open ' + args, _tty=True)
+    assert result.returncode != 0, result.stdout
+    assert 'UNEXPECTED' not in result.stdout
+
+
+def test_open_numbered_batch_prints_failed_command_and_continues(zsh):
+    result = zsh(r'''
+      _t_dev() { print UNEXPECTED; }
+      _dev_open_window() { print -r -- "WINDOW $*"; [[ $1 != *'api 2 '* ]]; }
+      t open api 2 3 --local
+    ''')
+    assert result.returncode == 1
+    assert result.stdout.splitlines() == ['WINDOW t open api 2 --cli --local', 'WINDOW t open api 3 --cli --local']
+    assert result.stderr.count('Attach with:') == 1
+    assert 'Attach with: t open api 2 --cli --local' in result.stderr
+
+
 def test_open_cancel_never_falls_through_to_fresh(zsh, tmp_path):
     env = picker_stub(tmp_path, '')
     result = zsh(ROWS + r'''
@@ -201,6 +256,7 @@ def test_open_attached_view_selects_only_attached_after_show_all(zsh, tmp_path):
 
 def test_open_remote_picker_retains_model_and_selected_host(zsh, tmp_path):
     env = picker_stub(tmp_path, 'alias-2,web-4')
+    env['ESC_AFTER_BATCH'] = '1'
     result = zsh(r'''
       REMOTE_HOSTS[mini]=mini
       _dev_rows_all() {
@@ -221,6 +277,7 @@ def test_open_remote_picker_retains_model_and_selected_host(zsh, tmp_path):
     assert 'Last turn' in rows and '2026-10-23' in rows
     assert 'WINDOW t open web 4 --cli --host studio' in result.stdout
     assert 'WINDOW t open alias 2 --cli --host mini' in result.stdout
+    assert (tmp_path / 'picker.log.reopened').exists()
     assert 'REMOTE ' not in result.stdout
 
 
@@ -318,7 +375,11 @@ def test_open_help_describes_simple_picker(t_mod):
     assert 'Alt-N' not in help_text and 'LAST TURN' in help_text
     assert 'Ctrl-/ shows all keys' in help_text
     assert 'Esc clears search, then cancels' in help_text
-    assert 'other terminal tabs' in help_text
+    assert 'separate window' in help_text
+    assert 'picker reopens' in help_text
+    assert 't open api 2 3 4' in help_text
+    parsed = parser.parse_args(['api', '2', '3', '4'])
+    assert (parsed.repo, parsed.slot, parsed.additional_slots) == ('api', '2', ['3', '4'])
 
 
 @pytest.mark.parametrize('width', [200, 120, 80, 44, 32])
@@ -369,6 +430,7 @@ def test_open_local_override_never_scans_remote(zsh, tmp_path):
 @pytest.mark.parametrize('flag', ['', '-r'])
 def test_open_default_and_remote_keep_local_and_remote_duplicate_slots(zsh, tmp_path, flag):
     env = picker_stub(tmp_path, 'api-2')
+    env['ESC_AFTER_BATCH'] = '1'
     result = zsh(r'''
       _dev_rows_all() {
         printf 'local\tsid1\t%s\tapi-2\tdetached\tactive\tLocal task\tcodex\tmodel\n' "$HOME/code/api"
@@ -382,6 +444,7 @@ def test_open_default_and_remote_keep_local_and_remote_duplicate_slots(zsh, tmp_
     assert [row.split('\t')[:2] for row in rows] == [['local', 'api-2'], ['mini', 'api-2']]
     assert 'WINDOW t open api 2 --cli --local' in result.stdout
     assert 'WINDOW t open api 2 --cli --host mini' in result.stdout
+    assert (tmp_path / 'picker.log.reopened').exists()
     assert 'CLI ' not in result.stdout
 
 

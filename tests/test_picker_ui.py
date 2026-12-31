@@ -422,6 +422,21 @@ def picker(t_mod):
             _t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
             : > "$HOME/selected"
             ''')
+                if separate_window:
+                    prefix += r'''
+            _dev_session_rows() { :; }
+            _t_resume_history_candidates() {
+              local slot opened=$(wc -l < "$HOME/selected")
+              for slot in $((opened + 1)) $((opened + 2)); do
+                printf '%s\tapi\t%s\tsaved-%s\t%s/tree-%s\tNov 27 12:00\tTask %s\tlocal\tcodex\n' \
+                  "$((EPOCHSECONDS - slot))" "$slot" "$slot" "$HOME" "$slot" "$slot"
+              done
+            }
+            _t_resume_history_launch() {
+              printf 'dev-api-%s\t%s\t$%s:%%%s\n' "$6" "$7" "$6" "$6"
+            }
+            _dev_open_window() { print -r -- "WINDOW $*" >> "$HOME/selected"; }
+            '''
                 if profile in ('public-unified-facets', 'public-unified-pr-details'):
                     env['T_PICKER_FACET_FIXTURE' if profile.endswith('-facets') else 'T_PICKER_PR_DETAILS_FIXTURE'] = '1'
                     prefix += r'''
@@ -1821,6 +1836,45 @@ def test_shared_resume_reference_real_picker_spacing_and_marks(picker):
 
 
 @pytest.mark.fzf_compat
+def test_unified_arrows_move_natively_and_accept_the_last_highlight(picker):
+    start, wait, keys, finish = picker
+    start(profile='unified', mode='resume', width=120, height=36)
+    wait('expand', focused='Fix token refresh')
+    keys('Down')
+    wait('Enter resume', focused='Restore keyboard navigation', absent=('Ctrl-K Close session',))
+    keys('Down', 'Down', 'Down', 'Up')
+    wait('Enter open', focused='Measure upload latency', absent=('expand',))
+    # The steady-state path must not serialize each movement behind an
+    # inventory check. Time-based assertions would be flaky on shared runners.
+    assert not keys.has_pan_barrier()
+    keys('Up', 'Up', 'Down')
+    assert [row.split('\t')[2] for row in finish()] == ['empty']
+
+
+@pytest.mark.fzf_compat
+def test_unified_arrow_after_expansion_marks_the_intended_child(picker):
+    start, wait, keys, finish = picker
+    start(profile='unified', mode='resume', width=120, height=36)
+    wait('expand', focused='Fix token refresh')
+    keys('Right', 'Down', 'Tab', 'Up')
+    wait('1 marked', focused='Trace slow requests')
+    assert [row.split('\t')[2] for row in finish()] == ['trace']
+
+
+@pytest.mark.fzf_compat
+def test_unified_arrow_then_search_restores_the_highlight(picker):
+    start, wait, keys, finish = picker
+    start(profile='unified', mode='resume', width=120, height=36)
+    wait('expand', focused='Fix token refresh')
+    # Send both common encodings and a query together, before a header repaint.
+    keys('-H', '1b', '5b', '42', '1b', '4f', '42', '1b', '5b', '41', '7a')
+    wait('No matching conversations')
+    keys('Escape')
+    wait('Enter resume', focused='Restore keyboard navigation')
+    assert [row.split('\t')[2] for row in finish()] == ['navigation']
+
+
+@pytest.mark.fzf_compat
 def test_unified_picker_searches_titles_only_and_keeps_saved_parent(picker):
     start, wait, keys, finish = picker
     start(profile='unified', mode='resume', width=120, height=36)
@@ -2382,6 +2436,25 @@ def test_public_open_first_filter_updates_header_and_preserves_live_details(pick
 
 
 @pytest.mark.fzf_compat
+@pytest.mark.parametrize('width,height', [(120, 36), (80, 23)])
+def test_open_repeats_batches_with_fresh_unmarked_results(picker, width, height):
+    start, wait, keys, finish = picker
+    start(profile='public-unified-open', mode='resume', width=width, height=height, separate_window=True)
+    for first in (1, 3):
+        wait('open api>', focused=f'Task {first}', absent=('1 marked', '2 marked'))
+        keys('Tab')
+        wait('1 marked', focused=f'Task {first + 1}')
+        keys('Tab')
+        wait('2 marked')
+        keys('Enter')
+    wait('open api>', focused='Task 5', absent=('1 marked', '2 marked'))
+    windows = finish('Escape')
+    assert len(windows) == 4
+    for slot, command in enumerate(windows, start=1):
+        assert command.startswith('WINDOW ') and f'_t_history_attach api-{slot} saved-{slot} ' in command
+
+
+@pytest.mark.fzf_compat
 @pytest.mark.parametrize('profile', ['public-unified-open', 'public-unified-resume', 'public-unified-all'])
 def test_public_session_picker_defaults_and_actions(picker, profile):
     start, wait, keys, finish = picker
@@ -2495,7 +2568,7 @@ def test_public_open_observer_preserves_repository_sort_and_focus(picker):
     wait('Saved conversation', focused='Saved conversation')
     keys.release_collector()
     wait('SORT  Repository ↑', focused='Saved conversation',
-         ordered=('Hydrated token refresh', 'Earlier live work', 'Saved conversation'),
+         ordered=('Enter resume', 'Hydrated token refresh', 'Earlier live work', 'Saved conversation'),
          absent=('… local',), row_pattern=r'\bREPO ?↑')
     assert finish('Escape', status=130) == []
 

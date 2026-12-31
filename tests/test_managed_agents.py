@@ -260,6 +260,25 @@ def test_opencode_import_preserves_id_and_rechecks_native_location(managed, monk
         managed.validate_native({'info': {'id': '../file'}})
 
 
+@pytest.mark.parametrize('change', ['shorter', 'diverged'])
+def test_pending_export_preserves_newer_or_divergent_history(managed, monkeypatch, change):
+    path = managed.path_for('opencode', SID)
+    original = json.dumps(archive('opencode'))
+    managed.write(path, original)
+    pending = path.with_suffix('.pending')
+    managed.write(pending, '')
+    native = archive('opencode')['native']
+    if change == 'shorter':
+        native['messages'].pop()
+    else:
+        native['messages'][0]['text'] = 'different'
+    monkeypatch.setitem(managed.snapshot.__globals__, 'export', lambda _: native)
+    with pytest.raises(ValueError, match='Both copies retained'):
+        managed.wait_released('opencode', SID, 0)
+    assert path.read_text() == original
+    assert pending.exists()
+
+
 def test_opencode_destination_never_overwrites_native_history(managed, monkeypatch):
     row = archive('opencode')
     existing = archive('opencode')['native']

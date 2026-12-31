@@ -343,9 +343,12 @@ def ori_summary(row):
             return
 
 
-def snapshot(path, row):
+def snapshot(path, row, *, recovering=False):
     if row['agent'] == 'opencode':
-        row['native'] = export(row['native']['info']['id'])
+        native = export(row['native']['info']['id'])
+        if recovering and not compatible(row, {'native': native}):
+            raise ValueError('OpenCode history differs from the saved snapshot. Both copies retained')
+        row['native'] = native
     elif row['agent'] == 'ori':
         ori_summary(row)
     else:
@@ -445,12 +448,14 @@ class OpenCodeSnapshots:
         self.saved = current
 
 
-def recover(path, agent, sid):
+def recover(path, agent, sid, *, expected=None):
     """Finish an interrupted export under the writer lock, never use stale data."""
     row = read(path, agent, sid)
+    if expected and (row['cwd'] != expected['cwd'] or row['native']['info']['id'] != expected.get('native_id')):
+        raise ValueError('managed conversation changed before recovery')
     pending = path.with_suffix('.pending')
     if safe_file(pending):
-        snapshot(path, row)
+        snapshot(path, row, recovering=True)
         pending.unlink()
     return row
 
@@ -477,14 +482,33 @@ def launch(agent, sid, mode, task=''):
     if mode not in ('new', 'resume'):
         raise ValueError('invalid managed launch')
     fresh = mode == 'new'
+    restoring = os.environ.pop('T_RECOVERY_RESTORE_GENERATION', '') if agent == 'opencode' else ''
+    recovery = None
+    if agent == 'opencode' and (restoring or os.environ.get('TMUX_PANE')):
+        recovery = runpy.run_path(str(HERE / 't_auto_recovery.py'))
+        if restoring:
+            if fresh or task:
+                raise ValueError('automatic recovery requires a prompt-free resume')
+            recovery['guard'](agent, sid, cwd, restoring)
+        elif not recovery['enabled']():
+            recovery = None
     env = dict(os.environ, T_MANAGED_AGENT=agent, T_MANAGED_SID=sid)
-    binary = executable(agent)
     with claim(path) as fd, contextlib.ExitStack() as stack:
+        token = None
+        code = 1
+        expected = None
+        if restoring:
+            expected = recovery['enrolled'](agent, sid)
+            token = recovery['begin'](agent, [], cwd, managed={
+                'sid': sid, 'native_id': expected['native_id'], 'safe': False,
+            }, restore_generation=restoring)
+            stack.callback(lambda: recovery['finish_launch'](agent, token, code, True, sid))
+        binary = executable(agent)
         if fresh and path.exists():
             raise ValueError('managed conversation already exists')
         label = {'opencode': 'OpenCode', 'aider': 'Aider', 'ori': 'Ori Code'}[agent]
         with _spinner(f'Preparing {label} session'):
-            row = dict(agent=agent, sid=sid, version=1, cwd=cwd) if fresh else recover(path, agent, sid)
+            row = dict(agent=agent, sid=sid, version=1, cwd=cwd) if fresh else recover(path, agent, sid, expected=expected)
             if agent == 'ori':
                 if row['cwd'] != cwd:
                     raise ValueError('Resume Ori Code in its original worktree')
@@ -529,9 +553,17 @@ def launch(agent, sid, mode, task=''):
         native = runpy.run_path(str(HERE / 't_terminal_close.py'))['process_detail']
         birth = native(os.getpid())['birth']
         pending = path.with_suffix('.pending')
-        write(pending, '')
         watched = [] if agent == 'ori' else change_source(path, agent, binary)
         sync = OpenCodeSnapshots(watched, native_id) if agent == 'opencode' else None
+        if restoring:
+            recovery['guard'](agent, sid, cwd, token)
+        elif recovery:
+            token = recovery['begin'](agent, [], cwd, managed={
+                'sid': sid, 'native_id': native_id, 'safe': False,
+            })
+            if token:
+                stack.callback(lambda: recovery['finish_launch'](agent, token, code, False, sid))
+        write(pending, '')
         process = subprocess.Popen([binary, *args], env=env, pass_fds=(fd,))
         stopping = False
 
