@@ -133,9 +133,18 @@ def _include_indexed_sessions(cfg, value, catalog, options):
     history = _history_helpers()
     aliases = {r['repo']: r['alias'] for r in catalog.get('repositories', [])}
     lines = value.get('resume', [])
+    directory = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 't/history/v1'
+    manifest_key = history['catalog_manifest_key'](cfg, directory)
+    manifest = history['_CACHE_REQUEST']('artifact', {'key': manifest_key}, **options).get('value') or {}
+    original = {(r['repo'], r['agent'], r['sid']): r for r in catalog.get('conversations', [])}
+    records = history['project_conversations'](list(original.values()), directory, manifest, linked=True, **options)
+    catalog['conversations'] = records
+    folded = original.keys() - {(r['repo'], r['agent'], r['sid']) for r in records}
+    if folded:
+        lines[:] = [line for line in lines if len(f := line.split('\t')) < 12 or (f[10], f[8], f[3]) not in folded]
     positions = {(f[10], f[8], f[3]): i for i, line in enumerate(lines) if len(f := line.split('\t')) >= 12}
     scans = history['Store'].indexed_opencode_scans(**options)
-    for record in catalog.get('conversations', []):
+    for record in records:
         key = record['repo'], record['agent'], record['sid']
         index = positions.get(key)
         scan = None
@@ -145,7 +154,7 @@ def _include_indexed_sessions(cfg, value, catalog, options):
                     break
         if scan:
             record = dict(record, prs=history['Store'].scan_prs(record['repo'], scan, record.get('prs', [])))
-        elif index is not None or record.get('title'):
+        elif not record.get('worker_parent') and original[key] is record and (index is not None or record.get('title')):
             continue
         history['validate'](record)
         if not history['resumable_record'](record):
@@ -929,7 +938,9 @@ def candidates(view, aliases, slot=None):
                       if row.get('priority') is True}
         for raw in value.get('resume', []):
             fields = raw.split('\t')
-            if len(fields) not in (12, 13, 14, 15, 16, 17) or (not all_repos and fields[1] not in aliases and fields[10] not in aliases):
+            if not 12 <= len(fields) <= 18 or (not all_repos and fields[1] not in aliases and fields[10] not in aliases):
+                continue
+            if len(fields) == 18 and (fields[8] != 'claude' or not fields[17].startswith('parent=')):
                 continue
             key = (fields[10], fields[8], fields[3])
             if slot is not None and fields[2] != slot:
@@ -1024,6 +1035,7 @@ def collect(spec, api):
                 return dict(rows=row_text, resume=[], _timings=timings)
             stage = time.monotonic()
             phase = 'saved history'
+            history.reconcile_repositories = bool(spec.get('reconcile'))
             catalog = history.local_catalog()
             auth = request('artifact', {'key': 'resume-pr-auth'}).get('value') or []
             if spec.get('reconcile') and any(row.get('prs') for row in catalog.get('conversations', [])):
@@ -1197,7 +1209,7 @@ def collect(spec, api):
             kept = []
             for candidate in previous.get('resume', []):
                 f = candidate.split('\t')
-                if len(f) in (12, 13, 14, 15, 16, 17) and _CACHE['record_key']({'repo': f[10], 'agent': f[8], 'sid': f[3]}) not in removed:
+                if 12 <= len(f) <= 18 and _CACHE['record_key']({'repo': f[10], 'agent': f[8], 'sid': f[3]}) not in removed:
                     kept.append(candidate)
             value['resume'] = kept + list(_catalog_candidates({**catalog, 'conversations': changed}, history, spec['target']))
         timings['import_seconds'] = round(time.monotonic() - stage, 4)

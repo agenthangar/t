@@ -367,7 +367,7 @@ _t_resume() {
       T_PICKER_PERIOD_DAYS=$days
     fi
   fi
-  local -A resume_hosts
+  local -A resume_hosts resume_parents
   local history_rows history_rc=0 history_row history_key
   local -a history_fields history_keep
   local -A history_seen history_emitted live_titles live_work live_prs live_pr_state
@@ -697,11 +697,15 @@ _t_resume() {
   done
   for history_row in "${(@f)history_rows}"; do
     history_fields=("${(@ps:\t:)history_row}")
-    (( $#history_fields >= 9 && $#history_fields <= 18 )) || continue
+    (( $#history_fields >= 9 && $#history_fields <= 19 )) || continue
     history_key=${DEV_REPOS[$history_fields[2]]:-$history_fields[2]}/$history_fields[9]/$history_fields[4]
     [[ -z ${history_emitted[$history_key]:-} ]] || continue
     history_emitted[$history_key]=1
     resume_hosts[$history_fields[2]/$history_fields[9]/$history_fields[4]/$history_fields[5]]=${history_fields[17]:--}
+    if [[ $history_fields[9] == claude && ${history_fields[18]:-} == parent=* ]]; then
+      resume_parents[$history_fields[2]/$history_fields[4]]=$history_fields[18]
+      history_fields[18]=${history_fields[19]:--}
+    fi
     # Keep reopened-stamp eligibility when history takes over, without scanning
     # every pending transcript again for each history row.
     (( ${history_seen[$history_key]:-0} > history_fields[1] )) && history_fields[1]=$history_seen[$history_key]
@@ -1037,6 +1041,9 @@ _t_resume() {
       else owner_label="${${f[8]:#-}:-$f[1]}-$f[2]"; fi
       cands[$i]+=$'\t'"${live_owner_state[$f[7]/$owner_label]:--}"$'\t'"${resume_hosts[$f[1]/$agent/$f[3]/$f[4]]:--}"
       [[ -z $T_PICKER_PERIOD_DAYS ]] || cands[$i]+=$'\t'"${recency[i]}"
+      if [[ $f[7] == - && $agent == claude && -n ${resume_parents[$f[1]/$f[3]]:-} ]]; then
+        cands[$i]+=$'\t'"${resume_parents[$f[1]/$f[3]]}"
+      fi
       [[ $f[7] == - ]] || cands[$i]+=$'\t'"model=${live_owner_model[$f[7]/$owner_label]:--}"
     else
       if [[ -n ${pr_second[i]} ]]; then

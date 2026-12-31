@@ -1460,12 +1460,13 @@ class _Memory:
                         entry['pending'] = False
                         entry['dirty'] = entry.pop('catalog_changed', False)
                         entry['requested'] = entry['dirty']
-                        if spec['reconcile']:
-                            entry['reconciled'] = self.clock()
                         if spec.get('live_only') and 'catalog' not in value:
                             entry['next_poll'] = self.clock()
                             entry['pending'] = True
                             entry['requested'] = True
+                        elif spec['reconcile']:
+                            # The live-first response hasn't checked any saved history.
+                            entry['reconciled'] = self.clock()
                         if value.get('_legacy_remote'):
                             entry['next_poll'] = self.clock() + FAILURE_TTL
                         self.overlays.pop(spec['target'], None)

@@ -444,7 +444,10 @@ also change the period. Clear filters without changing the period. Keep result
 shortcuts below the sections. The Return label follows
 focus and shows Open or Resume. Esc closes PR details, clears a query, or
 cancels the picker in that order. Right expands earlier conversations below a
-live owner, and Left collapses them. Search automatically expands matching groups.
+live owner, and Left collapses them. Group linked Claude workers beneath their
+live or saved OpenCode conversation before considering worktree matches. Keep
+the worker's original slot, title, work state and resume target. Search expands
+the ancestors of matching rows, including a saved lead under a live owner.
 
 Show the active sort and mark its table heading with a direction arrow.
 The date column always shows Last turn. Indent nested conversation titles.

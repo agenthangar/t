@@ -367,13 +367,15 @@ def test_local_snapshot_includes_unindexed_live_sessions_and_repo_scopes(adapter
     assert row['title'] == '(no transcript yet)' and row['url'].endswith(':5201')
 
 
-@pytest.mark.parametrize('fields_count', [12, 13, 14, 15, 16])
+@pytest.mark.parametrize('fields_count', [12, 13, 14, 15, 16, 17, 18])
 def test_remote_delta_retains_unchanged_closed_resume_rows(adapter, collector, monkeypatch, fields_count):
+    agent = 'claude' if fields_count == 18 else 'codex'
     def candidate(sid):
         fields = ['api', 'local', '1', sid, '/sample', 'date', 'Title', 'mini',
-                  'codex', '-', 'org/repo', 'OPEN', '2026-11-16T10:00:00Z', 'org/repo#1:OPEN', 'yes', 'name']
+                  agent, '-', 'org/repo', 'OPEN', '2026-11-16T10:00:00Z', 'org/repo#1:OPEN', 'yes', 'name',
+                  'local', 'parent=abcdabcd-1111-4222-8333-abcdef123456']
         return '\t'.join(fields[:fields_count])
-    records = [dict(repo='org/repo', agent='codex', sid=sid) for sid in ('keep', 'remove')]
+    records = [dict(repo='org/repo', agent=agent, sid=sid) for sid in ('keep', 'remove')]
     previous = dict(rows='', catalog={'conversations': records}, _remote_generation='before',
                     resume=[candidate('keep'), candidate('remove')])
     wire = dict(protocol=2, generation='after', delta=dict(
@@ -383,6 +385,9 @@ def test_remote_delta_retains_unchanged_closed_resume_rows(adapter, collector, m
     result = adapter.collect({'target': 'mini', 'previous': previous}, collector)
     assert result['resume'] == [candidate('keep')]
     assert result['_remote_generation'] == 'after'
+    if fields_count == 18:
+        line, = adapter.candidates(dict(hosts=[dict(host='mini', value=result)]), ['--all'])
+        assert line.split('\t')[16:] == ['mini', 'parent=abcdabcd-1111-4222-8333-abcdef123456']
 
 
 def live_detail_view(rows, *, terminal='tty-new', checked=None):

@@ -371,7 +371,7 @@ def picker(t_mod):
                         prefix += ('_dev_window_program() { print Terminal; }\n'
                                    '_dev_open_window() { print -r -- "WINDOW $*" >> "$HOME/selected"; }\n')
                     picker_cmd = 't session resume repo --days 1'
-            if profile in ('public-unified-open', 'public-unified-resume', 'public-unified-all', 'public-unified-invalidated',
+            if profile in ('public-unified-open', 'public-unified-resume', 'public-unified-all', 'public-unified-invalidated', 'public-unified-workers',
                            'public-unified-invalidated-resume', 'public-unified-facets', 'public-unified-pr-details', 'public-unified-offline'):
                 shell = 'zsh -f'
                 env.update(T_NO_UPDATE_CHECK='1', T_NO_AUTORELOAD='1', T_DISCOVERY_COLLECTOR='1',
@@ -422,6 +422,18 @@ def picker(t_mod):
             _t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
             : > "$HOME/selected"
             ''')
+                if profile == 'public-unified-workers':
+                    prefix += r'''
+            lead=deadbeef-1111-4222-8333-abcdef123456
+            _dev_session_rows() {
+              printf '%s\t%s/new\tapi-1\tattached\tactive\tRecover indexing\topencode\t-\t2026-11-27T12:00:00Z\n' "$lead" "$HOME"
+            }
+            _t_resume_history_candidates() {
+              printf '%s\tapi\t1\t%s\t%s/new\tNov 27 12:00\tRecover indexing\tlocal\topencode\t2026-11-27T12:00:00Z\tlocal:api\tNONE\t-\t-\tunfinished\tname\tlocal\n' "$EPOCHSECONDS" "$lead" "$HOME"
+              printf '%s\tapi\t7\tworker\t%s/old\tNov 26 12:00\tInspect rollback\tlocal\tclaude\t2026-11-26T12:00:00Z\tlocal:api\tNONE\t-\t-\tunknown\tname\tlocal\tparent=%s\n' "$EPOCHSECONDS" "$HOME" "$lead"
+              printf '%s\tapi\t7\tindependent\t%s/old\tNov 25 12:00\tIndependent task\tlocal\tclaude\t2026-11-25T12:00:00Z\tlocal:api\tNONE\t-\t-\tunknown\tname\tlocal\n' "$EPOCHSECONDS" "$HOME"
+            }
+            '''
                 if profile in ('public-unified-facets', 'public-unified-pr-details'):
                     env['T_PICKER_FACET_FIXTURE' if profile.endswith('-facets') else 'T_PICKER_PR_DETAILS_FIXTURE'] = '1'
                     prefix += r'''
@@ -457,6 +469,7 @@ _t_resume_history_candidates() {
                               'public-unified-resume': 't session resume api',
                               'public-unified-all': 't session open api --local --days all',
                               'public-unified-facets': 't session open api --local',
+                              'public-unified-workers': 't session resume api',
                               'public-unified-pr-details': 't session open api --local',
                               'public-unified-invalidated': 't session open api --local',
                               'public-unified-invalidated-resume': 't session resume api'}[profile]
@@ -2192,6 +2205,33 @@ def test_escape_then_filter_in_one_read_uses_the_cleared_search(picker):
     wait('Revisit closed child', focused='Revisit closed child', ordered=('1/1 (0)',),
          absent=('open api> missing', 'Fix token refresh', 'Review sibling', 'No matching conversations'))
     assert finish('Enter', status=99) == ['RESUME api closed-child']
+
+
+@pytest.mark.fzf_compat
+def test_public_resume_groups_workers_after_recovery(picker):
+    start, wait, keys, finish = picker
+    start(profile='public-unified-workers', mode='resume', width=126, height=36)
+    frame = wait('▸ 1 more', focused='Recover indexing', ordered=('Recover indexing', 'Independent task'),
+                 absent_rows=('Inspect rollback',))
+    assert '↻' in next(line for line in frame.splitlines() if 'Recover indexing' in line)
+    keys('C-p')
+    wait('Recover indexing', focused='Recover indexing', absent_rows=('Inspect rollback', 'Independent task', '1 more'))
+    keys('C-p')
+    wait('▸ 1 more', focused='Recover indexing')
+    keys('Right')
+    frame = wait('└─ Inspect rollback', focused='Inspect rollback')
+    assert '?' in next(line for line in frame.splitlines() if 'Inspect rollback' in line)
+    keys('Left')
+    wait('▸ 1 more', focused='Recover indexing', absent_rows=('Inspect rollback',))
+    keys('rollback')
+    wait('▾ 1 more', focused='Inspect rollback', ordered=('Recover indexing', 'Inspect rollback'))
+    keys.resize(100, 32)
+    wait('Inspect rollback', focused='Inspect rollback', columns=100)
+    keys('Tab')
+    wait('open 1 marked')
+    keys('Escape')
+    wait('▸ 1 more', focused='Recover indexing', absent_rows=('Inspect rollback',))
+    assert finish('Enter', status=99) == ['RESUME api worker']
 
 
 @pytest.mark.fzf_compat

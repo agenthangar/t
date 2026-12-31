@@ -16601,7 +16601,9 @@ EXAMPLES
   Clearing filters or pausing sorting preserves the search.
   Headers use native Mac labels, or Ctrl and Alt elsewhere.
   A green dot identifies an open terminal. Blue rows resume a conversation.
-  Earlier conversations nest only under a live session. Search expands matches.
+  Live sessions group earlier work in the same worktree. Claude workers
+  nest under their OpenCode conversation, even after it moves to another slot.
+  Search expands matches.
   An explicit live slot opens directly. Narrow rows bring conversation titles into view.
   Right and Left expand and collapse history. Esc closes PR details,
   clears search or cancels the picker.
@@ -16967,6 +16969,7 @@ PICKER CONTROLS
   Return opens the focused live session or resumes a saved conversation.
   Tab marks rows. Right expands history, Left collapses it, and search expands
   matches. Esc closes PR details, clears search, then cancels. Wheel over the table to pan.
+  Expand a live or saved OpenCode conversation to see its linked Claude workers.
   Ctrl-U refreshes host status. Session actions shows Ctrl-K for a live session,
   Ctrl-N for a new local session and the exact Ctrl-B target across all scoped history.
   Ctrl-B rechecks the displayed source and ownership before launch.

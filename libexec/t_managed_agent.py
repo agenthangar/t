@@ -181,7 +181,7 @@ def opencode_shell(block):
         return state
 
 
-def metadata(path, agent, sid=None, *, shell_receipt=None):
+def metadata(path, agent, sid=None, *, shell_receipt=None, delegation=None):
     row = read(path, agent, sid)
     title, model, last, _ = fields(row)
     at = path.stat().st_mtime
@@ -189,13 +189,15 @@ def metadata(path, agent, sid=None, *, shell_receipt=None):
                   summary=title, summary_source='transcript', model=model, model_source='transcript',
                   interface='cli', updated=at, last_turn=last, prs=[], mentions=[],
                   associations=[dict(workspace=row['cwd'], branch='', commit='', evidence='transcript', observed=at)])
-    if agent == 'opencode' and shell_receipt:
+    if agent == 'opencode' and (shell_receipt or delegation):
         for message in row['native']['messages']:
             if message.get('type') != 'assistant' or not isinstance(message.get('content'), list):
                 continue
             for block in message['content']:
-                if state := opencode_shell(block):
+                if shell_receipt and (state := opencode_shell(block)):
                     shell_receipt(record, row['cwd'], state['input'], state.get('content'))
+                if delegation and isinstance(block, dict) and block.get('type') == 'tool' and block.get('name') == 'subagent':
+                    delegation(block)
     return record
 
 

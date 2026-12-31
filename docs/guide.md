@@ -311,6 +311,19 @@ verified last close (`↶`), even when the conversation has no title. Reopening
 it invalidates that close. **Ctrl-D** filters associated PRs. A PR link pasted
 into chat is not an association.
 
+OpenCode can launch Claude workers that save separate transcripts. In `t resume`
+or `t open`, press **Right** on the live or saved OpenCode conversation to see
+its workers. **Left** collapses them. Searching for a worker title reveals it
+under the lead, even if the lead moved to another slot. For example, if the
+lead moved from `api-7` to `api-1`, expand `api-1` to see the worker in `api-7`.
+**Return** resumes the selected conversation. A worker finishing never marks
+the lead complete. An ambiguous match stays in ordinary history.
+
+After a GitHub transfer or rename, the picker shows one row for the same
+conversation when both repository names have fresh, matching GitHub IDs and
+canonical names. **Ctrl-U** refreshes that evidence. The original history
+records keep their repository names.
+
 Claude and Codex receive reporting commands through their startup hooks.
 OpenCode loads them with its session instructions. Aider reads them via
 `--read`; approve the suggested command or use `/run` to execute it. Ori gets

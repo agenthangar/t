@@ -1351,12 +1351,16 @@ repositories and registered hosts. Name a repository to narrow the list.
 `--last` selects the latest verified close regardless of age. Explicit host,
 remote and foreground actions retain their existing routes.
 
-Earlier conversations group under a live session only when their worktree
-identity matches. They start collapsed. Right expands, Left collapses, and
-typing searches the full conversation title and reveals matching history.
+Earlier conversations group under a live session when their worktree
+identity matches. A linked Claude worker instead groups under its live or
+saved OpenCode lead on the same host, even after slot recovery. A matching
+SDK start and a unique parent launch are required. An independent continuation
+returns to ordinary history. Coalesce duplicate repository names only with
+fresh matching GitHub identity evidence. Groups start collapsed. Right expands,
+Left collapses, and typing searches full titles and reveals matching history.
 When the last verified close is in a collapsed group, ↶ appears beside its
 history count. Expand to see ↶ on the saved conversation. Saved work without a
-live owner has its own row. Esc closes PR details first and clears the query
+visible parent has its own row. Esc closes PR details first and clears the query
 before canceling. Enter opens the focused live owner or resumes the focused
 saved conversation. Tab marks or unmarks a session.
 Marks survive searches, filters, collapsed history and refresh. Enter opens

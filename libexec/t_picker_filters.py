@@ -898,7 +898,7 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
                 os.environ.get('T_PICKER_COLOR') == '1', viewport,
                 manual_pan=(directory / 'pan-manual').exists(), closed_parent=closed_parent)
             focus_row, branch, count, opened = projected[position - 1] if projected else ((), '', 0, False)
-            direction = 'collapse' if branch or (count and opened) else 'expand' if count else ''
+            direction = unified_picker.disclosure_action(branch, count, opened)
             unified_context = (focus_row, query, direction, len(unified_picker.marked_keys(directory)), period,
                                closed_row.split('\t', 6)[5] if closed_row else '')
             (directory / 'open-position').write_text(str(position))
@@ -1017,7 +1017,7 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
                 pending.unlink(missing_ok=True)
         write_changed(directory / 'last-closed-row', closed_row)
         rows = {json.dumps(unified_picker.row_key(fields)): [
-                'collapse' if branch or (count and opened) else 'expand' if count else '', position]
+                unified_picker.disclosure_action(branch, count, opened), position]
                 for position, (fields, branch, count, opened) in enumerate(projected, 1)}
         write_changed(directory / 'open-header-context', json.dumps(dict(
             size=[width, os.environ.get('T_PICKER_HEADER_HEIGHT', '')], args=header_args, rows=rows)))

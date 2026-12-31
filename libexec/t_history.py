@@ -33,7 +33,7 @@ _TRANSCRIPT_IO = runpy.run_path(str(Path(__file__).with_name('t_transcript_io.py
 
 MANAGED = _LIFECYCLE['MANAGED']
 VERSION = 1
-PARSER_VERSION = 11
+PARSER_VERSION = 14
 _DISPLAY = runpy.run_path(str(Path(__file__).with_name('t_session_details.py')))
 _TRANSCRIPT_PRIORITY = runpy.run_path(str(Path(__file__).with_name('t_session_appearance.py')))['transcript_priority']
 _CACHE_REQUEST = runpy.run_path(str(Path(__file__).with_name('t_session_cache.py')))['request']
@@ -170,6 +170,9 @@ def validate(record):
         raise HistoryError('invalid conversation identity')
     if record['agent'] in MANAGED['AGENTS'] and not MANAGED['SID'].fullmatch(record['sid']):
         raise HistoryError('invalid managed session identity')
+    if 'worker_parent' in record and (record['agent'] != 'claude' or not isinstance(record['worker_parent'], str)
+                                      or not MANAGED['SID'].fullmatch(record['worker_parent'])):
+        raise HistoryError('invalid worker parent')
     if not isinstance(record.get('updated', 0), (int, float)) or not math.isfinite(record.get('updated', 0)) or not 0 <= record.get('updated', 0) <= 253402300799:
         raise HistoryError('invalid history timestamp')
     if 'last_turn' in record:
@@ -922,13 +925,51 @@ def claude_shell_result(row, call, source, statuses):
                  and isinstance(call.get('content'), list) and row.get('toolUseResult') == call['content']))
 
 
+def task_signature(prompt, at):
+    """Private scan metadata only. OpenCode and the Claude SDK use different child IDs."""
+    if isinstance(prompt, str) and prompt.strip() and 0 < at <= 253402300799:
+        return [hashlib.sha256(prompt.strip().encode()).hexdigest(), at]
+
+
+def opencode_task(block):
+    state = block.get('state')
+    if not isinstance(state, dict) or state.get('status') != 'completed':
+        return
+    args, meta, times = state.get('input'), state.get('metadata'), block.get('time')
+    if not all(isinstance(value, dict) for value in (args, meta, times)):
+        return
+    # A continuation isn't a launch. An omitted model can inherit the native
+    # Claude provider; an explicit model from a different provider cannot.
+    if (args.get('sessionID') or meta.get('status') != 'running'
+            or not MANAGED['NATIVE_ID'].fullmatch(str(meta.get('sessionID')))
+            or args.get('model') and not str(args['model']).startswith('claude-agent/')):
+        return
+    return task_signature(args.get('prompt'), timestamp(times.get('ran')))
+
+
+def claude_task(row, text):
+    prefix = 'You are a subagent spawned by another session.\n'
+    if (row.get('type') == 'user' and row.get('entrypoint') == 'opencode'
+            and row.get('promptSource') == row.get('turnOrigin') == 'sdk'
+            and row.get('isSidechain') is False and row.get('parentUuid', '') is None
+            and row.get('sessionId') and text.startswith(prefix)):
+        return task_signature(text[len(prefix):], timestamp(row.get('timestamp')))
+
+
 def transcript(path, agent, previous=None, *, metadata_only=False):
     if agent in MANAGED['AGENTS']:
+        tasks = []
+        def delegation(block):
+            if task := opencode_task(block):
+                tasks.append(task)
         try:
-            record = MANAGED['metadata'](path, agent, path.stem, shell_receipt=opencode_shell_receipt)
+            record = MANAGED['metadata'](path, agent, path.stem, shell_receipt=opencode_shell_receipt,
+                                         delegation=delegation)
         except (ValueError, OSError) as exc:
             raise HistoryError('invalid managed conversation snapshot') from exc
         record['_scan'] = dict(parser=PARSER_VERSION, inode=path.stat().st_ino)
+        if tasks:
+            record['_scan']['tasks'] = tasks
         return record
     path = _TRANSCRIPT_IO['resolve_transcript'](path)
     if path.suffix == '.zst':
@@ -942,6 +983,8 @@ def transcript(path, agent, previous=None, *, metadata_only=False):
     pending, polls, executions = state.get('pending', {}), state.get('polls', {}), state.get('executions', {})
     tools, cwd, branch, commit = state.get('tools', {}), state.get('cwd', ''), state.get('branch', ''), state.get('commit', '')
     offset = state.get('offset', 0)
+    worker = state.get('worker')
+    saw_prompt = 'worker' in state
     turn_active = False
     try:
         with _TRANSCRIPT_IO['open_transcript'](path, 'rb') as stream:
@@ -1013,6 +1056,15 @@ def transcript(path, agent, previous=None, *, metadata_only=False):
                         ('isMeta', 'isSidechain', 'isCompactSummary')) and text.strip()
                         and not any(b.get('type') == 'tool_result' for b in blocks if isinstance(b, dict))
                         and not re.match(r'<(?:command-name|local-command-stdout|local-command-stderr|local-command-caveat|system-reminder)(?:>|\s)', text.lstrip())):
+                    if not saw_prompt:
+                        worker = claude_task(row, text)
+                        saw_prompt = True
+                    elif worker:
+                        # SDK cancellations are recorded as untagged user messages.
+                        sdk = row.get('promptSource') == row.get('turnOrigin') == 'sdk'
+                        interrupted = not row.get('promptSource') and text == '[Request interrupted by user]'
+                        if row.get('entrypoint') != 'opencode' or not (sdk or interrupted):
+                            worker = None
                     record['last_turn'] = _DISPLAY['_turn_timestamp'](row.get('timestamp'))
                 if role == 'user' and not record['title'] and text.strip() and not text.lstrip().startswith(('<', '# AGENTS.md instructions')):
                     record.update(title=clean(text)[:200], title_kind='prompt', title_updated=record['updated'])
@@ -1086,6 +1138,8 @@ def transcript(path, agent, previous=None, *, metadata_only=False):
         if not record['associations']:
             record['associations'].append(association)
     record['_scan'] = dict(offset=offset, inode=path.stat().st_ino, cwd=cwd, branch=branch, commit=commit, tools=tools, parser=PARSER_VERSION, pending=pending, polls=polls, executions=executions)
+    if saw_prompt:
+        record['_scan']['worker'] = worker
     return record
 
 
@@ -1231,6 +1285,79 @@ def resumable_record(row):
                 row['agent'] in MANAGED['AGENTS'] and (row.get('work_report') or row.get('prs')))
 
 
+def catalog_manifest_key(cfg, directory):
+    codex = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
+    claude = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')
+    return 'catalog-manifest-v2:' + json.dumps([PARSER_VERSION, str(directory), cfg.repos,
+                                               cfg.worktree_root, str(codex), str(claude)], sort_keys=True)
+
+
+def valid_repository_proof(value, now):
+    return (isinstance(value, dict) and isinstance(value.get('id'), str)
+            and bool(re.fullmatch(r'[A-Za-z0-9_=-]+', value['id']))
+            and isinstance(value.get('canonical'), str)
+            and REPO_IDENTITY.fullmatch(value['canonical'])
+            and type(value.get('verified')) in (int, float)
+            and 0 <= now - value['verified'] < REPOSITORY_PROOF_TTL)
+
+
+def merge_repository_renames(rows, directory, **options):
+    """Collapse only duplicate identities proven by both fresh GitHub lookups."""
+    saved = _CACHE_REQUEST('artifact', {'key': str(directory / 'repository-proofs.json')}, **options).get('value')
+    now = time.time()
+    proofs = {name: proof for name, proof in saved.items()
+              if valid_repository_proof(proof, now)} if isinstance(saved, dict) else {}
+    identities = {(r['repo'], r['agent'], r['sid']) for r in rows}
+    normalized = []
+    for row in rows:
+        proof = proofs.get(row['repo'])
+        if (proof and proof['canonical'] != row['repo']
+                and (proof['canonical'], row['agent'], row['sid']) in identities):
+            current = proofs.get(proof['canonical'])
+            if current and current['id'] == proof['id'] and current['canonical'] == proof['canonical']:
+                row = dict(row, repo=proof['canonical'])
+        normalized.append(row)
+    return _RESUME_SOURCE['merge_records'](normalized)
+
+
+def project_conversations(rows, directory, manifest, *, linked=False, **options):
+    """Join host-local SDK launches without changing durable history."""
+    rows = merge_repository_renames(rows, directory, **options)
+    launches, workers = {}, []
+    for row in rows:
+        if row['agent'] not in ('opencode', 'claude'):
+            continue
+        paths = {s['path'] for s in row.get('sources', []) if s['host'] == 'local'}
+        for path in paths:
+            entry = manifest.get('delegations', {}).get(path)
+            stamp = manifest.get('files', {}).get(path)
+            if not entry or entry[0] != row['sid'] or not stamp or stamp[3] != row['agent']:
+                continue
+            if linked and row['agent'] == 'claude':
+                # A later standalone turn can promote the SDK transcript. The
+                # lead's historical launch receipt, in contrast, survives
+                # subsequent turns and native snapshot rewrites under its UUID.
+                try:
+                    info = Path(path).stat()
+                except OSError:
+                    continue
+                if stamp[:3] != [info.st_ino, info.st_size, info.st_mtime_ns]:
+                    continue
+            if row['agent'] == 'opencode':
+                for digest, at in entry[1]:
+                    launches.setdefault((row['repo'], digest), []).append((at, row['sid']))
+            elif (not row.get('work_report') and len(paths) == 1
+                  and all(a.get('evidence') == 'transcript' for a in row.get('associations', []))):
+                workers.append((row, *entry[1]))
+    for row, digest, started in workers:
+        # A worker starts just after dispatch. Never guess from a common slot,
+        # a title, or the nearest of several possible parent conversations.
+        parents = {sid for at, sid in launches.get((row['repo'], digest), ()) if 0 <= started - at <= 60}
+        if len(parents) == 1:
+            row['worker_parent'] = parents.pop()
+    return rows
+
+
 def resume_candidate(row, alias, association, host):
     """Keep PR references and states separate from the conversation title."""
     updated = int(row.get('updated', 0))
@@ -1240,11 +1367,13 @@ def resume_candidate(row, alias, association, host):
     unique = set(states)
     state = next(iter(unique)) if len(unique) == 1 else 'MIXED' if unique else 'NONE'
     refs = ' '.join(f'{pr["repo"]}#{pr["number"]}:{status}' for pr, status in zip(prs, states))
+    parent = ['parent=' + row['worker_parent']] if row.get('worker_parent') else []
     return '\t'.join(map(str, [updated, alias, association.get('slot') or '-', row['sid'],
                               association['workspace'], datetime.datetime.fromtimestamp(updated).strftime('%b %d %H:%M'),
                               clean(row.get('title') or '(untitled conversation)'), host, row['agent'], row.get('last_turn', '-'), row['repo'],
                               state, _SORT['closed_time'](row), refs or '-',
-                              row.get('work_report', {}).get('state', 'unknown'), _RESUME_SOURCE['title_kind'](row), association.get('host') or '-']))
+                              row.get('work_report', {}).get('state', 'unknown'), _RESUME_SOURCE['title_kind'](row),
+                              association.get('host') or '-', *parent]))
 
 
 def compact_model(model, width):
@@ -1440,12 +1569,12 @@ class HistoryCommand:
             if host == 'local' else self.cfg.hosts.get(host, host))[:120]
             for host in self.diagnostics))
 
-    def repository_proof(self, identity):
+    def repository_proof(self, identity, *, deadline=None):
         """Only authenticated GitHub evidence may equate different repository names."""
         if not REPO_IDENTITY.fullmatch(identity):
             return None
         identity = identity.lower()
-        if identity in self.repository_proofs and (not self.strict_identity or identity in self.fresh_repository_proofs):
+        if deadline is None and identity in self.repository_proofs and (not self.strict_identity or identity in self.fresh_repository_proofs):
             return self.repository_proofs[identity]
         path = self.store.directory / 'repository-proofs.json'
         try:
@@ -1456,24 +1585,21 @@ class HistoryCommand:
             saved = {}
         proof = saved.get(identity)
         now = time.time()
-        def valid(value):
-            return (isinstance(value, dict) and isinstance(value.get('id'), str)
-                    and bool(re.fullmatch(r'[A-Za-z0-9_=-]+', value['id']))
-                    and isinstance(value.get('canonical'), str)
-                    and REPO_IDENTITY.fullmatch(value['canonical'])
-                    and type(value.get('verified')) in (int, float)
-                    and 0 <= now - value['verified'] < REPOSITORY_PROOF_TTL)
-        if self.strict_identity or not valid(proof):
+        if self.strict_identity or not valid_repository_proof(proof, now):
             proof = None
-            if getattr(self, 'cache_discovery', False) and not self.strict_identity:
+            if deadline is None and getattr(self, 'cache_discovery', False) and not self.strict_identity:
                 self.repository_proofs[identity] = None
                 return None  # Display collection must never wait for GitHub.
             if self.strict_identity:
                 self.fresh_repository_proofs.add(identity)
             try:
-                value = json.loads(run(['gh', 'repo', 'view', identity, '--json', 'id,nameWithOwner'], timeout=8, optional=True))
+                remaining = 8 if deadline is None else deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                value = json.loads(run(['gh', 'repo', 'view', identity, '--json', 'id,nameWithOwner'],
+                                       timeout=remaining, optional=True))
                 candidate = dict(id=value.get('id'), canonical=value.get('nameWithOwner', '').lower(), verified=now)
-                if valid(candidate):
+                if valid_repository_proof(candidate, now):
                     proof = candidate
                     saved[identity] = proof
                     _CACHE_REQUEST('artifact', {'key': str(path), 'value': saved})
@@ -1481,6 +1607,17 @@ class HistoryCommand:
                 pass
         self.repository_proofs[identity] = proof
         return proof
+
+    def refresh_rename_proofs(self, rows):
+        """Bound GitHub work to collisions during background reconciliation only."""
+        slugs = {}
+        for row in rows:
+            slugs.setdefault((row['agent'], row['sid']), set()).add(row['repo'])
+        deadline = time.monotonic() + 8
+        for repo in sorted({repo for names in slugs.values() if len(names) > 1 for repo in names}):
+            if time.monotonic() >= deadline:
+                break
+            self.repository_proof(repo, deadline=deadline)
 
     def canonical_identity(self, identity):
         proof = self.repository_proof(identity)
@@ -1570,8 +1707,7 @@ class HistoryCommand:
         """
         codex = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
         claude = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')
-        key = 'catalog-manifest-v2:' + json.dumps([PARSER_VERSION, str(self.store.directory), self.cfg.repos,
-                                                 self.cfg.worktree_root, str(codex), str(claude)], sort_keys=True)
+        key = catalog_manifest_key(self.cfg, self.store.directory)
         old = _CACHE_REQUEST('artifact', {'key': key}).get('value') or {}
         # Codex names and relocated workspaces can change without appending a
         # rollout. Read its index once, independently of transcript file stamps.
@@ -1615,6 +1751,8 @@ class HistoryCommand:
         self.catalog_changed_paths = {name for name in set(paths) | set(old.get('files', {}))
                                       if paths.get(name) != old.get('files', {}).get(name)}
         self.catalog_paths = set(paths)
+        delegations = {name: entry for name, entry in old.get('delegations', {}).items()
+                       if name not in self.catalog_changed_paths}
         known = {source['path'].removesuffix('.zst'): record for record in self.store.records()
                  for source in record.get('sources', []) if source.get('host') == 'local'}
         for name, stamp in paths.items():
@@ -1639,7 +1777,7 @@ class HistoryCommand:
                                      if association_matches(dict(workspace=payload.get('cwd', '')), self.cfg, alias) is not None), None)
             try:
                 value = (compressed_metadata(known.get(name.removesuffix('.zst'), {}), path)
-                         if path.suffix == '.zst' else None) or self.store.scan(path, agent, metadata_only=True)
+                         if path.suffix == '.zst' and agent == 'codex' else None) or self.store.scan(path, agent, metadata_only=True)
             except (HistoryError, OSError):
                 continue
             if not value.get('sid'):
@@ -1649,7 +1787,9 @@ class HistoryCommand:
                                  if any(association_matches(a, self.cfg, alias) is not None for a in value.get('associations', []))), None)
             if not identity:
                 continue
-            value.pop('_scan', None)
+            scan = value.pop('_scan', {})
+            if evidence := scan.get('worker') or scan.get('tasks'):
+                delegations[name] = [value['sid'], evidence]
             value.update(repo=identity, archived=archived)
             value['associations'] = [{**a, 'host': 'local', 'slot': a.get('slot') or recorded_slot(a['workspace'])}
                                      for a in value.get('associations', [])]
@@ -1700,6 +1840,7 @@ class HistoryCommand:
                               if source.get('host') == 'local' and source.get('path') in paths]
             row.pop('owners', None)
             row.pop('display', None)
+            row.pop('worker_parent', None)
             if not row['sources'] or not row['associations']:
                 continue
             source = max(row['sources'], key=lambda value: (value.get('updated', 0), value.get('size', 0)))
@@ -1707,10 +1848,15 @@ class HistoryCommand:
                 row['priority'] = True
             else:
                 row.pop('priority', None)
-            repositories.setdefault(row['repo'], dict(repo=row['repo'], alias=row['repo'], path=''))
             rows.append(row)
+        manifest = dict(files=paths, index=indexed, delegations=delegations)
+        if getattr(self, 'reconcile_repositories', False):
+            self.refresh_rename_proofs(rows)
+        rows = project_conversations(rows, self.store.directory, manifest)
+        for row in rows:
+            repositories.setdefault(row['repo'], dict(repo=row['repo'], alias=row['repo'], path=''))
         if self.catalog_changed_paths or not old:
-            _CACHE_REQUEST('artifact', {'key': key, 'value': {'files': paths, 'index': indexed}})
+            _CACHE_REQUEST('artifact', {'key': key, 'value': manifest})
         return dict(version=1, repositories=list(repositories.values()), conversations=rows)
 
     def import_catalog(self, payload, host):
@@ -1742,6 +1888,7 @@ class HistoryCommand:
             row.pop('owners', None)
             row.pop('display', None)
             row.pop('work_in_progress', None)
+            row.pop('worker_parent', None)
             for field in ('associations', 'sources'):
                 if any(value.get('host') != 'local' for value in row.get(field, [])):
                     raise HistoryError('remote catalog contains imported evidence')
