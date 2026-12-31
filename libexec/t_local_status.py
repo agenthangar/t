@@ -286,8 +286,10 @@ def install(socket, session, folder=None, migrate_only=False):
 def _response_media(value):
     """Build a single Content-Type from known inference formats, never raw header text."""
     name, separator, parameters = value.lower().partition(';')
-    if separator and not re.fullmatch(r'[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8")[ \t]*', parameters):
-        return None
+    if separator:
+        key, _, charset = parameters.partition('=')
+        if key.strip(' \t') != 'charset' or charset.strip(' \t') not in ('utf-8', '"utf-8"'):
+            return None
     for media in ('application/json', 'application/problem+json', 'application/x-ndjson',
                   'application/ndjson', 'text/event-stream', 'text/plain'):
         if name.strip(' \t') == media:
