@@ -94,3 +94,17 @@ the shared smoke checks. Try a disposable workspace with the
 [Docker playground](docs/playground.md).
 
 [MIT License](LICENSE)
+
+## Local AI usage
+
+Run `ai-usage` for a snapshot or `ai-usage --watch` to refresh every five seconds.
+Use ↑ ↓ to inspect a session, p to cycle providers, Esc to reset and q to quit.
+The standalone tool reads local Codex and Claude Code logs and the OpenCode
+database (including OpenRouter). It makes no network requests.
+
+Each rolling 15m, 60m, 4h and 24h column separates uncached input (including
+cache writes), cached reads and output. USD and credit rows use recorded amounts
+only. Missing or incomplete charges are unavailable. OpenAI account net use is
+the first observed balance minus the last within the window, across sessions.
+Sampling gaps, top-ups and account switches can affect this number. The balance
+is the latest observation in 24h. No account change is assigned to a session.

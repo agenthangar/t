@@ -936,9 +936,19 @@ def check_help_style(module, parser, contract):
 def check_standalone_commands(contract, root=ROOT):
     """Companion executables are inventoried without becoming t parser routes."""
     entries = contract.get("standalone_commands", {})
-    if set(entries) != {"nosleep"}:
-        return ["standalone inventory must classify nosleep"]
+    if set(entries) != {"nosleep", "ai-usage"}:
+        return ["standalone inventory must classify nosleep and ai-usage"]
     errors = []
+    companion = entries["ai-usage"].get("modes", {})
+    for name, args in {"default": [], "help": ["--help"], "watch": ["--watch"], "redirected": ["--watch"]}.items():
+        mode = companion.get(name, {})
+        if (mode.get("argv") != ["ai-usage", *args] or mode.get("read_only") is not True
+                or mode.get("patterns") != ["detail"] or not mode.get("tests")):
+            errors.append(f"ai-usage {name} must preserve the read-only report")
+        for reference in mode.get("tests", []):
+            errors.extend(_check_test_reference(reference, root))
+    if not (root / "bin/ai-usage").is_file():
+        errors.append("missing ai-usage companion")
     entry = entries["nosleep"]
     modes = entry.get("modes", {})
     expected = {"default": ["nosleep"], "help": ["nosleep", "--help"],

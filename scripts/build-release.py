@@ -15,7 +15,7 @@ BETA_FILES = {"bin/t-beta", "docs/beta.md"}
 EXACT = {
     ".t-install-version", "install.sh", "t.plugin.zsh", "local.zsh.example",
     "LICENSE", "README.md", "docs/guide.md", "docs/nosleep.md",
-    "bin/t", "bin/nosleep", "bin/t-session-start", "bin/t-workflow-hook", "bin/claude-stamp-tmux", "bin/cursor-beam",
+    "bin/t", "bin/ai-usage", "bin/nosleep", "bin/t-session-start", "bin/t-workflow-hook", "bin/claude-stamp-tmux", "bin/cursor-beam",
     "claude/settings.json.example", "claude/commands/tpush.md",
     "claude/commands/tpop.md", "codex/prompts/tpush.md",
     "codex/prompts/tpop.md", "scripts/install-release.py", "ui/fzf.sh",
