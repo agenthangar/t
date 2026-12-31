@@ -53,6 +53,8 @@ def test_session_watch_never_uses_prompt_as_title(t_mod, capsys, monkeypatch, tm
     assert 'PRIVATE' not in capsys.readouterr().out
     item['title'] = 'PRIVATE diagnostic…'
     assert watch['session_title'](item) == 'Untitled session'
+    item.update(title='Later request...', last_prompts=['Later request: please check the output'])
+    assert watch['session_title'](item) == 'Untitled session'
     item['title'] = 'Review pipeline'
     assert watch['session_title'](item) == 'Review pipeline'
 
@@ -208,6 +210,37 @@ def test_worker_already_busy_when_followup_starts(reply_start):
         assert watch['timing'](db, 's', '/work', 20)[2] == {'Tools': 10000}
 
 
+@pytest.mark.parametrize('kind', ['Inference', 'Tools'])
+def test_worker_restart_preserves_overlapping_history(kind):
+    with sqlite3.connect(':memory:') as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,time_busy,time_idle,parent_id);
+            INSERT INTO session_v2 VALUES('s','/work',10000,9000,NULL);
+            INSERT INTO session_v2 VALUES('worker','/work',7000,12000,'s');
+            CREATE TABLE session_message(session_id,type,time_created,seq,data);
+            CREATE TABLE session_part(session_id,type,time_created,data);
+            INSERT INTO session_part VALUES('s','tool',10000,'{"name":"wait_task","state":{"status":"running"},"time":{"ran":10000}}');
+        """)
+        def work(start, end):
+            if kind == 'Inference':
+                msg = dict(model=dict(id='nano'), time=dict(completed=end), tokens=dict(output=25))
+                db.execute("INSERT INTO session_message VALUES('worker','assistant',?,?,?)",
+                           (start, start, json.dumps(msg)))
+            else:
+                tool = dict(name='read', time=dict(ran=start, completed=end), state=dict(status='completed'))
+                db.execute("INSERT INTO session_part VALUES('worker','tool',?,?)", (start, json.dumps(tool)))
+        work(7000, 12000)
+        assert watch['timing'](db, 's', '/work', 15)[2] == {kind: 2000, 'Dependencies': 3000}
+        db.execute("UPDATE session_v2 SET time_busy=15000,time_idle=18000 WHERE id='worker'")
+        work(15000, 18000)
+        turn = {}
+        assert watch['timing'](db, 's', '/work', 20, turn=turn)[2] == {kind: 5000, 'Dependencies': 5000}
+        assert turn['action_seconds'] == 2
+        if kind == 'Inference':
+            group, = turn['contributors']
+            assert (group['ms'], group['replies'], group['output']) == (5000, 1, 25)
+
+
 def test_metal_measurement_distinguishes_sleep_host_and_zero(t_mod):
     device = dict(kind='device', name='MTL0', model=49*2**30, context=2**30, compute=2**29)
     memory = dict(status='measured', effective=dict(devices=[device, dict(device, kind='host', name='Host')]))
@@ -341,6 +374,12 @@ def test_receipt_summary_requires_submission_proof_and_complete_log(t_mod, tmp_p
         db.commit()
         assert not watch['run_title'](job)
         db.execute('DELETE FROM session_message')
+        db.executemany("INSERT INTO session_message VALUES('s','user',?,?)",
+                       [(n, json.dumps(dict(text='Unrelated message'))) for n in range(3)])
+        db.execute("""INSERT INTO session_message VALUES('s','user',4,'{"text":"Recover a worktree following a restart"}')""")
+        db.commit()
+        assert not watch['run_title'](job)
+        db.execute('DELETE FROM session_message')
         add('x', command, 'Run: '+key)
         assert not watch['run_title'](job)
     target['result']['log_bytes'] = log.stat().st_size
@@ -423,6 +462,25 @@ def test_foreground_vs_background_wait():
             assert totals['Dependencies'] == (0 if background else 8000)
 
 
+def test_background_watcher_is_an_observation_not_a_wait():
+    with sqlite3.connect(':memory:') as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,time_busy,time_idle);
+            INSERT INTO session_v2 VALUES('s','/work',1000,NULL);
+            CREATE TABLE session_message(session_id,type,time_created,seq,data);
+            CREATE TABLE session_part(session_id,type,time_created,data);
+        """)
+        cmd = 't runners runs watch 11111111-2222-4333-8444-555555555555'
+        tool = dict(name='shell', time=dict(ran=1000), state=dict(status='running',
+                    input=dict(command=cmd, background=True)))
+        db.execute("INSERT INTO session_part VALUES('s','tool',1000,?)", (json.dumps(tool),))
+        turn = {}
+        phase, _, totals, _, events, _ = watch['timing'](db, 's', '/work', 5, turn=turn)
+        assert totals == {'Tools': 4000} and not turn['waits']
+        assert '11111111' in turn['action'] and 'Observing' in turn['action']
+        assert 'Waiting' not in str((phase, events))
+
+
 def test_current_capacity_wait_agrees_with_exclusive_time(t_mod):
     job = '11111111-2222-4333-8444-555555555555'
     target = dict(status='queued', observed_at=61, scheduler=dict(wait_seconds=60))
@@ -466,6 +524,15 @@ def test_current_capacity_wait_agrees_with_exclusive_time(t_mod):
         assert totals == {'Inference': 79000, 'Dependencies': 11000}
         db.execute('DELETE FROM session_message')
         assert sample(110)[0] == 'waiting: dependencies'  # no fresh queue observation
+        def unreadable(_):
+            raise OSError('missing receipt')
+        for read in (lambda _: None, unreadable):
+            lost = {}
+            phase, _, totals, *_ = watch['timing'](db, 's', '/work', 64, dict(runner, _summary=read), history, turn=lost)
+            assert totals == {'Resources': 60000, 'Dependencies': 3000}
+            assert phase == 'waiting: dependencies' and 'queue_observation' not in lost
+            assert 'Runner capacity · Studio · 11111111' in lost['waits']
+            assert lost['action_seconds'] == 63
         target.update(status='running', observed_at=64)
         after = sample(64)
         assert after[0] == 'waiting: dependencies'
@@ -556,6 +623,34 @@ def test_slow_receipts_and_compact_queue_retain_job_identity(t_mod, tmp_path):
     detail = '\n'.join(view.body(item, 29))
     assert '12345671' in detail and '12345672' in detail and 'wait 38s' in detail
     assert 'last seen running' in detail and 'test_fairness.py' in detail
+
+
+@pytest.mark.parametrize('width', [32, 120])
+def test_short_runner_keeps_suites_and_latest_result_when_a_receipt_goes_stale(t_mod, width):
+    now = time.time()
+    job = watch['Job']('studio', '12345678', 'long-checkout-7 · Design adherence', 'running',
+                       now-75, now, dict(wait_seconds=32), None, now+300, ('ssh', 'host'))
+    done = job._replace(id='abcd1234', label='long-checkout-7 · Pre-push smoke suite',
+                        state='succeeded', execute=21, total=45)
+    queued = [job._replace(id='0000000'+str(i), state='queued', label='long-checkout-7 · CLI lint') for i in range(2)]
+    item = watch['row']('studio', 'Studio', 'running', '')
+    item.update(jobs=[job, *queued], queued=2, recent=[done], evidence={done.id: ('', '39 passed')})
+    view = dashboard['View']('runners', vars(t_mod), False)
+    for older in ([], [job._replace(id='00001111', state='unknown')]):
+        item['unconfirmed'] = older
+        view.update([item, watch['row']('mini', 'Mini', 'idle', '')], now)
+        text = screen(view, width, 12)
+        assert 'Design' in next(row for row in text.splitlines() if '12345678' in row)
+        assert 'CLI' in next(row for row in text.splitlines() if '00000000' in row)
+        row = next(row for row in text.splitlines() if 'abcd1234' in row)
+        assert 'smoke' in row.lower() and '00:21' in row and '✓' in row
+        if width == 120:
+            assert '39 passed' in row
+        if older:
+            assert 'UNCONFIRMED' in text
+    item['jobs'] = [job._replace(state='uploading', label='long-checkout-7 · Python wrapper · native')]
+    text = screen(view, width, 12).lower()
+    assert 'uploading' in text and 'native' in text and 'total ' in text
 
 
 def test_runner_receipts_match_destination_and_keep_host_queue(t_mod, monkeypatch, tmp_path):
@@ -838,8 +933,13 @@ def test_background_activity_filters_provider_and_private_content(tmp_path):
     assert 'Pending' in task['operation'] and 'check.py' in task['operation'] and task['phase_seconds'] is None
     assert 'Reading check.py' not in str(task)
     with sqlite3.connect(path) as db:
-        db.execute("UPDATE session_v2 SET title='PRIVATE prompt',time_idle=9000")
-        db.execute("""INSERT INTO session_message VALUES (5,'s','user',0,0,'{"text":"PRIVATE prompt"}')""")
+        db.execute("UPDATE session_v2 SET title='PRIVATE prompt...',time_idle=9000")
+        db.executemany("""INSERT INTO session_message VALUES (?,'s','user',?,0,'{"text":"Earlier message"}')""",
+                       [(n, n) for n in (3, 4, 5)])
+        db.execute("""INSERT INTO session_message VALUES (6,'s','user',6,0,'{"text":"PRIVATE prompt: review this"}')""")
+        turn = {}
+        watch['timing'](db, 's', '/tmp/app', 10, turn=turn)
+        assert turn['work'] == 'Untitled session'
     finished, = activity['tasks'](path, ['device'], 10)
     assert finished['title'] == 'Untitled session' and 'PRIVATE' not in str(finished)
 

@@ -157,7 +157,7 @@ def clean(text):
 def prompt_copy(title, prompt):
     """A prompt prefix is still private, including text before punctuation."""
     text = clean(prompt)
-    prefix = title.rstrip('…').rstrip()
+    prefix = title.rstrip('….').rstrip()
     return bool(text and prefix and (text.startswith(prefix) or title.startswith(text)))
 
 
@@ -166,10 +166,10 @@ def native_title(db, sid, name, prompts=()):
     title = clean(name)
     if not title or title == 'New session' or any(prompt_copy(title, p) for p in prompts):
         return ''
-    first = db.execute("""SELECT prompt_copy(?, substr(json_extract(data,'$.text'),1,1024))
-                          FROM session_message WHERE session_id=? AND type='user'
-                          ORDER BY seq LIMIT 3""", (title, sid))
-    return '' if any(row[0] for row in first) else title
+    copied = db.execute("""SELECT 1 FROM session_message WHERE session_id=? AND type='user'
+                           AND prompt_copy(?, substr(json_extract(data,'$.text'),1,1024)) LIMIT 1""",
+                        (sid, title)).fetchone()
+    return '' if copied else title
 
 
 def source_name(value):
@@ -233,7 +233,7 @@ def shell_operation(command):
     return None
 
 
-def tool_activity(name, status, code, command, path):
+def tool_activity(name, status, code, command, path, background=False):
     """Generate only evidence-backed display labels; omit opaque successful calls."""
     op = shell_operation(command) if name == 'shell' else {
         'read': ('file', source_name(path) or 'a file'), 'patch': ('edit', 'files'),
@@ -248,11 +248,14 @@ def tool_activity(name, status, code, command, path):
     if not op:
         return 'Command failed' if failed and name == 'shell' else None
     action, target = op
+    if action == 'watch' and background:
+        action = 'observe'
     current, past = {
         'file': ('Reading', 'Read'), 'search': ('Searching', 'Searched'),
         'diff': ('Comparing', 'Compared'), 'status': ('Checking', 'Checked'),
         'run': ('Running', 'Ran'), 'edit': ('Editing', 'Edited'),
         'ask': ('Waiting for', 'Requested'), 'watch': ('Waiting for', 'Waited for'),
+        'observe': ('Observing', 'Observed'),
         'delegate': ('Starting', 'Started'),
     }[action]
     if status == 'cancelled':
@@ -266,11 +269,12 @@ def tool_activity(name, status, code, command, path):
 # Only this local SQL projection sees command arguments. Never retain them in
 # the snapshot, event timeline, JSON output or logs.
 def activity_query(db, prefix=''):
-    db.create_function('tool_activity', 5, tool_activity)
+    db.create_function('tool_activity', 6, tool_activity)
     return f"""tool_activity(json_extract({prefix}data,'$.name'),json_extract({prefix}data,'$.state.status'),
         json_extract({prefix}data,'$.state.metadata.exit'),
         substr(json_extract({prefix}data,'$.state.input.command'),1,2049),
-        substr(json_extract({prefix}data,'$.state.input.path'),1,1024))"""
+        substr(json_extract({prefix}data,'$.state.input.path'),1,1024),
+        json_extract({prefix}data,'$.state.input.background'))"""
 
 
 def tasks(path, providers, now):

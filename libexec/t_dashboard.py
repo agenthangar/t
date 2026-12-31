@@ -592,6 +592,29 @@ class View:
                                 + int(room >= 19) + 5*int(room >= 21) + int(room >= 24))
             yield from self.model_events(r, w, remaining, by_session)
 
+    def runner_label(self, job, width, *, with_id=False):
+        """Protect the operation and short ID before spending space on a checkout."""
+        suffix = ' '+job.id[:8] if with_id else ''
+        space = max(0, width-len(suffix))
+        if self.width(job.label) <= space:
+            return job.label+suffix
+        checkout, sep, suite = job.label.partition(' · ')
+        if not sep:
+            suite = checkout
+        short = {'Pre-push smoke suite': 'Smoke', 'Design adherence': 'Design',
+                 'Recovery and session discovery': 'Recovery', 'Selected tests': 'Tests',
+                 'Watch dashboards and packaging': 'Watches', 'Watch dashboards': 'Watches',
+                 'Python, shell and CLI checks': 'Checks', 'Python compilation': 'Compile',
+                 'Python command': 'Python', 'Progress lint': 'Lint'}.get(suite, suite)
+        if short.startswith('test_'):
+            short = short.removeprefix('test_').removesuffix('.py')
+        elif short.startswith('Python wrapper · '):
+            short = short.rpartition(' · ')[2].capitalize()
+        for label in (checkout+' · '+short, suite):
+            if self.width(label) <= space:
+                return label+suffix
+        return self.clip(short, space)+suffix
+
     def runner_body(self, r, w, room, *, compact_capacity=False):
         short = room < 12
         jobs = r.get('jobs', [])
@@ -609,26 +632,31 @@ class View:
         if label and sample and w >= 36:
             label += ' on host'
         heading = 'ACTIVE JOBS · '+r['name'] if w >= 53 else 'ACTIVE JOBS'
+        stage_in_heading = room < 9 and w < 40 and active and active[0].state != 'running'
+        if stage_in_heading:
+            heading = active[0].state.upper()
         yield self.pair(heading, label, w, 'heading')
         if not active:
             yield self.paint('hint', 'No matching running jobs' if sample.get('used') else 'No confirmed active jobs')
         for j in active[:1 if short else 3]:
-            stage = '' if j.state == 'running' else j.state.capitalize()+' · '
-            label = f'{j.id[:8]} · {stage}{j.label}'
+            stage = '' if stage_in_heading or j.state == 'running' else j.state.capitalize()+' · '
+            total = 'Total '+clock(self.as_of()-j.created)
+            width = w-len(total)-len(stage)-1
             if room >= 15 and w >= 50:
-                yield self.pair(stage+j.label, 'Total '+clock(self.as_of()-j.created), w, 'bold')
+                yield self.pair(stage+self.runner_label(j, width), total, w, 'bold')
                 weight = j.scheduler.get('weight')
                 note = f'{j.id[:8]} · {j.state.capitalize()}'
                 if weight:
                     note += f' · {weight} slots'
                 yield self.paint('hint', self.clip(note + (' · '+j.scope if j.scope else ''), w))
             elif w < 48 and room >= 9:
-                yield self.pair(stage+j.label, 'Total '+clock(self.as_of()-j.created), w, 'bold')
+                yield self.pair(stage+self.runner_label(j, width), total, w, 'bold')
                 yield self.paint('hint', self.clip(f'{j.id[:8]} · {j.state.capitalize()}', w))
             else:
+                label = stage+self.runner_label(j, width, with_id=True)
                 if j.scope and self.width(label)+self.width(j.scope)+17 <= w:
                     label += ' · '+j.scope
-                yield self.pair(label, 'Total '+clock(self.as_of()-j.created), w, 'bold')
+                yield self.pair(label, total, w, 'bold')
         yield ''
         if room < 9 and r.get('recent'):
             pass  # Keep job identity and results ahead of the capacity meter.
@@ -657,8 +685,8 @@ class View:
                     weight = j.scheduler.get('weight')
                     yield self.pair(j.label, f'Needs {weight} slots' if weight else '', w, 'action', 'hint')
                 continue
-            wait = clock(j.scheduler.get('wait_seconds'))
-            yield self.pair(f'{j.id[:8]} · {j.label}', ('Queued ' if w >= 48 else '')+wait, w)
+            wait = ('Queued ' if w >= 48 else '')+clock(j.scheduler.get('wait_seconds'))
+            yield self.pair(self.runner_label(j, w-len(wait)-1, with_id=True), wait, w)
             if j.scheduler.get('position') and not short and w >= 48:
                 reason = f"Queue #{j.scheduler['position']} · needs {j.scheduler.get('weight', '—')} slots"
                 yield self.paint('hint', self.clip(reason, w))
@@ -666,7 +694,10 @@ class View:
             yield self.paint('hint', 'None' if sample.get('queued') == 0 else 'No queue details')
         if older:
             yield self.pair('UNCONFIRMED', str(len(older)), w, 'warning', 'hint')
-            for j in older[:2]:
+            # Keep a visible warning, but let Enter carry individual stale
+            # receipts when they would displace the latest completed result.
+            limit = 0 if compact_capacity and room < 11 else 2
+            for j in older[:limit]:
                 last = j.state.replace('_', ' ')
                 age = activity['duration'](time.time()-j.observed)+' ago'
                 yield self.pair(f'{j.id[:8]} · {last}', age if short else 'Seen '+age, w, 'warning')
@@ -695,20 +726,16 @@ class View:
                 result = ' · '.join(filter(None, (j.state.replace('_', ' ').capitalize(), result)))
             times = clock(j.execute) + (' · '+clock(j.total) if wide else '')
             if height == 1:
-                line = j.id[:8]+' · '+j.label
+                line = self.runner_label(j, w-len(times)-3, with_id=True)
                 if result and self.width(line+' · '+result)+len(times)+4 <= w:
                     line += ' · '+result
                 yield mark + self.pair(line, times, w-2)
                 continue
-            primary = j.label
-            if not wide:
-                primary = primary.replace('Python, shell and CLI checks', 'Python, shell + CLI').replace(
-                    'Recovery and session discovery', 'Recovery + discovery').replace('Pre-push smoke suite', 'Smoke suite')
             width = w-4-len(times)
             summary = self.clip(result, max(0, width-21)) if wide else ''
             if summary:
                 width -= self.width(summary)+3
-            text = self.clip(primary, width)
+            text = self.runner_label(j, width)
             line = self.paint('bold', text)
             if summary:
                 line += ' · '+self.paint(role, summary)

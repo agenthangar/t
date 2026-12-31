@@ -2111,7 +2111,9 @@ distinguish jobs with the same test name across checkouts. Receipts from a
 previous destination stay separate when a target name is reused. **Run** is
 measured execution time. **Total** includes setup, placement and queue time.
 Enter separates **Job age** from the measured **Queue wait** and host state.
-**Recent activity** identifies recognized suites and test scope. Two pytest
+**Recent activity** identifies recognized suites and test scope. At narrow
+widths the suite name and short ID take priority; Enter shows the checkout
+and individual unconfirmed receipts. Two pytest
 summaries appear as, for example, **73 + 115 passed**. Test selections can
 produce multiple cases. Job status comes from the receipt, even if an earlier
 batch passed. Counts are omitted for missing, truncated or oversized logs.
@@ -2132,7 +2134,8 @@ foreground runner start or watch can block the session. A matching queue
 observation identifies the part spent waiting for capacity. **Queued on** shows
 the time of that observation. The action timer covers the uninterrupted wait
 for the job, including time between queue updates. The watch retains measured
-queue intervals when the job starts. Concurrent waits share one interval, and
+queue intervals when the job starts or its receipt becomes unavailable.
+Concurrent waits share one interval, and
 time with active inference or other tools is excluded. Background observers
 do not count as waits. Gaps without timing evidence stay unattributed. Other clients
 show discovery state when timing is unavailable. Untitled sessions use a

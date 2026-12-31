@@ -458,10 +458,16 @@ def queue_span(runner, job_id, history, info):
     """Only a timestamped, single-target queue observation localizes a resource wait."""
     if not runner or not JOB_ID.fullmatch(job_id):
         return
+    # Retain the identity behind the measurement, never an old live status.
+    previous = None
+    if history is not None and job_id in history:
+        span, identity = history[job_id]
+        info.update(identity)
+        previous = (*span, False)
     try:
         receipt = runner['_summary'](runner['_job_dir'](job_id) / 'receipt.json')
         if not receipt or receipt['id'] != job_id or len(receipt['targets']) != 1:
-            return
+            return previous
         (name, target), = receipt['targets'].items()
         info['host'] = host_label(name)
         info['state'] = clean(target.get('status'))
@@ -480,16 +486,15 @@ def queue_span(runner, job_id, history, info):
             end = target['observed_at'] * 1000
             span = end - target['scheduler']['wait_seconds']*1000, end
             if history is not None:
-                history[job_id] = span
+                history[job_id] = span, {k: info[k] for k in ('host', 'weight', 'suite') if k in info}
                 if len(history) > 512:
                     history.pop(next(iter(history)))
             return *span, True
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
         pass
     # A running receipt's observed_at is a heartbeat, not admission time.
     # Reuse only an interval actually observed while this job was queued.
-    if history is not None and job_id in history:
-        return *history[job_id], False
+    return previous
 
 
 def runner_wait(command, background, result):
@@ -570,15 +575,22 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, pro
     # A worker can still be in an earlier turn when its parent follows up.
     # Include intersecting work, clipping wall time at both parent boundaries.
     participants = {sid: ('Lead', '', live, start)}
-    earliest = start
     if 'parent_id' in columns:
         for child, task, busy, stopped in db.execute(f"""
                 SELECT id,{title},time_busy,time_idle FROM session_v2
                 WHERE parent_id=? AND (time_busy>coalesce(time_idle,0) OR time_idle>=?)""", (sid, start)):
-            earliest = min(earliest, busy or start)
             participants[child] = ('Worker', inference['native_title'](db, child, task),
                                    (busy or 0) > (stopped or 0), busy or start)
-    slots = ','.join('?' for _ in participants)
+    # time_busy identifies only the latest turn. A completed response or tool
+    # from a previous worker turn can still straddle the lead's starting time.
+    window = 'session_id=? AND time_created BETWEEN ? AND ?'
+    params = (sid, start, end)
+    workers = list(participants)[1:]
+    if workers:
+        slots = ','.join('?' for _ in workers)
+        window += f""" OR (session_id IN ({slots}) AND time_created<=?
+                    AND (time_created>=? OR coalesce(json_extract(data,'$.time.completed'),?)>?))"""
+        params += (*workers, end, start, end, start)
     spans, events, outputs = [], [], []
     ongoing, models, counts, waits, runs, shells = {}, {}, Counter(), Counter(), {}, Counter()
     for owner, a, first, streamed, done, provider, model, variant, inp, output in db.execute(f"""
@@ -586,8 +598,8 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, pro
                json_extract(data,'$.time.completed'),json_extract(data,'$.model.providerID'),
                json_extract(data,'$.model.id'),json_extract(data,'$.model.variant'),
                json_extract(data,'$.tokens.input'),json_extract(data,'$.tokens.output') FROM session_message
-        WHERE session_id IN ({slots}) AND type='assistant' AND time_created BETWEEN ? AND ?
-        ORDER BY time_created,seq""", (*participants, earliest, end)):
+        WHERE type='assistant' AND ({window})
+        ORDER BY time_created,seq""", params):
         role, task, busy, since = participants[owner]
         running = busy and a >= since and not streamed and not done
         if a < start and (owner == sid or (streamed or done or (end if running else 0)) <= start):
@@ -627,8 +639,8 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, pro
                CASE WHEN json_extract(data,'$.name')='wait_task' THEN json_extract(data,'$.state.input.task_id') END,
                CASE WHEN json_extract(data,'$.name')='shell'
                     THEN shell_category(substr(json_extract(data,'$.state.input.command'),1,64)) END
-        FROM session_part WHERE session_id IN ({slots}) AND type='tool' AND time_created BETWEEN ? AND ?
-        ORDER BY time_created DESC""", (*participants, earliest, end)):
+        FROM session_part WHERE type='tool' AND ({window})
+        ORDER BY time_created DESC""", params):
         if not a or a > end:
             continue
         running = participants[owner][2] and a >= participants[owner][3] and status == 'running' and not b
@@ -726,6 +738,11 @@ def session_title(s):
     prompts = s.get('first_prompts')
     if not isinstance(prompts, list) or s.get('agent') == 'aider' or title == 'New session':
         return 'Untitled session'
+    prompts = prompts + (s.get('last_prompts') or [])
+    # Discovery carries only the first/last three messages. When the middle
+    # is missing, defer OpenCode titles to the complete native comparison.
+    if s.get('agent') == 'opencode' and (s.get('prompts_total') or 0) > len(prompts):
+        return 'Untitled session'
     for prompt in prompts:
         if inference['prompt_copy'](title, prompt.get('text') if isinstance(prompt, dict) else prompt):
             return 'Untitled session'
@@ -767,7 +784,8 @@ def sessions(cfg, api, ctx, cache):
             try:
                 with closing(sqlite3.connect(path.as_uri()+'?mode=ro', uri=True, timeout=.1)) as db:
                     db.execute('PRAGMA trusted_schema=OFF')
-                    prompts = [p.get('text') if isinstance(p, dict) else p for p in s.get('first_prompts') or ()]
+                    prompts = [p.get('text') if isinstance(p, dict) else p
+                               for field in ('first_prompts', 'last_prompts') for p in s.get(field) or ()]
                     sample = timing(db, native_id(s), s['cwd'], time.time(), runner,
                                     cache.setdefault('queue_history', {}), turn=item, prompts=prompts)
             except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, IndexError):
