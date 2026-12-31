@@ -11,6 +11,7 @@ from botocore.exceptions import ClientError
 
 DAY = 24 * 3600
 BOOT_LIMIT = 3600
+BOOT_BUDGET = 25 * 60
 # Stop admitting work at 24h. Allow the maximum queue (1h), job (6h)
 # and transfer/collection margin before enforcing retirement without SSH.
 DRAIN = 8 * 3600
@@ -18,15 +19,18 @@ RELEASED = ('released', 'released-permanent-failure')
 REFUSALS = ('UnauthorizedOperation', 'HostLimitExceeded', 'InvalidQuantity', 'InsufficientHostCapacity',
             'InsufficientInstanceCapacity', 'InvalidHostConfiguration', 'UnsupportedHostConfiguration',
             'Unsupported', 'UnsupportedOperation', 'InvalidParameterValue', 'InvalidParameterCombination',
-            'InvalidInstanceType', 'InvalidAvailabilityZone', 'OptInRequired', 'AccountBlocked')
+            'InvalidInstanceType', 'InvalidAvailabilityZone', 'OptInRequired', 'AccountBlocked',
+            'Blocked', 'PendingVerification', 'RequestLimitExceeded')
 
 
 def eligible(event, now):
-    if not isinstance(event, dict) or set(event) != {
-            'action', 'reason', 'run', 'snapshot', 'checked', 'deadline', 'weight', 'age', 'config',
+    if not isinstance(event, dict) or set(event) - {'verifiedKey'} != {
+            'action', 'reason', 'run', 'snapshot', 'checked', 'deadline', 'weight', 'age', 'config', 'device',
             'dedicatedHost', 'instance'}:
         return False
     if (event['action'] != 'test' or event['config'] != os.environ['CONFIG']
+            or event['device'] != os.environ['DEVICE']
+            or bool(event['instance']) != ('verifiedKey' in event)
             or event['reason'] not in ('macos-required', 'overflow')
             or event['dedicatedHost'] != '' and not re.fullmatch('h-[0-9a-f]{17}', str(event['dedicatedHost']))
             or event['instance'] != '' and (not event['dedicatedHost']
@@ -74,7 +78,7 @@ def forget_released(table, lease):
         guard = dict(ConditionExpression='#token = :token AND attribute_not_exists(#removing)',
                      ExpressionAttributeNames={'#token': 'Token', '#removing': 'Removing'},
                      ExpressionAttributeValues={':token': lease['Token']})
-        if lease.get('Attempted') and not (lease.get('Ready') or lease.get('Booted')):
+        if lease.get('Attempted') and not lease.get('Ready'):
             # Don't charge for another day of the same broken configuration.
             table.put_item(Item=dict(key, Blocked=True), **guard)
         else:
@@ -149,7 +153,7 @@ def allocate(ec2, table, pool, event):
     table.put_item(Item=lease, ConditionExpression='attribute_not_exists(#pool)',
                    ExpressionAttributeNames={'#pool': 'Pool'})
     now = int(time.time())
-    if not eligible(event, now) or event['deadline'] - now < 1200:
+    if not eligible(event, now) or event['deadline'] - now < BOOT_BUDGET:
         table.delete_item(Key=key)
         return {'state': 'stale'}
     try:
@@ -242,12 +246,17 @@ def dispatch(event):
                 # Before the first upload, durably pin the verified key. A
                 # missing or overwritten SSM parameter must never make the
                 # sweeper terminate an admitted (possibly busy) runner.
-                if not test or (event['dedicatedHost'], event['instance']) != (host_id, worker['InstanceId']):
-                    return dict(result, state='running', pinRequired=True)
+                if (not test or (event['dedicatedHost'], event['instance']) != (host_id, worker['InstanceId'])
+                        or event.get('verifiedKey') != public):
+                    return dict(result, state='running', pinRequired=True, probeKey=public)
                 if not eligible(event, int(time.time())):
                     return {'state': 'stale'}
                 table.put_item(Item=dict(lease, Host=host_id, Instance=worker['InstanceId'], Ready=public))
                 return dict(result, state='running', hostKey=public)
+            if lease.get('Booted'):
+                # One Session Manager outage is not a failed boot. Keep the
+                # worker until it reconnects or its admission window closes.
+                return dict(result, state='running')
         if (age < DAY and not lease.get('Retiring') and state in ('pending', 'running')
                 and now - worker['LaunchTime'].timestamp() < BOOT_LIMIT):
             return dict(result, state=state)
@@ -270,6 +279,8 @@ def dispatch(event):
         return dict(result, state='retiring')
     if host['State'] != 'available' or host['Instances']:
         return dict(result, state='allocating')
+    if DAY - age < BOOT_BUDGET:
+        return dict(result, state='retiring')
     if lease.get('Retiring'):
         if lease.get('Retry'):
             return dict(result, state='refused', code='BootAttemptsExhausted')

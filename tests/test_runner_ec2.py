@@ -749,6 +749,9 @@ def test_managed_snapshot_checks_the_upload_boundary(tmp_path, monkeypatch, boun
             return ''
         assert argv[0] == 'ssh' and argv[-2] == 'tjob@' + INSTANCE
         command = argv[-1]
+        if 'id -un' in command:
+            assert spec is MAC and not transfers
+            return 'tjob\nDarwin\narm64\n'
         sessions.append(command)
         if 'uname -s' in command:
             if boundary == 'cancelled':
@@ -759,6 +762,8 @@ def test_managed_snapshot_checks_the_upload_boundary(tmp_path, monkeypatch, boun
         return 'result.json\n' if 'python3 -c' in command else ''
 
     monkeypatch.setitem(aws['invoke'].__globals__, 'cli', cli)
+    monkeypatch.setitem(aws['invoke'].__globals__, 'public_key', lambda: KEY)
+    monkeypatch.setitem(aws['invoke'].__globals__, 'shutil', SimpleNamespace(which=lambda _: True))
     monkeypatch.setitem(globals_, '_run', transport)
     targets = {key: dict(provider='ssh', host=key, os='macos', arch='arm64') for key in ('studio', 'mini')}
     targets['ec2'] = spec.copy()

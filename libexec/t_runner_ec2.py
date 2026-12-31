@@ -316,6 +316,14 @@ def verify_operator(spec):
     expected = f"arn:aws:sts::{spec['account']}:assumed-role/{spec['role']}/"
     if identity.get('Account') != spec['account'] or not identity.get('Arn', '').startswith(expected):
         raise Unavailable('The operator profile does not match the reviewed account and role.')
+    if spec.get('os') == 'macos':
+        for tool_name in ('session-manager-plugin', 'ssh', 'scp', 'ssh-keygen'):
+            if not shutil.which(tool_name):
+                raise Unavailable(f'Missing {tool_name} for managed Mac SSH.')
+        try:
+            return hashlib.sha256(public_key().encode()).hexdigest()
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise Unavailable('Check the dedicated runner SSH identity before using EC2 Mac.') from exc
 
 
 def configure_access(plan):
@@ -485,7 +493,8 @@ def capacity_template(plan):
     prefix = 'ec2-mac' if mac else 'ec2'
     script = (ASSETS / (prefix + '-bootstrap.sh')).read_text()
     cores = (MAC_SIZES if mac else SIZES)[size][0]
-    for name, value in dict(PUBLIC_KEY=public_key(), IDLE=int(plan['idle']) * 60, SLOTS=cores // 2,
+    key = public_key()
+    for name, value in dict(PUBLIC_KEY=key, IDLE=int(plan['idle']) * 60, SLOTS=cores // 2,
                             REGION=plan['region'], POOL=pool).items():
         script = script.replace('@' + name + '@', str(value))
     if len(script.encode()) > 16384:
@@ -564,11 +573,11 @@ def capacity_template(plan):
                                                             TEMPLATE=ref('Launch'), CONFIG=config)})
     }
     if mac:
-        mac_resources(resources, plan)
+        mac_resources(resources, plan, key)
     return template(resources, Pool=pool, Size=size, Idle=str(plan['idle']), Zone=zone, Ami=ami, Config=config)
 
 
-def mac_resources(resources, plan):
+def mac_resources(resources, plan, key):
     """Only verified demand can acquire a lease; cleanup runs without a controller."""
     host = sub('arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:dedicated-host/*')
     pool = plan['pool']
@@ -578,7 +587,8 @@ def mac_resources(resources, plan):
                                    AttributeDefinitions=[dict(AttributeName='Pool', AttributeType='S')],
                                    KeySchema=[dict(AttributeName='Pool', KeyType='HASH')])
     dispatch = resources['Dispatch']['Properties']
-    dispatch['Environment']['Variables'].update(LEASES=ref('Leases'), ACCOUNT=plan['account'], ZONE=plan['zone'])
+    dispatch['Environment']['Variables'].update(LEASES=ref('Leases'), ACCOUNT=plan['account'], ZONE=plan['zone'],
+                                                DEVICE=hashlib.sha256(key.encode()).hexdigest())
     resources['DispatchLog'] = resource('Logs::LogGroup', LogGroupName='/aws/lambda/' + MAC_FUNCTION, RetentionInDays=14)
     policy = resources['Dispatcher']['Properties']['Policies'][0]['PolicyDocument']['Statement']
     policy.extend([
@@ -660,8 +670,9 @@ def invoke(spec, request):
             and not re.fullmatch(r'i-[a-f0-9]{17}', str(result.get('instance')))
             or mac and result['state'] in ('allocated', 'pending', 'running')
             and not re.fullmatch(r'h-[a-f0-9]{17}', str(result.get('dedicatedHost')))
-            or 'pinRequired' in result and (not mac or result['state'] != 'running'
-                                            or result['pinRequired'] is not True or 'hostKey' in result)
+            or ('pinRequired' in result or 'probeKey' in result) and (
+                not mac or result['state'] != 'running' or 'hostKey' in result
+                or result.get('pinRequired') is not True or not KEY.fullmatch(str(result.get('probeKey'))))
             or 'hostKey' in result and (result['state'] != 'running' or not KEY.fullmatch(str(result['hostKey'])))):
         raise Unavailable('Pool unavailable or changed. Check access and capacity in t runners setup.')
     return result

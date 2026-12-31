@@ -1,11 +1,10 @@
 #!/bin/bash
-# EC2 macOS Sequoia user data for Intel and Apple silicon. EC2 macOS Init runs
-# it once per instance, as root. Only public configuration belongs here.
+# EC2 macOS Init: Sequoia, Intel and Apple silicon.
 set -Eeuo pipefail
 umask 022
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/root
 exec >>/var/log/t-runner.log 2>&1
-trap 'echo "Runner bootstrap failed; shutting down" >&2; shutdown -h now' ERR
+trap '/opt/t-runner/report bootstrap "$LINENO" "$?" || :; shutdown -h now' ERR
 # macOS bash 3.2 ignores a failed [[ ]] or (( )) under set -e: end each with || false.
 slots='@SLOTS@' idle='@IDLE@' region='@REGION@' pool='@POOL@' key='@PUBLIC_KEY@'
 int='^[1-9][0-9]{0,4}$' place='^[a-z]{2}-[a-z]+-[0-9]$' name='^t-runners-(mac-)?[0-9a-f]{16}$'
@@ -28,6 +27,17 @@ launchctl bootstrap system /Library/LaunchDaemons/t-runner.guard.plist
 aws=$(PATH=/usr/local/bin:/opt/homebrew/bin:/usr/local/aws-cli/v2/current/bin command -v aws)
 "$aws" --version
 ln -s "$aws" /opt/t-runner/aws
+# Keep a bounded diagnostic after disk deletion. Never send log contents.
+cat >/opt/t-runner/report <<'REPORT'
+#!/bin/bash
+[ ! -f /var/db/t-runner/published ] || exit 0
+url=http://169.254.169.254/latest
+t=$(curl -fsS -m5 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' "$url/api/token") || exit 1
+id=$(curl -fsS -m5 -H "X-aws-ec2-metadata-token: $t" "$url/meta-data/instance-id") || exit 1
+AWS_MAX_ATTEMPTS=1 /opt/t-runner/aws ssm put-parameter --region @REGION@ --name /@POOL@/ready \
+  --type String --overwrite --value "$id failed $1:$2:$3" --cli-connect-timeout 5 --cli-read-timeout 5
+REPORT
+chmod 0700 /opt/t-runner/report
 
 # Only tjob, only the pinned key, only while this boot's admission gate is open.
 printf '%s\n' "$key" >/etc/t-runners/authorized_keys
@@ -104,8 +114,8 @@ src "$gh/libevent/libevent/releases/download/release-2.1.13-stable/libevent-2.1.
   f7e9383b8c0baa81b687e5b5eecc01beefaf1b19b64151d95ed61647fe7a315c
 ./configure -q --prefix="$t" --disable-shared --disable-openssl --disable-samples --disable-libevent-regress
 make -s -j"$cpus" install
-src "$gh/JuliaStrings/utf8proc/archive/refs/tags/v2.12.0.tar.gz" \
-  f564011d38b2888d583d510b08e69ffa15aa117155db1b9b49ef1dfe1fa25111
+src "$gh/JuliaStrings/utf8proc/releases/download/v2.12.0/utf8proc-2.12.0.tar.gz" \
+  a393fbef160835fb315bc3e91ba8d86f7a73a7cec9e6198b6c60b848b498bfeb
 make -s -j"$cpus" install prefix="$t"
 rm -f "$t"/lib/libutf8proc*.dylib
 src "$gh/tmux/tmux/releases/download/3.8b/tmux-3.8b.tar.gz" \
@@ -141,11 +151,7 @@ rm -rf "$home" "$w"
 
 cat >/opt/t-runner/gate <<'PY'
 #!/opt/t-runner/python/bin/python3 -IS
-"""Root-owned SSH admission gate and idle clock.
-
-keys USER: sshd AuthorizedKeysCommand (as nobody). open: admit tjob for this
-boot once the firewall is verified. tick: launchd idle check every 15 seconds.
-"""
+"""Root-owned SSH gate and idle clock."""
 import json
 import math
 import os
@@ -177,10 +183,7 @@ def processes():
 
 
 def busy(rows, uid):
-    """Any SSH connection, even one still authenticating, or any tjob process.
-
-    launchd starts sshd for each connection; there is no listening sshd.
-    """
+    # launchd starts sshd per connection.
     return any(os.path.basename(command).startswith('sshd')
                or user == uid and not (parent == 1 and command.startswith(AGENTS))
                for user, parent, command in rows)
@@ -240,12 +243,7 @@ def released(release, first, wall):
 
 
 def tick(state, now, wall, ident, rows, uid, stop, release):
-    """Never stop before the host's release time, then after IDLE idle seconds.
-
-    Without a valid release tag, wait for a day of running time, which is
-    never earlier. Running time accrues across reboots; each boot restarts
-    the idle clock.
-    """
+    """Wait for the release tag or one day of uptime, then require idle."""
     path = os.path.join(state, 'idle.json')
     try:
         with open(path) as stream:
@@ -295,7 +293,7 @@ cat >/opt/t-runner/ready <<'READY'
 set -Eeuo pipefail
 umask 022
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/root
-trap 'echo "Runner readiness failed; shutting down" >&2; shutdown -h now' ERR
+trap '/opt/t-runner/report ready "$LINENO" "$?" || :; shutdown -h now' ERR
 [ -f /var/db/t-runner/installed ]
 imds=http://169.254.169.254/latest
 token() { curl -fsS --max-time 5 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' "$imds/api/token"; }
@@ -334,4 +332,4 @@ echo 'block return out quick proto { tcp udp } to { 169.254.169.254 fd00:ec2::25
 job t-runner.idle /Library/LaunchDaemons/t-runner.idle.plist '<key>StartInterval</key><integer>15</integer>' /opt/t-runner/gate tick
 job t-runner.ready /Library/LaunchDaemons/t-runner.ready.plist '' /opt/t-runner/ready
 touch /var/db/t-runner/installed
-/opt/t-runner/ready
+exec /opt/t-runner/ready

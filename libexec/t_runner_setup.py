@@ -492,7 +492,8 @@ def guided(ui, cfg, helper, runners, document, repository, name, save, spinner):
                         if result.get('code'):
                             lines.append('Reason  ' + result['code'])
                         if result.get('code') == 'BootFailed':
-                            lines.append('Host released. Check boot logs, then remove and recreate Mac capacity.')
+                            lines.append('Host released without a verified login. Check the SSM ready parameter and '
+                                         'dispatcher logs, then remove and recreate Mac capacity.')
                         if result['state'] == 'unconfirmed':
                             lines.append('Check Dedicated Hosts and CloudTrail. Keep scheduled release active.')
                         if t['os'] == 'macos' and result['state'] == 'running':

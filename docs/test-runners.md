@@ -244,19 +244,28 @@ offered zone or size. Unfiltered jobs use the Linux
 overflow route, if configured. Only one destination receives the snapshot.
 Use `--os macos` with `scripts/smoke.py --macos discovery` or `--macos terminal`;
 the managed worker is headless and does not admit the native UI selection.
+Mac admission is limited to the worker's supplied tools: Python 3.12, pytest,
+unittest, supported repository checks, make, `npm test` and shellcheck. Use
+unqualified executable names. Commands such as `cargo test`, `go test`,
+`pnpm test` and `ruff check` remain eligible for the registered SSH runners.
 
 New Mac targets use a 30-minute queue budget (`queue_timeout_seconds` on the
 target); `--queue-timeout` overrides it. [First boot](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-mac-instances.html)
-can take 6–20 minutes plus setup. A new allocation needs at least 20 minutes
-left for boot, plus a short dispatch margin. Jobs can still claim a local Mac
+can take 6–20 minutes plus setup. A new allocation needs at least 25 minutes
+left for boot and setup, plus a short dispatch margin. A cold start can still
+exceed this budget. A fresh launch on an existing host also needs 25 minutes
+before the host closes admission. Jobs can still claim a local Mac
 during startup. Cancelling a job prevents further dispatch, but cannot undo
 an already accepted allocation.
 
 The headless Sequoia worker checks its Python test environment, SSH policy,
 metadata isolation, compiler, tmux, fzf, shellcheck, ripgrep, Node and OpenCode
-V2 before publishing its SSH key. The dispatcher also verifies that Session
-Manager is connected before handing off a snapshot. The controller checks the
-actual OS and architecture before upload.
+V2 before publishing its SSH key. Before allocating, the controller checks
+the Session Manager plugin, SSH tools and key pair. The dispatcher verifies
+the enrolled public key and Session Manager connection. The controller proves
+a `tjob` login over pinned SSH and verifies the OS and architecture before
+confirming the key and uploading any files. Repeated login failures return
+an automatic job to the local Macs.
 
 The regional dispatcher reuses one host and one worker. At 24 hours from
 allocation it stops admitting new jobs. Once the minimum has elapsed and
@@ -266,17 +275,23 @@ hosts to release, even when the submitting computer is offline. If a process
 lingers or the worker cannot shut down, the dispatcher requests termination
 at 32 hours from allocation. The eight-hour margin covers the maximum queue,
 execution and transfer time. Extra hours can be billed. The root disk is
-deleted on termination. AWS [host scrubbing](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/mac-instance-stop.html)
+deleted on termination, including any uncollected results. AWS [host scrubbing](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/mac-instance-stop.html)
 can delay release by up to 4.5 hours on Apple silicon. AWS pauses host billing
 during scrubbing. After a failed boot and scrub, a fresh job can try one more
-boot on the same host. A released host that never established readiness after
-a launch attempt leaves the pool blocked (`BootFailed`). Check the AMI and
-dispatcher logs, then remove and recreate the capacity before retrying.
+boot on the same host. A release after an attempted launch with no verified
+login blocks further purchases (`BootFailed`), including when all callers
+cancelled before login. Before removing and recreating capacity, check the
+AMI, client setup, dispatcher logs and regional Parameter Store entry
+`/<pool>/ready`. Before publishing a key, a failing worker tries to record
+the instance ID, `failed`, script (`bootstrap` or `ready`), line and exit
+status there. Check the modification time and instance ID. Early CLI or
+network failure can prevent reporting. A later boot or stack removal replaces
+or removes this evidence.
 After a normal release a later eligible test can start a **new** 24-hour period.
 
 Check the `SweepAlarm` resource in the capacity stack. It watches for missing
-successful retirement checks over three five-minute periods. Configure a
-CloudWatch notification action if you need alerts. If it fires, check the
+successful retirement checks over three five-minute periods. It has no
+notification action by default; configure one in CloudWatch for alerts. If it fires, check the
 regional `/aws/lambda/t-runners-mac-dispatch` log group (14-day retention),
 EventBridge schedule, lease and EC2 Dedicated Hosts. Keep the schedule active
 and confirm actual release in EC2; a shutdown or alarm is not proof of release.

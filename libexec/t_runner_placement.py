@@ -27,6 +27,11 @@ def test_command(argv, files=None, *, mac=False):
         return False
     exe, *args = argv
     name = Path(exe).name
+    if mac and (exe != name or name not in ('python', 'python3', 'python3.12', 'pytest', 'py.test',
+                                             'make', 'npm', 'shellcheck')):
+        # These are the commands provided by the managed Mac image. Other
+        # commands can still run on an eligible user-managed SSH runner.
+        return False
 
     def script(path):
         return files is None or any(f['path'] == path for f in files)
@@ -41,7 +46,7 @@ def test_command(argv, files=None, *, mac=False):
         while args and re.fullmatch(r'-[BIuEsq]+', args[0]):
             args.pop(0)
         if args[:1] == ['-m']:
-            return (args[1:2] in (['pytest'], ['unittest']) or args[1:3] == ['ruff', 'check']
+            return (args[1:2] in (['pytest'], ['unittest']) or not mac and args[1:3] == ['ruff', 'check']
                     or args[1:2] == ['py_compile'] and len(args) > 2)
         if not args:
             return False
@@ -53,6 +58,8 @@ def test_command(argv, files=None, *, mac=False):
     if name == 'make':
         return args in (['test'], ['check'], ['lint'])
     if name in ('npm', 'pnpm', 'yarn', 'cargo', 'go'):
+        if mac:
+            return args[:1] == ['test']
         return args[:1] in (['test'], ['check'], ['lint'])
     if name == 'check_design.sh':
         return args in (['0.44.1'], ['0.74.5']) and script(exe.removeprefix('./'))
@@ -202,7 +209,7 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
     def unavailable(remote, *, booting=False):
         """A definitive cloud refusal must not evict a still-eligible local job."""
         nonlocal ec2
-        lost_worker = booting and remote['state'] in ('absent', 'allocated', 'retiring')
+        lost_worker = booting and remote['state'] in ('absent', 'allocated')
         if not mac_pool or not lost_worker and remote['state'] not in ('refused', 'unconfirmed', 'removing', 'retiring'):
             return False
         message = 'EC2 Mac ' + remote.get('code', remote['state']) + '. Check regional capacity in t runners setup.'
@@ -222,8 +229,10 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
         if mac_pool:
             # Bind each mutation to what the controller actually observed.
             # A launch or readiness check can never buy a replacement host.
-            event.update(dedicatedHost=remote.get('dedicatedHost', '') if remote['state'] != 'absent' else '',
+            event.update(device=operator, dedicatedHost=remote.get('dedicatedHost', '') if remote['state'] != 'absent' else '',
                          instance=remote['instance'] if remote.get('pinRequired') else '')
+            if remote.get('pinRequired'):
+                event['verifiedKey'] = remote['probeKey']
         try:
             return cloud['invoke'](spec, event)
         except (OSError, ValueError):
@@ -287,8 +296,8 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                     age = int(time.monotonic() - overflow)
                     cold = remote['state'] in ('absent', 'stopped', 'allocated')
                     slots = min(4, sum(w for _, group, _, w in pending if group == lane))
-                    if mac_pool and remote['state'] == 'absent' and deadline - time.time() < 1215:
-                        message = 'EC2 Mac needs 20m remaining to allocate a host; use --queue-timeout 1800.'
+                    if mac_pool and remote['state'] == 'absent' and deadline - time.time() < 1515:
+                        message = 'EC2 Mac needs 25m remaining for boot and setup; use --queue-timeout 1800.'
                         if not macs:
                             raise ValueError(message)
                         placement['reason'] = message
@@ -305,7 +314,7 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                     # Credential renewal can block. Do it before the last
                     # capacity, policy, snapshot, lease and deadline checks.
                     try:
-                        cloud['verify_operator'](spec)
+                        operator = cloud['verify_operator'](spec)
                     except (OSError, ValueError):
                         if not mac_pool or not macs:
                             raise
@@ -342,7 +351,7 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                             checked = int(time.time())
                             if checked >= int(deadline):
                                 break
-                            if mac_pool and remote['state'] == 'absent' and int(deadline) - checked < 1215:
+                            if mac_pool and remote['state'] == 'absent' and int(deadline) - checked < 1515:
                                 with transaction(db):
                                     db.execute('UPDATE tickets SET host=? WHERE job=?', ('', job))
                                 continue
@@ -365,16 +374,35 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                                 continue
                 placement['state'] = 'waiting for EC2'
                 save(receipt, directory)
+                login_failures = 0
                 while time.time() < deadline:
                     if (directory / 'cancel.requested').exists():
                         return None
                     if unavailable(remote, booting=True):
                         break
-                    if mac_pool and macs and not remote.get('hostKey'):
+                    if mac_pool and macs:
                         chosen = claim_mac(db, directory, macs, order[0], ssh, deadline, receipt, from_pool=pool)
                         if chosen:
                             placement['reason'] = 'Mac available during EC2 startup'
                             return chosen
+                    if mac_pool and (remote.get('pinRequired') or remote.get('hostKey')):
+                        # Prove tjob login via the real pinned transport before
+                        # claiming readiness. Never upload or execute a job here.
+                        if (directory / 'cancel.requested').exists():
+                            return None
+                        if time.time() >= deadline:
+                            break
+                        if authorize:
+                            authorize()
+                        try:
+                            cloud['probe_login'](spec, remote, min(30, max(1, deadline - time.time())))
+                        except (OSError, ValueError):
+                            login_failures += 1
+                            remote = ({'state': 'refused', 'code': 'LoginFailed'} if login_failures >= 3
+                                      else {'state': 'unavailable'})
+                            observe(remote)
+                            if unavailable(remote, booting=True):
+                                break
                     if mac_pool and remote.get('pinRequired'):
                         if authorize:
                             authorize()

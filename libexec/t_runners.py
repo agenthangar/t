@@ -622,6 +622,17 @@ def _ssh(host, command, timeout=60):
                  "zsh -lic " + shlex.quote(command)], timeout=timeout)
 
 
+def _probe_mac_login(spec, remote, timeout):
+    """No files or commands from the snapshot cross this admission boundary."""
+    target = dict(spec, instance=remote['instance'], host='tjob@' + remote['instance'],
+                  host_key=remote.get('probeKey') or remote['hostKey'])
+    with _transport(target):
+        identity = _ssh(target['host'], 'id -un; uname -s; uname -m', timeout=timeout).splitlines()
+    if (len(identity) != 3 or identity[:2] != ['tjob', 'Darwin']
+            or _normalized_arch(identity[2]) != _normalized_arch(spec['arch'])):
+        raise RunnerError('EC2 Mac SSH user or OS/architecture does not match target')
+
+
 def probe_ssh_target(alias, host):
     lines = _ssh(host, 'uname -s; uname -m', timeout=8).splitlines()
     operating_systems = {'Darwin': 'macos', 'Linux': 'linux'}
@@ -1189,7 +1200,8 @@ def _submit(receipt, directory, state_dir, section, include, artifacts, progress
         if order:
             scheduler = _backend('placement')
             with _phase(receipt, 'placement'):
-                chosen = scheduler['reserve'](receipt, directory, order, _ssh, _backend('ec2'), _save,
+                cloud = dict(_backend('ec2'), probe_login=_probe_mac_login)
+                chosen = scheduler['reserve'](receipt, directory, order, _ssh, cloud, _save,
                                               scheduler['estimate'](command, selected), authorize)
             if not chosen:
                 receipt.update(status='cancelled', exit_code=130)

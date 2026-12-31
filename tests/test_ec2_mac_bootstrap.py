@@ -124,7 +124,7 @@ def test_launchd_jobs_are_valid_and_match_their_callers(tmp_path):
 
 @pytest.mark.parametrize('prefix', ['usr/local/bin', 'opt/homebrew/bin', 'usr/local/aws-cli/v2/current/bin', None])
 def test_ami_cli_is_resolved_before_toolchain_downloads(tmp_path, prefix):
-    text = SOURCE[SOURCE.index('aws=$(PATH='):SOURCE.index('# Only tjob')]
+    text = SOURCE[SOURCE.index('aws=$(PATH='):SOURCE.index('# Keep a bounded diagnostic')]
     assert SOURCE.index(text) < SOURCE.index('get "$gh/')
     (tmp_path / 'opt/t-runner').mkdir(parents=True)
     if prefix:
@@ -143,13 +143,16 @@ def test_ami_cli_is_resolved_before_toolchain_downloads(tmp_path, prefix):
 def ready_sandbox(tmp_path):
     """The rendered readiness script with every root path moved into tmp_path."""
     text = heredoc(render(), '/opt/t-runner/ready', 'READY')
+    report = heredoc(render(), '/opt/t-runner/report', 'REPORT')
     moves = [('export PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/root', f'export HOME={tmp_path}'),
              ('/var/db/t-runner/', f'{tmp_path}/state/'), ('/opt/t-runner/', f'{tmp_path}/opt/'),
              ('/etc/ssh/', f'{tmp_path}/ssh/')]
     for old, new in moves:
         assert old in text
         text = text.replace(old, new)
+        report = report.replace(old, new)
     assert not re.search(r'/var/db|/opt/t-runner|/etc/ssh|/usr/local|PATH=', text)
+    assert not re.search(r'/var/db|/opt/t-runner|/etc/ssh|/usr/local|PATH=', report)
     for folder in ('bin', 'state', 'opt', 'ssh/sshd_config.d'):
         (tmp_path / folder).mkdir(parents=True)
     policy = heredoc(SOURCE, '/etc/ssh/sshd_config.d/000-t-runners.conf', 'SSHD') + '\n'
@@ -174,6 +177,7 @@ def ready_sandbox(tmp_path):
     }
     for name, body in fakes.items():
         executable(tmp_path / name, '#!/bin/sh\n' + body)
+    executable(tmp_path / 'opt/report', report)
     executable(tmp_path / 'ready', text)
     env = dict(os.environ, T=str(tmp_path), PATH=f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
 
@@ -214,8 +218,30 @@ def test_readiness_fails_closed(tmp_path, weaken):
     code, log = boot()
     assert code != 0 and log[-1] == 'shutdown -h now'
     assert 'gate open' not in log
-    assert not any(line.startswith(('aws', 'launchctl bootstrap', 'launchctl bootout')) for line in log)
+    assert not any(line.startswith(('launchctl bootstrap', 'launchctl bootout')) for line in log)
+    diagnostic, = [line for line in log if line.startswith('aws ')]
+    assert f'--name /{POOL}/ready ' in diagnostic
+    assert re.search(rf'--value {INSTANCE} failed ready:\d+:[1-9]\d* --cli-connect', diagnostic)
+    assert KEY not in diagnostic
     assert not (tmp_path / 'state/published').exists()
+
+
+def test_bootstrap_failure_reports_line_and_status_but_never_overwrites_a_published_key(tmp_path):
+    ready_sandbox(tmp_path)
+    trap = next(line for line in SOURCE.splitlines() if line.startswith('trap '))
+    trap = trap.replace('/opt/t-runner/report', f'{tmp_path}/opt/report')
+    env = dict(T=str(tmp_path), PATH=f"{tmp_path}/bin:/usr/bin:/bin")
+    for published in (False, True):
+        if published:
+            (tmp_path / 'state/published').touch()
+        (tmp_path / 'log').write_text('')
+        result = subprocess.run([BASH, '-ec', trap + "\n/bin/sh -c 'exit 17'"], env=env)
+        log = (tmp_path / 'log').read_text().splitlines()
+        assert result.returncode and log[-1] == 'shutdown -h now'
+        if published:
+            assert log == ['shutdown -h now']
+        else:
+            assert f'--value {INSTANCE} failed bootstrap:2:17 ' in log[0]
 
 
 def test_sshd_policy_is_valid_and_effective_for_the_installed_openssh(tmp_path):
