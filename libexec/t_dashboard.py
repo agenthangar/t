@@ -88,7 +88,8 @@ def tool_counts(counts):
 def run_summary(run):
     state = run['state'].replace('_', ' ')
     if run.get('stale'):
-        return f"Last seen {state} {run['stale']} · {run['label']}"
+        subject, _, identifier = run['label'].rpartition(' · ')
+        return f"{identifier} · Last seen {state} {run['stale']} · {subject}"
     values = [run['label'], state, run.get('counts')]
     return ' · '.join(filter(None, values))
 
@@ -636,13 +637,15 @@ class View:
         if label and sample and w >= 36:
             label += ' on host'
         heading = 'ACTIVE JOBS · '+r['name'] if w >= 53 else 'ACTIVE JOBS'
-        stage_in_heading = (room < 9 or compact_jobs) and w < 40 and len(active) == 1 and active[0].state != 'running'
+        visible = active[:1 if short else 3]
+        stage_in_heading = ((room < 9 or compact_jobs) and w < 40 and visible
+                            and all(j.state == visible[0].state != 'running' for j in visible))
         if stage_in_heading:
             heading = active[0].state.upper()
         yield self.pair(heading, label, w, 'heading')
         if not active:
             yield self.paint('hint', 'No matching running jobs' if sample.get('used') else 'No confirmed active jobs')
-        for j in active[:1 if short else 3]:
+        for j in visible:
             stage = '' if stage_in_heading or j.state == 'running' else j.state.capitalize()+' · '
             total = 'Total '+clock(self.as_of()-j.created)
             width = w-len(total)-len(stage)-1
@@ -657,6 +660,11 @@ class View:
                 yield self.pair(stage+self.runner_label(j, width), total, w, 'bold')
                 yield self.paint('hint', self.clip(f'{j.id[:8]} · {j.state.capitalize()}', w))
             else:
+                if stage and width < 16:
+                    # Mixed stages on a single narrow line: prefer the suite
+                    # and ID; details contain each individual transfer state.
+                    width += len(stage)
+                    stage = ''
                 label = stage+self.runner_label(j, width, with_id=True)
                 if j.scope and self.width(label)+self.width(j.scope)+17 <= w:
                     label += ' · '+j.scope
@@ -778,6 +786,9 @@ class View:
                 body = [line for line in self.runner_body(r, w, room, compact_capacity=True) if line]
             if len(body)+2 > room:
                 body = [line for line in self.runner_body(r, w, room, compact_capacity=True, compact_jobs=True) if line]
+                # This pass has one line per job, with unconfirmed entries
+                # last. Keep the warning and reserve a complete recent row.
+                body = body[:max(0, room-2)]
         yield from body
         yield from self.runner_recent(r, w, room-len(body))
 

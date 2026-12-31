@@ -483,7 +483,8 @@ def test_background_watcher_is_an_observation_not_a_wait():
 
 @pytest.mark.parametrize('ref,label', [('11111111-2222-4333-8444-555555555555', '11111111'),
                                        ('org/project#33@'+'b'*40, 'PR #33')])
-def test_watch_option_order_preserves_exclusive_wait(ref, label):
+def test_watch_option_order_preserves_exclusive_wait(t_mod, ref, label):
+    parser = t_mod.build_parser()
     with sqlite3.connect(':memory:') as db:
         db.executescript("""
             CREATE TABLE session_v2(id,directory,time_busy,time_idle);
@@ -493,8 +494,12 @@ def test_watch_option_order_preserves_exclusive_wait(ref, label):
             INSERT INTO session_part VALUES('s','tool',11000,'{"name":"read","time":{"ran":11000,"completed":21000}}');
         """)
         for args in (f'{ref} --json', f'--json {ref}', f'--timeout 60 {ref} --json',
-                     f'--next-step "PRIVATE" --timeout=60 --json {ref}', f'--json -- {ref}'):
+                     f'--next-step "PRIVATE" --timeout=60 --json {ref}', f'--json -- {ref}',
+                     f'{ref} --next-step "- retry PRIVATE tests" --timeout 60', f'--timeout=00060 {ref}',
+                     f'--timeout +60 {ref} --next-step=PRIVATE'):
             cmd = 't runners runs watch '+args
+            parsed = parser.parse_args(shlex.split(cmd)[1:])
+            assert parsed.run_id == ref and parsed.timeout == 60
             tool = dict(name='shell', time=dict(ran=1000), state=dict(status='running', input=dict(command=cmd)))
             db.execute("DELETE FROM session_part WHERE time_created=1000")
             db.execute("INSERT INTO session_part VALUES('s','tool',1000,?)", (json.dumps(tool),))
@@ -523,13 +528,15 @@ def test_related_run_distinguishes_last_report_from_current_status(t_mod, state)
                     input=dict(command='t runners runs watch '+job)))
         db.execute("INSERT INTO session_part VALUES('s','tool',1000,?)", (json.dumps(tool),))
         view = dashboard['View']('session', vars(t_mod), False)
-        def render(now):
+        def render(now, width=97):
             item = watch['row']('s', 'demo-1', '', 'Run tests')
             phase, seconds, totals, *_ = watch['timing'](db, 's', '/work', now, runner, turn=item)
             item.update(state=phase, seconds=seconds, totals=totals)
             view.update([item], time.time())
-            return screen(view, 97, 37).split('RELATED RUNS')[1]
+            return screen(view, width, 37).split('RELATED RUNS')[1]
         assert 'Last seen' not in render(66)
+        narrow = render(82, 44)
+        assert '11111111' in narrow and '1m 01s ago' in narrow
         for detail in (False, True):
             view.detail = detail
             assert f'Last seen {state} 1m 01s ago' in render(82)
@@ -706,6 +713,9 @@ def test_short_runner_keeps_suites_and_latest_result_when_a_receipt_goes_stale(t
             assert '39 passed' in row
         if older:
             assert 'UNCONFIRMED' in text
+    item['jobs'] = [job._replace(state='preparing'), job._replace(id='88888888', state='preparing')]
+    text = screen(view, width, 12)
+    assert 'Preparing' in text.title() and 'Design' in text and '12345678' in text
     item['jobs'] = [job._replace(state='uploading', label='long-checkout-7 · Python wrapper · native')]
     text = screen(view, width, 12).lower()
     assert 'uploading' in text and 'native' in text and 'total ' in text
@@ -726,6 +736,12 @@ def test_resize_keeps_latest_result_on_a_busy_runner(t_mod):
         text = screen(view, 80, height)
         assert 'UNCONFIRMED' in text and '39 passed' in text and 'abcd1234' in text
         assert all(j.id in text for j in jobs)
+    item['jobs'] = [job._replace(id='12345677'), *jobs]
+    item['unconfirmed'].append(job._replace(id='22222222', state='unknown'))
+    for width in (32, 44, 80, 120):
+        for height in range(12, 38):
+            text = screen(view, width, height)
+            assert 'UNCONFIRMED' in text and 'abcd1234' in text and '✓' in text, (width, height)
 
 
 def test_runner_receipts_match_destination_and_keep_host_queue(t_mod, monkeypatch, tmp_path):

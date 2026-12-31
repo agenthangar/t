@@ -1,4 +1,5 @@
 """Read-only OpenCode and llama.cpp observations. No prompt or output text is selected."""
+import argparse
 from contextlib import closing
 import inspect
 import json
@@ -183,31 +184,26 @@ def source_name(value):
     return ''
 
 
+class _WatchArguments(argparse.ArgumentParser):
+    """Use the watch CLI's grammar without printing help, errors or private values."""
+    def error(self, message):
+        raise ValueError
+
+
+_WATCH = _WatchArguments(prog='watch', add_help=False)
+_WATCH.add_argument('run_id')
+_WATCH.add_argument('--timeout', type=int, default=60)
+_WATCH.add_argument('--next-step')
+_WATCH.add_argument('--json', action='store_true')
+
+
 def watch_reference(args):
     """Extract the sole positional ID without mistaking option values for jobs."""
-    words = iter(args)
-    ref = ''
-    options = True
-    for word in words:
-        if options and word == '--':
-            options = False
-        elif options and word == '--json':
-            continue
-        elif options and word.startswith('-'):
-            flag, equals, value = word.partition('=')
-            if flag not in ('--timeout', '--next-step'):
-                return ''
-            if not equals:
-                value = next(words, None)
-                if value is None or value.startswith('-'):
-                    return ''
-            if flag == '--timeout' and not (re.fullmatch('[0-9]{1,4}', value) and 1 <= int(value) <= 3600):
-                return ''
-        elif ref or not word:
-            return ''
-        else:
-            ref = word
-    return ref
+    try:
+        parsed = _WATCH.parse_args(args)
+    except (ValueError, argparse.ArgumentError):
+        return ''
+    return parsed.run_id if 1 <= parsed.timeout <= 3600 else ''
 
 
 def shell_operation(command):
