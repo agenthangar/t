@@ -457,6 +457,46 @@
       "kind": "background",
       "reason": "Remote execution starts a dedicated process group and supervises its deadline while bounded logs are captured for the receipt."
     },
+    "libexec/t_runner_capacity.py:read:subprocess.check_output": {
+      "kind": "protocol",
+      "reason": "The headless admission controller samples macOS resources under the submitting session's test spinner."
+    },
+    "libexec/t_runner_host.py:Admission.delegate:subprocess.Popen": {
+      "kind": "protocol",
+      "reason": "Headless SSH launcher hands the existing queue ticket to the deadline supervisor; progress travels through the receipt."
+    },
+    "libexec/t_runner_host.py:guarded_command:subprocess.Popen": {
+      "kind": "protocol",
+      "reason": "Private SSH command group retains admission through loss of the deadline supervisor. Its output and progress use the runner receipt."
+    },
+    "libexec/t_runner_placement.py:reserve:time.sleep": {
+      "kind": "phase",
+      "reason": "Placement and readiness wait under the runner action spinner with the job queue deadline."
+    },
+    "libexec/t_runner_ec2.py:cli:subprocess.run": {
+      "kind": "phase",
+      "reason": "Regional control-plane calls run under the initiating setup or runner action spinner."
+    },
+    "libexec/t_runner_ec2.py:tool:subprocess.run": {
+      "kind": "phase",
+      "reason": "Bounded identity tools run during reviewed access and capacity phases."
+    },
+    "libexec/t_runner_ec2.py:profiles:subprocess.run": {
+      "kind": "phase",
+      "reason": "AWS profile discovery uses the guided setup spinner."
+    },
+    "libexec/t_runner_ec2.py:profile_setting:subprocess.run": {
+      "kind": "protocol",
+      "reason": "Local region and sign-in method lookup for the selected profile, without AWS service calls."
+    },
+    "libexec/t_runner_ec2.py:sign_in:subprocess.run": {
+      "kind": "passthrough",
+      "reason": "An explicit Sign in hands the terminal to AWS CLI for Console or SSO login, then restores setup."
+    },
+    "libexec/t_runner_ec2.py:remove_capacity:time.sleep": {
+      "kind": "phase",
+      "reason": "Drain any already accepted dispatcher call before deletion under the removal spinner."
+    },
     "libexec/t_runners.py:_run:subprocess.run": {
       "kind": "phase",
       "reason": "Explicit runner setup, execution, cancellation and cleanup run under the initiating CLI phase spinner; raw read-only receipts never call transports."

@@ -5928,10 +5928,14 @@
         "machine"
       ],
       "renderer": "plain",
-      "scope": "global or named workflow; explicit --repo registered alias; setup explicit private broker",
+      "scope": "global or named workflow; explicit --repo registered alias",
       "confirmation": "none",
       "tests": [
         "tests/test_workflow_runners.py::test_runner_cli_contract",
+        "tests/test_workflow_runners.py::test_runner_quick_reference",
+        "tests/test_workflow_runners.py::test_runner_list_shows_execution_order_and_settings",
+        "tests/test_workflow_runners.py::test_runner_workflow_associations_follow_scope_and_timing",
+        "tests/test_runner_ec2.py::test_runner_list_distinguishes_repository_fallback",
         "tests/test_workflow_tool_runners.py::test_runner_list_selects_tool_without_writes",
         "tests/test_workflow_tool_runners.py::test_config_runner_tool_picker_keeps_edits_in_selected_tool",
         "tests/test_workflow_tool_runners.py::test_runner_start_tool_flag_and_repository_default"
@@ -5985,7 +5989,7 @@
           "layout": "inherit"
         }
       },
-      "notes": "Show SSH weights and independent dependency and source cache scopes. --tool selects a tool's workflow runners. Omission uses the repository tool override or account default. List/edit use explicit --repo; start uses its verified current repository. JSON list includes tool. Edits preserve other catalogues.",
+      "notes": "Show runner selection and workflow timing. Global includes related named workflows and registered overrides; NAME and --repo narrow the view. Distinguish a single default without fallback, inactive settings, parallel defaults and ordered placement. Keep SSH weights, enabled cache scopes and EC2 settings with their runner. --tool overrides the repository or account default. JSON includes tool, full scope and settings. No probes or prompts.",
       "layout": "plain"
     },
     "runners edit": {
@@ -5993,7 +5997,7 @@
         "action"
       ],
       "renderer": "external",
-      "scope": "global or named workflow; explicit --repo registered alias; setup explicit private broker",
+      "scope": "global or named workflow; explicit --repo registered alias",
       "confirmation": "external",
       "tests": [
         "tests/test_workflow_runners.py::test_runner_cli_contract",
@@ -6042,16 +6046,29 @@
     },
     "runners setup": {
       "patterns": [
+        "wizard",
+        "review",
         "action"
       ],
-      "renderer": "plain",
-      "scope": "global or named workflow; explicit --repo registered alias; setup explicit private broker",
-      "confirmation": "none",
+      "renderer": "mixed",
+      "scope": "selected tool and global, named or explicit repository workflow",
+      "confirmation": "review",
       "tests": [
-        "tests/test_workflow_runners.py::test_runner_cli_contract"
+        "tests/test_workflow_runners.py::test_runner_cli_contract",
+        "tests/test_runner_ec2.py::test_setup_reviews_region_and_separates_access_from_save",
+        "tests/test_runner_ec2.py::test_setup_recovers_bootstrap_sign_in_in_terminal",
+        "tests/test_runner_ec2.py::test_setup_profile_retry_and_cancel"
       ],
       "modes": {
         "default": {
+          "argv": ["runners", "setup"],
+          "terminal": true,
+          "patterns": ["wizard", "review"],
+          "read_only": false,
+          "tests": ["tests/test_runner_ec2.py::test_setup_reviews_region_and_separates_access_from_save"],
+          "layout": "rail"
+        },
+        "private_broker": {
           "argv": [
             "runners",
             "setup",
@@ -6065,10 +6082,11 @@
           "tests": [
             "tests/test_workflow_runners.py::test_runner_cli_contract"
           ],
-          "layout": "inherit"
+          "layout": "plain"
         }
       },
-      "layout": "plain"
+      "notes": "SSH or regional EC2. Failed account checks identify the bootstrap profile and region. Sign in hands off to the AWS CLI for Console or SSO login only on explicit selection; change profile or retry rechecks identity before review. AWS access, template and capacity removal require separate confirmations. Saving settings cannot boot a worker. The legacy explicit broker route remains direct.",
+      "layout": "mixed"
     },
     "runners runs start": {
       "patterns": [

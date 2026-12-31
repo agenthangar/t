@@ -572,6 +572,18 @@ Remote foreground workers use single-quoted outer commands.
 
 ## Command types
 
+`t runners setup [NAME] [--repo ALIAS] [--tool TOOL]` is a terminal-only
+RailUI wizard. Choose a registered SSH destination, an existing EC2 instance
+over SSH, or regional on-demand EC2. Use separate `y` confirmations for the
+operator profile, capacity and removal. Return saves reviewed runner settings;
+Esc goes back, Ctrl-C discards pending edits. Completed AWS operations persist.
+If the account check fails, show the bootstrap profile and region, with Change
+profile, Retry and Back. Offer the selected profile's Console or SSO sign-in.
+Restore the terminal during sign-in and recheck identity before review.
+Registration, list and readiness checks never boot a worker. Ordered overflow
+is opt-in per repository; explicit targets still select the requested hosts.
+The legacy explicit broker setup form remains a direct compatibility action.
+
 `t eval` is the evaluation hub. `t eval config` manages persistent named
 configurations using the shared rail editor and review/save. `t eval runs start`
 uses the shared fzf configuration picker; Enter starts immediately. Missing detail
@@ -1251,8 +1263,12 @@ policies migrate in memory without writing on reads or installer synchronization
 Test runners appear within each workflow policy. Their JSON subeditor exposes targets,
 default targets, timeout/queue deadlines and artifact paths; Show configured targets
 prints a reviewable summary. Menu changes stay staged until existing Review and Save.
-`t runners list [NAME] [--repo ALIAS] [--json]` is a local read-only
-list; `edit` opens the terminal editor, and `setup --github-repo OWNER/REPO [--create]`
+`t runners list [NAME | --repo ALIAS] [--tool TOOL] [--json]` is a local
+read-only list. Show selection next to each runner and test timing next to each
+workflow. When there are multiple targets and only one default, show whether it
+has a fallback. Distinguish saved defaults from execution on PR CI, disabled
+workflows and exclusions. JSON returns the scoped settings. `edit` opens the terminal
+editor, and `setup --github-repo OWNER/REPO [--create]`
 explicitly bootstraps a dedicated private broker. Configuration save never provisions.
 
 `t runners runs start [--repo ALIAS] -- COMMAND ...` is an explicit direct

@@ -198,6 +198,7 @@ def test_runner_cli_contract(t_mod):
     parser = t_mod.build_parser()
     forms = [('runners list', []), ('runners list', ['--repo', 'api', '--json']),
              ('runners list', ['standard']), ('runners edit', []),
+             ('runners setup', []), ('runners setup', ['--tool', 'opencode', '--repo', 'api']),
              ('runners setup', ['--github-repo', 'owner/private-control', '--create']),
              ('runs start', ['--target', 'linux', '--json', '--', 'python3', '-m', 'pytest']),
              ('runs list', ['--json']), ('runs status', ['11111111-1111-4111-8111-111111111111', '--json']),
@@ -222,6 +223,99 @@ def test_runner_cli_contract(t_mod):
     assert t_mod._canonical_argv(['config', 'workflow', 'runs', 'ls'])[-1] == 'list'
 
 
+@pytest.mark.parametrize('width', [80, 44])
+def test_runner_quick_reference(t_mod, monkeypatch, width):
+    monkeypatch.setenv('COLUMNS', str(width))
+    help_text = t_mod._group_help('runners')
+    assert len(help_text.splitlines()) <= 20
+    assert 'NAME | --repo ALIAS' in help_text and '--tool TOOL' in help_text
+    assert 't runners runs start -- python3 -m pytest' in help_text
+    assert '--create' not in help_text and 'gh authentication' not in help_text
+
+
+@pytest.mark.parametrize('width', [80, 44, 32])
+def test_runner_list_shows_execution_order_and_settings(t_mod, monkeypatch, width):
+    monkeypatch.setattr(t_mod.sys.stdout, 'isatty', lambda: True)
+    monkeypatch.setattr(t_mod, '_columns', lambda: width)
+    monkeypatch.setenv('TERM', 'xterm-256color')
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    monkeypatch.delenv('CLICOLOR', raising=False)
+    ssh = dict(provider='ssh', os='macos', arch='arm64', capabilities=['tests'])
+    value = dict(default_targets=['studio'], timeout_seconds=900, queue_timeout_seconds=300,
+                 artifacts=[], targets={'mini': dict(ssh, host='mini'), 'studio': dict(ssh, host='studio')})
+    args = SimpleNamespace(workflow_repo=None, workflow_name=None, workflow_tool=None)
+    workflows = [('standard', 'On PR CI', None)]
+    lines = t_mod._runner_list_lines(value, 'codex', args, workflows)
+    assert max(map(t_mod._vis_len, lines)) <= width
+    assert len(lines) <= 14
+    text = t_mod._ANSI_RE.sub('', '\n'.join(lines))
+    assert text.index('studio') < text.index('Saved default') < text.index('mini') < text.index('Explicit only')
+    assert 'standard On PR CI' in ' '.join(text.split()).replace(' · ', ' ')
+    assert text.count('studio') == text.count('mini') == 1
+    assert 'Timeout 15m · Queue 5m' in text
+    assert 'cache off' not in text and 'Artifacts' not in text
+    if width == 80:
+        assert 'SELECTION' in text and 'WEIGHT' in text and 'WORKFLOW' in text
+        assert text.splitlines()[3].index('SSH') == text.splitlines()[4].index('SSH')
+    monkeypatch.setenv('NO_COLOR', '')
+    assert '\n'.join(t_mod._runner_list_lines(value, 'codex', args, workflows)) == text
+
+    value['targets']['studio'].update(weight=3, cache_scope='packages', source_cache_scope='code')
+    value['targets']['cloud'] = dict(provider='ec2', os='linux', arch='x64', capabilities=['tests'],
+                                     region='us-west-2', size='m7i.4xlarge', idle=10)
+    value.update(placement=['studio', 'mini', 'cloud'], artifacts=['test-results'], timeout_seconds=95)
+    args.workflow_repo = 'api'
+    workflows = [('repository override', 'Before PR', 'studio → mini → cloud')]
+    lines = t_mod._runner_list_lines(value, 'opencode', args, workflows)
+    assert max(map(t_mod._vis_len, lines)) <= width
+    text = ' '.join(' '.join(lines).split())
+    assert 'OpenCode' in text and 'Before PR' in text and 'studio → mini → cloud' in text
+    body = text.split('WORKFLOW', 1)[0]
+    assert body.index('First') < body.index('Fallback') < body.index('Overflow')
+    assert body.index('studio') < body.index('Dependency cache: packages') < body.index('Source cache: code') < body.index('mini')
+    assert body.index('mini') < body.index('cloud') < body.index('us-west-2')
+    assert 'm7i.4xlarge · idle stop 10m' in body and 'Timeout 95s' in text and 'Artifacts: test-results' in text
+
+
+def test_runner_workflow_associations_follow_scope_and_timing(workflow, t_mod, tmp_path, monkeypatch, capsys):
+    w = workflow
+    repo = str(tmp_path.resolve() / 'api')
+    cfg = SimpleNamespace(repos={'api': repo}, agent_default='codex')
+    doc = w.set_runners(w.defaults(), runners())
+    doc = w.action(doc, 'add', 'preview')
+    doc['workflows']['preview']['behaviors'] = {'test_timing': 'before_preview'}
+    doc = w.action(doc, 'add', 'unrelated')
+    other = runners()['targets']['mini']
+    doc['workflows']['unrelated']['runners'] = dict(runners(), default_targets=['mini'],
+                                                    targets={'mini': dict(other, host='different')})
+    doc = w.action(doc, 'use', 'preview', repo)
+    monkeypatch.setattr(t_mod, '_workflow', lambda: vars(w))
+    monkeypatch.setattr(w, 'load', lambda: (doc, None))
+    monkeypatch.setattr(t_mod, '_runners', lambda: pytest.fail('list contacted the runner backend'))
+
+    def show(*flags):
+        args = t_mod.build_parser().parse_args(['runners', 'list', *flags])
+        assert t_mod._cmd_workflow_runners(cfg, args) == 0
+        return ' '.join(capsys.readouterr().out.split())
+
+    global_list = show()
+    assert 'standard Before PR linux, mini' in global_list
+    assert 'preview Before preview linux, mini' in global_list and 'unrelated' not in global_list
+    assert 'standard' not in show('preview')
+    assert 'preview Before preview linux, mini' in show('--repo', 'api')
+    override = w.resolved(doc, repo)
+    override['runners']['default_targets'] = ['mini']
+    override['behaviors']['test_timing'] = 'during_work'
+    doc = w.update(doc, override, repo)
+    assert 'Repo api During work mini' in show()
+    assert 'repository override During work mini' in show('--repo', 'api')
+    doc = w.action(doc, 'exclude', repository=repo)
+    assert 'repository override Excluded —' in show('--repo', 'api')
+    doc['workflows']['preview']['enabled'] = False
+    assert 'preview Disabled —' in show('preview')
+    assert not w.config_path().exists()
+
+
 @pytest.mark.parametrize('prefix', [['runners'], ['workflow', 'runners'], ['config', 'workflow', 'runners']])
 def test_runner_config_commands_are_readonly_and_explicit(workflow, t_mod, monkeypatch, tmp_path, capsys, prefix):
     w = workflow
@@ -232,15 +326,22 @@ def test_runner_config_commands_are_readonly_and_explicit(workflow, t_mod, monke
     monkeypatch.setattr(t_mod, '_t_offer_update', lambda: pytest.fail('readonly prompted'))
     assert t_mod.main([*prefix, 'list']) == 0
     assert 'Local snapshot runner (default)' in capsys.readouterr().out
+    assert t_mod.main([*prefix, 'list', '--repo', 'api', '--tool', 'opencode']) == 0
+    assert 't runners setup --repo api --tool opencode' in capsys.readouterr().out
     policy = w.resolved(w.defaults())
     policy['runners'] = runners()
     document = w.update(w.defaults(), policy)
     monkeypatch.setitem(w.__dict__, 'load', lambda: (document, None))
     for flags in ([], ['--repo', 'api'], ['standard']):
         assert t_mod.main([*prefix, 'list', *flags]) == 0
-        assert 'linux' in capsys.readouterr().out
+        text = capsys.readouterr().out
+        assert 'linux, mini' in text and text.count('Default') == 2
+        assert ('Repo api' if '--repo' in flags else 'Workflow standard' if flags else 'Global') in text
+        assert '\x1b' not in text
         assert t_mod.main([*prefix, 'list', *flags, '--json']) == 0
-        assert json.loads(capsys.readouterr().out)['runners'] == runners()
+        data = json.loads(capsys.readouterr().out)
+        assert data['runners'] == runners()
+        assert data['scope'] == (repository if '--repo' in flags else 'standard' if flags else 'global')
     assert not w.config_path().exists()
     assert t_mod.main([*prefix, 'list', '--repo', 'missing']) == 1
     assert 'unknown registered' in capsys.readouterr().err

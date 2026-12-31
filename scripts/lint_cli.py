@@ -315,6 +315,7 @@ def check(parser, command_groups, instructions):
                   ["edit", "quick"], ["list", "--all", "--json"], ["instructions", "show"],
                   ["instructions", "edit", "quick"], ["instructions", "show", "--repo", "api"],
                   ["runners", "list", "--json"], ["runners", "edit", "--repo", "api"],
+                  ["runners", "setup", "--tool", "opencode", "--repo", "api"],
                   ["runners", "setup", "--github-repo", "owner/control", "--create"],
                   ["runs", "start", "--target", "linux", "--", "python3", "-m", "pytest"],
                   ["runs", "list", "--json"], ["runs", "status", "ID", "--json"],

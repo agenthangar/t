@@ -580,8 +580,13 @@ def validate_runner_path(path):
     return path
 
 
+@lru_cache(maxsize=1)
+def _ec2_validator():
+    return runpy.run_path(str(Path(__file__).with_name('t_runner_ec2.py')))['validate']
+
+
 def validate_runners(value):
-    if not isinstance(value, dict) or set(value) != set(RUNNER_DEFAULT):
+    if not isinstance(value, dict) or set(value) - {'placement'} != set(RUNNER_DEFAULT):
         raise ValueError('runners requires default_targets, timeout_seconds, queue_timeout_seconds, artifacts and targets')
     for field, maximum in (('timeout_seconds', 21600), ('queue_timeout_seconds', 3600)):
         if type(value[field]) is not int or not 1 <= value[field] <= maximum:
@@ -598,12 +603,16 @@ def validate_runners(value):
         provider = target.get('provider')
         required = {'provider', 'os', 'arch', 'capabilities'}
         required |= {'repository', 'label'} if provider == 'github' else {'host'} if provider == 'ssh' else set()
+        if provider == 'ec2':
+            required |= {'region', 'account', 'role', 'profile', 'pool', 'config', 'size', 'idle'}
         optional = {'weight', 'cache_scope', 'source_cache_scope'} if provider == 'ssh' else set()
-        if provider not in ('github', 'ssh') or set(target) - optional != required:
-            raise ValueError('runner target requires provider github or ssh and its connection fields')
+        if provider not in ('github', 'ssh', 'ec2') or set(target) - optional != required:
+            raise ValueError('runner target requires a supported provider and its connection fields')
         if target['os'] not in ('linux', 'macos') or target['arch'] not in ('x64', 'arm64'):
             raise ValueError('runner OS/architecture must be linux or macos and x64 or arm64; Windows is not yet supported')
-        if provider == 'github':
+        if provider == 'ec2':
+            _ec2_validator()(target)
+        elif provider == 'github':
             repository = target['repository']
             if not isinstance(repository, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*', repository):
                 raise ValueError('GitHub runner repository must be OWNER/REPO')
@@ -628,6 +637,16 @@ def validate_runners(value):
     names = value['default_targets']
     if not isinstance(names, list) or any(not isinstance(name, str) or name not in targets for name in names) or len(set(names)) != len(names):
         raise ValueError('runner default_targets must name unique configured targets')
+    if any(targets[name]['provider'] == 'ec2' for name in names):
+        raise ValueError('Managed EC2 requires an explicit target or repository placement, not a fan-out default.')
+    if 'placement' in value:
+        order = value['placement']
+        if (not isinstance(order, list) or len(order) != 3
+                or any(not isinstance(n, str) or n not in targets for n in order)
+                or names != order[:1] or len(set(order)) != 3 or targets[order[2]]['provider'] != 'ec2'
+                or any(targets[n]['provider'] != 'ssh' or targets[n]['os'] != 'macos' for n in order[:2])
+                or targets[order[0]]['host'] == targets[order[1]]['host']):
+            raise ValueError('placement requires two distinct Mac SSH targets, then EC2, with the first Mac as default')
     paths = value['artifacts']
     if not isinstance(paths, list) or len(paths) > 32:
         raise ValueError('runner artifacts must be a list with at most 32 paths')
@@ -658,6 +677,29 @@ def config_path():
 
 def global_state_path():
     return config_path().with_name('workflow-state.json')
+
+
+def runner_routes_path():
+    return config_path().with_name('runner-routes.json')
+
+
+def runner_routes(document):
+    """Device-local runner overrides for the selected tool, independent of workflow assignment."""
+    return document.get('runner_routes', {}).get(getattr(document, 'tool', 'codex'), {})
+
+
+def _validate_routes(routes):
+    if not isinstance(routes, dict) or set(routes) - set(TOOLS):
+        raise ValueError('runner routes require supported tools')
+    for entries in routes.values():
+        if not isinstance(entries, dict):
+            raise ValueError('runner routes require repository settings')
+        for repo, settings in entries.items():
+            if (not isinstance(repo, str) or not os.path.isabs(repo) or os.path.normpath(repo) != repo
+                    or any(ord(c) < 32 or ord(c) == 127 for c in repo)):
+                raise ValueError('runner routes require absolute repository paths')
+            validate_runners(settings)
+    return routes
 
 
 def global_enabled(document):
@@ -734,8 +776,10 @@ def tool_defaults(tool):
 
 
 def _preserve_document_attributes(original, result):
-    if any(hasattr(original, key) for key in ('legacy_snapshots', 'tool', 'global_enabled')):
+    if any(hasattr(original, key) for key in ('legacy_snapshots', 'tool', 'global_enabled', 'routes_before')):
         result = WorkflowDocument(result)
+    if hasattr(original, 'routes_before'):
+        result.routes_before = original.routes_before
     if hasattr(original, 'legacy_snapshots'):
         result.legacy_snapshots = copy.deepcopy(original.legacy_snapshots)
     if hasattr(original, 'tool'):
@@ -849,6 +893,9 @@ def tool_document(document, tool='codex'):
         result = {'version': 3, **copy.deepcopy(validated['tools'][tool])}
     else:
         result = tool_defaults(tool)
+    routes = validated.get('runner_routes', {}).get(tool)
+    if routes:
+        result['runner_routes'] = {tool: routes}
     result = _preserve_document_attributes(document, result)
     if not isinstance(result, WorkflowDocument):
         result = WorkflowDocument(result)
@@ -867,6 +914,17 @@ def with_tool_document(document, tool, scoped):
     if current == selected:
         return _preserve_document_attributes(document, copy.deepcopy(document))
     after = validate(document)
+    if current.pop('runner_routes', {}) != selected.get('runner_routes', {}):
+        routes = after.setdefault('runner_routes', {})
+        if tool in selected.get('runner_routes', {}):
+            routes[tool] = selected['runner_routes'][tool]
+        else:
+            routes.pop(tool, None)
+        if not routes:
+            after.pop('runner_routes')
+    selected.pop('runner_routes', None)
+    if current == selected:
+        return after
     catalogue = {key: copy.deepcopy(selected[key]) for key in ('default', 'workflows', 'repositories')}
     if tool == 'codex':
         after.update(catalogue)
@@ -1027,8 +1085,10 @@ def validate(value, *, migrate=True, tool=None):
     scope = tool or getattr(value, 'tool', 'codex')
     legacy = value['version'] == 1
     expected = {'version', 'global', 'repositories'} if legacy else {'version', 'default', 'workflows', 'repositories'}
-    if set(value) - ({'tools', 'shared_catalogue'} if value['version'] == 3 else set()) != expected:
+    if set(value) - ({'tools', 'shared_catalogue', 'runner_routes'} if value['version'] == 3 else set()) != expected:
         raise ValueError('workflow document requires version, default, workflows and repositories (or legacy global)')
+    if 'runner_routes' in value:
+        _validate_routes(value['runner_routes'])
     if value['version'] not in (1, 2, 3):
         raise ValueError('unsupported workflow version; expected 1, 2 or 3')
     if 'shared_catalogue' in value and value['shared_catalogue'] is not True:
@@ -1071,6 +1131,9 @@ def validate(value, *, migrate=True, tool=None):
         validate_name(value['default'])
         if value['default'] not in value['workflows']:
             raise ValueError('default workflow must name an existing workflow')
+    for policy in ([value['global']] if legacy else value['workflows'].values()):
+        if 'placement' in policy.get('runners', {}):
+            raise ValueError('Cloud overflow requires an explicit repository scope (--repo ALIAS).')
     for path, entry in value['repositories'].items():
         if not isinstance(path, str) or not os.path.isabs(path) or os.path.realpath(path) != path or any(ord(c) < 32 or ord(c) == 127 for c in path):
             raise ValueError('repository workflow keys must be canonical absolute checkout paths')
@@ -1146,6 +1209,13 @@ class WorkflowDocument(dict):
 def load():
     before = snapshot(config_path())
     document = WorkflowDocument(validate(decode(before[0])) if before else defaults())
+    if 'runner_routes' in document:
+        raise ValueError('device-local runner routes belong in runner-routes.json, not workflow.json')
+    document.routes_before = snapshot(runner_routes_path())
+    if document.routes_before:
+        routes = _validate_routes(decode(document.routes_before[0]))
+        if routes:
+            document['runner_routes'] = routes
     document.global_enabled = read_global_enabled(snapshot(global_state_path()))
     if before:
         document = _ensure_claude_catalogue(document, document)
@@ -1225,6 +1295,8 @@ def resolved(document, repository=None):
 
 def effective(document, repository=None):
     policy = resolved(document, repository)
+    if repository in runner_routes(document):
+        policy['runners'] = copy.deepcopy(runner_routes(document)[repository])
     if not global_enabled(document) or document['repositories'].get(repository, {}).get('excluded'):
         policy['enabled'] = False
     return policy
@@ -2041,8 +2113,44 @@ def runners(document, repository=None, name=None):
         raise ValueError('workflow name and --repo cannot be combined')
     if name and name not in document['workflows']:
         raise ValueError(f'unknown workflow {name!r}')
+    if repository in runner_routes(document):
+        return copy.deepcopy(runner_routes(document)[repository])
     policy = scoped(document, name=name) if name else resolved(document, repository)
     return copy.deepcopy(policy.get('runners', RUNNER_DEFAULT))
+
+
+def set_runners(document, value, repository=None, name=None):
+    validate_runners(value)
+    if name and repository:
+        raise ValueError('workflow name and --repo cannot be combined')
+    if 'placement' in value and not repository:
+        raise ValueError('Cloud overflow requires an explicit repository scope (--repo ALIAS).')
+    if repository and document['repositories'].get(repository, {}).get('excluded'):
+        raise ValueError('The workflow is excluded for this repository.')
+    if repository and (repository in runner_routes(document) or any(
+            target['provider'] == 'ec2' for target in value['targets'].values())):
+        # Device enrollment belongs to this machine. Keep named assignments,
+        # inherited test timing and other workflow changes live.
+        after = reset_runner_route(document, repository)
+        if value != runners(after, repository):
+            tool = getattr(document, 'tool', 'codex')
+            after.setdefault('runner_routes', {}).setdefault(tool, {})[repository] = copy.deepcopy(value)
+        return validate(after)
+    policy = scoped(document, repository, name) or resolved(document, repository)
+    policy['runners'] = value
+    return update(document, policy, repository, name)
+
+
+def reset_runner_route(document, repository):
+    after = copy.deepcopy(document)
+    if repository in runner_routes(after):
+        entries = runner_routes(after)
+        del entries[repository]
+        if not entries:
+            del after['runner_routes'][getattr(after, 'tool', 'codex')]
+        if not after['runner_routes']:
+            del after['runner_routes']
+    return after
 
 
 def use_runner_host(document, host, target):
@@ -2053,6 +2161,8 @@ def use_runner_host(document, host, target):
         policies = list(scoped['workflows'].items())
         policies.extend((Path(repo).name, entry['inline']) for repo, entry in scoped['repositories'].items()
                         if 'inline' in entry and not entry.get('excluded'))
+        policies.extend((Path(repo).name, {'enabled': True, 'runners': settings})
+                        for repo, settings in runner_routes(scoped).items() if effective(scoped, repo)['enabled'])
         for name, policy in policies:
             if not policy['enabled']:
                 continue
@@ -2066,6 +2176,7 @@ def use_runner_host(document, host, target):
                     key = next('ssh-' + str(i) for i in range(1, len(targets) + 2) if 'ssh-' + str(i) not in targets)
                 targets[key] = dict(target)
             previous = ', '.join(section['default_targets']) or 'local'
+            section.pop('placement', None)
             section['default_targets'] = [key]
             changes.append(f"{tool.title()} / {name}: {previous} → {key}")
         after = with_tool_document(after, tool, scoped)
@@ -2074,6 +2185,8 @@ def use_runner_host(document, host, target):
 
 def runners_summary(policy):
     value = policy.get('runners', RUNNER_DEFAULT)
+    if value.get('placement'):
+        return f"{len(value['targets'])} targets · " + ' → '.join(value['placement'])
     return (f"{len(value['targets'])} targets · defaults: " + ', '.join(value['default_targets'])
             if value['default_targets'] else 'Local snapshot runner')
 
@@ -2098,9 +2211,7 @@ def edit_runners(document, repository=None, name=None):
         validate_runners(value)
         if value == shown:
             return 0, document
-        policy = scoped(document, repository, name) or resolved(document, repository)
-        policy['runners'] = value
-        return 0, update(document, policy, repository, name)
+        return 0, set_runners(document, value, repository, name)
 
 
 def edit_instruction_text(shown):
@@ -2241,7 +2352,10 @@ def _stage_text(policy, tool='codex', design_source=None):
     if pr_ci:
         parts.append('Test runners: Not used for PR CI. Saved runner settings are retained for local test timing; they do not authorize a run now.')
     else:
-        parts.append('Test execution target: ' + (', '.join(policy.get('runners', {}).get('default_targets', [])) or 'local snapshot runner') + '. Adding remote targets does not select them. Execution location does not change test timing or authorize additional tests. Explicit target failures never fall back to local. ')
+        runners = policy.get('runners', {})
+        selection = ('ordered placement ' + ' → '.join(runners['placement']) + ' (omit --target for automatic placement)'
+                     if runners.get('placement') else ', '.join(runners.get('default_targets', [])) or 'local snapshot runner')
+        parts.append('Test execution target: ' + selection + '. Adding remote targets does not select them. Execution location does not change test timing or authorize additional tests. Explicit target failures never fall back to local. ')
         parts.append(('Test runners are configured. ' if policy.get('runners', {}).get('targets') else 'Local snapshot tests are available. ') + f'Use `t runners list --tool {tool}` '
                      '(with `--repo ALIAS` for repository settings) to inspect targets. '
                      f'Use `t runners runs start --tool {tool} -- COMMAND ...` to test one immutable snapshot '
@@ -2390,7 +2504,7 @@ def resolve_context(document, cwd=None, tool='codex', common_dir=None, *, git_ti
         common = Path(common_dir)
         if not common.is_absolute() or not common.is_dir():
             raise ValueError('invalid common Git directory for workflow context')
-        repository = next((scope for scope in document['repositories']
+        repository = next((scope for scope in (*document['repositories'], *runner_routes(document))
                            if (Path(scope) / '.git').resolve() == common.resolve()), None)
     policy = effective(document, repository)
     return {'tool': tool, 'repository': repository, 'scope': repository or 'global',
@@ -2527,6 +2641,9 @@ def refresh_sessions():
 def save(document, before, extra=(), preserve_storage=False, propagation_context=None, propagate=True, main_settings=None, refresh_source=False):
     """Publish explicit preferences and native instruction updates under one lock."""
     document = validate(document)
+    routes = document.pop('runner_routes', {})
+    routes_before = getattr(document, 'routes_before', None)
+    routes_changed = routes != (decode(routes_before[0]) if routes_before else {})
     previous = validate(decode(before[0])) if before else None
     document = _ensure_claude_catalogue(document, previous)
     path = config_path()
@@ -2537,9 +2654,15 @@ def save(document, before, extra=(), preserve_storage=False, propagation_context
         fcntl.flock(stream, fcntl.LOCK_EX)
         if snapshot(path) != before:
             raise ValueError('workflow configuration changed while editing; retry')
-        changes = native_changes(document)
-        publication = [*changes, *extra, (path, before, before[0] if preserve_storage and before else encode(document))]
-        reconcile = propagate and not preserve_storage and (before is None or decode(before[0]) != document or bool(main_settings) or refresh_source)
+        if snapshot(runner_routes_path()) != routes_before:
+            raise ValueError('runner routes changed while editing; retry')
+        routes_only = routes_changed and before is not None and previous == document
+        publication = [*([] if routes_only else native_changes(document)), *extra,
+                       (path, before, before[0] if (preserve_storage or routes_only) and before else encode(document))]
+        if routes_changed:
+            publication.append((runner_routes_path(), routes_before, encode(routes)))
+        workflow_changed = before is None or (not routes_only and decode(before[0]) != document)
+        reconcile = propagate and not preserve_storage and (workflow_changed or bool(main_settings) or refresh_source)
         helper = propagation() if reconcile else None
         if helper:
             # Intent and preferences publish together; journal failures roll back
@@ -2551,7 +2674,7 @@ def save(document, before, extra=(), preserve_storage=False, propagation_context
                 publish([*publication, (journal, snapshot(journal), encode(state))])
         else:
             publish(publication)
-    if not preserve_storage and previous != document:
+    if routes_changed or not preserve_storage and previous != document:
         refresh_sessions()
     if helper:
         try:
@@ -2563,7 +2686,7 @@ def save(document, before, extra=(), preserve_storage=False, propagation_context
 def sync():
     """Install editable defaults once, migrate old policies, and honor later edits."""
     document, before = load()
-    unchanged = before is not None and decode(before[0]) == document
+    unchanged = before is not None and decode(before[0]) == {k: v for k, v in document.items() if k != 'runner_routes'}
     save(document, before, preserve_storage=unchanged)
     return 0
 

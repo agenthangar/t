@@ -1240,12 +1240,13 @@ Implementation and Review now behave as `auto` without rewriting settings on rea
 Open **t workflow → Default → Tests & pull requests → Before PR → Test runners** to configure
 runners for the workflow you are editing. **t config → Test runners** also lets you
 choose a global default, named workflow, or registered repository. Use runner settings to test current uncommitted work on
-managed GitHub-hosted Linux/macOS machines or a registered SSH host. One immutable
-snapshot serves every target; source files need no commit or push. Bootstrap a
-dedicated private GitHub broker explicitly, then run:
+a registered SSH host, an existing EC2 instance, or an on-demand Linux worker.
+One immutable snapshot serves every target; source files need no commit or push.
+Start in your registered repository and replace `api` with its alias:
 
 ```sh
-t runners list
+t runners setup --repo api
+t runners list --repo api
 t runners runs start -- python3 -m pytest
 t runners runs status RUN_UUID --json
 ```

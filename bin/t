@@ -4714,6 +4714,9 @@ def _workflow_runners_menu(ui, cfg, helper, repository=None, name=None):
         if choice in (None, "back"):
             return
         if choice == 'reset':
+            if repository in helper['runner_routes'](document):
+                cfg._workflow_document = helper['reset_runner_route'](document, repository)
+                continue
             current = document['workflows'][name] if name else helper['resolved'](document, repository)
             after = helper['reset_policy'](current, 'runners', helper.get('TOOL', 'codex'))
             if after != current:
@@ -4723,11 +4726,13 @@ def _workflow_runners_menu(ui, cfg, helper, repository=None, name=None):
             lines = [f"Defaults: {', '.join(value['default_targets']) or 'local snapshot runner'}",
                      f"Timeout: {value['timeout_seconds']}s · queue: {value['queue_timeout_seconds']}s",
                      "Artifacts: " + (", ".join(value["artifacts"]) or "none")]
+            if value.get('placement'):
+                lines.insert(1, "Placement: " + " → ".join(value['placement']))
             lines += [f"{key}: {target['provider']} · {target['os']}/{target['arch']}" for key, target in value["targets"].items()]
             lines += _runner_ssh_settings(value['targets'])
-            lines += ["Use t runners setup --github-repo OWNER/REPO --create to bootstrap a private broker.",
+            lines += ["Use t runners setup to register an SSH host or provision regional EC2 capacity.",
                       "Edits stay pending until config Review and Save. No machines are provisioned on save."]
-            ui.page("Test runners", lines)
+            ui.page("Test runners", lines, ("enter", "esc", "q"), keys="enter / esc back")
             continue
         ui.restore()
         try:
@@ -5673,11 +5678,17 @@ def _workflow_changed_review(helper, document, before, activate=False):
     def source_label(doc, entry):
         return ('Custom copy' if 'inline' in entry else 'Named workflow ' + entry['workflow']
                 if 'workflow' in entry else 'Global default ' + doc['default'])
-    for repository in sorted(before['repositories'].keys() | document['repositories'].keys()):
+    old_routes, new_routes = helper['runner_routes'](before), helper['runner_routes'](document)
+    for repository in sorted(before['repositories'].keys() | document['repositories'].keys() |
+                             old_routes.keys() | new_routes.keys()):
         old, new = before['repositories'].get(repository, {}), document['repositories'].get(repository, {})
-        if old == new:
+        route_changed = old_routes.get(repository) != new_routes.get(repository)
+        if old == new and not route_changed:
             continue
         changes = []
+        if route_changed:
+            changes.extend(policy_changes({'runners': helper['runners'](before, repository)},
+                                          {'runners': helper['runners'](document, repository)}))
         old_source, new_source = source_label(before, old), source_label(document, new)
         if old_source != new_source:
             changes.append('Source: ' + old_source + ' → ' + new_source)
@@ -5686,7 +5697,7 @@ def _workflow_changed_review(helper, document, before, activate=False):
         if old.get('design_system') != new.get('design_system'):
             changes.append('Frontend · Design system: ' + _workflow_saved_design_label(old.get('design_system')) +
                            ' → ' + _workflow_saved_design_label(new.get('design_system')))
-        if 'inline' in new:
+        if 'inline' in new and old != new:
             changes.extend(policy_changes(helper['resolved'](before, repository), new['inline']))
         if changes:
             lines.append('Repository ' + repository)
@@ -5701,6 +5712,7 @@ def _workflow_review(document, before=None, activate=False):
         scoped = helper["tool_document"](document, tool)
         previous = helper["tool_document"](before, tool) if before is not None else None
         if (document.get("shared_catalogue") and before is not None and tool != "codex" and
+                helper["runner_routes"](scoped) == helper["runner_routes"](previous) and
                 document.get("tools", {}).get(tool) == before.get("tools", {}).get(tool)):
             continue
         if previous is not None and scoped == previous:
@@ -7073,10 +7085,157 @@ def _runner_tool(cfg, args, repository=None):
     return _workflow_selected_tool(cfg, args, alias)
 
 
+def _runner_workflow_rows(helper, document, repos, repository, name, targets):
+    """Resolve test timing separately from the saved runner choices."""
+    def row(label, policy, excluded=False):
+        if excluded:
+            return label, 'Excluded', None
+        if not helper['global_enabled'](document) or not policy['enabled']:
+            return label, 'Disabled', None
+        timing = helper['resolved_behaviors'](policy.get('behaviors', {}))['test_timing']
+        when = helper['BEHAVIORS']['test_timing']['choices'][timing][0].removeprefix('Local: ')
+        settings = policy.get('runners', {})
+        defaults = settings.get('default_targets', [])
+        order = settings.get('placement')
+        selection = ' → '.join(order) if order else ', '.join(defaults) or 'local'
+        if not order and len(defaults) == 1 and len(settings['targets']) > 1:
+            selection += ' (no fallback)'
+        return label, when[0].upper() + when[1:], None if timing == 'pr_ci' else selection
+
+    if repository:
+        entry = document['repositories'].get(repository, {})
+        return [row(helper['source'](document, repository), helper['effective'](document, repository),
+                    entry.get('excluded', False))]
+    primary = name or document['default']
+    rows = [row(primary, helper['scoped'](document, name=primary))]
+    if name or not targets:
+        return rows
+
+    def destination(target):
+        # A target name can point at different machines in different workflows.
+        return tuple(target.get(key) for key in ('provider', 'host', 'repository', 'label', 'account', 'region', 'pool'))
+
+    def related(policy):
+        configured = policy.get('runners', {}).get('targets', {})
+        return any(destination(configured[key]) == destination(targets[key]) for key in targets.keys() & configured.keys())
+
+    for other in sorted(document['workflows'].keys() - {primary}):
+        policy = helper['scoped'](document, name=other)
+        if related(policy):
+            rows.append(row(other, policy))
+    for alias, path in sorted(repos.items()):
+        repo = os.path.realpath(path)
+        entry = document['repositories'].get(repo, {})
+        if 'inline' in entry or repo in helper['runner_routes'](document):
+            policy = helper['effective'](document, repo)
+            if related(policy):
+                rows.append(row('Repo ' + alias, policy, entry.get('excluded', False)))
+    return rows
+
+
+def _runner_list_lines(value, tool, args, workflows):
+    """Show the execution order first, keeping optional settings with their runner."""
+    st = Style()
+    width = _columns() if sys.stdout.isatty() else None
+    lines = []
+
+    def add(text, indent=2, color=''):
+        space = max(4, width - indent) if width else None
+        parts = textwrap.wrap(text, space, break_on_hyphens=False) if space else [text]
+        for part in parts:
+            for line in _wrap_columns(part, space) if space else [part]:
+                lines.append(' ' * indent + (color + line + st.r if color else line))
+
+    def duration(seconds):
+        return f'{seconds // 60}m' if seconds % 60 == 0 else f'{seconds}s'
+
+    scope = 'Global'
+    setup = ['t', 'runners', 'setup']
+    if args.workflow_repo:
+        scope = f'Repo {args.workflow_repo}'
+        setup += ['--repo', args.workflow_repo]
+    elif args.workflow_name:
+        scope = f'Workflow {args.workflow_name}'
+        setup.append(args.workflow_name)
+    if args.workflow_tool:
+        setup += ['--tool', tool]
+
+    title = f'Test runners · {_workflow_tool_label(tool)}'
+    if width and _display_width(f'{title} · {scope}') > width:
+        add(title, 0, st.b)
+        add(scope)
+    else:
+        add(f'{title} · {scope}', 0, st.b)
+    targets = value['targets']
+    route = value.get('placement')
+    first = route or value['default_targets']
+    active = workflows[0][2] is not None
+    if not first:
+        add('Local snapshot runner (default)', 0)
+    lines.append('')
+    if not targets:
+        add('Add a runner: ' + shlex.join(setup))
+    else:
+        rows, details = [], []
+        for name in [*first, *sorted(targets.keys() - first)]:
+            target = targets[name]
+            provider = target['provider']
+            via = {'ssh': 'SSH', 'ec2': 'EC2', 'github': 'GitHub'}[provider]
+            system = 'macOS' if target['os'] == 'macos' else 'Linux'
+            weight = str(target.get('weight', 'auto')) if provider == 'ssh' else '—'
+            selection = 'Explicit only'
+            if name in first:
+                selection = ('First', 'Fallback', 'Overflow')[route.index(name)] if route else 'Default'
+                if not active:
+                    selection = 'Saved ' + selection.lower()
+            rows.append((name, via, f"{system} {target['arch']}", selection, weight, ', '.join(target['capabilities']) or '—'))
+            extra = []
+            if provider == 'ec2':
+                extra.append(f"{target['region']} · {target['size']} · idle stop {target['idle']}m")
+            for key, cache in (('cache_scope', 'Dependency cache'), ('source_cache_scope', 'Source cache')):
+                if key in target:
+                    extra.append(f'{cache}: {target[key]}')
+            details.append(extra)
+
+        table = _table_lines(('RUNNER', 'VIA', 'PLATFORM', 'SELECTION', 'WEIGHT', 'CAPABILITIES'), rows, width)
+        compact = table[0].startswith('  RUNNER:')
+        if not compact:
+            lines.append(st.b + st.c + table[0] + st.r)
+        for index, (label, via, platform, selection, weight, capabilities) in enumerate(rows):
+            if compact:
+                add(f'{label} · {selection}', color=st.b + st.c)
+                add(f'{via} · {platform} · {capabilities}', 4)
+                if weight != '—':
+                    add(f'Weight {weight}', 4)
+            else:
+                lines.append(table[index + 1])
+            for detail in details[index]:
+                add(detail, 4)
+
+    lines.append('')
+    table = _table_lines(('WORKFLOW', 'WHEN', 'RUNNER'),
+                         [(label, when, runner or '—') for label, when, runner in workflows], width)
+    if table[0].startswith('  WORKFLOW:'):
+        add('WORKFLOWS', color=st.b + st.c)
+        for label, when, runner in workflows:
+            add(f'{label} · {when}', color=st.b)
+            if runner:
+                add(runner, 4)
+    else:
+        lines.extend([st.b + st.c + table[0] + st.r, *table[1:]])
+    lines.append('')
+    add(f"Timeout {duration(value['timeout_seconds'])} · Queue {duration(value['queue_timeout_seconds'])}")
+    if value['artifacts']:
+        add('Artifacts: ' + ', '.join(value['artifacts']))
+    return lines
+
+
 def _cmd_workflow_runners(cfg, args):
     try:
         action = args.runner_action
-        if action == "setup":
+        if action == "setup" and args.github_repo:
+            if args.workflow_repo or args.workflow_tool or args.workflow_name:
+                raise ValueError("the compatibility broker form does not take workflow selectors")
             with _spinner("Preparing private GitHub test runner broker", machine=False):
                 result = _runners()["setup_github"](args.github_repo, create=args.create)
             print(json.dumps(result, indent=2))
@@ -7088,22 +7247,32 @@ def _cmd_workflow_runners(cfg, args):
         document = helper["tool_document"](full_document, tool)
         name = args.workflow_name
         value = helper["runners"](document, repository, name)
+        if action == "setup":
+            if args.create:
+                raise ValueError("use t runners setup without --create")
+            if not sys.stdin.isatty() or not sys.stdout.isatty():
+                raise ValueError("open t runners setup in a terminal")
+            if repository and document['repositories'].get(repository, {}).get('excluded'):
+                raise ValueError("the workflow is excluded for this repository")
+            setup = runpy.run_path(os.path.join(_t_source_root(), 'libexec/t_runner_setup.py'))
+            ui = _RailUI()
+            ui._config_interrupts = True
+            ui.raw()
+            try:
+                def save(after):
+                    helper["save"](helper["with_tool_document"](full_document, tool, after), before)
+                result = setup['guided'](ui, cfg, _workflow_tool_helper(helper, tool), _runners(),
+                                         document, repository, name, save, _spinner)
+                ui.commit([])
+                return result
+            finally:
+                ui.restore()
         if action == "list":
             if args.json:
                 print(helper["encode"]({"tool": tool, "scope": repository or name or "global", "runners": value}), end="")
             else:
-                print("Test runners · " + tool.title() + " · " + (repository or name or "global"))
-                print("Defaults: " + (", ".join(value["default_targets"]) or "Local snapshot runner"))
-                print(f"Timeout: {value['timeout_seconds']}s · queue: {value['queue_timeout_seconds']}s")
-                print("Artifacts: " + (", ".join(value["artifacts"]) or "none"))
-                if value["targets"]:
-                    print("\n".join(_table_lines(("TARGET", "PROVIDER", "OS / ARCH", "CAPABILITIES"), [
-                        (key, target["provider"], target["os"] + " / " + target["arch"], ", ".join(target["capabilities"]) or "—")
-                        for key, target in sorted(value["targets"].items())])))
-                    for line in _runner_ssh_settings(value['targets']):
-                        print(line)
-                else:
-                    print("Local snapshot runner (default). Use t runners edit to configure remote targets.")
+                workflows = _runner_workflow_rows(helper, document, cfg.repos, repository, name, value['targets'])
+                print('\n'.join(_runner_list_lines(value, tool, args, workflows)))
             return 0
         if not sys.stdin.isatty() or not sys.stdout.isatty():
             raise ValueError("open the runner editor in a terminal")
@@ -7131,7 +7300,13 @@ def _runner_policy(cfg, args, canonical, targets=None, os_filter=None, capabilit
     if not policy["enabled"]:
         raise ValueError("the workflow is disabled or excluded for this repository")
     config = copy.deepcopy(policy.get("runners", workflow["RUNNER_DEFAULT"]))
-    selected = _runners()["select_targets"](config, targets, os_filter, capabilities)
+    if os.environ.get('T_RUNNERS_OFFLINE') == '1':
+        if targets is not None and targets != ['local']:
+            raise ValueError("Offline execution requires --target local")
+        targets = ['local']
+    if targets is not None:
+        config.pop('placement', None)
+    selected = _runners()["select_targets"](config, targets or config.get('placement'), os_filter, capabilities)
     config["targets"] = selected
     config["default_targets"] = list(selected)
     for target in selected.values():
@@ -7139,6 +7314,10 @@ def _runner_policy(cfg, args, canonical, targets=None, os_filter=None, capabilit
             if target["host"] not in cfg.hosts:
                 raise ValueError(f"SSH runner host {target['host']!r} is not registered; use t hosts add")
             target["host"] = cfg.hosts[target["host"]]
+    if config.get("placement"):
+        destinations = [t["host"] for t in selected.values() if t.get("provider") == "ssh"]
+        if len(destinations) != len(set(destinations)):
+            raise ValueError("Placement requires two different SSH destinations")
     return policy, config
 
 
@@ -7161,6 +7340,13 @@ def _cmd_workflow_runs(cfg, args):
                 raise ValueError("runs start requires -- COMMAND ...")
             activity = None
             result = None
+            def authorize():
+                latest = Config()
+                if canonical not in {os.path.realpath(path) for path in latest.repos.values()}:
+                    raise ValueError("Repository registration changed before EC2 dispatch.")
+                current = _runner_policy(latest, args, canonical, args.targets, args.runner_os, args.capabilities)[1]
+                if current != config:
+                    raise ValueError("Runner policy changed before EC2 dispatch. Review the current targets.")
             def on_progress(receipt):
                 nonlocal activity
                 if activity is None and policy.get('behaviors', {}).get('job_watching', 'automatic') == 'automatic':
@@ -7170,10 +7356,10 @@ def _cmd_workflow_runs(cfg, args):
                     print('Run: ' + receipt['id'], file=sys.stderr)
             try:
                 with _spinner("Running snapshot tests", machine=args.json):
-                    result = helper["start"](root, config, command, targets=list(selected), os_filter=args.runner_os,
+                    result = helper["start"](root, config, command, targets=None if config.get('placement') else list(selected), os_filter=args.runner_os,
                         capabilities=args.capabilities, include=args.includes, artifacts=args.artifact_paths,
                         timeout=args.timeout, queue_timeout=args.queue_timeout,
-                        progress=on_progress)
+                        progress=on_progress, authorize=authorize)
             finally:
                 if activity:
                     activity.finish(result)
@@ -15788,30 +15974,22 @@ LEARN MORE
 """)
     if group in ("runners", "workflow runners", "config workflow runners"):
         return _wrap_help("""USAGE
-  t runners list [NAME] [--tool TOOL] [--repo ALIAS] [--json]
-  t runners edit [NAME] [--tool TOOL] [--repo ALIAS]
-  t runners setup --github-repo OWNER/REPO [--create]
-  t runners runs <verb> [arguments] [flags]
+  t runners <verb> [NAME | --repo ALIAS]
+  t runners runs <verb> [options]
 
 COMMANDS
-  list   Print configured targets, timeouts, SSH weights and cache scopes
-  edit   Edit test runner JSON with VISUAL/EDITOR in a terminal
-  setup  Bootstrap helper workflows in a dedicated private GitHub repository
-  runs   Start tests and inspect retained run results
+  list   Show runners and workflows (--json)
+  setup  Add an SSH or EC2 runner
+  edit   Edit settings as JSON
+  runs   Test this checkout or view results
 
 SCOPE
-  Omit NAME and --repo for the global default. NAME selects a shared definition.
-  --tool selects codex, claude, cursor, opencode, aider or ori; otherwise use the repository tool
-  override or account default.
-  --repo explicitly selects a registered repository; it cannot combine with NAME.
-  List reads local configuration without network access, prompts or writes.
-  Execution defaults to the local snapshot runner, even with remote targets.
-  Select remote defaults explicitly or pass --target NAME.
-  SSH targets accept weight (auto or 1–4) and an optional cache_scope for
-  sharing dependency downloads across trusted worktrees of a repository.
-  Set source_cache_scope separately to retain a snapshot for rsync deltas.
-  Saving configuration never provisions runners. Setup uses gh authentication;
-  --create explicitly permits creating the private broker repository.
+  NAME          Workflow (default: global)
+  --repo ALIAS  Use a registered repository
+  --tool TOOL   Override the default tool
+
+EXAMPLES
+  t runners runs start -- python3 -m pytest
 
 LEARN MORE
   t help runners <verb>
@@ -17456,21 +17634,24 @@ EXAMPLES
         leaf.add_argument("workflow_name", nargs="?", metavar="NAME", help="named workflow; default: global workflow")
         leaf.add_argument("--repo", dest="workflow_repo", metavar="ALIAS", help="registered repository alias, basename or origin name; cannot combine with NAME")
 
-    runners = sub.add_parser("runners", help="configure test runners or bootstrap a private GitHub broker")
+    runners = sub.add_parser("runners", help="configure SSH and on-demand EC2 test runners")
     runner_sub = runners.add_subparsers(dest="runner_action")
-    for verb in ("list", "edit"):
-        leaf = runner_sub.add_parser(verb, help="list configured test targets" if verb == "list" else "edit runner JSON in VISUAL/EDITOR",
-            description="Global default unless NAME or --repo explicitly selects another scope. No checkout inference or picker.")
+    for verb in ("list", "edit", "setup"):
+        leaf = runner_sub.add_parser(verb, help={"list": "list configured test targets", "edit": "edit runner JSON in VISUAL/EDITOR",
+            "setup": "guide SSH and regional EC2 setup"}[verb],
+            description="Global default unless NAME or --repo explicitly selects another scope. " +
+            {"list": "Show test timing and runner selection. Use --repo ALIAS for fallback order. Global lists include related workflows and repository overrides. No runners are contacted.",
+             "setup": "Choose a registered SSH host, existing EC2 or on-demand EC2. Review AWS access, template and settings separately. Sign in supports AWS Console and SSO profiles. Setup never starts compute.",
+             "edit": "No checkout inference or picker."}[verb])
         leaf.add_argument("--tool", dest="workflow_tool", choices=WORKFLOW_TOOLS,
                           help="workflow tool; default: repository tool or account default")
         leaf.add_argument("workflow_name", nargs="?", metavar="NAME", help="named workflow; default: global workflow")
         leaf.add_argument("--repo", dest="workflow_repo", metavar="ALIAS", help="registered repository alias; cannot combine with NAME")
         if verb == "list":
             leaf.add_argument("--json", action="store_true", help="print configured runners as JSON without writes or probes")
-    leaf = runner_sub.add_parser("setup", help="install helper workflows into a dedicated private GitHub broker repository",
-        description="Explicit bootstrap only: source snapshots are never committed. Uses gh authentication; existing unmanaged repositories are refused.")
-    leaf.add_argument("--github-repo", required=True, metavar="OWNER/REPO", help="dedicated private GitHub control repository")
-    leaf.add_argument("--create", action="store_true", help="create the private repository if it does not exist")
+        if verb == "setup":
+            leaf.add_argument("--github-repo", metavar="OWNER/REPO", help=argparse.SUPPRESS)
+            leaf.add_argument("--create", action="store_true", help=argparse.SUPPRESS)
 
     runs = runner_sub.add_parser("runs", help="test current worktree snapshots on configured runners")
     run_sub = runs.add_subparsers(dest="run_action")

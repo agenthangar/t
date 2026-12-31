@@ -20,6 +20,8 @@ EXACT = {
     "claude/commands/tpop.md", "codex/prompts/tpush.md",
     "codex/prompts/tpop.md", "scripts/install-release.py", "ui/fzf.sh",
     "share/runners/broker.yml", "share/runners/sweeper.yml",
+    "share/runners/ec2-dispatch.py", "share/runners/ec2-bootstrap.sh",
+    "docs/routing-blueprint.html", "docs/test-runners.md",
 }
 PREFIXES = ("libexec/", "zsh/")
 
