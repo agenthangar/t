@@ -792,6 +792,7 @@
             "tests/test_open_picker.py::test_open_kill_callback_keeps_caller_context_and_never_starts_fresh",
             "tests/test_open_picker.py::test_open_kill_stale_local_row_never_closes_remote",
             "tests/test_picker_ui.py::test_open_kill_key_ignores_marks_and_accepts_focus",
+            "tests/test_session_lifecycle.py::test_public_open_closes_retained_pane",
             "tests/test_picker_job_control.py::test_interactive_picker_completes_after_stopped_child",
             "tests/test_picker_job_control.py::test_picker_worker_preserves_status_and_parent_exit_hooks",
             "tests/test_open_picker.py::test_open_hides_attached_and_loaded_desktop_by_default",

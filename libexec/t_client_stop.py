@@ -14,10 +14,12 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 OWNERSHIP = runpy.run_path(str(ROOT / 'libexec/t_codex_ownership.py'))
 NATIVE = runpy.run_path(str(ROOT / 'libexec/t_terminal_close.py'))
+CLOSE_GENERATION = '@t_client_close_generation'
 
 
 class ClientStopPending(ValueError):
@@ -115,7 +117,8 @@ def pane(session, immutable, socket=None):
         if not socket or not os.path.isabs(socket):
             raise ValueError('could not verify tmux socket')
     result = run(['tmux', '-S', socket, 'list-panes', '-s', '-t', immutable + ':', '-F',
-                  '#{session_id}|#{session_name}|#{session_path}|#{pane_id}|#{pane_pid}'], timeout=5)
+                  '#{session_id}|#{session_name}|#{session_path}|#{pane_id}|#{pane_pid}|'
+                  '#{pane_dead}|#{pid}|#{' + CLOSE_GENERATION + '}'], timeout=5)
     if result.returncode:
         if result.returncode == 1 and tmux_absent(result.stderr, selected=True):
             return None
@@ -124,11 +127,102 @@ def pane(session, immutable, socket=None):
     if len(rows) != 1:
         raise ValueError('selected slot has multiple panes; nothing was stopped')
     parts = rows[0].split('|')
-    fields = [*parts[:2], '|'.join(parts[2:-2]), *parts[-2:]] if len(parts) >= 5 else []
-    if len(fields) != 5 or fields[0] != immutable or fields[1] != session or not fields[4].isdecimal():
+    if len(parts) < 8:
         raise ValueError('selected pane identity changed; nothing was stopped')
-    return dict(socket=socket, session=fields[0], name=fields[1], workspace=os.path.realpath(fields[2]),
-                pane=fields[3], pid=int(fields[4]))
+    session_id, name = parts[:2]
+    pane_id, pid, dead, server, generation = parts[-5:]
+    if (session_id != immutable or name != session or not server.isdecimal() or
+            not re.fullmatch(r'%[0-9]+', pane_id) or not (pid.isdecimal() or pid == '' and dead == '1')):
+        raise ValueError('selected pane identity changed; nothing was stopped')
+    return dict(socket=socket, session=session_id, name=name, workspace=os.path.realpath('|'.join(parts[2:-5])),
+                pane=pane_id, pid=int(pid) if pid else None, server=server, generation=generation)
+
+
+def tmux_condition(*checks):
+    condition = checks[-1]
+    for check in reversed(checks[:-1]):
+        condition = '#{&&:' + check + ',' + condition + '}'
+    return condition
+
+
+def tmux_matches(field, value):
+    return '#{==:#{' + field + '},' + str(value) + '}'
+
+
+def pane_condition(owner):
+    return tmux_condition(tmux_matches('pid', owner['server']), tmux_matches('session_id', owner['session']),
+                          tmux_matches('pane_id', owner['pane']))
+
+
+def pane_created_hooks(owner, *, effective=False):
+    command = ['tmux', '-S', owner['socket'], 'show-options', '-Ap' if effective else '-p',
+               '-t', owner['pane']]
+    result = run([*command, 'pane-created'], timeout=5)
+    if result.returncode:
+        raise ValueError('could not inspect selected pane hooks')
+    hooks = []
+    for line in result.stdout.splitlines():
+        name = line.split(' ', 1)[0].removesuffix('*')
+        if re.fullmatch(r'pane-created\[[0-9]+\]', name):
+            value = run([*command, '-v', name], timeout=5)
+            if value.returncode:
+                raise ValueError('could not read selected pane hook')
+            hooks.append((name, value.stdout.removesuffix('\n')))
+    return bool(result.stdout), hooks
+
+
+def arm_close_guard(token):
+    owner = token['owner']
+    command = ['tmux', '-S', owner['socket']]
+    # Some tmux versions keep the PID of an exited pane and lack pane-created.
+    # Those versions can still close using the original process checks.
+    if run([*command, 'show-hooks', '-g', 'pane-created'], timeout=5).returncode:
+        return
+    if owner['generation']:
+        raise ValueError('another close is already checking this pane')
+    if run([*command, 'show-options', '-Apv', '-t', owner['pane'], 'remain-on-exit'], timeout=5).stdout.strip() == 'off':
+        return
+    local, hooks = pane_created_hooks(owner)
+    _, effective = pane_created_hooks(owner, effective=True)
+    generation = uuid.uuid4().hex
+    target = shlex.quote(owner['pane'])
+    invalidate = f'set-option -p -t {target} {CLOSE_GENERATION} changed-{generation}'
+    hook = '; '.join([invalidate, *(value for _, value in effective if value)])
+    setup = (f'set-option -p -t {target} {CLOSE_GENERATION} {generation}; '
+             f'set-hook -p -t {target} pane-created {shlex.quote(hook)}')
+    condition = tmux_condition(pane_condition(owner), tmux_matches('pane_pid', owner['pid']),
+                               tmux_matches('pane_dead', 0), tmux_matches(CLOSE_GENERATION, ''))
+    token['close_guard'] = dict(local=local, hooks=hooks)
+    try:
+        result = run([*command, 'if-shell', '-F', '-t', owner['pane'], condition, setup,
+                      'display-message -p client-stop-owner-changed'], timeout=5)
+        if result.returncode or result.stdout.strip():
+            raise ValueError('could not guard the selected pane before close')
+        owner['generation'] = generation
+        verify(token)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        owner['generation'] = generation
+        release_close_guard(token)
+        raise
+
+
+def release_close_guard(token):
+    guard = token.get('close_guard')
+    if not guard:
+        return
+    owner = token['owner']
+    target = shlex.quote(owner['pane'])
+    cleanup = [f'set-hook -pu -t {target} pane-created']
+    if guard['local'] and not guard['hooks']:
+        cleanup.append(f"set-hook -p -t {target} pane-created ''")
+    cleanup.extend(f'set-hook -p -t {target} {shlex.quote(name)} {shlex.quote(value)}'
+                   for name, value in guard['hooks'])
+    cleanup.append(f'set-option -pu -t {target} {CLOSE_GENERATION}')
+    generation = owner['generation']
+    marker = '#{||:' + tmux_matches(CLOSE_GENERATION, generation) + ',' + tmux_matches(CLOSE_GENERATION, 'changed-' + generation) + '}'
+    condition = tmux_condition(pane_condition(owner), marker)
+    run(['tmux', '-S', owner['socket'], 'if-shell', '-F', '-t', owner['pane'],
+         condition, '; '.join(cleanup), ''], timeout=5)
 
 
 def pane_client(owner):
@@ -157,11 +251,11 @@ def pane_client(owner):
     return found[0] if found else None
 
 
-def capture(session, workspace, immutable, pid, agent, socket=None, generation="", proof=""):
+def capture(session, workspace, immutable, pid, agent, socket=None, generation="", proof="", *, for_close=False):
     if not re.fullmatch(r'\$[0-9]+', immutable) or agent not in ('codex', 'claude', 'opencode', 'aider', 'ori'):
         raise ValueError('invalid selected owner')
     owner = pane(session, immutable, socket)
-    if not owner or owner['workspace'] != os.path.realpath(workspace):
+    if not owner or owner['pid'] is None or owner['workspace'] != os.path.realpath(workspace):
         raise ValueError('selected pane identity changed; nothing was stopped')
     value = pane_client(owner)
     if (value is None) != (not pid) or (value and (str(value['pid']) != str(pid) or client(value) != agent)):
@@ -176,6 +270,8 @@ def capture(session, workspace, immutable, pid, agent, socket=None, generation="
         token['automatic'] = dict(generation=generation, proof=proof,
                                   conversation=json.dumps(mark) if mark else None)
     verify(token)
+    if for_close:
+        arm_close_guard(token)
     return token
 
 
@@ -211,6 +307,11 @@ def verify(token):
     root = process(token['owner']['pid'])
     if root and root['birth'] != token['pane_birth']:
         raise ValueError('pane process changed; nothing was stopped')
+    if owner is not None and owner['pid'] is None:
+        if (token.get('close_guard') and current is None and root is None and
+                owner == {**token['owner'], 'pid': None}):
+            return False
+        raise ValueError('pane owner changed after client exit')
     if expected and current is None:
         if owner is not None and (owner != token['owner'] or pane_client(owner) is not None):
             raise ValueError('pane owner changed after client exit')
@@ -234,8 +335,8 @@ def stop(token, *, force=False, timeout=3):
             verify(token)
             return
         time.sleep(.05)
-    verify(token)
-    raise ClientStopPending('agent has not exited; pane retained and no release recorded')
+    if verify(token):
+        raise ClientStopPending('agent has not exited; pane retained and no release recorded')
 
 
 def finalize(token):
@@ -245,7 +346,12 @@ def finalize(token):
     owner = token['owner']
     if pane(owner['name'], owner['session'], owner['socket']) is None:
         return  # Natural exit already removed this immutable session.
-    condition = '#{&&:#{==:#{session_id},' + owner['session'] + '},#{&&:#{==:#{pane_id},' + owner['pane'] + '},#{==:#{pane_pid},' + str(owner['pid']) + '}}}'
+    pid = tmux_matches('pane_pid', owner['pid'])
+    if token.get('close_guard'):
+        dead = tmux_condition(tmux_matches('pane_dead', 1), tmux_matches('pane_pid', ''))
+        pid = tmux_condition(tmux_matches(CLOSE_GENERATION, owner['generation']), '#{||:' + pid + ',' + dead + '}')
+    condition = tmux_condition(pane_condition(owner), tmux_matches('session_windows', 1),
+                               tmux_matches('window_panes', 1), pid)
     if 'automatic' in token:
         condition = '#{&&:#{==:#{session_attached},0},' + condition + '}'
         generation = token['automatic']['generation']
@@ -366,8 +472,10 @@ def confirm(title, note, action, *, api=None):
 
 def main(argv):
     try:
-        if argv[0] == 'capture':
-            print(json.dumps(capture(*argv[1:])))
+        if argv[0] in ('capture', 'close-capture'):
+            print(json.dumps(capture(*argv[1:], for_close=argv[0] == 'close-capture')))
+        elif argv[0] == 'release-close-guard':
+            release_close_guard(json.loads(argv[1]))
         elif argv[0] == 'verify-live':
             return 0 if verify(json.loads(argv[1])) else 1
         elif argv[0] == 'stop':
