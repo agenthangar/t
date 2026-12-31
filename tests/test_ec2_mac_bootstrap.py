@@ -169,9 +169,10 @@ def ready_sandbox(tmp_path):
         # The firewall refuses tjob unless imds-open simulates an ineffective rule.
         'bin/curl': 'case "$*" in\n*api/token*) if [ "${FAKE_USER:-root}" = tjob ] && [ ! -e "$T/imds-open" ];'
                     ' then exit 7; fi; echo token ;;\n*instance-id*) echo ' + INSTANCE + ' ;;\n*) exit 22 ;;\nesac\n',
-        # Like OpenSSH, the first value obtained for a keyword wins.
+        # Newer OpenSSH dumps canonical directive names rather than lowercase.
+        # The first value obtained for a keyword wins.
         'bin/sshd': log + '[ "$1" = -T ] || exit 0\n'
-                    'awk \'{ name = tolower($1); $1 = ""; if (!seen[name]++) print name $0 }\' "$T/effective"\n',
+                    'awk \'!seen[tolower($1)]++\' "$T/effective"\n',
         'bin/sleep': log,
         'bin/launchctl': log + '''case "$1 $2" in
   "print system/t-runner.idle") [ -e "$T/idle-loaded" ] ;;
@@ -200,8 +201,12 @@ esac
     return boot
 
 
-def test_readiness_admits_only_after_the_firewall_and_ssh_policy_and_publishes_once(tmp_path):
+@pytest.mark.parametrize('lowercase', [True, False])
+def test_readiness_admits_only_after_the_firewall_and_ssh_policy_and_publishes_once(tmp_path, lowercase):
     boot = ready_sandbox(tmp_path)
+    if lowercase:
+        effective = tmp_path / 'effective'
+        effective.write_text(re.sub(r'^\w+', lambda m: m[0].lower(), effective.read_text(), flags=re.M))
     code, log = boot()
     assert code == 0
     assert log == ['pfctl -E', f'pfctl -f {tmp_path}/opt/pf.conf', 'sshd -t',
@@ -235,7 +240,8 @@ def test_guard_must_be_gone_before_login_or_key_publication(tmp_path, mode):
         assert not (tmp_path / 'state/published').exists()
 
 
-@pytest.mark.parametrize('weaken', ['imds', 'PasswordAuthentication yes', 'AuthorizedKeysFile .ssh/authorized_keys'])
+@pytest.mark.parametrize('weaken', ['imds', 'PasswordAuthentication yes', 'AuthorizedKeysFile .ssh/authorized_keys',
+                                    'AllowUsers TJob'])
 def test_readiness_fails_closed(tmp_path, weaken):
     boot = ready_sandbox(tmp_path)
     if weaken == 'imds':
@@ -298,7 +304,10 @@ def test_sshd_policy_is_valid_and_effective_for_the_installed_openssh(tmp_path):
     code = '\n'.join(['set -euo pipefail', f'conf={policy}', *ready[first + 1:last + 1], 'echo effective'])
     env = dict(os.environ, PATH=f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
     checked = subprocess.run([BASH, '-c', code], capture_output=True, text=True, env=env)
-    assert checked.stdout == 'effective\n', checked.stderr
+    if checked.returncode or checked.stdout != 'effective\n':
+        directives = {line.split()[0].lower() for line in policy.read_text().splitlines()}
+        effective = [line for line in result.stdout.splitlines() if line.split(' ', 1)[0].lower() in directives]
+        pytest.fail(f'sshd policy check exited {checked.returncode}: {checked.stderr}\n' + '\n'.join(effective))
 
 
 @pytest.mark.skipif(not os.access('/sbin/pfctl', os.X_OK), reason='requires macOS pfctl')
