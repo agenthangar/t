@@ -93,6 +93,23 @@ def test_concurrent_work_not_waiting():
         'Inference': 4, 'Tools': 3, 'Resources': 1, 'Human': 2, 'Unattributed': 1}
 
 
+def test_session_output_needs_a_measurement_for_every_reply():
+    with sqlite3.connect(':memory:') as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,time_busy,time_idle);
+            INSERT INTO session_v2 VALUES('s','/work',1000,10000);
+            CREATE TABLE session_message(session_id,type,time_created,seq,data);
+            CREATE TABLE session_part(session_id,type,time_created,data);
+        """)
+        def output():
+            return watch['number'](watch['timing'](db, 's', '/work', 20)[3])
+        for i, count in enumerate([0, 12, None]):
+            data = dict(time=dict(completed=2000+i*1000), tokens=dict(output=count))
+            db.execute("INSERT INTO session_message VALUES('s','assistant',?,?,?)",
+                       (1000+i*1000, i, json.dumps(data)))
+            assert output() == ('0', '12', '—')[i]
+
+
 def test_foreground_vs_background_wait():
     job_id = '11111111-2222-4333-8444-555555555555'
     with sqlite3.connect(':memory:') as db:
@@ -196,6 +213,29 @@ def test_receipt_lifecycle_and_privacy(tmp_path):
         assert state == entry[3] and 'test_feature.py' in entry[2] and 'PRIVATE' not in str(cache)
     path.unlink()
     assert dashboard['activity']['receipts'](runners, cache) == []
+
+
+def test_detached_local_result_refreshes_without_a_receipt_write(tmp_path):
+    runner = runpy.run_path(str(ROOT / 't_runners.py'))
+    runner['state_path'] = lambda: tmp_path
+    folder = tmp_path/'jobs'/'demo'
+    (folder/'local').mkdir(parents=True)
+    path = folder/'receipt.json'
+    target = dict(type='local', token='PRIVATE', snapshot_id='snapshot', status='running')
+    path.write_text(json.dumps(dict(id='demo', created_at=1, updated_at=2, targets=dict(local=target))))
+    before, cache = path.read_bytes(), {}
+    def refresh():
+        entry, = watch['receipts'](runner, cache)
+        assert path.read_bytes() == before and 'PRIVATE' not in str(cache)
+        return entry
+    assert refresh().state == 'running'
+    result = folder/'local/result.json'
+    record = dict(id='PRIVATE', snapshot_id='snapshot', status='succeeded', exit_code=0)
+    result.write_text(json.dumps(record))
+    finished = refresh()
+    assert finished.state == 'succeeded' and finished.observed == result.stat().st_mtime
+    result.write_text(json.dumps(dict(record, snapshot_id='other')))
+    assert refresh().state == 'unknown'
 
 
 def test_slow_receipts_and_compact_queue_retain_job_identity(t_mod, tmp_path):
@@ -735,17 +775,20 @@ def test_activity_summaries_omit_sensitive_or_ambiguous_input():
     assert 'secret' not in summarize('read', 'completed', None, None, '/demo/secrets.md')
 
 
-def test_activity_offline_sleep_and_ambiguity(tmp_path, monkeypatch):
+@pytest.mark.parametrize('local_only', ['T_RUNNERS_OFFLINE', 'T_REMOTE_QUERY_LOCAL'])
+def test_activity_offline_sleep_and_ambiguity(tmp_path, monkeypatch, local_only):
     g = activity['snapshot'].__globals__
     monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path))
-    monkeypatch.setenv('T_RUNNERS_OFFLINE', '1')
+    monkeypatch.delenv('T_RUNNERS_OFFLINE', raising=False)
+    monkeypatch.delenv('T_REMOTE_QUERY_LOCAL', raising=False)
+    monkeypatch.setenv(local_only, '1')
     for name in ['opencode', 't']:
         (tmp_path / name).mkdir()
     (tmp_path / 't/assignments.json').write_text(json.dumps(dict(
-        studio=dict(provider='remote'), local=dict(provider='device', port=1234))))
+        studio=dict(provider='remote', destination='peer', forward=1234), local=dict(provider='device', port=1234))))
     spec = dict(settings=dict(baseURL='http://127.0.0.1:1234/v1', apiKey='{file:~/key}'),
                 models={'nano': {}, 'muse': {}})
-    (tmp_path / 'opencode/opencode.json').write_text(json.dumps(dict(providers=dict(device=spec))))
+    (tmp_path / 'opencode/opencode.json').write_text(json.dumps(dict(providers=dict(device=spec, remote=spec))))
     calls = []
     def read(path):
         calls.append(path)

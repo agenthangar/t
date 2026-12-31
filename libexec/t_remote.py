@@ -381,9 +381,10 @@ def peer(payload, api):
         mode = policy(path, tail)
         # Finite queries are confined to this peer. Session lifecycle actions
         # keep cross-host ownership checks; closing explicitly stays here.
-        query = mode == 'query'
+        local_query = mode == 'query' and (path[0] in ('session', 'issue') or
+                                           path == ('config', 'models', 'runtime', 'status'))
         worker = ('export T_NO_UPDATE_CHECK=1 T_REMOTE_EXEC_DEPTH=$$; '
-                  + ('export T_REMOTE_QUERY_LOCAL=1; REMOTE_HOSTS=(); ' if query and path[0] in ('session', 'issue') else '')
+                  + ('export T_REMOTE_QUERY_LOCAL=1; REMOTE_HOSTS=(); ' if local_query else '')
                   + ('cd -- ' + shlex.quote(cwd) + ' || exit $?; ' if cwd else ''))
         if path == ('session', 'close'):
             worker += 'export T_REMOTE_ACTION_LOCAL=1; REMOTE_HOSTS=(); '

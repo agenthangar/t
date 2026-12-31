@@ -426,13 +426,13 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None):
         return
     spans, events = [], []
     ongoing = {}
-    tokens = tools = 0
+    outputs, tools = [], 0
     for a, streamed, done, output in db.execute("""
         SELECT time_created,json_extract(data,'$.time.streamed'),json_extract(data,'$.time.completed'),
                json_extract(data,'$.tokens.output') FROM session_message
         WHERE session_id=? AND type='assistant' AND time_created BETWEEN ? AND ? ORDER BY seq""",
         (sid, start, end)):
-        tokens += output or 0
+        outputs.append(output)
         if streamed or done or live:
             spans.append((a, streamed or done or end, 'Inference'))
         if live and not streamed and not done:
@@ -474,6 +474,7 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None):
         return
     phase = next((ongoing[k] for k in ('Inference', 'Tools', 'Human', 'Resources', 'Dependencies')
                   if k in ongoing), 'working' if live else 'idle')
+    tokens = sum(outputs) if outputs and all(type(n) is int and n >= 0 for n in outputs) else None
     return phase, (end-start)/1000, partition(start, end, spans), tokens, events, tools
 
 
@@ -533,7 +534,7 @@ def sessions(cfg, api, ctx, cache):
             phase, seconds, totals, tokens, events, tools = sample
             item.update(state=phase, seconds=seconds, elapsed=duration(seconds), events=events, totals=totals)
             item['facts'].append(('Last turn' if phase == 'idle' else 'This turn',
-                                  f'{tokens:,} tokens out · {tools} tools'))
+                                   f'{number(tokens)} tokens out · {tools} tools'))
             for name, ms in totals.most_common():
                 item['meters'].append((name, ms/1000, seconds, 's', 'inference' if name == 'Inference'
                                        else 'success' if name == 'Tools' else 'warning'))
@@ -587,17 +588,28 @@ def receipts(runner, cache):
     """Cache small projections by atomic replacement; don't load snapshot manifests."""
     root = runner['state_path']() / 'jobs'
     previous = cache.get('jobs', {})
-    jobs = {}
+    cached, jobs = {}, []
     for path in root.glob('*/receipt.json'):
         try:
             st = path.stat()
             key = (path, st.st_ino, st.st_mtime_ns)
             if key in previous:
-                jobs[key] = previous[key]
+                cached[key] = previous[key]
+                jobs.extend(cached[key])
                 continue
             job = runner['_summary'](path)
             if not job or job['id'] != path.parent.name:
                 continue
+            # A detached child can publish a result without changing its
+            # controller's receipt. Revalidate these results on every refresh.
+            detached = {name for name, t in job['targets'].items()
+                        if t.get('type') == 'local' and t['status'] not in runner['TERMINAL']}
+            if detached:
+                try:
+                    job = runner['_observe_local'](job, path.parent)
+                except (OSError, ValueError):
+                    for name in detached:
+                        job['targets'][name]['status'] = 'unknown'
             entries = []
             for name, target in job['targets'].items():
                 result = target.get('result') or {}
@@ -605,14 +617,18 @@ def receipts(runner, cache):
                 deadline = job['created_at'] + job.get('timeout', 900) + job.get('queue_timeout', 300) + 120
                 terminal = target['status'] in runner['TERMINAL']
                 observed = target.get('finished_at' if terminal else 'observed_at') or job.get('updated_at')
+                if name in detached and terminal:
+                    observed = (path.parent / name / 'result.json').stat().st_mtime
                 entries.append(Job(name, job['id'], label, target['status'], job['created_at'],
                                    observed or job['created_at'], result.get('scheduler') or target.get('scheduler') or {},
                                    (result.get('timings') or {}).get('execute'), deadline, route(target)))
-            jobs[key] = entries
+            jobs.extend(entries)
+            if not detached:
+                cached[key] = entries
         except (ValueError, KeyError, OSError, TypeError, AttributeError):
             continue
-    cache['jobs'] = jobs
-    return sorted((entry for group in jobs.values() for entry in group), key=lambda e: -e.observed)
+    cache['jobs'] = cached
+    return sorted(jobs, key=lambda e: -e.observed)
 
 
 def runners(cfg, args, api, cache):

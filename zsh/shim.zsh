@@ -1241,6 +1241,8 @@ _t() {
   if [[ $group == runners ]]; then
     if [[ ${words[CURRENT-1]} == --tool ]]; then
       _values 'CLI tool' codex claude cursor opencode aider ori
+    elif [[ $action == watch ]]; then
+      _values 'flag' --tool -h --help
     elif [[ ${words[CURRENT-1]} == --repo ]]; then
       _values 'repo' "${(@f)$(_dev_repo_selectors)}"
     elif [[ $action == runs ]] && (( CURRENT == first )); then
@@ -1503,9 +1505,6 @@ _t() {
     policy/check|policy/apply)
       _values 'flag' --defaults -h --help ;;
     models/watch|session/watch) _values 'flag' -h --help ;;
-    runners/watch)
-      if [[ ${words[CURRENT-1]} == --tool ]]; then _values 'tool' claude codex cursor opencode aider ori
-      else _values 'flag' --tool -h --help; fi ;;
     models/ls|models/usage)
       if [[ ${words[CURRENT-1]} == --days ]]; then _values 'days' 7 30 90
       elif [[ ${words[CURRENT-1]} == --provider ]]; then _message 'provider name'

@@ -456,9 +456,12 @@ def snapshot(cache):
         return []
     try:
         settings = json.loads(config.read_bytes())
-        providers = json.loads((base / 'opencode/opencode.json').read_bytes())['providers']
-        names = ['local'] if os.environ.get('T_RUNNERS_OFFLINE') == '1' else ['studio', 'local']
+        local_only = os.environ.get('T_RUNNERS_OFFLINE') == '1' or os.environ.get('T_REMOTE_QUERY_LOCAL') == '1'
+        names = ['local'] if local_only else ['studio', 'local']
         specs = [(name, settings[name]) for name in names if name in settings]
+        if not specs:
+            return []
+        providers = json.loads((base / 'opencode/opencode.json').read_bytes())['providers']
         rows = recent([spec['provider'] for _, spec in specs], time.time())
     except (OSError, ValueError, KeyError, TypeError):
         return [dict(name='Local inference', error='Cannot read assignment profiles')]
