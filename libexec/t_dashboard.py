@@ -12,7 +12,7 @@ clean = activity['clean']
 TITLES = {'models': 'Local inference', 'runners': 'Test runners', 'session': 'Sessions'}
 EMPTY = {'models': 'No assignment hosts configured', 'runners': 'No runner observations',
          'session': 'No live sessions'}
-WAITS = {'Dependencies': 'Dependencies', 'Resources': 'Runner capacity', 'Human': 'User input'}
+WAITS = {'Dependencies': 'Worker or runner result', 'Resources': 'Runner capacity', 'Human': 'User input'}
 
 
 def snapshot(cfg, args, api, cache):
@@ -51,13 +51,16 @@ def clock(seconds):
 def compact(n):
     if n is None:
         return '—'
+    if n >= 1_000_000:
+        return f'{n/1_000_000:.2f}M'
     return f'{n/1000:.1f}k' if n >= 1000 else f'{n:g}'
 
 
 def tone(state):
     if 'unavailable' in state.lower() or 'failed' in state.lower() or state in ('No reading', 'blocked'):
         return 'error'
-    if state in ('running', 'ready', 'working', 'succeeded') or 'completed' in state.lower():
+    if state in ('running', 'ready', 'working', 'succeeded') or 'completed' in state.lower() or state.startswith(
+            ('Reading ', 'Running ', 'Searching ', 'Editing ', 'Checking ', 'Comparing ')):
         return 'success'
     if state == 'inference':
         return 'inference'
@@ -66,12 +69,40 @@ def tone(state):
 
 def wait_reason(state):
     cause = state.removeprefix('waiting: ')
-    return 'Waiting for '+{'human': 'user input', 'dependencies': 'a dependency',
+    return 'Waiting for '+{'human': 'user input', 'dependencies': 'a worker or runner result',
                            'resources': 'runner capacity'}.get(cause, cause)
 
 
 def wait_total(totals):
     return sum(totals.get(k, 0) for k in WAITS) / 1000
+
+
+def tool_counts(counts):
+    nouns = {'shell': ('shell', 'shell'), 'grep': ('search', 'searches'), 'glob': ('file search', 'file searches'),
+             'read': ('read', 'reads'), 'patch': ('edit', 'edits'), 'execute': ('execute', 'execute'),
+             'wait_task': ('worker wait', 'worker waits'), 'question': ('question', 'questions'),
+             'wait_for_capacity': ('capacity wait', 'capacity waits'), 'subagent': ('worker', 'workers')}
+    return ' · '.join(f'{n} {nouns.get(key, (key, key))[n != 1]}' for key, n in counts.most_common())
+
+
+def run_summary(run):
+    values = [run['label'], run['state'].replace('_', ' '), run.get('counts')]
+    return ' · '.join(filter(None, values))
+
+
+def measured_clock(ms):
+    return clock(ms/1000) if ms is not None else '—'
+
+
+def short_wait(label):
+    """Keep parallel checks and their identifiers distinguishable in one row."""
+    parts = label.split(' · ')
+    if len(parts) >= 3 and len(parts[-1]) == 8:
+        title = {'Recovery and session discovery': 'Recovery + discovery',
+                 'Pre-push smoke suite': 'Smoke', 'Python, shell and CLI checks': 'CLI checks',
+                 'Design adherence': parts[1] if parts[1].startswith('fzf ') else 'Design'}.get(parts[0], parts[0])
+        return title+' '+parts[-1]
+    return label
 
 
 class View:
@@ -122,7 +153,10 @@ class View:
                             key = admitted
             rows = sorted(rows, key=lambda r: order.get(r['key'], len(self.rows)))
         self.rows, self.at = rows, at
-        if first and self.family != 'session' and rows:
+        if first and self.family == 'session' and rows:
+            self.index = next((i for i, r in enumerate(rows) if r.get('action') and not r.get('retained')), 0)
+            return
+        if first and rows:
             self.index = next((i for i, r in enumerate(rows) if r.get('state') == 'running'),
                               next((i for i, r in enumerate(rows) if r.get('state') == 'queued'), 0))
             return
@@ -167,9 +201,9 @@ class View:
         if self.family == 'models':
             fields = [('HOST', min(15, w//4, max(10, w-67))), ('MODEL', 0), ('STATE', 13 if w >= 50 else 10)]
             if w >= 60:
-                fields.append(('GPU', 7))
+                fields.append(('HOST GPU', 10))
             if w >= 42:
-                fields.append(('MEMORY', 11))
+                fields.append(('MODEL VRAM', 11))
         elif self.family == 'runners':
             fields = [('HOST', 0), ('STATE', 13 if w >= 44 else 9), ('SLOTS', 7)]
             if w >= 44:
@@ -179,7 +213,7 @@ class View:
         else:
             fields = [('SESSION', min(14, w//4)), ('TASK', 0), ('STATE', 13 if w >= 46 else 9)]
             if w >= 37:
-                fields.append(('TIME', 7))
+                fields.append(('TURN', 7))
         flexible = w-sum(n for _, n in fields)
         start = max(0, min(self.index-count//2, len(self.rows)-count))
         if self.family == 'models':
@@ -191,11 +225,22 @@ class View:
             if i >= 0:
                 r = self.rows[i]
                 sample = r.get('sample') or {}
+                state = r['state'].split(':')[0].capitalize()
+                if self.family == 'session':
+                    if r.get('retained'):
+                        state = 'Last known'
+                    elif r['state'] == 'inference':
+                        state = 'Inference'
+                    elif r['state'] == 'idle' and r.get('work_status') == 'complete':
+                        state = 'Complete'
+                    elif r.get('action') and not r['state'].startswith('waiting:'):
+                        state = r['action'].split()[0]
                 values = dict(HOST=r['name'], SESSION=r['name'], MODEL=r.get('model', '—'),
-                              TASK=r['work'], STATE=r['state'].split(':')[0].capitalize(),
-                              MEMORY=r.get('memory', '—'), GPU=r.get('gpu', '—'), TIME=clock(r['seconds']),
+                              TASK=r['work'], STATE=state,
+                              MEMORY=r.get('memory', '—'), TURN=clock(r['seconds']),
                               SLOTS=f"{sample['used']}/{sample['capacity']}" if sample else '—',
                               QUEUE=str(r['queued']) if r.get('queued') is not None else '—')
+                values.update({'MODEL VRAM': r.get('vram', '—'), 'HOST GPU': r.get('gpu', '—')})
             for j, (key, size) in enumerate(fields):
                 width = size or flexible
                 last = j == len(fields)-1
@@ -214,9 +259,10 @@ class View:
                     value = self.slot(value, available)
                 value = self.clip(value, available)
                 gap = ' ' * (width-self.width(value))
-                role = ('heading' if i < 0 or chosen and not j else tone(r['state']) if key == 'STATE'
-                        else 'inference' if key == 'GPU' else 'memory' if key == 'MEMORY'
-                        else 'warning' if key == 'TIME' else 'bold' if chosen else 'action')
+                role = ('heading' if i < 0 or chosen and not j else 'success' if key == 'STATE' and state == 'Complete'
+                        else tone(r['state']) if key == 'STATE'
+                        else 'inference' if key == 'HOST GPU' else 'memory' if key in ('MEMORY', 'MODEL VRAM')
+                        else 'warning' if key == 'TURN' else 'bold' if chosen else 'action')
                 lead += self.paint(role, gap+value if last else value+gap)
             yield lead
 
@@ -231,8 +277,8 @@ class View:
         value = clock(used) if unit == 's' else f'{ratio:4.0%}'
         amount = ''
         if w >= 43 and unit in ('GiB', 'tokens'):
-            fmt = (lambda n: f'{n:.0f}G') if unit == 'GiB' else (lambda n: f'{n/1024:.0f}k')
-            amount = f'{fmt(used)} / {fmt(total)}'.rjust(14)
+            amount = '  '+(f'{used:g} / {total:g} GiB' if unit == 'GiB' else
+                            f'{used/1024:.0f}k / {total/1024:.0f}k')
         size = max(1, min(28, w-label-len(value)-len(amount)-2))
         filled = round(size*ratio)
         return (self.cell(name, label) + self.paint(role, '█'*filled) + self.paint('hint', '░'*(size-filled))
@@ -276,7 +322,7 @@ class View:
                 role = 'warning' if r.get('pressure') in ('elevated', 'critical') else 'hint'
                 return line + self.paint(role, available.rjust(w-used))
         if r.get('sampled_at'):
-            age = f"{max(0, int(time.time() - r['sampled_at']))}s ago"
+            age = f"Sample {max(0, int(time.time() - r['sampled_at']))}s ago"
             if used + len(age) + 2 <= w:
                 line += self.paint('hint', age.rjust(w-used))
         return line
@@ -331,9 +377,12 @@ class View:
         else:
             indexes = by_session[:3]
         slot_width = min(14, max(10, w//7))
+        if w >= 52 and any(not feed[i][2].get('slot') for i in indexes):
+            slot_width = max(12, slot_width)
         model_width = 12 if w >= 83 else 7 if w >= 72 else 0
         title_width = (w-7-slot_width-model_width)//2
-        if not self.detail and w >= 52 and room >= 4:
+        expand = not self.detail and room >= 7 and w >= 68
+        if not self.detail and not expand and w >= 52 and room >= 4:
             labels = 'TIME   ' + self.cell('SESSION', slot_width) + self.cell('TASK', title_width)
             yield self.paint('hint', labels + ('MODEL'.ljust(model_width) if model_width else '') + 'LATEST ACTION')
         if not feed:
@@ -351,6 +400,11 @@ class View:
             if self.detail:
                 yield from self.wrapped(f'{when} · {tag} · {title} · {model}', w)
                 yield from self.wrapped(action, w)
+                continue
+            if expand:
+                yield self.paint('hint', when+'  ') + self.paint('heading', self.cell(tag, slot_width)) + self.pair(
+                    action, model, w-7-slot_width, 'bold', 'inference')
+                yield ' '*(7+slot_width) + self.paint('hint', self.clip(title, w-7-slot_width))
                 continue
             if w < 52:
                 if room == 2:
@@ -387,7 +441,7 @@ class View:
         name, size, provider = r.get('identity', (r['name'], '', ''))
         publisher = r.get('publisher') if w >= 56 else ''
         yield self.pair(name, ' · '.join(filter(None, (size, provider, publisher))), w, 'bold', 'inference')
-        if room >= 20:
+        if room >= 24:
             yield ''
         queue = f"{r['queued']} queued" if r.get('queued') is not None else ''
         connection = r.get('connection')
@@ -400,11 +454,22 @@ class View:
                 label = {'Succeeded': 'Done', 'Last seen': 'Seen', 'Cancelled': 'Stopped'}.get(label, label)
             yield self.pair('LAST WORK', f'{label} {ended}', w, 'heading', tone(task['phase']))
         else:
-            right = queue if w < 51 or not task else ''
-            if w >= 43 and r.get('running') and not task:
+            right = queue
+            if w >= 41 and r.get('running'):
                 right = f"{r['running']} running · {queue}"
             yield self.pair('CURRENT WORK', right, w, 'heading', 'warning' if r.get('queued') else 'hint')
-        yield self.paint('bold', self.clip(clean(r['work']), w))
+        candidates = r.get('candidates', [])
+        work = r['work']
+        if candidates:
+            work = ('Possible match · '+candidates[0]['title'] if len(candidates) == 1
+                    else f'Session unconfirmed · {len(candidates)} possible sessions')
+        if task and task.get('slot') and task.get('session') and room < 10:
+            work = self.session_tag(task, w)+' · '+work
+        if task.get('active') and task.get('confirmed'):
+            prefix = 'Inferred match · ' if w >= 50 else 'Inferred · '
+            yield self.paint('warning', prefix)+self.paint('bold', self.clip(clean(work), w-len(prefix)))
+        else:
+            yield self.paint('warning' if candidates else 'bold', self.clip(clean(work), w))
         meta, phase, stats, turn = '', '', '', ''
         phase_time, phase_role = '', 'hint'
         if task:
@@ -420,10 +485,13 @@ class View:
                 stats = f"{task['responses']} replies · {task['tools']} tools"
             turn = '' if task['phase'] == 'stale' else 'Turn '+clock(r['seconds'])
             if not historical:
-                phase = task.get('operation') or {'generating': 'Generating response',
-                    'awaiting first token': 'Waiting for first token', 'queued': 'Waiting for a model slot'
-                }.get(task['phase'], 'Running a tool')
+                phase = activity['request_action'](task)
                 phase_time = clock(task.get('phase_seconds'))
+                if task['phase'] == 'queued':
+                    phase, phase_time = 'Queued for a model slot', 'Request '+phase_time
+                elif phase_time != '—' and self.width(phase)+len(phase_time)+6 <= w:
+                    phase += ' for '+phase_time
+                    phase_time = ''
                 phase_role = 'warning' if phase.startswith('Waiting') else 'inference'
                 if queue and w >= 51:
                     stats += ' · '+queue
@@ -434,10 +502,23 @@ class View:
             model = r.get('profile') or {}
             meta = ' · '.join(filter(None, (r.get('model'), model.get('quant'))))
             if r.get('running') or r.get('queued'):
-                phase = 'No unique session match'
+                phase = 'No matching session' if not candidates else r['work'].split(' · ')[0]
+                phase_role = 'warning'
+                if len(candidates) == 1:
+                    candidate = candidates[0]
+                    tag = self.session_tag(candidate, w) if candidate.get('slot') else ''
+                    meta = ' · '.join(filter(None, (tag, r.get('model'), 'No request ID match')))
+                    if candidate.get('last_operation'):
+                        stamp, op = candidate['last_operation']
+                        stats = 'Candidate: '+op
+                        turn = time.strftime('%H:%M:%S', time.localtime(stamp))
+                elif not candidates:
+                    stats = 'Only the model server reports activity'
+                else:
+                    stats = 'No request linked to a single session'
             elif model.get('state') in ('loaded', 'sleeping') and not model.get('error'):
                 phase = 'No recent session on this profile'
-            if model.get('decodes_per_second') is not None:
+            if not stats and model.get('decodes_per_second') is not None:
                 stats = f"Model activity · {model['decodes_per_second']:g} decode calls/s"
         if room >= 10:
             yield self.paint('warning' if connection else 'hint', self.clip(clean(connection or meta), w))
@@ -446,9 +527,12 @@ class View:
         else:
             yield self.pair(phase, phase_time, w, phase_role, 'hint' if historical else 'warning')
         yield self.pair(stats, turn, w)
-
         if room >= 19:
-            yield ''
+            if task.get('active') and task.get('last_operation') and not task.get('operation'):
+                stamp, op = task['last_operation']
+                yield self.pair('Last tool · '+op, time.strftime('%H:%M:%S', time.localtime(stamp)), w, 'action', 'hint')
+            else:
+                yield ''
         meters = {meter[0]: meter[1:] for meter in r['meters']}
         if room >= 9:
             if 'Context' in meters:
@@ -462,22 +546,48 @@ class View:
                     yield self.paint(role, self.clip(available, w))
                 else:
                     yield self.pair('HOST CAPACITY', available, w, 'heading', role)
-        if room >= 8:
+        if room >= 8 and w >= 42:
             if 'Memory' in meters:
-                yield self.meter('Host memory', *meters['Memory'], w)
+                yield self.meter('Host RAM', *meters['Memory'], w)
             else:
-                yield self.paint('hint', 'Host memory    —')
-        yield self.hardware(r, w)
+                yield self.paint('hint', 'Host RAM       —')
+        elif w < 42:
+            yield self.pair('VRAM '+r.get('vram', '—'), 'RAM '+r.get('memory', '—'), w, 'memory', 'memory')
+        if room >= 8 or w >= 42:
+            yield self.hardware(r, w)
+        if room >= 21:
+            yield ''
+            gpu = r.get('gpu_memory', '—')
+            yield self.pair('MODEL VRAM · '+r['name'], 'GPU in use · '+gpu+' host-wide' if w >= 60 else '',
+                            w, 'heading', 'memory')
+            rows = r.get('allocations', [])
+            if len(rows) > 3:
+                rows = sorted(rows, key=lambda entry: entry[0] != r['model'])
+            for i in range(3):
+                if i < len(rows):
+                    model, size, buffers = rows[i]
+                    if w >= 52:
+                        if buffers.startswith('Sleeping'):
+                            buffers = buffers.split(' last loaded')[0]+' last loaded'
+                        yield (self.paint('bold', self.cell(model, 14)) + self.paint('memory', self.cell(size, 12))
+                               + self.paint('hint', self.clip(buffers, w-26)))
+                    else:
+                        yield self.pair(model, size, w, 'bold', 'memory')
+                elif not i:
+                    yield self.paint('hint', self.clip(r.get('buffers', 'No current GPU allocation reading'), w))
+                else:
+                    yield ''
         if room >= 18:
             yield ''
         yield from self.model_usage(r, w, short=room < 14)
         if room >= 17:
             yield ''
         if room >= 12:
-            remaining = room - (11 if room >= 14 else 10)
+            remaining = room - (10 + int(room >= 14) + int(room >= 17) + int(room >= 18)
+                                + int(room >= 19) + 5*int(room >= 21) + int(room >= 24))
             yield from self.model_events(r, w, remaining, by_session)
 
-    def runner_body(self, r, w, room):
+    def runner_body(self, r, w, room, *, compact_capacity=False):
         short = room < 12
         jobs = r.get('jobs', [])
         active, waiting, older = [], [], list(r.get('unconfirmed', []))
@@ -493,15 +603,33 @@ class View:
         label = f'{queue} queued' if queue is not None else ''
         if label and sample and w >= 36:
             label += ' on host'
-        yield self.pair('ACTIVE JOBS', label, w, 'heading')
+        heading = 'ACTIVE JOBS · '+r['name'] if w >= 53 else 'ACTIVE JOBS'
+        yield self.pair(heading, label, w, 'heading')
         if not active:
             yield self.paint('hint', 'No matching running jobs' if sample.get('used') else 'No confirmed active jobs')
         for j in active[:1 if short else 3]:
             stage = '' if j.state == 'running' else j.state.capitalize()+' · '
-            yield self.pair(f'{j.id[:8]} · {stage}{j.label}', 'Total '+clock(time.time()-j.created), w, 'bold')
+            label = f'{j.id[:8]} · {stage}{j.label}'
+            if room >= 15 and w >= 50:
+                yield self.pair(stage+j.label, 'Total '+clock(self.as_of()-j.created), w, 'bold')
+                weight = j.scheduler.get('weight')
+                note = f'{j.id[:8]} · {j.state.capitalize()}'
+                if weight:
+                    note += f' · {weight} slots'
+                yield self.paint('hint', self.clip(note + (' · '+j.scope if j.scope else ''), w))
+            elif w < 48 and room >= 9:
+                yield self.pair(stage+j.label, 'Total '+clock(self.as_of()-j.created), w, 'bold')
+                yield self.paint('hint', self.clip(f'{j.id[:8]} · {j.state.capitalize()}', w))
+            else:
+                yield self.pair(label, 'Total '+clock(self.as_of()-j.created), w, 'bold')
         yield ''
-        if short:
-            yield self.pair('CAPACITY', r.get('memory', '—'), w, 'heading', 'memory')
+        if room < 9 and r.get('recent'):
+            pass  # Keep job identity and results ahead of the capacity meter.
+        elif short or compact_capacity:
+            capacity = r.get('memory', '—')
+            if sample and w >= 58:
+                capacity = f"{sample['used']}/{sample['capacity']} slots · "+capacity
+            yield self.pair('CAPACITY', capacity, w, 'heading', 'memory')
         else:
             yield self.paint('heading', 'CAPACITY')
             for meter in r['meters']:
@@ -516,12 +644,15 @@ class View:
         for j in waiting[:1 if short and older else 2]:
             if j.state in activity['RUNNER_WAITS']:
                 stage = activity['RUNNER_WAITS'][j.state]
-                yield self.paint('warning', self.clip(f'{j.id[:8]} · {stage}', w))
+                age = 'Job age '+clock(self.as_of()-j.created) if w >= 52 else ''
+                yield self.pair(f'{j.id[:8]} · {stage}', age, w, 'warning')
                 if not short:
-                    yield self.paint('hint', self.clip(j.label, w))
+                    weight = j.scheduler.get('weight')
+                    yield self.pair(j.label, f'Needs {weight} slots' if weight else '', w, 'action', 'hint')
                 continue
-            yield self.pair(f'{j.id[:8]} · {j.label}', clock(j.scheduler.get('wait_seconds')), w)
-            if j.scheduler.get('position') and not short:
+            wait = clock(j.scheduler.get('wait_seconds'))
+            yield self.pair(f'{j.id[:8]} · {j.label}', ('Queued ' if w >= 48 else '')+wait, w)
+            if j.scheduler.get('position') and not short and w >= 48:
                 reason = f"Queue #{j.scheduler['position']} · needs {j.scheduler.get('weight', '—')} slots"
                 yield self.paint('hint', self.clip(reason, w))
         if not waiting:
@@ -535,42 +666,257 @@ class View:
                 if not short:
                     yield self.paint('hint', self.clip(j.label, w))
         yield ''
-        yield self.pair('RECENT', 'Run time', w, 'heading', 'hint')
-        for j in r.get('recent', [])[:3]:
+
+    def as_of(self):
+        now = time.time()
+        return self.at if self.at and (self.failed or now-self.at > 12) else now
+
+    def runner_recent(self, r, w, room):
+        jobs = r.get('recent', [])[:3]
+        if not jobs or room < 2:
+            return
+        wide = w >= 58
+        height = 3 if wide and room >= 10 else 2 if room >= 3 else 1
+        heading = 'RECENT ACTIVITY · '+r['name'] if wide else 'RECENT'
+        yield self.pair(heading, 'Run · Total' if wide else 'Run', w, 'heading', 'hint')
+        for j in jobs[:(room-1)//height]:
             ok = j.state == 'succeeded'
-            yield self.paint('success' if ok else 'error', '✓ ' if ok else '× ') + self.pair(
-                f'{j.id[:8]} · {j.label}', clock(j.execute), w-2)
+            role = 'success' if ok else 'warning' if j.state == 'cancelled' else 'error'
+            mark = self.paint(role, '✓ ' if ok else '× ')
+            title, result = r.get('evidence', {}).get(j.id, ('', ''))
+            if not ok:
+                result = ' · '.join(filter(None, (j.state.replace('_', ' ').capitalize(), result)))
+            times = clock(j.execute) + (' · '+clock(j.total) if wide else '')
+            if height == 1:
+                yield mark + self.pair(j.id[:8]+' · '+j.label, times, w-2)
+                continue
+            primary = j.label
+            if not wide:
+                primary = primary.replace('Python, shell and CLI checks', 'Python, shell + CLI').replace(
+                    'Recovery and session discovery', 'Recovery + discovery').replace('Pre-push smoke suite', 'Smoke suite')
+            width = w-4-len(times)
+            summary = self.clip(result, max(0, width-21)) if wide else ''
+            if summary:
+                width -= self.width(summary)+3
+            text = self.clip(primary, width)
+            line = self.paint('bold', text)
+            if summary:
+                line += ' · '+self.paint(role, summary)
+            yield mark + line + ' '*(width-self.width(text)+2)+self.paint('warning', times)
+            delay = []
+            if j.placement is not None and j.placement >= 1:
+                delay.append('Placement '+clock(j.placement))
+            if j.queue is not None and j.queue >= 1:
+                delay.append('Queued '+clock(j.queue))
+            elif j.queue is not None and height == 3:
+                delay.append('Queue <1s' if j.queue else 'No queue')
+            if height == 3:
+                summary = ' · '.join(filter(None, (title, j.scope)))
+                yield '  '+self.clip(summary or ('No test counts reported' if not result else ''), w-2)
+                delay.append(time.strftime('Finished %H:%M:%S' if j.finished else 'Updated %H:%M:%S',
+                                           time.localtime(j.finished or j.observed)))
+            elif wide and title:
+                delay.insert(0, title)
+            info = ' · '.join([j.id[:8], *delay])
+            if not wide and self.width(info)+self.width(result)+4 > w:
+                info = j.id[:8]
+                if self.width(result)+13 <= w:
+                    yield '  '+self.paint('hint', info)+self.paint(role, result.rjust(w-10))
+                    continue
+            yield '  '+self.pair(info, '' if wide else result, w-2, 'hint', role)
+
+    def runner_overview(self, r, w, room):
+        body = list(self.runner_body(r, w, room))
+        if r.get('recent'):
+            # Reserve space for complete results; never split the identifying
+            # line from a result on a short terminal.
+            reserve = min(7, 1+len(r['recent'])*2) if room >= 12 else 3
+            while len(body)+reserve > room and '' in body:
+                body.remove('')
+            if len(body)+reserve > room:
+                body = [line for line in self.runner_body(r, w, room, compact_capacity=True) if line]
+        yield from body
+        yield from self.runner_recent(r, w, room-len(body))
+
+    def contributors(self, r, w, *, detail=False, short=False):
+        groups = r.get('contributors') or []
+        if groups:
+            elapsed = measured_clock(r['totals'].get('Inference'))
+            count = len({g['name'] for g in groups})
+            label = f"INFERENCE · {count} model"+('s' if count != 1 else '') if w >= 45 else 'INFERENCE'
+            yield self.pair(label, elapsed, w, 'heading')
+            numbers = self.session_numbers.setdefault(('workers', r['key']), {})
+            for g in groups:
+                if g['role'] == 'Worker':
+                    numbers.setdefault(g['owner'], len(numbers)+1)
+            visible = groups
+            if len(groups) > 2 and not detail:
+                ordered = sorted(groups, key=lambda g: (g['owner'] != r.get('inference_owner'),
+                                                         g['name'] != r.get('source'), -(g['ms'] or 0)))
+                first = next((g for g in ordered if g['role'] == 'Lead'), ordered[0])
+                second = next((g for g in ordered if g['role'] == 'Worker' and g is not first),
+                              next(g for g in ordered if g is not first))
+                visible = [first, second]
+            for g in visible:
+                fmt = activity['number'] if detail else compact
+                inputs, outputs = fmt(g['input']), fmt(g['output'])
+                count = g['replies']
+                usage = (f"{count} {'reply' if count == 1 else 'replies'} · {inputs} in · {outputs} out"
+                         if count else 'No completed reply')
+                role = g['role']+(f" #{numbers[g['owner']]}" if g['role'] == 'Worker' else '')
+                label = role+' · '+g['name']
+                if detail:
+                    yield from self.wrapped(label, w)
+                    if g['task']:
+                        yield from self.wrapped(g['task'], w)
+                    yield from self.wrapped(f"{measured_clock(g['ms'])} · {usage}", w)
+                    if g['role'] == 'Worker':
+                        yield from self.wrapped(g['owner'], w)
+                else:
+                    if w < 44 and len(groups) == 1:
+                        label = g['name']
+                    if short and w >= 48:
+                        available = w-self.width(label)-11
+                        if self.width(usage) <= available:
+                            label += ' · '+usage
+                        elif available >= 10:
+                            label += ' · '+usage.split(' · ')[0]
+                    yield self.pair(label, measured_clock(g['ms']), w, 'inference')
+                    if not short:
+                        yield self.paint('hint', self.clip('  '+usage, w))
+            if not detail and len(groups) > 2:
+                yield self.paint('hint', self.clip(f'+{len(groups)-2} more in details', w))
+            if detail and sum(g['ms'] or 0 for g in groups) > r['totals'].get('Inference', 0):
+                yield from self.wrapped('Model times overlap. Turn time counts each interval once.', w)
+        if r.get('counts'):
+            yield self.pair(f"TOOLS · {sum(r['counts'].values())} calls", clock(r['totals'].get('Tools', 0)/1000),
+                            w, 'heading')
+            tools = tool_counts(r['counts'])
+            if detail:
+                yield from self.wrapped(tools, w)
+            else:
+                yield self.paint('bold', self.clip(tools, w))
+            if (detail or not short) and r.get('shells'):
+                groups = ' · '.join(f'{n} {key}' for key, n in r['shells'].most_common())
+                yield self.paint('hint', self.clip('Shell: '+groups, w))
+
+    def wait_lines(self, r, w, *, detail=False):
+        heading = 'WAITS LAST TURN' if r['state'] == 'idle' else 'WAITS THIS TURN'
+        totals = r.get('totals', {})
+        total = wait_total(totals)
+        yield self.pair(heading, ('<1s' if total < 1 else clock(total)) if total else '', w, 'heading')
+        if not wait_total(totals):
+            yield self.paint('hint', 'No measured waits')
+        elif r.get('waits'):
+            causes = r['waits'].most_common()
+            for label, ms in causes if detail else causes[:3]:
+                jobs = label.split(' + ')
+                value = '<1s' if ms < 1000 else clock(ms/1000)
+                if detail:
+                    if len(jobs) == 1:
+                        yield from self.wrapped(value+' · '+label, w)
+                    else:
+                        yield self.paint('warning', value+' · Concurrent waits')
+                        for reason in jobs:
+                            yield from self.wrapped(reason, w)
+                else:
+                    if self.width(label)+len(value)+2 > w:
+                        label = ' + '.join(map(short_wait, jobs))
+                        if len(jobs) > 1 and self.width(label)+len(value)+2 > w:
+                            names = [short_wait(job).removesuffix(' '+job.split(' · ')[-1]) for job in jobs]
+                            label = ' + '.join(names)
+                    yield self.pair(label, value, w)
+            if not detail and len(causes) > 3:
+                yield self.paint('hint', f'+{len(causes)-3} more in details')
+        else:
+            for key, label in WAITS.items():
+                if totals.get(key):
+                    yield self.pair(label, clock(totals[key]/1000), w)
 
     def session_body(self, r, w, room):
         idle = r['state'] == 'idle'
         totals = r.get('totals', {})
-        yield self.paint('heading', 'LAST TURN' if idle else 'CURRENT WORK')
-        yield self.paint('bold', self.clip(clean(r['work']), w))
+        title = 'LAST TURN' if idle else 'CURRENT WORK'
+        status = {'complete': '✓ Work complete', 'unfinished': 'Work unfinished'}.get(r.get('work_status'), '')
+        if r.get('retained') or self.failed or self.source in ('Unavailable', 'Stale'):
+            title, status = 'LAST KNOWN', ''
+        if w >= 42:
+            title += ' · '+r['name']
+        span = ''
+        if totals and r.get('started') and w >= 66:
+            start = time.strftime('%H:%M:%S', time.localtime(r['started']))
+            span = (start+'–'+time.strftime('%H:%M:%S', time.localtime(r['ended'])) if r.get('ended')
+                    else 'Started '+start)+' · '
+        yield self.pair(title, span+'Turn '+clock(r['seconds']) if totals else '', w, 'heading')
+        if room >= 9:
+            yield self.pair(r['work'], status if w >= 54 else '', w, 'bold',
+                            'success' if r.get('work_status') == 'complete' else 'hint')
         if r.get('retained'):
             yield self.paint('warning', 'Last known session details')
-        if r['state'].startswith('waiting: '):
+        if r.get('action'):
+            action = r['action']
+            if r.get('source') and w >= 43:
+                action += ' · '+r['source']
+            if w < 36:
+                action = action.replace('Generating reply', 'Generating').replace('Waiting for first token · reply', 'First token')
+            yield self.pair(action, 'for '+clock(r['action_seconds']), w,
+                            'inference' if r['state'] == 'inference' else tone(r['state']))
+        elif r['state'].startswith('waiting: '):
             yield self.paint('warning', self.clip(wait_reason(r['state']), w))
-        if r['state'].startswith(('Reading ', 'Running ', 'Comparing ', 'Checking ', 'Searching ', 'Editing ')):
+        elif r['state'].startswith(('Reading ', 'Running ', 'Comparing ', 'Checking ', 'Searching ', 'Editing ')):
             yield self.paint('success', self.clip(clean(r['state']), w))
-        if room >= 10+len(r['facts']) or not totals:
+        elif idle and r.get('ended'):
+            yield self.pair(status if w < 54 and status else 'No active turn',
+                            r.get('pr') or time.strftime('%H:%M:%S', time.localtime(r['ended'])), w, 'hint', 'hint')
+        if r.get('previous_action') and room >= 11:
+            yield self.paint('hint', self.clip('Last tool · '+r['previous_action'], w))
+        elif r.get('worker_task') and room >= 11:
+            yield self.paint('hint', self.clip('Worker · '+r['worker_task'], w))
+        if room < 9 and totals:
+            if r.get('contributors'):
+                names = list(dict.fromkeys(g['name'].split(' · ')[0] for g in r['contributors']))
+                if self.width(' + '.join(names))+7 > w:
+                    names = [names[0], f'{len(names)-1} more'] if len(names) > 1 else names
+                yield self.pair(' + '.join(names), measured_clock(totals.get('Inference')), w, 'inference')
+            if r.get('counts'):
+                yield self.pair(f"{sum(r['counts'].values())} tool calls", clock(totals.get('Tools', 0)/1000), w)
+            yield self.pair('Waiting', clock(wait_total(totals)), w)
+            if r.get('waits'):
+                label, ms = r['waits'].most_common(1)[0]
+                yield self.pair(short_wait(label), '<1s' if ms < 1000 else clock(ms/1000), w)
+            elif r.get('previous_action'):
+                yield self.clip(r['previous_action'], w)
+            return
+        if r.get('contributors') or r.get('counts'):
+            if room >= 19:
+                yield ''
+            yield from self.contributors(r, w, short=room < 19)
+        elif room >= 10+len(r['facts']) or not totals:
             for name, value in r['facts']:
                 yield self.paint('hint', self.clip(clean(value if name == 'Agent' else name+' · '+value), w))
-        yield ''
-        yield self.pair('TIME BREAKDOWN', 'Turn '+clock(r['seconds']), w, 'heading')
-        if totals:
+        if room >= 19 or not totals:
+            yield ''
+            yield self.paint('heading', 'TIME BREAKDOWN')
+        if totals and room >= 19:
             for name, role in [('Inference', 'inference'), ('Tools', 'success'), ('Waiting', 'warning'),
                                ('Unattributed', 'hint')]:
                 seconds = wait_total(totals) if name == 'Waiting' else totals.get(name, 0)/1000
                 yield self.meter(name, seconds, r['seconds'], 's', role, w)
-        else:
+        elif not totals:
             yield self.paint('hint', 'Timing unavailable')
         yield ''
-        yield self.paint('heading', 'WAITS LAST TURN' if idle else 'WAITS THIS TURN')
-        if not wait_total(totals):
-            yield self.paint('hint', 'No measured waits')
-        for key, label in WAITS.items():
-            if totals.get(key):
-                yield self.pair(label, clock(totals[key]/1000), w)
+        yield from self.wait_lines(r, w)
+        if r.get('events') and room >= 11:
+            if room >= 18:
+                yield ''
+                yield self.paint('heading', 'RECENT ACTIVITY')
+            for stamp, text in r['events'][:3 if room >= 18 else 1]:
+                yield self.paint('hint', time.strftime('%H:%M:%S  ', time.localtime(stamp))) + self.clip(clean(text), w-10)
+        if r.get('runs') and room >= 20:
+            yield ''
+            yield self.paint('heading', 'RELATED RUNS')
+            for run in r['runs'][:2]:
+                yield self.clip(run_summary(run), w)
 
     def body(self, r, w, room=24):
         if not self.detail:
@@ -579,24 +925,45 @@ class View:
             elif self.family == 'session':
                 yield from self.session_body(r, w, room)
             else:
-                yield from self.runner_body(r, w, room)
+                yield from self.runner_overview(r, w, room)
             return
         if self.family == 'models':
             subject = 'MODEL' if r.get('model', '—') != '—' else 'HOST'
             yield self.paint('heading', self.clip(subject+' · '+clean(r['state']).capitalize(), w))
             if r.get('task'):
-                yield self.paint('hint', 'Current work' if r['task']['active'] else 'Last work')
+                current = 'Inferred match' if r['task'].get('confirmed') else 'Current work'
+                yield self.paint('hint', current if r['task']['active'] else 'Last work')
         if self.family == 'runners' and self.follow_job:
             r = activity['runner_focus'](r, self.follow_job, self.at)
         for line in self.wrapped(r['work'], w):
             yield self.paint('bold', line)
         if self.family == 'session':
             state = r['state']
-            if state.startswith('waiting: '):
+            if r.get('action'):
+                state = r['action']+' for '+clock(r['action_seconds'])
+            elif state.startswith('waiting: '):
                 state = wait_reason(state)
-            yield self.paint(tone(r['state']), self.clip(clean(state), w))
+            yield from self.wrapped(state, w)
             if r.get('totals'):
                 yield self.pair('Turn '+clock(r['seconds']), 'Wait '+clock(wait_total(r['totals'])), w, 'bold')
+            if r.get('source'):
+                yield from self.wrapped(r['source'], w)
+            if r.get('worker_task'):
+                yield from self.wrapped('Worker · '+r['worker_task'], w)
+            if r.get('previous_action'):
+                yield from self.wrapped('Last tool · '+r['previous_action'], w)
+            if r.get('counts') or r.get('contributors'):
+                yield ''
+                yield from self.contributors(r, w, detail=True)
+                yield ''
+                yield from self.wait_lines(r, w, detail=True)
+                if r.get('runs'):
+                    yield self.paint('heading', 'RELATED RUNS')
+                    for run in r['runs']:
+                        yield from self.wrapped(run_summary(run), w)
+                        if run.get('times'):
+                            yield from self.wrapped(' · '.join(key+' '+clock(value) for key, value in run['times']), w)
+                yield ''
         for name, value in r.get('job_facts', []) + r['facts']:
             if self.width(clean(value)) > w-13:
                 yield self.paint('hint', name)
@@ -606,6 +973,8 @@ class View:
         for meter in r['meters']:
             if self.family == 'models' and meter[0] == 'Context':
                 continue
+            if self.family == 'models' and meter[0] == 'Memory':
+                meter = ('Host RAM', *meter[1:])
             yield self.meter(*meter, w)
         if r['details']:
             yield ''
@@ -635,7 +1004,7 @@ class View:
 
     def render(self, ui):
         size = ui.terminal_size()
-        w, h = min(86, size.columns-3), size.lines
+        w, h = min(120, size.columns-3), size.lines
         if w < 26 or h < 6:
             return [self.clip('q close · enlarge terminal', w+2)]
         title = TITLES[self.family]

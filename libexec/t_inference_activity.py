@@ -24,6 +24,19 @@ def profile_info(row):
     """Shared with the SSH probe. Only project numeric metadata and known GGUF labels."""
     status = row['status']
     profile = {'state': status['value']}
+    # /models keeps the last measured allocation even while a model sleeps.
+    # The min/max plans, host buffers and device free/total aren't model VRAM.
+    memory = row.get('memory')
+    if isinstance(memory, dict) and memory.get('status') == 'measured' and status['value'] in ('loaded', 'sleeping'):
+        effective = memory.get('effective')
+        devices = effective.get('devices') if isinstance(effective, dict) else None
+        if isinstance(devices, list) and all(isinstance(d, dict) for d in devices):
+            gpu = [d for d in devices if d.get('kind') == 'device']
+            fields = ('model', 'context', 'compute')
+            if (gpu and all(re.fullmatch(r'MTL[0-9]+', str(d.get('name'))) for d in gpu)
+                    and len({d['name'] for d in gpu}) == len(gpu)
+                    and all(type(d.get(k)) is int and 0 <= d[k] < 2**60 for d in gpu for k in fields)):
+                profile['metal_bytes'] = {k: sum(d[k] for d in gpu) for k in fields}
     params = (row.get('meta') or {}).get('n_params')
     if type(params) is int and params > 0:
         profile['n_params'] = params
@@ -105,9 +118,9 @@ free = pages * page_size
 total = int(read('/usr/sbin/sysctl', '-n', 'hw.memsize'))
 pressure = int(read('/usr/sbin/sysctl', '-n', 'kern.memorystatus_vm_pressure_level'))
 cores = int(read('/usr/sbin/sysctl', '-n', 'hw.logicalcpu'))
-processes = [line.split(None, 2) for line in read('/bin/ps', '-axo', 'rss=,%cpu=,comm=').splitlines()]
-sample['cpu_percent'] = min(100, round(sum(float(r[1]) for r in processes if len(r) >= 2) / cores))
-rows = [r for r in processes if len(r) == 3 and r[2].rstrip().endswith('/llama-server')]
+processes = [line.split(None, 1) for line in read('/bin/ps', '-axo', '%cpu=,comm=').splitlines()]
+sample['cpu_percent'] = min(100, round(sum(float(r[0]) for r in processes if len(r) == 2) / cores))
+sample['cpu'] = round(sum(float(r[0]) for r in processes if len(r) == 2 and r[1].rstrip().endswith('/llama-server')))
 if sys.argv[1] == 'model':
     # The accelerator counter includes every process on the Mac. Never
     # substitute renderer activity, CPU use or a sleeping model for a GPU sample.
@@ -117,6 +130,10 @@ if sys.argv[1] == 'model':
         readings = [d.get('PerformanceStatistics', {}).get('Device Utilization %') for d in devices]
         if len(readings) == 1 and type(readings[0]) in (int, float) and 0 <= readings[0] <= 100:
             sample['gpu_percent'] = round(readings[0])
+        if len(devices) == 1:
+            used = devices[0].get('PerformanceStatistics', {}).get('In use system memory')
+            if type(used) is int and 0 <= used <= total:
+                sample['gpu_gib'] = round(used/2**30, 1)
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError, plistlib.InvalidFileException):
         pass
     compressed = re.search(r'^Pages occupied by compressor:\\s+(\\d+)', vm, re.M)
@@ -129,13 +146,34 @@ if sys.argv[1] == 'model':
     except (OSError, subprocess.SubprocessError, ValueError):
         pass
 print(json.dumps(dict(sample, free_gib=round(free/2**30, 1), total_gib=round(total/2**30),
-                      pressure=pressure, rss_gib=round(sum(int(r[0]) for r in rows)/2**20, 1),
-                      cpu=round(sum(float(r[1]) for r in rows)))))
+                      pressure=pressure)))
 """
 
 
 def clean(text):
     return ' '.join(''.join(c if c.isprintable() else ' ' for c in str(text or '')).split())[:160]
+
+
+def prompt_copy(title, prompt):
+    """Reject prompt fallbacks. A distinct native title can match a sentence heading."""
+    text = clean(prompt)
+    if not title or not text:
+        return False
+    if title.startswith(text):
+        return True
+    prefix = title.rstrip('…').rstrip()
+    return text.startswith(prefix) and (len(title) >= 80 or not text[len(prefix):].startswith(('. ', ': ')))
+
+
+def native_title(db, sid, name, prompts=()):
+    """Only return native metadata. Keep the prompt comparison inside the projection."""
+    title = clean(name)
+    if not title or title == 'New session' or any(prompt_copy(title, p) for p in prompts):
+        return ''
+    first = db.execute("""SELECT substr(json_extract(data,'$.text'),1,1024)
+                          FROM session_message WHERE session_id=? AND type='user'
+                          ORDER BY seq LIMIT 3""", (sid,))
+    return '' if any(prompt_copy(title, row[0]) for row in first) else title
 
 
 def source_name(value):
@@ -171,11 +209,23 @@ def shell_operation(command):
         return 'status', 'working tree'
     if words[:2] == ['git', 'log']:
         return 'file', 'commit history'
+    if words[:3] in (['gh', 'pr', 'checks'], ['gh', 'pr', 'view'], ['gh', 'run', 'view']):
+        return 'status', 'GitHub checks' if words[2] == 'checks' else 'pull request' if words[1] == 'pr' else 'CI run'
     if path and (words[0] in ('cat', 'head', 'tail') or words[0] == 'sed' and '-n' in words):
         return 'file', path
     if words[0] in ('grep', 'rg') or words[:2] == ['git', 'grep']:
         return 'search', 'files'
     if words[:3] == ['t', 'runners', 'runs'] and len(words) >= 4:
+        if any(arg in ('-h', '--help') for arg in words[4:words.index('--') if '--' in words else None]):
+            return 'file', 'runner help'
+        if words[3] in ('inspect', 'logs', 'watch') and len(words) >= 5:
+            if re.fullmatch('[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', words[4]):
+                kind = 'watch' if words[3] == 'watch' else 'file'
+                return kind, ('runner logs' if words[3] == 'logs' else 'runner result')+' · '+words[4][:8]
+            if words[3] == 'watch':
+                pr = re.fullmatch(r'[\w.-]+/[\w.-]+#([1-9][0-9]*)@([a-f0-9]{40})', words[4])
+                if pr:
+                    return 'watch', f'PR #{pr[1]} checks · {pr[2][:7]}'
         return {'start': ('run', 'runner checks'), 'watch': ('watch', 'runner results'),
                 'inspect': ('file', 'runner results'), 'logs': ('file', 'runner logs')}.get(words[3])
     if words[0] in ('python', 'python3') and words[1:2] == ['-m']:
@@ -192,8 +242,9 @@ def tool_activity(name, status, code, command, path):
     op = shell_operation(command) if name == 'shell' else {
         'read': ('file', source_name(path) or 'a file'), 'patch': ('edit', 'files'),
         'grep': ('search', 'source files'), 'glob': ('search', 'project files'),
-        'question': ('ask', 'user input'), 'wait_task': ('watch', 'a dependency'),
+        'question': ('ask', 'user input'), 'wait_task': ('watch', 'worker result'),
         'wait_for_capacity': ('watch', 'capacity'),
+        'subagent': ('delegate', 'a worker'),
     }.get(name)
     failed = status in ('error', 'failed') or isinstance(code, int) and code != 0
     if not op:
@@ -204,6 +255,7 @@ def tool_activity(name, status, code, command, path):
         'diff': ('Comparing', 'Compared'), 'status': ('Checking', 'Checked'),
         'run': ('Running', 'Ran'), 'edit': ('Editing', 'Edited'),
         'ask': ('Waiting for', 'Requested'), 'watch': ('Waiting for', 'Waited for'),
+        'delegate': ('Starting', 'Started'),
     }[action]
     if status == 'cancelled':
         return f'{current} {target} · cancelled'
@@ -250,6 +302,7 @@ def tasks(path, providers, now):
             # Use the busy/idle pair and corroborate with the host below.
             active = busy > ended
             sid = row['id']
+            title = native_title(db, sid, row['title'])
             # A native session can change provider. Never count hosted work
             # toward a local model's usage, even when it was the same session.
             params = (sid, info['providerID'], info['id'])
@@ -282,7 +335,7 @@ def tasks(path, providers, now):
             observed = max(busy, tools[0]['stamp'] if tools else 0,
                            (step['done'] or step['streamed'] or step['first'] or step['time_created']) if step else 0)
             current_tool = next((t for t in tools if t['status'] in ('running', 'pending')
-                                 and t['stamp'] >= busy), None)
+                                  and t['stamp'] >= busy), None)
             if active:
                 phase = 'waiting'
                 if current_tool:
@@ -311,8 +364,8 @@ def tasks(path, providers, now):
             if not active and phase != 'stale':
                 outcome = {'succeeded': 'Completed', 'failed': 'Task failed',
                            'cancelled': 'Cancelled'}.get(phase, 'Turn ended')
-                if row['title']:
-                    outcome += ' · ' + clean(row['title'])
+                if title:
+                    outcome += ' · ' + title
                 events.insert(0, (ended/1000, outcome))
             if previous:
                 tokens = json.loads(previous['tokens'])
@@ -329,13 +382,14 @@ def tasks(path, providers, now):
                     events.append((previous['done']/1000, 'Response completed'))
             events.sort(key=lambda e: -e[0])
             yield dict(provider=info['providerID'], model=info['id'], variant=clean(info.get('variant')),
-                       title=clean(row['title']) or 'Untitled session', workspace=clean(Path(row['directory']).name),
+                       title=title or 'Untitled session', workspace=clean(Path(row['directory']).name),
                        session=clean(sid), parent_session=clean(row['parent']) or None,
                        updated=(observed if active else ended) / 1000, active=active, phase=phase,
                        elapsed=max(0, int((now if active else ended / 1000) - busy / 1000)),
                        phase_seconds=max(0, int(now - phase_start / 1000)) if active else None,
                        events=events[:12], last_operation=last_operation,
-                       operation=current_tool['activity'] if active and current_tool else None,
+                       operation=(current_tool['activity'] or 'Running '+clean(current_tool['name']))
+                       if active and current_tool else None,
                        tools=tools[0]['total'] if tools else 0, last_tool=clean(tools[0]['name']) if tools else None,
                        last_tool_state=clean(tools[0]['status']) if tools else None,
                        last_tokens_per_second=rate, last_context=context, reply=reply, **dict(usage))

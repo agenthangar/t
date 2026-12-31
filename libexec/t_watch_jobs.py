@@ -1,0 +1,247 @@
+"""Display-only runner facts. Neither an invocation nor a log establishes job status."""
+import ast
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import re
+import stat
+import warnings
+
+
+_SCRIPTS = {
+    'scripts/smoke.py': 'Pre-push smoke suite',
+    'scripts/design_check.py': 'Design adherence',
+    'scripts/lint_cli.py': 'CLI lint',
+    'scripts/lint_progress.py': 'Progress lint',
+}
+_MODULES = {'pytest': 'pytest', 'unittest': 'Python unit tests',
+            'py_compile': 'Python compilation', 'compileall': 'Python compilation'}
+
+
+def _entry(argv):
+    """Recognize the executable and its entry point, never search the argument list."""
+    path, *args = argv
+    exe = path.rsplit('/', 1)[-1]
+    if re.fullmatch(r'python(?:3(?:\.[0-9]+)?)?', exe):
+        while args and re.fullmatch(r'-[BIuEsq]+', args[0]):
+            args.pop(0)
+        if args[:1] == ['-c']:
+            return 'Python command', args[1:]
+        if args[:2] == ['-m', 'ruff'] and args[2:3] == ['check']:
+            return 'Python lint', args[3:]
+        if args[:1] == ['-m'] and len(args) > 1:
+            return _MODULES.get(args[1], ''), args[2:]
+        return (_SCRIPTS.get(args[0].removeprefix('./'), '') if args else ''), args[1:]
+    if exe in ('pytest', 'py.test'):
+        return 'pytest', args
+    if exe == 'shellcheck':
+        return 'ShellCheck', args
+    if exe == 'ruff' and args[:1] == ['check']:
+        return 'Python lint', args[1:]
+    if exe in ('npm', 'pnpm', 'yarn', 'make', 'cargo', 'go', 'swift'):
+        if exe in ('npm', 'pnpm', 'yarn') and args[:1] == ['run']:
+            args = args[1:]
+        if args and args[0] in ('test', 'check', 'lint', 'typecheck', 'build'):
+            return exe+' '+args[0], args[1:]
+    if exe in ('bash', 'sh', 'zsh'):
+        if args[:1] == ['-n']:
+            return 'Shell syntax', args[1:]
+        if not args or args[0].removeprefix('./') != 'scripts/check_design.sh':
+            return '', []
+        return 'Design adherence', args[1:]
+    if path.removeprefix('./') == 'scripts/check_design.sh':
+        return 'Design adherence', args
+    return _SCRIPTS.get(path.removeprefix('./'), ''), args
+
+
+def _pytest(args):
+    # Only positional selectors count. An unknown option may consume a filename.
+    paths = []
+    positional = has_node = False
+    words = iter(args)
+    for word in words:
+        if not positional and word.startswith('-'):
+            if word == '--':
+                positional = True
+            elif word in ('-k', '-m', '-c', '-p', '-o', '-W', '-n', '--ignore', '--deselect',
+                          '--rootdir', '--basetemp', '--tb', '--maxfail', '--junitxml'):
+                next(words, None)
+            elif not ('=' in word or re.fullmatch(r'-[qvsx]+|-r[a-zA-Z]+', word)
+                      or word in ('--quiet', '--verbose', '--disable-warnings', '--no-header', '--no-cov')):
+                return 'pytest', ''
+            continue
+        path, separator, _ = word.partition('::')
+        path = path.removeprefix('./')
+        if not re.fullmatch(r'(?:[a-zA-Z0-9_.-]+/)*test_[a-zA-Z0-9_]+\.py', path):
+            return 'pytest', ''
+        paths.append(path)
+        has_node |= bool(separator)
+    if not paths:
+        return 'pytest', ''
+    files = set(paths)
+    names = {path.rsplit('/', 1)[-1] for path in files}
+    label = 'Selected tests'
+    if len(files) == 1:
+        name, = names
+        if len(name) <= 64 and not re.search(r'secret|credential|password|token|private|api_key', name, re.I):
+            label = name
+    elif names <= {'test_dashboard.py', 'test_watch_jobs.py', 'test_release_install.py'} and 'test_dashboard.py' in names:
+        label = 'Watch dashboards' + (' and packaging' if 'test_release_install.py' in names else '')
+    elif (names & {'test_auto_recovery.py', 'test_recovery.py', 'test_open_recovery.py'}
+          and names & {'test_discovery_incremental.py', 'test_session_discovery.py'}):
+        label = 'Recovery and session discovery'
+    scope = f'{len(files)} file' + ('s' if len(files) != 1 else '')
+    if has_node:
+        scope = f'{len(paths)} selection' + ('s' if len(paths) != 1 else '') + ' in ' + scope
+    return label, scope
+
+
+def _calls(body):
+    # Include looped checks, but not dormant function definitions or quoted examples.
+    for stmt in body:
+        if isinstance(stmt, (ast.For, ast.With)):
+            yield from _calls(stmt.body)
+        elif isinstance(stmt, (ast.Expr, ast.Assign)) and isinstance(stmt.value, ast.Call):
+            yield stmt.value
+        elif (isinstance(stmt, ast.Raise) and isinstance(stmt.exc, ast.Call)
+              and isinstance(stmt.exc.func, ast.Name) and stmt.exc.func.id == 'SystemExit'
+              and len(stmt.exc.args) == 1 and isinstance(stmt.exc.args[0], ast.Call)):
+            yield stmt.exc.args[0]
+
+
+def _wrapper(source):
+    """Read only imported calls and literal argv prefixes. Never evaluate the wrapper."""
+    unknown = 'Python command', ''
+    if len(source) > 8192:
+        return unknown
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')  # Parser warnings can include source text.
+            body = ast.parse(source).body
+    except (SyntaxError, ValueError, OverflowError, RecursionError):
+        return unknown
+    modules = {a.asname or a.name: a.name for stmt in body if isinstance(stmt, ast.Import)
+               for a in stmt.names}
+
+    def symbol(node):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            return modules.get(node.value.id, '') + '.' + node.attr
+        return ''
+
+    checks, versions = set(), set()
+    for call in _calls(body):
+        if symbol(call.func) == 'py_compile.compile':
+            checks.add('Python compilation')
+        if symbol(call.func) == 'os.execv' and len(call.args) == 2 and isinstance(call.args[0], ast.Constant):
+            if call.args[0].value == 'scripts/check_design.sh':
+                checks.add('Design adherence')
+                args = call.args[1]
+                if (isinstance(args, (ast.List, ast.Tuple)) and len(args.elts) == 2
+                        and isinstance(args.elts[1], ast.Constant) and args.elts[1].value in ('0.44.1', '0.74.5')):
+                    versions.add(args.elts[1].value)
+            continue
+        if (symbol(call.func) not in ('subprocess.run', 'subprocess.call', 'subprocess.check_call')
+                or not call.args or not isinstance(call.args[0], (ast.List, ast.Tuple))
+                or any(k.arg in (None, 'executable', 'shell') for k in call.keywords)):
+            continue
+        prefix = []
+        for arg in call.args[0].elts[:5]:
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                prefix.append(arg.value)
+            elif not prefix and symbol(arg) == 'sys.executable':
+                prefix.append('python')
+            else:
+                break
+        if prefix:
+            label, args = _entry(prefix)
+            if label and label != 'Python command':
+                checks.add(label)
+                if label == 'Design adherence' and args in (['0.44.1'], ['0.74.5']):
+                    versions.add(args[0])
+    if not checks:
+        return unknown
+    if len(checks) == 1:
+        return checks.pop(), 'fzf '+versions.pop() if len(versions) == 1 else ''
+    label = 'Combined checks'
+    if {'Python compilation', 'CLI lint'} <= checks and checks & {'Shell syntax', 'ShellCheck'}:
+        label = 'Python, shell and CLI checks'
+    return label, 'Includes pytest' if 'pytest' in checks else ''
+
+
+def describe(command):
+    """Return a short task and scope, retaining no command strings or node IDs."""
+    if (not isinstance(command, (list, tuple)) or not 0 < len(command) <= 1024
+            or not all(isinstance(arg, str) for arg in command)):
+        return 'Runner job', ''
+    label, args = _entry(command)
+    if label == 'pytest':
+        return _pytest(args) if sum(map(len, args)) <= 65536 else ('pytest', '')
+    if label == 'Python command' and args:
+        label, scope = _wrapper(args[0])
+        if label == 'Python command' and len(args) == 2:
+            # Report only a recognized invocation mode, not what a dynamic
+            # script may or may not have executed in that mode.
+            if args[1] in ('python', 'native', 'web', 'smoke', 'lint', 'test', 'build', 'typecheck'):
+                return 'Python wrapper · '+args[1], ''
+        return label, scope
+    if label == 'Design adherence' and args in (['0.44.1'], ['0.74.5']):
+        return label, 'fzf ' + args[0]
+    if label == 'Pre-push smoke suite' and args[:1] == ['--macos']:
+        if len(args) == 2 and args[1] in ('discovery', 'terminal', 'native'):
+            return 'macOS smoke suite', args[1]
+        return 'Smoke suite', ''
+    return label or 'Runner job', ''
+
+
+_LOG_LIMIT = 256 * 1024
+_SGR = re.compile(rb'\x1b\[[0-9;]{0,24}m')
+_COUNT = rb'[0-9]{1,6} (?:passed|failed|skipped|xfailed|xpassed|deselected|errors?|warnings?|reruns?)'
+_SUMMARY = re.compile(
+    rb'(=+ )?(' + _COUNT + rb'(?:, ' + _COUNT + rb'){0,9})'
+    rb' in [0-9]{1,6}(?:\.[0-9]{1,3})?s(?: \([0-9]{1,3}:[0-5][0-9]:[0-5][0-9]\))?(?(1) =+)')
+
+
+@contextmanager
+def _open(path, flags, parent=None):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | flags, dir_fd=parent)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def results(job_dir: Path, target: str, result=None) -> str:
+    """Return count-only pytest summaries from one target, or '' without evidence."""
+    if not isinstance(target, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', target):
+        return ''
+    if result is not None and (not isinstance(result, dict) or result.get('log_truncated')):
+        return ''
+    try:
+        with _open(job_dir, os.O_DIRECTORY) as job, _open(target, os.O_DIRECTORY, job) as folder, \
+                _open('output.log', os.O_NONBLOCK, folder) as log:
+            info = os.fstat(log)
+            # A tail alone could silently omit a failed batch.
+            if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= _LOG_LIMIT:
+                return ''
+            if result and 'log_bytes' in result:
+                if type(result['log_bytes']) is not int or result['log_bytes'] != info.st_size:
+                    return ''
+            data = os.read(log, info.st_size + 1)
+            if len(data) != info.st_size:
+                return ''
+    except (OSError, ValueError):
+        return ''
+
+    batches = []
+    for line in data.split(b'\n'):
+        if len(line) > 512 or b' in ' not in line:
+            continue
+        match = _SUMMARY.fullmatch(_SGR.sub(b'', line).strip(b' \r'))
+        if match:
+            batches.append(match[2].decode('ascii'))
+            if len(batches) > 6:
+                return ''
+    if batches and all(re.fullmatch(r'[0-9]+ passed', b) for b in batches):
+        return ' + '.join(b.split()[0] for b in batches) + ' passed'
+    summary = '; '.join(batches)
+    return summary if len(summary) <= 160 else ''

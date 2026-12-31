@@ -93,6 +93,244 @@ def test_concurrent_work_not_waiting():
         'Inference': 4, 'Tools': 3, 'Resources': 1, 'Human': 2, 'Unattributed': 1}
 
 
+def test_turn_breakdown_links_model_tool_and_exclusive_wait(t_mod):
+    with sqlite3.connect(':memory:') as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,time_busy,time_idle,parent_id,title);
+            INSERT INTO session_v2 VALUES('s','/work',1000,NULL,NULL,'Review test placement');
+            INSERT INTO session_v2 VALUES('child','/work',5000,NULL,'s','Review capacity');
+            INSERT INTO session_v2 VALUES('other','/work',5000,NULL,NULL,'PRIVATE');
+            CREATE TABLE session_message(session_id,type,time_created,seq,data);
+            CREATE TABLE session_part(session_id,type,time_created,data);
+        """)
+        for sid, start, model, provider, done in [('s', 1000, 'gpt-6.3-astra', 'openai', 2000),
+                                                 ('child', 5000, 'nano-128k', 'studio', None),
+                                                 ('other', 5000, 'PRIVATE', 'PRIVATE', None)]:
+            reply = dict(model=dict(id=model, providerID=provider, variant='max'),
+                         time=dict(firstToken=start+500, streamed=done, completed=done),
+                         tokens=dict(input=26, output=8) if done else {})
+            db.execute("INSERT INTO session_message VALUES(?,'assistant',?,1,?)", (sid, start, json.dumps(reply)))
+        for a, b, name, args in [
+                (2000, 8500, 'shell', dict(command="t runners runs watch 'org/project#32@" + 'a'*40 + "' --json")),
+                (2100, 2600, 'shell', dict(command='t runners runs start --help')),
+                (2600, 3000, 'read', dict(path='/PRIVATE/capacity.py')),
+                (4000, 9000, 'wait_task', dict(task_id='b'*32, prompt='PRIVATE'))]:
+            tool = dict(name=name, time=dict(ran=a, completed=b), state=dict(status='completed', input=args))
+            db.execute("INSERT INTO session_part VALUES('s','tool',?,?)", (a, json.dumps(tool)))
+        item = watch['row']('s', 'demo-2', 'attached', 'Review test placement')
+        phase, seconds, totals, _, events, tools = watch['timing'](db, 's', '/work', 23.5, turn=item)
+        item.update(state=phase, seconds=seconds, totals=totals, events=events)
+        assert totals == dict(Inference=19500, Tools=900, Dependencies=2100)
+        assert sum(item['waits'].values()) == 2100 and tools == 4
+        assert 'PRIVATE' not in str(item)
+        v = dashboard['View']('session', vars(t_mod), False)
+        v.update([item], time.time())
+        text = screen(v, 97, 37)
+        assert 'Nano 128K' in text and 'Studio' in text and 'GPT-6.3 Astra' in text
+        assert '00:18' in next(line for line in text.splitlines() if 'Generating' in line)
+        assert 'PR #32' in text and 'capacity.py' in text and 'Phase ' not in text
+        assert '2 shell' in text and '1 read' in text and '1 worker wait' in text
+        assert 'bbbbbbbb' in text and '26 in' in text
+        for size in [(80, 24), (44, 20), (32, 12), (120, 12)]:
+            assert '00:18' in screen(v, *size)
+        v.detail = True
+        assert 'Review capacity' in screen(v, 97, 37)
+
+
+def test_turn_bounds_worker_evidence_and_keeps_distinct_siblings(t_mod):
+    with sqlite3.connect(':memory:') as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,time_busy,time_idle,parent_id,title);
+            INSERT INTO session_v2 VALUES('s','/work',1000,11000,NULL,'PRIVATE original prompt');
+            INSERT INTO session_v2 VALUES('ses_one','/work',3000,85000,'s','Review uploads');
+            INSERT INTO session_v2 VALUES('ses_two','/work',4000,90000,'s','PRIVATE worker prompt');
+            CREATE TABLE session_message(session_id,type,time_created,seq,data);
+            CREATE TABLE session_part(session_id,type,time_created,data);
+            INSERT INTO session_message VALUES('ses_two','user',4000,0,'{"text":"PRIVATE worker prompt"}');
+        """)
+        for owner, start, done in [('s', 1000, 3000), ('ses_one', 3000, 85000), ('ses_two', 4000, None)]:
+            reply = dict(model=dict(id='lead' if owner == 's' else 'nano-128k'),
+                         time=dict(completed=done), tokens=dict(input=100, output=8 if owner == 's' else 32000))
+            db.execute("INSERT INTO session_message VALUES(?,'assistant',?,1,?)", (owner, start, json.dumps(reply)))
+        tool = dict(name='read', time=dict(ran=5000, completed=90500),
+                    state=dict(status='completed', input=dict(path='after_turn.py')))
+        db.execute("INSERT INTO session_part VALUES('ses_one','tool',5000,?)", (json.dumps(tool),))
+        item = watch['row']('s', 'demo-2', 'idle', 'Untitled session')
+        state, seconds, totals, tokens, events, _ = watch['timing'](
+            db, 's', '/work', 120, turn=item, prompts=['PRIVATE original prompt'])
+        assert totals == {'Inference': 10000} and tokens is None and not events
+        assert 'PRIVATE' not in str(item) and item['work'] == 'Untitled session'
+        item.update(state=state, seconds=seconds, totals=totals)
+        view = dashboard['View']('session', vars(t_mod), False)
+        view.update([item], time.time())
+        overview = screen(view, 97, 37)
+        assert 'Lead · ' in overview and 'Worker #1' in overview and '+1 more' in overview
+        view.key('enter', 37)
+        detail = screen(view, 97, 37)
+        assert '32,000' not in detail and '— · No completed reply' in detail
+        assert 'Worker #2' in detail and 'ses_two' in detail and 'ses_one' in detail
+        item['contributors'].reverse()
+        refreshed = screen(view, 97, 37)
+        assert refreshed.index('Worker #2') < refreshed.index('ses_two') < refreshed.index('Worker #1')
+
+
+def test_metal_measurement_distinguishes_sleep_host_and_zero(t_mod):
+    device = dict(kind='device', name='MTL0', model=49*2**30, context=2**30, compute=2**29)
+    memory = dict(status='measured', effective=dict(devices=[device, dict(device, kind='host', name='Host')]))
+    def profile(state):
+        return dict(id='nano-128k', **activity['profile_info'](dict(status=dict(value=state), memory=memory)))
+    host = dict(name='Studio', total_gib=96, free_gib=25, gpu_percent=90, gpu_gib=51.5)
+    view = dashboard['View']('models', vars(t_mod), False)
+    def render(state):
+        host['models'] = [profile(state)]
+        view.update(list(watch['model_rows']([host])), time.time())
+        return screen(view, 97, 37)
+    loaded = render('loaded')
+    assert 'MODEL VRAM' in loaded and '50.5 GiB' in loaded.splitlines()[3]
+    assert 'Weights 49' in loaded and 'Compute 0.5' in loaded and '71' in loaded
+    assert 'RSS' not in loaded and '51.5 GiB' in loaded
+    assert '51.5 GiB' not in next(line for line in screen(view, 44, 37).splitlines() if 'MODEL VRAM ·' in line)
+    sleeping = render('sleeping')
+    assert '50.5 GiB' not in sleeping.splitlines()[3] and 'last loaded' in sleeping.lower()
+    assert '50.5 GiB' not in render('unloaded')
+    for bad in (None, -1, True, 'PRIVATE'):
+        device['compute'] = bad
+        assert '50.' not in render('loaded') and 'PRIVATE' not in str(view.rows)
+    device.update(model=0, context=0, compute=0)
+    assert '0 GiB' in render('loaded').splitlines()[3]
+    memory['status'] = 'estimated'
+    assert '0 GiB' not in render('loaded').splitlines()[3]
+
+
+def test_parallel_wait_excludes_work_and_counts_shared_intervals_once():
+    job = '11111111-2222-4333-8444-555555555555'
+    with sqlite3.connect(':memory:') as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,time_busy,time_idle);
+            INSERT INTO session_v2 VALUES('s','/work',1000,NULL);
+            CREATE TABLE session_message(session_id,type,time_created,seq,data);
+            CREATE TABLE session_part(session_id,type,time_created,data);
+        """)
+        for start, end, command in [
+                (1000, 6000, "t runners runs start -- python3 -c 'import subprocess\nsubprocess.run([\"pytest\"])'"),
+                (2500, None, 't runners runs watch '+job),
+                (3000, 8000, 'git diff -- tests/test_jobs.py')]:
+            data = dict(name='shell', time=dict(ran=start, completed=end),
+                        state=dict(status='completed' if end else 'running', input=dict(command=command)))
+            db.execute("INSERT INTO session_part VALUES('s','tool',?,?)", (start, json.dumps(data)))
+        turn = {}
+        phase, _, totals, *_ = watch['timing'](db, 's', '/work', 12, turn=turn)
+        assert phase == 'waiting: dependencies'
+        assert totals == dict(Tools=5000, Dependencies=6000)
+        assert turn['action_seconds'] == 4 and '11111111' in turn['action']
+        assert sorted(turn['waits'].values()) == [500, 1500, 4000]
+        assert 'pytest' in next(label for label, ms in turn['waits'].items() if ms == 500)
+        assert turn['shells'] == {'runners': 2, 'Git': 1}
+    for suffix in ('start --help', 'watch --help', 'watch '+job+' && echo x',
+                   'start -- pytest\nsleep 300', 'start --help -- pytest', 'watch '+job+' | cat'):
+        assert not watch['runner_wait']('t runners runs '+suffix, False, None)
+
+
+def test_busy_model_explains_request_evidence_without_lending_usage(t_mod):
+    model = dict(id='nano-128k', state='loaded', running=1, queued=0, tokens_per_second=24.3)
+    host = dict(name='Studio', models=[model], tasks=[])
+    v = dashboard['View']('models', vars(t_mod), False)
+    def render():
+        v.update(list(watch['model_rows']([host])), time.time())
+        return screen(v, 97, 37)
+    anonymous = render()
+    assert 'Generating tokens' in anonymous and 'No matching session' in anonymous
+    for i in range(2):
+        host['tasks'].append(dict(active=True, workspace='demo-1', session=f'child{i}', model='nano-128k',
+                                  title=f'Scheduler review {i}', phase='activity unconfirmed', variant='max',
+                                  last_operation=(100, 'Read queue.py'), elapsed=32, phase_seconds=18,
+                                  responses=8, tools=12, last_context=10, last_tokens_per_second=88.1,
+                                  events=[(100, 'Read queue.py')]))
+        text = render()
+        assert ('Possible match' if i == 0 else '2 possible sessions') in text
+        assert 'Server in' in text and '24.3 tok/s' in text and '88.1' not in text and 'Turn ' not in text
+    host['tasks'].pop()
+    host['tasks'][0].update(confirmed=True, phase='generating')
+    text = render()
+    assert 'Generating response #9 for 00:18' in text and 'Last tool · Read queue.py' in text
+    assert 'Inferred match' in text and 'Turn 00:32' in text
+    host['connection'] = 'SSH status only'
+    render()
+    for size in [(44, 20), (32, 12), (120, 12)]:
+        assert 'Inferred' in screen(v, *size)
+    v.key('enter', 37)
+    assert 'ownership is inferred' in screen(v, 97, 37)
+
+
+def test_receipt_summary_requires_submission_proof_and_complete_log(t_mod, tmp_path, monkeypatch):
+    monkeypatch.setenv('XDG_DATA_HOME', str(tmp_path))
+    folder = tmp_path/'opencode'
+    folder.mkdir()
+    key = '12345678-2222-4333-8444-555555555555'
+    now = time.time()
+    path = tmp_path/'jobs'/key/'receipt.json'
+    path.parent.mkdir(parents=True)
+    (path.parent/'studio').mkdir()
+    log = path.parent/'studio'/'output.log'
+    log.write_text('PRIVATE\n1 failed, 18 passed in 1.35s\n')
+    target = dict(status='failed', result=dict(timings=dict(execute=31, queue=110)))
+    job = dict(id=key, root='/work/demo-1', command=['python3', 'scripts/smoke.py'], created_at=now-148,
+               updated_at=now, timings=dict(total=148), targets=dict(studio=target))
+    path.write_text(json.dumps(job))
+    runner = runpy.run_path(str(ROOT/'t_runners.py'))
+    runner['state_path'] = lambda: tmp_path
+    receipt, = watch['receipts'](runner, {})
+    with sqlite3.connect(folder/'opencode.db') as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,title);
+            CREATE TABLE session_message(session_id,type,seq,data);
+            CREATE TABLE session_part(session_id,type,time_created,data);
+            INSERT INTO session_v2 VALUES('s','/work/demo-1','Recover a worktree');
+            INSERT INTO session_v2 VALUES('x','/work/demo-1','PRIVATE');
+        """)
+        def add(sid, command, output):
+            tool = dict(name='shell', state=dict(input=dict(command=command), content=[dict(text=output)]))
+            db.execute("INSERT INTO session_part VALUES(?,'tool',?,?)",
+                       (sid, job['created_at']*1000-100, json.dumps(tool)))
+            db.commit()
+        command = 't runners runs start -- python3 scripts/smoke.py'
+        add('x', 't runners runs inspect '+key, 'Run: '+key)
+        add('x', command+'; echo PRIVATE', 'Run: '+key)
+        add('x', command, 'Run: '+key.replace('555', '123'))
+        assert not watch['run_title'](job)
+        add('s', command, 'Run: '+key+'\nStatus: failed\nPRIVATE')
+        evidence = watch['job_evidence'](runner, receipt, {})
+        assert evidence == ('Recover a worktree', '1 failed, 18 passed')
+        db.execute("""INSERT INTO session_message VALUES('s','user',1,'{"text":"Recover a worktree"}')""")
+        db.commit()
+        assert not watch['run_title'](job)
+        db.execute('DELETE FROM session_message')
+        add('x', command, 'Run: '+key)
+        assert not watch['run_title'](job)
+    target['result']['log_bytes'] = log.stat().st_size
+    path.write_text(json.dumps(job))
+    cache = {}
+    assert watch['job_evidence'](runner, receipt, cache)[1] == '1 failed, 18 passed'
+    log.write_text('18 passed in 1.35s\n')
+    assert watch['job_evidence'](runner, receipt, cache) == ('', '')
+    target['result'].pop('log_bytes')
+    target['result']['log_truncated'] = True
+    path.write_text(json.dumps(job))
+    assert watch['job_evidence'](runner, receipt, {}) == ('', '')
+    v = dashboard['View']('runners', vars(t_mod), False)
+    item = watch['row']('studio', 'Studio', 'idle', '')
+    item.update(recent=[receipt], evidence={key: evidence})
+    v.update([item], time.time())
+    text = screen(v, 97, 37)
+    assert 'Pre-push smoke suite' in text and 'Recover a worktree' in text and 'PRIVATE' not in text
+    assert '1 failed, 18 passed' in text and 'Queued 01:50' in text and '00:31 · 02:28' in text
+    assert 'Updated ' in text and 'Finished ' not in text
+    item['recent'] = [receipt._replace(finished=now-10)]
+    assert 'Finished ' in screen(v, 97, 37)
+    for size in [(80, 24), (44, 20), (32, 12), (120, 12)]:
+        assert key[:8] in screen(v, *size)
+
+
 def test_session_output_needs_a_measurement_for_every_reply():
     with sqlite3.connect(':memory:') as db:
         db.executescript("""
@@ -173,6 +411,12 @@ def test_current_capacity_wait_agrees_with_exclusive_time(t_mod):
         view.update([item], time.time())
         assert 'Waiting for runner capacity' in screen(view, 32, 12)
         assert totals == {'Resources': 60000}
+        db.execute("""INSERT INTO session_message VALUES('s','assistant',1000,1,'{"time":{"completed":80000}}')""")
+        turn = {}
+        phase, _, totals, *_ = watch['timing'](db, 's', '/work', 91, runner, history, turn=turn)
+        assert phase == 'waiting: dependencies' and turn['action_seconds'] == 11
+        assert totals == {'Inference': 79000, 'Dependencies': 11000}
+        db.execute('DELETE FROM session_message')
         assert sample(110)[0] == 'waiting: dependencies'  # no fresh queue observation
         target.update(status='running', observed_at=64)
         after = sample(64)
@@ -539,6 +783,11 @@ def test_background_activity_filters_provider_and_private_content(tmp_path):
     assert task['active'] and task['phase'] == 'generating' and task['phase_seconds'] == 5
     assert task['responses'] == task['tools'] == 1 and task['last_context'] == 200
     assert task['last_tokens_per_second'] == 20 and 'PRIVATE' not in str(task)
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE session_v2 SET title='PRIVATE prompt',time_idle=9000")
+        db.execute("""INSERT INTO session_message VALUES (5,'s','user',0,0,'{"text":"PRIVATE prompt"}')""")
+    finished, = activity['tasks'](path, ['device'], 10)
+    assert finished['title'] == 'Untitled session' and 'PRIVATE' not in str(finished)
 
 
 def test_sleeping_host_separates_capacity_from_last_reply(t_mod, tmp_path):
@@ -802,7 +1051,7 @@ def test_model_positions_and_focus_survive_refresh(t_mod, size):
         assert view.rows[view.index]['key'] == ('Studio', 'nano')
         return screen(view, *size).splitlines()
     def positions(lines):
-        markers = ['› ', 'Host GPU', 'RECENT ACTIVITY', 'Host memory', 'CURRENT WORK', 'LAST WORK']
+        markers = ['› ', 'Host GPU', 'RECENT ACTIVITY', 'Host RAM', 'CURRENT WORK', 'LAST WORK']
         return [n for n, line in enumerate(lines) if any(label in line for label in markers)]
     first = refresh()
     if size[1] >= 20:
@@ -860,14 +1109,14 @@ def test_device_probe_reports_host_not_renderer_usage(gpu, expected, monkeypatch
     import sys
     def read(cmd, **kwargs):
         if cmd[0].endswith('ioreg'):
-            stats = {'Renderer Utilization %': 93}
+            stats = {'Renderer Utilization %': 93, 'In use system memory': 51*2**30}
             if gpu is not None:
                 stats['Device Utilization %'] = gpu
             return plistlib.dumps([dict(PerformanceStatistics=stats)])
         if cmd[0].endswith('vm_stat'):
             return 'page size of 16384\nPages free: 1\nPages inactive: 1\nPages speculative: 1\n'
         if cmd[0].endswith('ps'):
-            return '100 100.0 /bin/llama-server\n100 100.0 /bin/other\n'
+            return '100.0 /bin/llama-server\n100.0 /bin/other\n'
         return {'hw.memsize': '103079215104', 'kern.memorystatus_vm_pressure_level': '1',
                 'hw.logicalcpu': '8', 'vm.swapusage': 'total = 2048M used = 512M free = 1536M'}[cmd[-1]]
     with monkeypatch.context() as m:
@@ -878,6 +1127,7 @@ def test_device_probe_reports_host_not_renderer_usage(gpu, expected, monkeypatch
         exec(activity['PROBE'], {})
     result = json.loads(capsys.readouterr().out)
     assert result.get('gpu_percent') == expected
+    assert result['gpu_gib'] == 51
     assert result['cpu_percent'] == 25 and result['cpu'] == 100 and result['swap_gib'] == 0.5
 
 
@@ -1000,11 +1250,11 @@ def test_running_model_layout_and_focus(t_mod):
     view.update(rows, time.time())
     lines = view.render(ui)
     assert view.index == 1 and '› M5 Max' in lines[4]
-    assert lines[2].split() == ['HOST', 'MODEL', 'STATE', 'MEMORY']
-    assert '55/128 GiB' in lines[4]
+    assert lines[2].split() == ['HOST', 'MODEL', 'STATE', 'MODEL', 'VRAM']
+    assert lines[4].endswith('—') and '55 / 128 GiB' in '\n'.join(lines)
     text = '\n'.join(lines)
     for part in ('CURRENT WORK', 'Independent review · Muse 128K · XHigh', 'Generating response', '14:02',
-                 '13 responses · 16 tool calls · 0 queued', 'Reply context', 'Host memory', '█', '░',
+                 '13 responses · 16 tool calls · 0 queued', 'Reply context', 'Host RAM', '█', '░',
                  '73.6k', '12.9k', '20.6 tok/s', 'RECENT ACTIVITY', view.key_labels('Enter Details')):
         assert part in text
     view.key('up', 24)
