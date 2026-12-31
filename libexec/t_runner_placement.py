@@ -189,11 +189,21 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
         if remote['state'] == 'refused':
             placement['cloud']['code'] = remote['code']
 
+    def status():
+        # A Mac boot can span hundreds of probes. Retry reads via the normal
+        # queue loop, so a slow service cannot displace an eligible local Mac.
+        try:
+            return cloud['invoke'](spec, {'action': 'status'})
+        except (OSError, ValueError):
+            if not mac_pool:
+                raise
+            return {'state': 'unavailable'}
+
     def unavailable(remote, *, booting=False):
         """A definitive cloud refusal must not evict a still-eligible local job."""
         nonlocal ec2
         lost_worker = booting and remote['state'] in ('absent', 'allocated', 'retiring')
-        if not mac_pool or not lost_worker and remote['state'] not in ('refused', 'unconfirmed', 'removing'):
+        if not mac_pool or not lost_worker and remote['state'] not in ('refused', 'unconfirmed', 'removing', 'retiring'):
             return False
         message = 'EC2 Mac ' + remote.get('code', remote['state']) + '. Check regional capacity in t runners setup.'
         if not macs:
@@ -214,7 +224,14 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
             # A launch or readiness check can never buy a replacement host.
             event.update(dedicatedHost=remote.get('dedicatedHost', '') if remote['state'] != 'absent' else '',
                          instance=remote['instance'] if remote.get('pinRequired') else '')
-        return cloud['invoke'](spec, event)
+        try:
+            return cloud['invoke'](spec, event)
+        except (OSError, ValueError):
+            if not mac_pool or not macs:
+                raise
+            # A mutation may have succeeded. Keep the local options, but
+            # never resubmit this request or assume a second host is needed.
+            return {'state': 'unconfirmed'}
 
     save(receipt, directory)
     db = sqlite3.connect(directory.parent.parent / 'placement.sqlite3', timeout=5, isolation_level=None)
@@ -258,8 +275,11 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                     except BlockingIOError:
                         time.sleep(.25)
                         continue
-                    remote = cloud['invoke'](spec, {'action': 'status'})
+                    remote = status()
                     observe(remote)
+                    if remote['state'] == 'unavailable':
+                        retry_after = time.monotonic() + 5
+                        continue
                     if unavailable(remote):
                         continue
                     if allocation_requested and remote['state'] == 'absent':
@@ -284,7 +304,14 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                         return None
                     # Credential renewal can block. Do it before the last
                     # capacity, policy, snapshot, lease and deadline checks.
-                    cloud['verify_operator'](spec)
+                    try:
+                        cloud['verify_operator'](spec)
+                    except (OSError, ValueError):
+                        if not mac_pool or not macs:
+                            raise
+                        observe({'state': 'unavailable'})
+                        retry_after = time.monotonic() + 5
+                        continue
                     if cold and macs:
                         chosen = claim_mac(db, directory, macs, order[0], ssh, deadline, receipt)
                         if chosen:
@@ -382,7 +409,7 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                         if mac_pool:
                             spec['dedicated_host'] = remote['dedicatedHost']
                         return name
-                    if remote['state'] not in ('pending', 'running', 'allocating', 'busy'):
+                    if remote['state'] not in ('pending', 'running', 'allocating', 'busy', 'unavailable'):
                         raise ValueError('EC2 did not become ready. Check the worker before retrying.')
                     time.sleep(min(3, max(0, deadline - time.time())))
                     if time.time() >= deadline or (directory / 'cancel.requested').exists():
@@ -394,13 +421,15 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                             fcntl.flock(boot, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         except BlockingIOError:
                             continue
-                        remote = cloud['invoke'](spec, {'action': 'status'})
+                        remote = status()
                         observe(remote)
                         save(receipt, directory)
                 if not ec2:
                     continue
                 break
             time.sleep(1)
+        if placement.get('cloud', {}).get('state') == 'unavailable':
+            raise ValueError('Runner placement deadline expired. Check EC2 Mac access and capacity in t runners setup.')
         raise ValueError('Runner placement deadline expired.')
     finally:
         db.close()

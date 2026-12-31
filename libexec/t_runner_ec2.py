@@ -459,7 +459,7 @@ def capacity_plan(bootstrap, spec, size, idle):
                  volumeApiName='gp3', productFamily='Storage')
     if mac:
         plan.update(mac_plan(bootstrap, region, size, existing))
-        return dict(plan, disk=plan['volume'] * disk, ip=ip)
+        return dict(plan, disk=plan['volume'] * disk, ip=ip, zones=[existing['Zone']] if existing else zones)
     quota = cli(bootstrap, region, 'service-quotas', 'get-service-quota', '--service-code', 'ec2',
                 '--quota-code', 'L-1216C47A')['Quota']['Value']
     if quota < cores:
@@ -579,8 +579,10 @@ def mac_resources(resources, plan):
                                    KeySchema=[dict(AttributeName='Pool', KeyType='HASH')])
     dispatch = resources['Dispatch']['Properties']
     dispatch['Environment']['Variables'].update(LEASES=ref('Leases'), ACCOUNT=plan['account'], ZONE=plan['zone'])
+    resources['DispatchLog'] = resource('Logs::LogGroup', LogGroupName='/aws/lambda/' + MAC_FUNCTION, RetentionInDays=14)
     policy = resources['Dispatcher']['Properties']['Policies'][0]['PolicyDocument']['Statement']
     policy.extend([
+        allow(['logs:CreateLogStream', 'logs:PutLogEvents'], attr('DispatchLog')),
         allow('ec2:RunInstances', sub('arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/*'),
               ArnEquals={'ec2:LaunchTemplate': sub('arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:launch-template/${Launch}')},
               StringEquals={'aws:RequestTag/RunnerPool': pool, 'ec2:InstanceType': plan['size'], 'ec2:Tenancy': 'host'}),
@@ -601,6 +603,16 @@ def mac_resources(resources, plan):
     resources['ScheduledInvoke'] = resource('Lambda::Permission', FunctionName=ref('Dispatch'),
                                              Principal='events.amazonaws.com', Action='lambda:InvokeFunction',
                                              SourceArn=attr('Retirement'))
+    # Count successful scheduled reconciliations only: ordinary status traffic
+    # cannot mask a disabled schedule, a failed release, or a throttled sweep.
+    metric = dict(MetricNamespace='T/Runners', MetricName='MacSweepOK')
+    resources['SweepMetric'] = resource('Logs::MetricFilter', LogGroupName=ref('DispatchLog'),
+                                        FilterPattern='"MacSweepOK"', MetricTransformations=[dict(metric, MetricValue='1')])
+    resources['SweepAlarm'] = resource('CloudWatch::Alarm', Namespace=metric['MetricNamespace'],
+                                       MetricName=metric['MetricName'], Statistic='Sum', Period=300,
+                                       EvaluationPeriods=3, TreatMissingData='breaching',
+                                       ComparisonOperator='LessThanThreshold', Threshold=1,
+                                       AlarmDescription='Check EC2 Mac Dedicated Hosts and retirement logs.')
 
 
 def invoke(spec, request):
@@ -706,6 +718,9 @@ def removal_plan(bootstrap, target):
         raise Unavailable('Could not verify the saved capacity stack.')
     state = invoke(target, {'action': 'status'})
     if mac:
+        if state['state'] == 'refused' and state['code'] == 'BootFailed':
+            _check_mac_hosts(bootstrap, target)
+            return state
         if state['state'] not in ('absent', 'removing', 'unconfirmed'):
             raise Unavailable('Wait for the Mac to retire and the Dedicated Host to be released before removal.')
         if state['state'] in ('unconfirmed', 'removing'):
@@ -738,7 +753,10 @@ def remove_capacity(bootstrap, target, reviewed):
         # An interrupted removal is resumable; it never permits a new host.
         key = {'Pool': {'S': target['pool']}}
         names, values = {'#removing': 'Removing'}, {':yes': {'BOOL': True}}
-        if 'token' in reviewed:
+        if reviewed.get('code') == 'BootFailed':
+            condition = '#blocked = :yes AND attribute_not_exists(#token)'
+            names.update({'#blocked': 'Blocked', '#token': 'Token'})
+        elif 'token' in reviewed:
             condition = '#token = :token'
             names['#token'] = 'Token'
             values[':token'] = {'S': reviewed['token']}

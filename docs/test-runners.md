@@ -209,8 +209,10 @@ The default is zero; request at least one host before setup. Review access
 **after** choosing the size:
 Mac uses a separate `t-runners-mac-access` stack, regional operator profile
 and `t-runners-mac-capacity` stack. Switching platform or region resets the
-pending access and template choices. The Mac stack also needs DynamoDB and
-EventBridge for a durable allocation record and automatic retirement.
+pending access and template choices. **Review template** lets you pick an
+availability zone when the region offers several. An existing pool stays in
+its reviewed zone. The Mac stack also uses DynamoDB, EventBridge and CloudWatch
+for a durable allocation record, scheduled retirement, logs and an alarm.
 
 **Review the cost before enabling overflow.** [AWS bills the Dedicated
 Host](https://aws.amazon.com/ec2/dedicated-hosts/pricing/) for a minimum of
@@ -234,8 +236,11 @@ t runners runs start --tool opencode --target ec2-mac --queue-timeout 1800 -- py
 repository authorizes recurring Mac allocations for eligible `--os macos`
 tests when neither registered Mac can take the job. Automatic placement waits
 at least 30 seconds before buying a host, even for a full-pool job. If AWS
-refuses capacity, the job keeps waiting for eligible local Macs. Inspect the
-receipt for the regional refusal code. Unfiltered jobs use the Linux
+refuses capacity, the job keeps waiting for eligible local Macs. An unavailable
+status probe is retried within the queue deadline; an ambiguous purchase is
+never replayed. Inspect the receipt for the regional refusal code. For
+`UnsupportedHostConfiguration`, remove the empty pool and choose another
+offered zone or size. Unfiltered jobs use the Linux
 overflow route, if configured. Only one destination receives the snapshot.
 Use `--os macos` with `scripts/smoke.py --macos discovery` or `--macos terminal`;
 the managed worker is headless and does not admit the native UI selection.
@@ -253,15 +258,28 @@ V2 before publishing its SSH key. The dispatcher also verifies that Session
 Manager is connected before handing off a snapshot. The controller checks the
 actual OS and architecture before upload.
 
-The regional dispatcher reuses one host and one worker. After the 24-hour
-minimum and the selected idle interval, the worker closes admission and
-shuts down. A five-minute AWS schedule terminates stopped or failed workers
-and releases eligible empty hosts, even when the submitting computer is
-offline. The root disk is deleted on termination. AWS [host scrubbing](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/mac-instance-stop.html)
+The regional dispatcher reuses one host and one worker. At 24 hours from
+allocation it stops admitting new jobs. Once the minimum has elapsed and
+the worker has been idle for the selected interval, it shuts down. Every
+five minutes AWS checks for stopped or failed workers to terminate and empty
+hosts to release, even when the submitting computer is offline. If a process
+lingers or the worker cannot shut down, the dispatcher requests termination
+at 32 hours from allocation. The eight-hour margin covers the maximum queue,
+execution and transfer time. Extra hours can be billed. The root disk is
+deleted on termination. AWS [host scrubbing](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/mac-instance-stop.html)
 can delay release by up to 4.5 hours on Apple silicon. AWS pauses host billing
 during scrubbing. After a failed boot and scrub, a fresh job can try one more
-boot on the same host. Once the host has been released, a later eligible test
-can start a **new** 24-hour period.
+boot on the same host. A released host that never established readiness after
+a launch attempt leaves the pool blocked (`BootFailed`). Check the AMI and
+dispatcher logs, then remove and recreate the capacity before retrying.
+After a normal release a later eligible test can start a **new** 24-hour period.
+
+Check the `SweepAlarm` resource in the capacity stack. It watches for missing
+successful retirement checks over three five-minute periods. Configure a
+CloudWatch notification action if you need alerts. If it fires, check the
+regional `/aws/lambda/t-runners-mac-dispatch` log group (14-day retention),
+EventBridge schedule, lease and EC2 Dedicated Hosts. Keep the schedule active
+and confirm actual release in EC2; a shutdown or alarm is not proof of release.
 
 For a live check, confirm **Readiness checks** shows `absent` before the
 first paid test. Inspect its receipt for the selected target, platform and

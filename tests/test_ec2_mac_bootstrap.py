@@ -122,12 +122,30 @@ def test_launchd_jobs_are_valid_and_match_their_callers(tmp_path):
     assert all(path.startswith('/Library/LaunchDaemons/') for path in paths.values())
 
 
+@pytest.mark.parametrize('prefix', ['usr/local/bin', 'opt/homebrew/bin', 'usr/local/aws-cli/v2/current/bin', None])
+def test_ami_cli_is_resolved_before_toolchain_downloads(tmp_path, prefix):
+    text = SOURCE[SOURCE.index('aws=$(PATH='):SOURCE.index('# Only tjob')]
+    assert SOURCE.index(text) < SOURCE.index('get "$gh/')
+    (tmp_path / 'opt/t-runner').mkdir(parents=True)
+    if prefix:
+        dest = tmp_path / prefix / 'aws'
+        dest.parent.mkdir(parents=True)
+        executable(dest, '#!/bin/sh\n[ "$1" = --version ]\n')
+    text = text.replace('/usr/local/', f'{tmp_path}/usr/local/').replace('/opt/', f'{tmp_path}/opt/')
+    result = subprocess.run([BASH, '-ec', text], cwd=tmp_path)
+    link = tmp_path / 'opt/t-runner/aws'
+    if prefix:
+        assert result.returncode == 0 and link.resolve() == dest
+    else:
+        assert result.returncode != 0 and not link.exists()
+
+
 def ready_sandbox(tmp_path):
     """The rendered readiness script with every root path moved into tmp_path."""
     text = heredoc(render(), '/opt/t-runner/ready', 'READY')
     moves = [('export PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/root', f'export HOME={tmp_path}'),
              ('/var/db/t-runner/', f'{tmp_path}/state/'), ('/opt/t-runner/', f'{tmp_path}/opt/'),
-             ('/etc/ssh/', f'{tmp_path}/ssh/'), ('/usr/local/bin/aws', 'aws')]
+             ('/etc/ssh/', f'{tmp_path}/ssh/')]
     for old, new in moves:
         assert old in text
         text = text.replace(old, new)
@@ -143,7 +161,7 @@ def ready_sandbox(tmp_path):
     log = 'echo "$(basename "$0") $*" >>"$T/log"\n'
     fakes = {
         'opt/gate': log,
-        'bin/pfctl': log, 'bin/aws': log, 'bin/shutdown': log,
+        'bin/pfctl': log, 'opt/aws': log, 'bin/shutdown': log,
         'bin/sudo': '[ "$1" = -u ] || exit 1\nFAKE_USER=$2; export FAKE_USER; shift 2\nexec "$@"\n',
         # The firewall refuses tjob unless imds-open simulates an ineffective rule.
         'bin/curl': 'case "$*" in\n*api/token*) if [ "${FAKE_USER:-root}" = tjob ] && [ ! -e "$T/imds-open" ];'
@@ -363,6 +381,15 @@ def test_idle_stop_waits_a_day_then_closes_admission_before_the_final_check(gate
     assert worker.tick(DAY + 1200, False, False) == 'stop'
     assert worker.stops == [DAY + 1200] and worker.scans[-1] is False
     assert not gate['admitted'](worker.state, 'boot-1')
+
+
+def test_idle_shutdown_does_not_need_another_clock_write(gate, tmp_path):
+    worker = Worker(gate, tmp_path)
+    gate['admit'](worker.state, 'boot-1')
+    assert worker.tick(900) == 'wait'
+    (tmp_path / 'idle.json.new').mkdir()  # cannot create another state file
+    assert worker.tick(DAY, False, False) == 'stop'
+    assert worker.stops == [DAY] and not gate['admitted'](worker.state, 'boot-1')
 
 
 def test_running_time_survives_reboots_and_corrupt_state_only_delays(gate, tmp_path):

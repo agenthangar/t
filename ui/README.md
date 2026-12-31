@@ -618,7 +618,9 @@ profile, Retry and Back. Offer the selected profile's Console or SSO sign-in.
 Restore the terminal during sign-in and recheck identity before review.
 Registration, list and readiness checks never boot a worker or allocate a host.
 The instance-size row selects Linux or Mac. Switching platform resets access,
-template and routing to that platform's regional settings. Show the Dedicated
+template and routing to that platform's regional settings. During Mac template
+review, offer a zone choice only for new pools with multiple offerings. Preserve
+the installed zone when verifying existing capacity. Show the Dedicated
 Host rate, 24-hour minimum, queue and retirement policy before confirming Mac
 capacity. Ordered overflow is opt-in per repository. Display Linux and Mac as
 alternative destinations after the two SSH hosts; only `--os macos` enables

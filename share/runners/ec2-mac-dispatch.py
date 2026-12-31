@@ -11,9 +11,14 @@ from botocore.exceptions import ClientError
 
 DAY = 24 * 3600
 BOOT_LIMIT = 3600
+# Stop admitting work at 24h. Allow the maximum queue (1h), job (6h)
+# and transfer/collection margin before enforcing retirement without SSH.
+DRAIN = 8 * 3600
 RELEASED = ('released', 'released-permanent-failure')
 REFUSALS = ('UnauthorizedOperation', 'HostLimitExceeded', 'InvalidQuantity', 'InsufficientHostCapacity',
-            'InsufficientInstanceCapacity', 'InvalidHostConfiguration', 'Unsupported', 'InvalidParameterValue')
+            'InsufficientInstanceCapacity', 'InvalidHostConfiguration', 'UnsupportedHostConfiguration',
+            'Unsupported', 'UnsupportedOperation', 'InvalidParameterValue', 'InvalidParameterCombination',
+            'InvalidInstanceType', 'InvalidAvailabilityZone', 'OptInRequired', 'AccountBlocked')
 
 
 def eligible(event, now):
@@ -65,22 +70,35 @@ def worker_token(lease):
 def forget_released(table, lease):
     # A concurrent, reviewed removal must keep the allocation gate closed.
     if not lease.get('Removing'):
-        table.delete_item(Key={'Pool': lease['Pool']},
-                          ConditionExpression='#token = :token AND attribute_not_exists(#removing)',
-                          ExpressionAttributeNames={'#token': 'Token', '#removing': 'Removing'},
-                          ExpressionAttributeValues={':token': lease['Token']})
+        key = {'Pool': lease['Pool']}
+        guard = dict(ConditionExpression='#token = :token AND attribute_not_exists(#removing)',
+                     ExpressionAttributeNames={'#token': 'Token', '#removing': 'Removing'},
+                     ExpressionAttributeValues={':token': lease['Token']})
+        if lease.get('Attempted') and not (lease.get('Ready') or lease.get('Booted')):
+            # Don't charge for another day of the same broken configuration.
+            table.put_item(Item=dict(key, Blocked=True), **guard)
+        else:
+            table.delete_item(Key=key, **guard)
 
 
 def worker_on(ec2, pool, host, lease):
     rows = ec2.describe_instances(Filters=[
         {'Name': 'tag:RunnerPool', 'Values': [pool]},
-        {'Name': 'instance-state-name', 'Values': ['pending', 'running', 'stopping', 'stopped', 'shutting-down']}])
-    workers = [i for r in rows['Reservations'] for i in r['Instances']]
+        {'Name': 'instance-state-name', 'Values': ['pending', 'running', 'stopping', 'stopped',
+                                                   'shutting-down', 'terminated']}])
+    workers = [i for r in rows['Reservations'] for i in r['Instances']
+               if i['State']['Name'] != 'terminated' or (
+                   not lease.get('Retiring') and i.get('ClientToken') == worker_token(lease)
+                   and i['InstanceId'] == lease.get('Instance', i['InstanceId']))]
     if rows.get('NextToken') or len(workers) > 1:
         raise ValueError('ambiguous Mac worker')
     if not workers:
         return None
     worker, = workers
+    # EC2 can drop the profile and network fields after termination. This
+    # token-matched record is evidence of death only, never a mutation target.
+    if worker['State']['Name'] == 'terminated':
+        return worker
     if (worker['Placement'].get('HostId') != host['HostId'] or worker['Placement']['Tenancy'] != 'host'
             or worker['InstanceId'] != lease.get('Instance', worker['InstanceId'])
             or worker.get('ClientToken') != worker_token(lease)
@@ -153,6 +171,14 @@ def allocate(ec2, table, pool, event):
 
 
 def handler(event, context):
+    result = dispatch(event)
+    if event == {'action': 'sweep'}:
+        # Only completed reconciliation counts toward the retirement alarm.
+        print('MacSweepUnconfirmed' if result['state'] == 'unconfirmed' else 'MacSweepOK')
+    return result
+
+
+def dispatch(event):
     pool = os.environ['POOL']
     sweep = event == {'action': 'sweep'}
     test = not sweep and event != {'action': 'status'}
@@ -166,6 +192,8 @@ def handler(event, context):
     result = dict(pool=pool, config=os.environ['CONFIG'])
     if lease.get('Removing') and not (sweep and lease.get('Token')):
         return dict(result, state='removing')
+    if lease.get('Blocked'):
+        return dict(result, state='refused', code='BootFailed')
     if not lease and not test:
         return dict(result, state='absent')
     host = owned_host(ec2, pool, lease)
@@ -190,10 +218,17 @@ def handler(event, context):
 
     worker = worker_on(ec2, pool, host, lease)
     now = int(time.time())
+    age = now - host['AllocationTime'].timestamp()
+    if worker and worker['State']['Name'] == 'terminated':
+        if not sweep:
+            return dict(result, state='retiring')
+        lease = dict(lease, Host=host_id, Instance=worker['InstanceId'], Retiring=True)
+        table.put_item(Item=lease)
+        worker = None
     if worker:
         state = worker['State']['Name']
         result['instance'] = worker['InstanceId']
-        if state == 'running' and not lease.get('Retiring'):
+        if state == 'running' and not lease.get('Retiring') and age < DAY:
             ssm = boto3.client('ssm')
             if lease.get('Ready'):
                 if not sweep and connected(ssm, worker):
@@ -201,6 +236,9 @@ def handler(event, context):
                 return dict(result, state='running')
             public = ready_key(ssm, pool, worker)
             if public and connected(ssm, worker):
+                if sweep and not lease.get('Booted'):
+                    # A cancelled job may leave a healthy, unclaimed worker.
+                    table.put_item(Item=dict(lease, Booted=True))
                 # Before the first upload, durably pin the verified key. A
                 # missing or overwritten SSM parameter must never make the
                 # sweeper terminate an admitted (possibly busy) runner.
@@ -210,11 +248,11 @@ def handler(event, context):
                     return {'state': 'stale'}
                 table.put_item(Item=dict(lease, Host=host_id, Instance=worker['InstanceId'], Ready=public))
                 return dict(result, state='running', hostKey=public)
-        if not lease.get('Retiring') and state in ('pending', 'running') and now - worker['LaunchTime'].timestamp() < BOOT_LIMIT:
+        if (age < DAY and not lease.get('Retiring') and state in ('pending', 'running')
+                and now - worker['LaunchTime'].timestamp() < BOOT_LIMIT):
             return dict(result, state=state)
-        # Healthy workers close admission and shut down after their own idle
-        # check. Never terminate one merely because its allocation is old.
-        if sweep and (state == 'stopped' or not lease.get('Ready') and state in ('running', 'pending')):
+        if sweep and (state == 'stopped' or state in ('running', 'pending')
+                      and (not lease.get('Ready') or age >= DAY + DRAIN)):
             # Remember our termination intent before a possibly lost reply.
             # An empty EC2 read alone is not evidence of a failed launch.
             if not lease.get('Retiring'):
@@ -222,11 +260,13 @@ def handler(event, context):
             ec2.terminate_instances(InstanceIds=[worker['InstanceId']])
         return dict(result, state='retiring')
 
-    if now - host['AllocationTime'].timestamp() >= DAY:
+    if age >= DAY:
         if sweep and host['State'] == 'available' and not host['Instances']:
             response = ec2.release_hosts(HostIds=[host_id])
             if response['Successful'] == [host_id] and not response.get('Unsuccessful'):
                 forget_released(table, lease)
+            else:
+                raise RuntimeError('Dedicated Host release failed')
         return dict(result, state='retiring')
     if host['State'] != 'available' or host['Instances']:
         return dict(result, state='allocating')
@@ -238,11 +278,13 @@ def handler(event, context):
         if not test or event['dedicatedHost'] != host_id or event['instance']:
             return dict(result, state='allocated')
         lease = dict(key, Token=lease['Token'], Created=lease['Created'], Host=host_id, Retry=True)
-        table.put_item(Item=lease)
     elif lease.get('Instance'):
         return dict(result, state='allocating')
     if not test or event['dedicatedHost'] != host_id or event['instance']:
         return dict(result, state='allocated')
+    if not lease.get('Attempted'):
+        lease = dict(lease, Host=host_id, Attempted=True)
+        table.put_item(Item=lease)
     if not eligible(event, int(time.time())):
         return {'state': 'stale'}
     # The minimum runs from host allocation, not instance launch. Use a

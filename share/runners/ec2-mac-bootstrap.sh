@@ -24,6 +24,10 @@ job() { # LABEL PATH EXTRA-XML ARG...: a root launchd job that starts when loade
 # Power off if this bootstrap, or readiness on a later boot, stalls.
 job t-runner.guard /Library/LaunchDaemons/t-runner.guard.plist '' /bin/sh -c 'sleep 2400; /sbin/shutdown -h now'
 launchctl bootstrap system /Library/LaunchDaemons/t-runner.guard.plist
+# Check the AMI's CLI before downloading the toolchain. launchd has a different PATH.
+aws=$(PATH=/usr/local/bin:/opt/homebrew/bin:/usr/local/aws-cli/v2/current/bin command -v aws)
+"$aws" --version
+ln -s "$aws" /opt/t-runner/aws
 
 # Only tjob, only the pinned key, only while this boot's admission gate is open.
 printf '%s\n' "$key" >/etc/t-runners/authorized_keys
@@ -256,8 +260,8 @@ def tick(state, now, wall, ident, rows, uid, stop, release):
     alive += max(0, now - clock) if same else now
     if not same or busy(rows(), uid):
         active = now
-    write(path, json.dumps(dict(boot=ident, clock=now, alive=alive, active=active, first=first)))
     if now - active < IDLE or alive < DAY and not released(release, first, wall):
+        write(path, json.dumps(dict(boot=ident, clock=now, alive=alive, active=active, first=first)))
         return 'wait'
     # Refuse new sessions, then check again. A session that authenticated
     # before the gate closed still has an sshd process.
@@ -318,7 +322,7 @@ if [ ! -f /var/db/t-runner/published ]; then
   host="$id $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)"
   re='^i-[0-9a-f]{17} ssh-ed25519 [A-Za-z0-9+/]{68}$'
   [[ $host =~ $re ]] || false
-  /usr/local/bin/aws ssm put-parameter --region @REGION@ --name /@POOL@/ready --type String --overwrite \
+  /opt/t-runner/aws ssm put-parameter --region @REGION@ --name /@POOL@/ready --type String --overwrite \
     --value "$host" --cli-connect-timeout 10 --cli-read-timeout 20 >/dev/null
   touch /var/db/t-runner/published
 fi

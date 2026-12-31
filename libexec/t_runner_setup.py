@@ -231,16 +231,22 @@ def capacity(ui, aws, spinner, bootstrap, spec, size, idle):
     if not plan:
         return
     reuse = plan['existing'] is not None
+    if not reuse and len(plan.get('zones', [])) > 1:
+        zone = select(ui, 'Mac availability zone', plan['zones'])
+        if not zone:
+            return
+        plan['zone'] = zone
     lines = [f"AWS  {spec['account']} / {plan['zone']}", f"On-Demand  {size} / {plan['cores']} vCPU / {plan['memory']} GiB"]
     if size in aws.get('MAC_SIZES', {}):
         lines = [f"24h minimum: ${24 * plan['hourly']:.2f} per host", f"Host rate: ${plan['hourly']:.4f}/h", *lines,
                   f"macOS {plan['arch']} / {plan['ami']}", f"Dedicated Host quota  {plan['quota']:g} (not availability)",
                   f"IPv4  ${plan['ip']:.4f}/h · {plan['volume']} GiB encrypted gp3  ${plan['disk']:.2f}/month.",
-                  f"Reuse the Mac for at least 24h, then retire after {idle}m idle. Stopping alone does not release the host.",
+                  f"Close admission at 24h, then stop after {idle}m idle. AWS cleanup enforces shutdown at 32h.",
+                  'Stopping alone does not release the host. Check the CloudWatch retirement alarm.',
                   'Mac queue 30m, including startup (override with --queue-timeout).',
                   'A new eligible test can allocate another host after release. Setup allocates none.',
                   'Verify the existing Mac pool without replacement.' if reuse else
-                  'Create VPC, Session Manager access, launch template, dispatcher, lease table and scheduled release.']
+                  'Create VPC, Session Manager access, launch template, dispatcher, lease, scheduled release, logs and alarm.']
     else:
         lines += [f"Ubuntu 24.04 x64 / {plan['ami']}", f"Standard vCPU quota  {plan['quota']:g} (not current availability)",
                   '', 'Verify the existing regional pool without replacement.' if reuse else
@@ -485,6 +491,8 @@ def guided(ui, cfg, helper, runners, document, repository, name, save, spinner):
                         lines = [details(t), 'State  ' + result['state']]
                         if result.get('code'):
                             lines.append('Reason  ' + result['code'])
+                        if result.get('code') == 'BootFailed':
+                            lines.append('Host released. Check boot logs, then remove and recreate Mac capacity.')
                         if result['state'] == 'unconfirmed':
                             lines.append('Check Dedicated Hosts and CloudTrail. Keep scheduled release active.')
                         if t['os'] == 'macos' and result['state'] == 'running':
