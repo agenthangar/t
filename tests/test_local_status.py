@@ -218,6 +218,47 @@ def test_session_status_prefers_ledger_and_displays_installed_key(status,tmp_pat
     assert m.render('right',tmp_path,'/socket','%1')=='C 24.8k · L 8.2k '
 
 
+def test_http_response_metadata(status, tmp_path):
+    # Upstream fields, then the single values the client should receive.
+    cases = {
+        '/folded': (['application/json;\r\n charset=utf-8'], ['2\r\n '], None, None),
+        '/duplicates': (['application/json', 'text/plain'], ['2', '2'], None, None),
+        '/json': (['Application/JSON; charset=UTF-8'], ['0002'], 'application/json; charset=utf-8', '2'),
+        '/chunked': (['text/event-stream'], ['2'], 'text/event-stream', None),
+        '/ndjson': (['application/x-ndjson'], ['+2'], 'application/x-ndjson', None),
+        '/invalid': (['not a media type'], ['2'], None, '2'),
+    }
+
+    class Upstream(BaseHTTPRequestHandler):
+        def log_message(self, *args): pass
+        def do_GET(self):
+            types, lengths, _, _ = cases[self.path]
+            self.send_response(200)
+            for value in types:
+                self.send_header('content-type', value)
+            for value in lengths:
+                self.send_header('content-length', value)
+            if self.path == '/chunked':
+                self.send_header('Transfer-Encoding', 'chunked')
+            self.end_headers()
+            self.wfile.write(b'2\r\n{}\r\n0\r\n\r\n' if self.path == '/chunked' else b'{}')
+
+    activity = status.Activity('model')
+    activity.path = tmp_path / 'activity.json'
+    activity.pane_pid = 123
+    with ThreadingHTTPServer(('127.0.0.1', 0), Upstream) as upstream:
+        threading.Thread(target=upstream.serve_forever, daemon=True).start()
+        try:
+            with activity.endpoint(f'http://127.0.0.1:{upstream.server_port}') as endpoint:
+                for path, (_, _, media, length) in cases.items():
+                    with urllib.request.urlopen(endpoint + path, timeout=3) as response:
+                        assert response.read() == b'{}'
+                        assert response.headers.get_all('Content-Type', []) == ([media] if media else []), path
+                        assert response.headers.get_all('Content-Length', []) == ([length] if length else []), path
+        finally:
+            upstream.shutdown()
+
+
 def test_http_stream_activity_and_failures(status, tmp_path):
     m = status; observed = []; release = threading.Event(); entered = threading.Event()
     class Upstream(BaseHTTPRequestHandler):
