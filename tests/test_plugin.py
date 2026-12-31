@@ -274,6 +274,62 @@ def test_open_rejects_removed_app_flag(tmp_path):
     assert "support has been removed" in result.stderr
 
 
+def test_sweep_compares_fetched_tip_even_with_narrow_refspec(tmp_path):
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(repo), '-c', 'user.name=Test',
+                                        '-c', 'user.email=test@example.invalid', *args], text=True).strip()
+    git('init', '-q', '-b', 'main')
+    git('commit', '--allow-empty', '-qm', 'base')
+    git('checkout', '-qb', 'dev/api-1')
+    git('commit', '--allow-empty', '-qm', 'work')
+    git('checkout', '-qb', 'stale')
+    git('commit', '--allow-empty', '-qm', 'formerly merged')
+    git('remote', 'add', '-t', 'other', 'origin', str(repo))
+    git('update-ref', 'refs/remotes/origin/main', 'stale')
+    result = shell(tmp_path, '''
+        unset GIT_SSH GIT_SSH_COMMAND
+        gh() { return 1; }
+        _dev_refs_refresh_path() { :; }
+        typeset -A _t_sweep_fetch
+        _t_sweeping=1
+        _dev_branch_merged "$REPO" dev/api-1 && print WRONG
+        _t_sweep_fetch=()
+        git -C "$REPO" branch -f main stale
+        _dev_branch_merged "$REPO" dev/api-1 && print MERGED
+    ''', extra_env={'REPO': str(repo), 'GIT_CONFIG_GLOBAL': os.devnull})
+    assert result.stdout.splitlines() == ['MERGED'], result.stderr
+    assert not git('for-each-ref', 'refs/t/sweep')
+
+
+def test_sweep_never_prompts_or_uses_stale_refs_after_failed_fetch(tmp_path):
+    root = tmp_path / "worktrees"
+    for index in (1, 2):
+        (root / "repo" / str(index) / ".git").mkdir(parents=True)
+    result = shell(tmp_path, r'''
+        unset GIT_SSH GIT_SSH_COMMAND
+        tmux() { return 1; }
+        gh() { return 1; }
+        _dev_legacy_workspace_reserved() { return 1; }
+        _dev_issue_preparing() { return 1; }
+        _t_tree_is_live() { return 1; }
+        _dev_repo_of_dir() { print -r -- "api"$'\t'"${1:t}"; }
+        _dev_origin_base() { print origin/main; }
+        git() {
+          case "$3" in
+            rev-parse) print tip ;;
+            config) return 1 ;;
+            fetch) print -r -- "$GIT_TERMINAL_PROMPT:$GIT_SSH_COMMAND"; return 1 ;;
+            merge-base) print STALE ;;
+          esac
+        }
+        _dev_worktree_sweep_run
+    ''', local_text=f'DEV_WORKTREE_ROOT="{root}"\nDEV_REPOS[api]="{tmp_path}"\n')
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ['0:ssh -o BatchMode=yes -o ConnectTimeout=5']
+
+
 def test_legacy_reservation_protects_worktree_from_freshen_and_sweep(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
