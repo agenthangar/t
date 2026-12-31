@@ -150,23 +150,95 @@ def test_session_watch_distinguishes_routes_and_concurrent_waits(t_mod, monkeypa
     view = dashboard['View']('session', vars(t_mod), False)
     view.update([item], time.time())
     assert 'INFERENCE · 1 model' in screen(view)
-    for width, height in [(120, 12), (44, 20), (40, 20), (32, 12), (32, 20)]:
+    for width, height in [(120, 12), (80, 12), (44, 20), (40, 20), (32, 12), (32, 20), (29, 20)]:
         text = screen(view, width, height)
         if width >= 40:
             assert 'Claude Agent' in text and 'OpenRouter' in text
         elif height == 12:
             assert 'Opus 5.6 +1 more' in text
-        else:
+        elif width == 32:
             assert 'Worker #1 · Opus 5.6…' in text
+        else:
+            assert '#1 · Opus 5.6…' in text
         assert any('1234abcd' in line and '8765dcba' in line and '00:05' in line for line in text.splitlines())
     item['contributors'].append(dict(item['contributors'][1], owner='PRIVATE 2',
                                      name=watch['model_label']('claude-agent', 'claude-opus-5-6[1m]', 'high')))
+    item['runs'] = [dict(label=f'Job · Studio · {i:08d}', state='failed' if i == 3 else 'succeeded')
+                    for i in (1, 2, 3)]
+    item['events'] = [(n, f'Read file{n}.py') for n in range(4, 0, -1)]
     monkeypatch.setitem(dashboard['run'].__globals__, 'snapshot', lambda *_: ([item], None))
     assert dashboard['run'](None, SimpleNamespace(dashboard='session'), vars(t_mod)) == 0
     plain = capsys.readouterr().out
     assert 'Claude Opus 5.6[1M] · High · Claude Agent' in plain
+    assert 'INFERENCE · 2 models' in plain
     assert 'Worker #2' in plain and '33333333' in plain and 'Concurrent waits' in plain
+    assert '00000003 · failed' in plain and 'RECENT ACTIVITY · 3 of 4' in plain
     assert 'more in details' not in plain and 'PRIVATE' not in plain
+
+
+def test_short_session_shows_distinct_models_before_repeated_efforts(t_mod):
+    item = watch['row']('s', 'demo-1', 'idle', 'Review', 6)
+    item.update(totals={'Inference': 6000}, contributors=[])
+    for provider, model, effort in [('openai', 'gpt-6.3-astra', 'high'), ('openai', 'gpt-6.3-astra', 'max'),
+                                    ('claude-agent', 'claude-sonnet-5-5', 'max')]:
+        item['contributors'].append(dict(role='Worker' if provider == 'claude-agent' else 'Lead', owner=provider,
+                                         task='', name=watch['model_label'](provider, model, effort),
+                                         input=10, output=8, replies=1, ms=2000))
+    view = dashboard['View']('session', vars(t_mod), False)
+    view.update([item], time.time())
+    for width in (60, 80, 97):
+        text = screen(view, width, 12)
+        assert 'GPT-6.3 Astra' in text and 'Sonnet 5.5' in text
+    for width in (29, 30, 31, 32):
+        assert '#1 · Sonnet 5.5' in screen(view, width, 20)
+    assert watch['model_name']('claude-opus-4-20250514') == 'Claude Opus 4 20250514'
+    assert watch['model_name']('claude-opus-4-5-20251101') == 'Claude Opus 4.5 20251101'
+
+
+def test_session_watch_parallel_capacity_keeps_both_queued_runs(t_mod):
+    target = dict(status='queued', observed_at=8, scheduler=dict(wait_seconds=7, weight=2))
+    runner = dict(_job_dir=Path, _summary=lambda path: dict(id=path.parent.name, targets=dict(studio=target)))
+    item = watch['row']('s', 'demo-1', '', 'Run checks')
+    with sqlite3.connect(':memory:') as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,time_busy,time_idle);
+            INSERT INTO session_v2 VALUES('s','/work',1000,NULL);
+            CREATE TABLE session_message(session_id,type,time_created,seq,data);
+            CREATE TABLE session_part(session_id,type,time_created,data);
+        """)
+        for ref in ('11111111', '22222222'):
+            cmd = f't runners runs watch {ref}-2222-4333-8444-555555555555'
+            tool = dict(name='shell', time=dict(ran=1000), state=dict(status='running', input=dict(command=cmd)))
+            db.execute("INSERT INTO session_part VALUES('s','tool',1000,?)", (json.dumps(tool),))
+        state, seconds, totals, *_ = watch['timing'](db, 's', '/work', 8, runner, turn=item)
+    assert totals == {'Resources': 7000}
+    item.update(state=state, seconds=seconds, totals=totals)
+    view = dashboard['View']('session', vars(t_mod), False)
+    view.update([item], time.time())
+    for width, height in [(97, 37), (80, 24), (44, 20), (32, 20), (32, 12)]:
+        text = screen(view, width, height)
+        assert any('11111111' in line and '22222222' in line and '00:07' in line
+                   and (width < 44 or 'Studio' in line) for line in text.splitlines())
+    view.key('enter', 37)
+    detail = screen(view, 97, 37)
+    assert '00:07 · Concurrent waits' in detail
+    for ref in ('11111111', '22222222'):
+        assert f'Runner capacity · Studio · {ref} · 2 slots' in detail
+
+
+@pytest.mark.parametrize('first,second,expected', [
+    ('Design adherence · fzf 0.44.1', 'Design adherence · fzf 0.74.5', 'fzf 0.44.1 + fzf 0.74.5'),
+    ('Pre-push smoke suite', 'Python, shell and CLI checks', 'Smoke + CLI checks'),
+])
+def test_compact_wait_keeps_distinct_suite_names(t_mod, first, second, expected):
+    item = watch['row']('s', 'demo-1', 'idle', 'Run checks', 7)
+    reason = f'{first} · Studio · 11111111 + {second} · Studio · 22222222'
+    item.update(totals={'Dependencies': 7000}, waits=Counter({reason: 7000}))
+    view = dashboard['View']('session', vars(t_mod), False)
+    view.update([item], time.time())
+    for width in (44, 32):
+        assert any(expected in line and '00:07' in line for line in screen(view, width, 20).splitlines())
+    assert expected.replace(' + fzf ', ' + ') in screen(view, 29, 20)
 
 
 def test_concurrent_work_not_waiting():

@@ -2129,18 +2129,20 @@ Session meters partition the current or last measured OpenCode turn. **Inference
 lists lead and direct worker models, reply counts and tokens. Press Enter to
 see the recorded model, effort and provider, for example **Claude Opus 5.6 ·
 Max · Claude Agent**. An alias such as **Opus** stays unversioned. The provider
-identifies the route, not the billing method. The same model seen through two
-providers counts once, with a row for each route. Redirect `t session watch`
-to include all contributors and named waits in one snapshot. Models can run
+identifies the route, not the billing method. The count uses distinct displayed
+model names, including any recorded build date or context suffix. Changing just
+the provider or effort adds a contributor row without increasing the model
+count. Redirect `t session watch` to include all contributors, named waits and
+related runs in one snapshot, with up to three recent activities. Models can run
 concurrently, so their times need not add up to the turn's inference
 time. **Tools** breaks down calls by type. **Waits** names the runner job,
 PR checks, worker result, capacity or user input that blocked work. The detail
 meters group these intervals by **Result wait**, **Capacity wait** and
 **User input**. Starting or watching a runner job in the foreground can block
 the session. A matching queue observation identifies the part spent waiting
-for capacity. **Queued on** shows
-the time of that observation. The action timer covers the uninterrupted wait
-for the job, including time between queue updates. The watch retains measured
+for capacity. **Queued on** shows the time of that observation. The action
+timer covers the uninterrupted wait for the job, including time between
+queue updates. The watch retains measured
 queue intervals when the job starts or its receipt becomes unavailable.
 Concurrent waits share one interval, and
 time with active inference or other tools is excluded. Background observers
