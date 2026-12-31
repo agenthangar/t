@@ -186,6 +186,10 @@ Multiple ordinary defaults still mean one run on **each** selected target.
 The worker stops independently of the submitting Mac after 10 idle minutes
 by default. Running time, including initialization and idle time, incurs
 compute and public IPv4 charges. The disk stays billable after the first boot.
+New pools include GCC, C development headers and `lsof` for the smoke suite.
+Setup preserves the original launch template for an existing pool. On an
+older worker without `cc`, have the pool administrator install `gcc`,
+`libc6-dev` and `lsof` on its retained disk before running smoke.
 To retire a pool, collect results, wait for shutdown, then use **Remove EC2
 capacity** in setup. Review the account and worker before permanently deleting
 the disk and regional stack. Other workflows referencing this pool must also

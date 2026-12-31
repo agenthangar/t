@@ -31,7 +31,7 @@ printf '%s\n' '@PUBLIC_KEY@' >/etc/t-runners/authorized_keys
 export DEBIAN_FRONTEND=noninteractive
 apt-get -o Acquire::Retries=2 update
 apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
-  ca-certificates curl git iptables python3-boto3 python3-venv rsync shellcheck tmux zsh
+  ca-certificates curl gcc libc6-dev lsof git iptables python3-boto3 python3-venv rsync shellcheck tmux zsh
 curl -fsSL --retry 2 --max-time 60 https://github.com/junegunn/fzf/releases/download/v0.74.5/fzf-0.74.5-linux_amd64.tar.gz -o /run/fzf.tgz
 echo 'd47d7f882972c7d674dbbba998ffa4116e68379616ffac7695d0671e9a722c5f  /run/fzf.tgz' | sha256sum -c -
 tar -xzf /run/fzf.tgz -C /usr/local/bin fzf

@@ -244,6 +244,29 @@ def test_regional_capacity_has_no_boot_path(monkeypatch):
     assert not path.exists()
 
 
+def test_new_worker_has_smoke_toolchain_and_existing_template_stays_pinned(monkeypatch):
+    aws = module('ec2')
+    build = aws['capacity_template']
+    monkeypatch.setitem(build.__globals__, 'public_key', lambda: KEY)
+    plan = dict(**EC2, ami='ami-example', zone=REGION + 'a')
+    previous = '7ed3a3595e4f46b8df96e660ddd5a5f01c33559c58daf3a998e17f3236408bbf'
+
+    def bootstrap(template):
+        launch = template['Resources']['Launch']['Properties']['LaunchTemplateData']
+        return base64.b64decode(launch['UserData']).decode()
+
+    new = build(plan)
+    assert {'gcc', 'libc6-dev', 'lsof'} <= set(bootstrap(new).split())
+    config = new['Outputs']['Config']['Value']
+    assert config != previous and build(dict(plan, existing={'Config': config})) == new
+    old = build(dict(plan, existing={'Config': previous}))
+    assert old['Outputs']['Config']['Value'] == previous
+    assert 'gcc' not in bootstrap(old).split()
+    # A different AMI cannot borrow the legacy digest.
+    changed = build(dict(plan, existing={'Config': previous}, ami='ami-other'))
+    assert changed['Outputs']['Config']['Value'] not in (previous, config)
+
+
 def test_idle_timer_rechecks_admission_before_stopping(tmp_path):
     # Evaluate the embedded timer with only a fake /proc and service manager.
     # Never run bootstrap, access the host process table or invoke systemctl.

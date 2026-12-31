@@ -406,7 +406,17 @@ def capacity_template(plan):
                             REGION=plan['region'], POOL=pool).items():
         script = script.replace('@' + name + '@', str(value))
     code = (ASSETS / 'ec2-dispatch.py').read_text()
-    config = hashlib.sha256('\n'.join([script, code, size, ami, zone]).encode()).hexdigest()
+
+    def fingerprint(bootstrap):
+        return hashlib.sha256('\n'.join([bootstrap, code, size, ami, zone]).encode()).hexdigest()
+
+    # Existing pools pin the exact user data. Recognize the original package
+    # list only if the full template fingerprint (including the key) matches.
+    if plan.get('existing'):
+        original = script.replace('gcc libc6-dev lsof ', '', 1)
+        if fingerprint(original) == plan['existing'].get('Config'):
+            script = original
+    config = fingerprint(script)
     tags = [dict(Key='RunnerPool', Value=pool), dict(Key='Project', Value='t-runners')]
     vpc = ref('Network')
     param = sub('arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/' + pool + '/ready')
