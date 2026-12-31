@@ -11,6 +11,7 @@ import pytest
 
 from test_session_cache import cache, engine, spec, discover, drain  # noqa: F401
 from test_session_discovery import adapter, collector, view  # noqa: F401
+from test_session_appearance import appearance  # noqa: F401
 from test_history_data import history, store, app, codex_rows, transcript_file  # noqa: F401
 
 
@@ -44,6 +45,55 @@ def test_local_activity_observes_once_without_periodic_refresh(engine):
         assert not jobs
     discover(memory)
     assert len(jobs) == 1
+
+
+def test_close_and_report_wake_open_picker_without_another_discover(engine, history, store, adapter, appearance, monkeypatch):
+    memory, now, jobs, _ = engine
+    monkeypatch.delenv('T_DISCOVERY_COLLECTOR', raising=False)
+    assoc = dict(workspace='/repo/repo-1', host='local', slot='1')
+    saved = dict(repo='org/repo', agent='opencode', sid='deadbeef-1111-4222-8333-abcdef123456',
+                 title='', associations=[assoc], sources=[dict(host='local', path='/saved.json')])
+    store.merge(saved)
+    app = SimpleNamespace(cfg=SimpleNamespace(repos={'repo': '/repo'}), repository_alias=lambda _: 'repo',
+                          worktree_enabled=lambda _: True)
+
+    def collect(spec):
+        catalog = dict(conversations=store.records())
+        return dict(rows='', resume=list(adapter._catalog_candidates(catalog, app, 'local')), catalog=catalog)
+
+    def observe():
+        return memory.handle('discover', dict(hosts=[spec()], observe=True, fields=['resume']))
+
+    memory.collect = collect
+    monkeypatch.setattr(history, '_CACHE_REQUEST', memory.handle)
+    discover(memory)
+    drain(jobs)
+    assert not list(adapter.candidates(observe(), ['repo']))
+    now[0] += 1
+    history.publish_association(dict(saved, associations=[dict(assoc, evidence='close', observed=now[0])]))
+    memory.tick()
+    assert len(jobs) == 1
+    drain(jobs)
+    closed = adapter.last_closed_candidate(observe(), ['repo']).split('\t')
+    assert closed[3] == saved['sid'] and closed[6] == '(untitled conversation)' and closed[14] == 'unknown'
+    now[0] += 1
+    monkeypatch.setattr(appearance, 'helper', {'t_session_discovery': {'request': memory.handle},
+                                              't_history': vars(history)}.__getitem__)
+    appearance.report_work(saved, 'unfinished')
+    appearance.refresh_work_reports()
+    memory.tick()
+    drain(jobs)
+    updated = observe()
+    assert adapter.resume_work_revisions(updated) == {'local': 1}
+    assert adapter.last_closed_candidate(updated, ['repo']).split('\t')[14] == 'unfinished'
+    now[0] += 1
+    history.publish_association(dict(saved, associations=[dict(assoc, evidence='resume', observed=now[0])]))
+    memory.tick()
+    drain(jobs)
+    active, = adapter.candidates(observe(), ['repo'])
+    assert active.split('\t')[12:15] == ['-', '-', 'unfinished']
+    with pytest.raises(ValueError, match='no unique'):
+        adapter.last_closed_candidate(observe(), ['repo'])
 
 
 def test_collector_bug_has_short_retry_and_cannot_stick_worker(engine, cache):
@@ -224,6 +274,49 @@ def test_worktree_can_browse_retained_rollout_with_older_installed_cache(app, st
         assert rows[0].split('\t')[12] == '1970-01-01T00:30:00+00:00'
         assert len(value['catalog']['conversations']) == 1
         assert not path.exists()
+
+
+def test_worktree_uses_exact_indexed_receipts_and_untitled_closes_with_v10_collector(
+        app, history, store, adapter, engine, monkeypatch, tmp_path):
+    from test_managed_agents import SID, archive
+    memory, *_ = engine
+    installed = tmp_path / 'installed'
+    (installed / 'libexec').mkdir(parents=True)
+    (installed / 'libexec/t_history.py').write_text('PARSER_VERSION = 10\n')
+    monkeypatch.setitem(adapter._CACHE, '_canonical_source', lambda: installed)
+    monkeypatch.setattr(adapter, '_history_helpers', lambda: vars(history))
+    monkeypatch.setattr(history, '_CACHE_REQUEST', memory.handle)
+    monkeypatch.delenv('T_SESSION_SOURCE', raising=False)
+    cwd = app.cfg.repos['repo']
+    path = history.MANAGED['path_for']('opencode', SID)
+    native = archive('opencode', cwd)
+    native['native']['messages'].append(dict(type='assistant', content=[dict(type='tool', name='shell', state=dict(
+        status='completed', metadata=dict(exit=0), input=dict(command='gh pr create'),
+        content=[dict(type='text', text='https://github.com/org/repo/pull/25')]))]))
+    history.MANAGED['write'](path, json.dumps(native))
+    scan = store.scan(path, 'opencode', metadata_only=True)
+    assoc = dict(workspace=cwd, host='local', evidence='close', observed=1800)
+    row = dict(agent='opencode', repo='org/repo', sid=SID, title=scan['title'], associations=[assoc],
+               sources=[dict(path=str(path), host='local')])
+    untitled = dict(row, sid='untitled', agent='claude', title='', sources=[dict(path='/saved.jsonl', host='local')])
+    row['associations'] = [dict(assoc, evidence='resume')]
+    catalog = dict(repositories=[dict(repo='org/repo', alias='repo')], conversations=[row, untitled])
+    old = history.resume_candidate(row, 'repo', row['associations'][0], 'local')
+
+    def request(operation, payload):
+        assert operation == 'discover'
+        data = {'resume': [old], 'catalog': catalog}
+        value = {key: data[key] for key in payload['fields']}
+        return dict(hosts=[dict(host='local', value=value, checked=1)])
+
+    monkeypatch.setattr(adapter, 'request', request)
+    monkeypatch.setattr(history, 'transcript', lambda *a, **kw: pytest.fail('picker scanned a transcript'))
+    view = adapter.discover(app.cfg, local=True, fields=['resume'])
+    assert adapter.last_closed_candidate(view, ['repo']).split('\t')[3] == 'untitled'
+    assert list(adapter.candidates(view, ['repo']))[0].split('\t')[13] == 'org/repo#25:UNKNOWN'
+    history.MANAGED['write'](path, json.dumps(archive('opencode', cwd)))
+    view = adapter.discover(app.cfg, local=True, fields=['resume', 'catalog'])
+    assert list(adapter.candidates(view, ['repo']))[0] == old
 
 
 def test_cold_compressed_catalog_reads_title_and_turn_once(app, history, store, monkeypatch):

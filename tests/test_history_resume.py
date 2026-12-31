@@ -1262,6 +1262,66 @@ def test_created_pr_from_temporary_body_and_same_target_report(history, tmp_path
     assert [pr['number'] for pr in value['prs']] == ([27] if mode in ('url', 'json') else [])
 
 
+@pytest.mark.parametrize('agent', ['opencode', 'claude'])
+def test_native_shell_pr_receipts_reach_saved_picker(history, store, tmp_path, agent):
+    from test_managed_agents import SID, archive
+    cwd = str(tmp_path)
+    url = 'https://github.com/org/repo/pull/'
+    output = url + '27\nhint: if you need to wait for this pull request to be reviewed\n  use gh pr checks\n'
+    cases = [('gh pr create -R org/repo', output, 0),
+             ('gh pr create', url + '28', 1),
+             ('gh pr create', url + '29', None),
+             ('gh pr create -R other/place', url + '30', 0),
+             ('gh pr create --dry-run', url + '31', 0),
+             ('echo gh pr create', url + '32', 0),
+             ('gh pr merge 27 --auto', '', 0),
+             ("gh pr create --repo org/repo --body-file - <<'PR'\ngh pr merge 13\nPR\n", url + '35', 0),
+             ("gh pr create --body-file - <<'PR'\nbody\nPR\nprintf other", url + '36', 0),
+             ('gh pr merge 37 --repo "$repo"', '', 0),
+             ('gh pr merge https://github.com/other/place/pull/38 -R org/repo', '', 0),
+             ('gh pr merge 39 --auto', '(no output, exit code 1)', 0)]
+    if agent == 'opencode':
+        path = history.MANAGED['path_for'](agent, SID)
+        row = archive(agent, cwd)
+        blocks = [dict(type='tool', id=str(i), name='shell', state=dict(
+            status='completed', input=dict(command=cmd), metadata=dict(exit=code),
+            content=[dict(type='text', text=result)])) for i, (cmd, result, code) in enumerate(cases)]
+        blocks.append(dict(blocks[0], state=dict(blocks[0]['state'], status='running',
+                           content=[dict(type='text', text=url + '33')])))
+        for meta in [dict(exit=False), dict(exit=0, truncated=True), dict(exit=0, status='running')]:
+            blocks.append(dict(blocks[0], state=dict(blocks[0]['state'], metadata=meta)))
+        row['native']['messages'].extend([dict(type='user', text=url + '34', content=blocks),
+                                          dict(type='assistant', content=blocks)])
+        history.MANAGED['write'](path, json.dumps(row))
+    else:
+        rows = []
+        for i, (cmd, result, code) in enumerate(cases):
+            call = dict(type='tool_use', id=str(i), name='mcp__opencode__shell', input=dict(command=cmd))
+            reply = dict(type='tool_result', tool_use_id=str(i),
+                         content=[dict(type='text', text=result)])
+            receipt = {}
+            if code == 0:
+                receipt.update(sourceToolAssistantUUID=str(i), toolUseResult=reply['content'])
+            elif code:
+                reply['is_error'] = True
+            rows.extend([dict(type='assistant', sessionId=SID, uuid=str(i), cwd=cwd, message=dict(content=[call])),
+                         dict(type='user', sessionId=SID, cwd=cwd, message=dict(content=[reply]), **receipt)])
+        # The same blocks in a stored API request are not additional calls.
+        rows.extend([dict(rows[0], type='api-request-blob', message=dict(rows[0]['message'], role='assistant')), rows[1]])
+        rows.extend([rows[0], dict(rows[1], sourceToolAssistantUUID='different')])
+        path = transcript_file(tmp_path / (SID + '.jsonl'), rows)
+    scan = store.scan(path, agent, metadata_only=True)
+    assert [p['number'] for p in scan['prs']] == [27, 35]
+    assert scan['pr_numbers'] == [dict(repo=None, number=27)]
+    history.publish_association(dict(repo='org/repo', agent=agent, sid=SID,
+        sources=[dict(path=str(path), host='local')], associations=[dict(workspace=cwd, host='local',
+            slot='1', evidence='close', observed=time.time())]))
+    saved, = store.records()
+    assert [(p['repo'], p['number']) for p in saved['prs']] == [('org/repo', 27), ('org/repo', 35)]
+    assert history.resume_candidate(saved, 'repo', saved['associations'][0], 'local').split('\t')[13] == (
+        'org/repo#27:UNKNOWN org/repo#35:UNKNOWN')
+
+
 def test_resume_uses_durable_work_report_for_exact_conversation(history, store, tmp_path):
     association = dict(workspace='/old/worktree', host='local', slot='1')
     for sid in ('first', 'replacement'):

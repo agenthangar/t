@@ -300,6 +300,22 @@ refresh running. Redirected waits stay silent and prompt-free.
 Plain `t open` shows discovery status and cached session details in the picker.
 Local titles, models and last turns update in the background.
 
+In the shared `t open` and `t resume` picker, **Ctrl-P** shows work in progress
+(`↻`), including a task paused for input or a verified running preview. A saved
+conversation with no work evidence shows `?`. A completed task leaves the
+in-progress filter; a follow-up can put it back. **Ctrl-]** shows the single
+verified last close (`↶`), even when the conversation has no title. Reopening
+it invalidates that close. **Ctrl-D** filters associated PRs. A PR link pasted
+into chat is not an association.
+
+Claude and Codex receive reporting commands through their startup hooks.
+OpenCode loads them with its session instructions. Aider reads them via
+`--read`; approve the suggested command or use `/run` to execute it. Ori gets
+them with an initial task. On a taskless launch or resume, ask Ori to run
+`t workflow context --tool ori` in the slot and follow the current commands.
+Opening Ori alone does not submit a prompt. A closed pane, idle agent or
+finished turn never proves that a task is complete.
+
 Saved Codex candidates use the managed session cache.
 Repeated `t resume` calls reuse unchanged metadata; each invocation checks for new,
 changed, removed, or replaced rollouts and index/WAL changes. One discovery snapshot
@@ -338,8 +354,9 @@ expanding repository scope or fetching new sessions.
 `●` means a CLI terminal is attached or a desktop conversation is loaded;
 `○` means unattached/unloaded. A `✓` **inside** the row means an agent has loaded
 conversation context, independently of terminal attachment. It does not mean the
-agent is generating. `↻` means work continued after a merged PR (edits or commits
-not known to have landed); “not marked” is not proof that work is finished.
+agent is generating. In the close picker `↻` can mean work continued after a
+merged PR (edits or commits not known to have landed). An unmarked row is not
+proof that work is finished.
 The separate `✓` in the left selection gutter means you marked that row to open.
 
 Resume never invents a historical interface. Resume and close use the same
@@ -1970,6 +1987,7 @@ The same table appears in `t help agents`.
   t session resume (saved conversations)                      ✓                                          ✓ (rollouts and thread index)                                 → t cursor resume                                  ✓ managed      ✓ managed      ✓ same workspace
   t session move / --from                                     ✓ (t)                                      ✓ (t)                                                         → t cursor send [id] --host / --from               ✓ managed      ✓ managed      ✗ same host only
   SessionStart stamps (registry, opened, origin)              ✓ settings.json hook                       ✓ hooks.json (trust once at startup)                          ✗ no hook wired                                    t supervisor   t supervisor   t supervisor
+  Slot work status (Ctrl-P)                                   ✓ hook                                     ✓ hook                                                        ✗ no slot                                          ✓ directives   ✓ --read       task or context
   t session view-plan                                         ✓                                          ✗ codex keeps no plan files (says so)                         ✗                                                  ✗              ✗              ✗
   /tpush, /tpop slash commands                                ✓ ~/.claude/commands                       ✓ ~/.codex/prompts                                            ✗                                                  ✗              ✗              ✗
   t session search (transcript search)                        ✓                                          ✗ claude transcripts only                                     ✗                                                  ✗              ✗              ✗

@@ -1073,8 +1073,76 @@ def redraw_clients(tmux, pane):
             tmux('refresh-client', '-t', name)
 
 
+def managed_start(tool, pid, birth):
+    return f'managed:{pid}:{tool}:' + json.dumps(birth, separators=(',', ':'))
+
+
+def managed_report_target(recovery, socket, pane, sid, pid):
+    """Verify the launch supervisor, not the client, a shared server or a tmux stamp alone."""
+    if not re.fullmatch(r'[1-9][0-9]{0,8}', pid):
+        return None
+    row = next((r for r in recovery['panes'](socket) if r['pane'] == pane), None)
+    if not row or not row['session'].startswith('dev-') or row['pane_dead'] != '0':
+        return None
+    cwd = Path(row['cwd']).resolve()
+    if (ROOT / '.git').is_file() and not cwd.is_relative_to(ROOT):
+        return None
+    if not recovery['descendant'](pid, row['pane_pid']):
+        return None
+    detail = helper('t_terminal_close')['process_detail'](int(pid))
+    mark = helper('t_managed_agent')['identified'](dict(detail, pid=int(pid)))
+    if (not mark or mark['sid'] != sid or mark['cwd'] != str(cwd)
+            or mark.get('socket', socket) != socket or mark.get('pane', pane) != pane):
+        return None
+    identity = recovery['tmux'](socket, 'display-message', '-p', '-t', pane,
+                                '#{DEV_AGENT}|#{CLAUDE_RESUME_ID}').stdout.strip()
+    if identity == mark['agent'] + '|' + sid:
+        return dict(mark, pid=pid, start=managed_start(mark['agent'], pid, mark['birth']))
+
+
+def managed_reporting_context(tool, cwd):
+    """Provide fresh commands for a taskless client without submitting a turn."""
+    if tool != 'ori' and tool != os.environ.get('T_MANAGED_AGENT'):
+        return ''
+    try:
+        cwd = os.path.realpath(cwd)
+        owners = [(str(pid), mark) for pid, mark in helper('t_managed_agent')['live']()
+                  if mark['agent'] == tool and mark['cwd'] == cwd]
+        if len(owners) != 1:
+            return ''
+        pid, mark = owners[0]
+        sid = mark['sid']
+        if tool == 'ori' and 'socket' in mark:
+            socket, pane = mark['socket'], mark['pane']
+        elif sid == os.environ.get('T_MANAGED_SID'):
+            socket = os.environ.get('TMUX', '').rsplit(',', 2)[0]
+            pane = os.environ.get('TMUX_PANE', '')
+        else:
+            return ''
+        if (not isinstance(socket, str) or not socket.startswith('/')
+                or not isinstance(pane, str) or not re.fullmatch(r'%[0-9]+', pane)):
+            return ''
+        target = managed_report_target(helper('t_recovery'), socket, pane, sid, pid)
+        if target and target['agent'] == tool and target['cwd'] == cwd and target['birth'] == mark['birth']:
+            return _reporting_text(tool, socket, pane, sid, target['start'])
+    except (OSError, ValueError, KeyError):
+        pass
+    return ''
+
+
 def signal(recovery, socket, pane, sid, owner_start, event, section='workflow', stage='', worker_sid=''):
     """Accept an explicit progress report from the current pane owner."""
+    if owner_start.startswith('managed:'):
+        # Managed clients have no native workflow stages or recovery controls.
+        if event not in ('resume', 'waiting', 'complete') or stage or worker_sid:
+            raise ValueError('Unknown work report.')
+        with locked_pane(recovery, socket, pane):
+            target = managed_report_target(recovery, socket, pane, sid, owner_start.split(':', 2)[1])
+            if not target or target['start'] != owner_start:
+                raise ValueError('The report does not match the current conversation.')
+            report_work(target, 'complete' if event == 'complete' else 'unfinished')
+        refresh_work_reports()
+        return
     with locked_pane(recovery, socket, pane):
         tmux = lambda *args: recovery['tmux'](socket, *args)
         saved = load_option(tmux, pane, ROW_STATE)
@@ -1119,24 +1187,37 @@ def signal(recovery, socket, pane, sid, owner_start, event, section='workflow', 
 
 def refresh_work_reports():
     if os.environ.get('T_DISCOVERY_COLLECTOR') != '1':
-        helper('t_session_discovery')['event'](['local'])
+        helper('t_session_discovery')['request']('catalog-changed', {'refresh_active': True})
 
 
-def reporting_instructions(tool, sid, pid):
-    if tool not in ('codex', 'claude') or not pid.isdigit():
+def reporting_instructions(tool, sid, pid, *, birth=None):
+    if not pid.isdigit():
         return ''
     socket = os.environ.get('TMUX', '').rsplit(',', 2)[0]
     pane = os.environ.get('TMUX_PANE', '')
     if not socket.startswith('/') or not re.fullmatch(r'%[0-9]+', pane):
         return ''
-    start = helper('t_recovery')['process'](pid).get('start')
+    if tool in ('codex', 'claude'):
+        start = helper('t_recovery')['process'](pid).get('start')
+    elif birth is not None and tool in helper('t_managed_agent')['AGENTS']:
+        start = managed_start(tool, pid, birth)
+    else:
+        return ''
     if not start:
         return ''
+    return _reporting_text(tool, socket, pane, sid, start)
+
+
+def _reporting_text(tool, socket, pane, sid, start):
     prefix = shlex.join([sys.executable, str(Path(__file__).resolve()), 'signal', socket, pane, sid, start])
-    return (f'Session work status: run `{prefix} resume` at the start of each turn, including follow-ups, '
-            f'`{prefix} waiting` when paused for the user, and `{prefix} complete` when the task is complete. '
-            f'When entering a workflow stage use `{prefix} enter workflow STAGE`. Repeat the stage report once a delegated worker starts. '
-            'Report completion only when the task itself is done.')
+    text = (f'Session work status: run `{prefix} resume` at the start of each turn, including follow-ups, '
+            f'`{prefix} waiting` when paused for the user, and `{prefix} complete` only when the task itself is done.')
+    if tool == 'aider':
+        text += ' Suggest these shell commands for user approval; use /run if needed.'
+    if tool in ('codex', 'claude'):
+        text += (f' When entering a workflow stage use `{prefix} enter workflow STAGE`. '
+                 'Repeat the stage report once a delegated worker starts.')
+    return text
 
 
 def sync_controls(tmux, socket, pane, target):

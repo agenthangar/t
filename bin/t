@@ -6998,6 +6998,11 @@ def _cmd_workflow(cfg, args):
             result['activated'] = before is not None
             if before is None and re.fullmatch(r'[0-9a-f]{32}', os.environ.get('T_WORKFLOW_REVISION', '')):
                 result['text'] = helper['unactivated_context']()
+            if tool in MANAGED_AGENTS and not alias:
+                appearance = runpy.run_path(str(Path(_t_source_root()) / 'libexec/t_session_appearance.py'))
+                report = appearance['managed_reporting_context'](tool, os.getcwd())
+                if report:
+                    result['text'] = '\n\n'.join(filter(None, (result['text'], report)))
             print(json.dumps(result, indent=2) if getattr(args, 'json', False) else result['text'])
             return 0
         if instructions_action == "show":
@@ -11796,6 +11801,7 @@ _AGENT_PARITY = [
     ("t session move / --from", "✓ (t)", "✓ (t)", "→ t cursor send [id] --host / --from", "✓ managed", "✓ managed", "✗ same host only"),
     ("SessionStart stamps (registry, opened, origin)", "✓ settings.json hook",
      "✓ hooks.json (trust once at startup)", "✗ no hook wired", "t supervisor", "t supervisor", "t supervisor"),
+    ("Slot work status (Ctrl-P)", "✓ hook", "✓ hook", "✗ no slot", "✓ directives", "✓ --read", "task or context"),
     ("t session view-plan", "✓", "✗ codex keeps no plan files (says so)", "✗", "✗", "✗", "✗"),
     ("/tpush, /tpop slash commands", "✓ ~/.claude/commands", "✓ ~/.codex/prompts", "✗", "✗", "✗", "✗"),
     ("t session search (transcript search)", "✓", "✗ claude transcripts only", "✗", "✗", "✗", "✗"),

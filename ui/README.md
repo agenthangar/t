@@ -99,6 +99,11 @@ Saved work status can fill in while the resume picker is open. Background
 backfill uses structured records on each upgraded host. Keep the query, filters,
 sort, focus and marks when work status changes. History without verified
 evidence keeps the unknown marker.
+Every slot agent reports work against its verified pane owner. Opening or
+resuming an interactive session alone must not submit a prompt or mark a task
+unfinished. For managed slots, `t workflow context --tool AGENT` in the slot
+root can supply current reporting instructions. See the
+[agent matrix](../docs/guide.md#agents) for the native handoffs.
 
 `t session resume [REPO [SLOT]] --last [--wait]` resumes the unique most
 recently verified t close in scope, across all saved history regardless of age.

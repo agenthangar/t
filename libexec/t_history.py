@@ -33,7 +33,7 @@ _TRANSCRIPT_IO = runpy.run_path(str(Path(__file__).with_name('t_transcript_io.py
 
 MANAGED = _LIFECYCLE['MANAGED']
 VERSION = 1
-PARSER_VERSION = 10
+PARSER_VERSION = 11
 _DISPLAY = runpy.run_path(str(Path(__file__).with_name('t_session_details.py')))
 _TRANSCRIPT_PRIORITY = runpy.run_path(str(Path(__file__).with_name('t_session_appearance.py')))['transcript_priority']
 _CACHE_REQUEST = runpy.run_path(str(Path(__file__).with_name('t_session_cache.py')))['request']
@@ -248,6 +248,29 @@ def same_generation(row, association, path):
 
 class Store:
     @staticmethod
+    def indexed_opencode_prs(**options):
+        """Reuse only references from a current, matching native scan."""
+        state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
+        prefix = str(state / 't/history/v1') + ':scan:' + str(MANAGED['root']() / 'opencode') + '/'
+        scans = _CACHE_REQUEST('artifacts', {'prefix': prefix}, **options).get('values', {})
+        result = {}
+        for key, cached in scans.items():
+            row = (cached or {}).get('record') or {}
+            if (row.get('agent') != 'opencode' or not row.get('prs')
+                    or row.get('_scan', {}).get('parser') != PARSER_VERSION):
+                continue
+            try:
+                path = MANAGED['path_for']('opencode', row.get('sid'))
+                if key.removesuffix('#resume') != prefix + path.name or not MANAGED['safe_file'](path):
+                    continue
+                info = path.stat()
+                if cached.get('stamp') == json.dumps([info.st_ino, info.st_size, info.st_mtime_ns]):
+                    result[row['sid'], str(path)] = row['prs']
+            except (OSError, ValueError):
+                continue
+        return result
+
+    @staticmethod
     def retained_compressed_rollouts(known):
         """Read indexed Codex conversations omitted by a pre-compression collector."""
         state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
@@ -431,7 +454,7 @@ class Store:
         if path.suffix == '.zst' or previous and previous.get('_scan', {}).get('inode') != info.st_ino:
             previous = None
         value = transcript(path, agent, previous, metadata_only=True) if metadata_only else transcript(path, agent, previous)
-        if path.suffix != '.zst':
+        if path.suffix != '.zst' and agent not in MANAGED['AGENTS']:
             value['last_turn'] = _DISPLAY['transcript_last_turn'](path, agent)
         _CACHE_REQUEST('artifact', {'key': key, 'value': {'stamp': stamp, 'record': value}})
         return value
@@ -668,6 +691,10 @@ def process_output(value, first_only=False):
                           and isinstance(block.get('text'), str))
     if not isinstance(value, str):
         return '', [], []
+    # OpenCode's MCP shell returns a single status marker for a silent command.
+    silent = re.fullmatch(r'\(no output, exit code (-?[0-9]+)\)', value.strip())
+    if silent:
+        return '', [int(silent[1])], []
     stdout, statuses, running, results = [], [], running_keys(value), []
     for line in value.splitlines():
         if line.lstrip().startswith('{'):
@@ -734,6 +761,14 @@ def tool_pr_command(command):
     if not isinstance(command, str):
         return []
     first, separator, rest = command.partition('\n')
+    # `gh pr create --body-file -` also accepts a literal, quoted stdin body.
+    # Only strip it if the delimiter ends the entire command.
+    body = re.fullmatch(r"""(gh pr create .*(?:--body-file|-F) -)\s+<<\s*(['"])(\w+)\2\s*""", first)
+    if body:
+        lines = rest.split('\n')
+        if body[3] not in lines or any(line.strip() for line in lines[lines.index(body[3]) + 1:]):
+            return []
+        command = body[1]
     # A Python heredoc is used to write a PR body before the final create.
     # Only the final create can determine the shell's exit, and explicit
     # process success and its terminal URL are required for that shape.
@@ -800,10 +835,14 @@ def tool_pr_command(command):
                 repo = words[index + 1].lower()
             elif word.startswith('--repo='):
                 repo = word.split('=', 1)[1].lower()
+        if repo is not None and not REPO_IDENTITY.fullmatch(repo):
+            continue
         refs, numbers = [], []
         if words[2] != 'create' and len(words) > 3:
             target = words[3]
             refs = pr_refs(target) if PR_URL.fullmatch(target) else []
+            if refs and repo and refs[0]['repo'] != repo:
+                continue
             if re.fullmatch(r'[1-9][0-9]*', target):
                 numbers = [dict(number=int(target), repo=repo)]
         out.append(dict(refs=refs, numbers=numbers, action=words[2], repo=repo,
@@ -837,10 +876,47 @@ def created_pr_refs(line, item):
     return [ref for ref in pr_refs(line) if not item['repo'] or item['repo'] == ref['repo']]
 
 
+def pr_commands(commands, args, cwd):
+    evidence = [item for command in commands for item in tool_pr_command(command)]
+    for item in evidence:
+        if item['numbers'] and not item['repo'] and not uses_session_workspace(args, cwd):
+            item['numbers'] = []
+    return evidence
+
+
+def add_pr_evidence(record, item, line):
+    record['prs'].extend(item['refs'])
+    record.setdefault('pr_numbers', []).extend(item['numbers'])
+    if item['action'] == 'create':
+        record['prs'].extend(created_pr_refs(line, item))
+
+
+def opencode_shell_receipt(record, cwd, args, content):
+    command = args.get('command')
+    if not isinstance(command, str) or 'gh' not in command:
+        return
+    evidence = pr_commands([command], args, cwd)
+    if evidence:
+        output, statuses, running = process_output(content)
+        if not running and not any(statuses):
+            for item in evidence:
+                add_pr_evidence(record, item, pr_output_line(output))
+
+
+def claude_shell_result(row, call, source, statuses):
+    """Claude can omit is_error on successful MCP results. Require its native receipt then."""
+    if (row.get('type') != 'user' or row.get('isSidechain') or row.get('isMeta') or call.get('type') != 'tool_result'
+            or call.get('is_error') or row.get('sourceToolAssistantUUID', source) != source):
+        return False
+    return bool(statuses or call.get('is_error') is False or
+                (source and row.get('sourceToolAssistantUUID') == source
+                 and isinstance(call.get('content'), list) and row.get('toolUseResult') == call['content']))
+
+
 def transcript(path, agent, previous=None, *, metadata_only=False):
     if agent in MANAGED['AGENTS']:
         try:
-            record = MANAGED['metadata'](path, agent, path.stem)
+            record = MANAGED['metadata'](path, agent, path.stem, shell_receipt=opencode_shell_receipt)
         except (ValueError, OSError) as exc:
             raise HistoryError('invalid managed conversation snapshot') from exc
         record['_scan'] = dict(parser=PARSER_VERSION, inode=path.stat().st_ino)
@@ -957,13 +1033,15 @@ def transcript(path, agent, previous=None, *, metadata_only=False):
                             commands = literal_commands(args)
                         else:
                             name = str(call.get('name') or '').split('.')[-1]
-                            executions[call_id] = name in ('', 'exec_command', 'shell_command', 'Bash')
+                            mcp_shell = (agent == 'claude' and row.get('type') == role == 'assistant' and call.get('type') == 'tool_use'
+                                         and call.get('name') == 'mcp__opencode__shell' and call_id != 'unknown'
+                                         and not row.get('isSidechain') and not row.get('isMeta'))
+                            executions[call_id] = name in ('', 'exec_command', 'shell_command', 'Bash') or mcp_shell
                             commands = [args.get('command') or args.get('cmd') or ''] if executions[call_id] and isinstance(args, dict) else []
-                        evidence = [item for command in commands for item in tool_pr_command(command)]
-                        if any(item['numbers'] and not item['repo'] for item in evidence) and not uses_session_workspace(args, cwd):
+                        evidence = pr_commands(commands, args, cwd)
+                        if call.get('name') == 'mcp__opencode__shell':
                             for item in evidence:
-                                if not item['repo']:
-                                    item['numbers'] = []
+                                item['mcp_source'] = row.get('uuid')
                         if evidence:
                             tools[call_id] = evidence
                     elif call.get('type') in ('function_call_output', 'custom_tool_call_output', 'tool_result'):
@@ -984,13 +1062,12 @@ def transcript(path, agent, previous=None, *, metadata_only=False):
                                 pending[identifier] = item
                         else:
                             for item in evidence:
+                                if 'mcp_source' in item and not claude_shell_result(row, call, item['mcp_source'], statuses):
+                                    continue
                                 if (key or item['explicit_exit']) and not statuses:
                                     continue
-                                record['prs'].extend(item['refs'])
-                                record.setdefault('pr_numbers', []).extend(item['numbers'])
-                                if item['action'] == 'create':
-                                    last_line = pr_output_line(output) if output else inherited.get('last_line', '').strip()
-                                    record['prs'].extend(created_pr_refs(last_line, item))
+                                last_line = pr_output_line(output) if output else inherited.get('last_line', '').strip()
+                                add_pr_evidence(record, item, last_line)
     except OSError:
         return record
     if not record['sid'] and agent == 'claude':
@@ -1137,6 +1214,14 @@ def picker_columns(width, last_turn=True):
     return [('S', 1), ('#', 2), ('TURN', 5)]
 
 
+def resumable_record(row):
+    """A close or managed report can precede the first native title."""
+    if not row.get('sources') or not row.get('associations'):
+        return False
+    return bool(row.get('title') or _SORT['closed_time'](row) != '-' or
+                row['agent'] in MANAGED['AGENTS'] and (row.get('work_report') or row.get('prs')))
+
+
 def resume_candidate(row, alias, association, host):
     """Keep PR references and states separate from the conversation title."""
     updated = int(row.get('updated', 0))
@@ -1148,7 +1233,7 @@ def resume_candidate(row, alias, association, host):
     refs = ' '.join(f'{pr["repo"]}#{pr["number"]}:{status}' for pr, status in zip(prs, states))
     return '\t'.join(map(str, [updated, alias, association.get('slot') or '-', row['sid'],
                               association['workspace'], datetime.datetime.fromtimestamp(updated).strftime('%b %d %H:%M'),
-                              clean(row['title']), host, row['agent'], row.get('last_turn', '-'), row['repo'],
+                              clean(row.get('title') or '(untitled conversation)'), host, row['agent'], row.get('last_turn', '-'), row['repo'],
                               state, _SORT['closed_time'](row), refs or '-',
                               row.get('work_report', {}).get('state', 'unknown'), _RESUME_SOURCE['title_kind'](row), association.get('host') or '-']))
 
@@ -2948,7 +3033,7 @@ class HistoryCommand:
             self.pr_states(records)  # Cache only; picker reloads never fetch PR state.
             for row in records:
                 key = (identity, row['agent'], row['sid'])
-                if key in seen or not row.get('title') or not row.get('sources') or not row.get('associations'):
+                if key in seen or not resumable_record(row):
                     continue
                 seen.add(key)
                 associations = [a for a in row['associations'] if slot is None or a.get('slot') == slot]
@@ -3191,6 +3276,8 @@ def publish_association(value):
             return
         if saved:
             value.update({key: saved[key] for key in ('title', 'summary', 'summary_source', 'model', 'model_source', 'model_updated', 'summary_updated') if key in saved})
+            if saved.get('prs') or saved.get('pr_numbers'):
+                value['prs'] = store.conversation_prs(value['repo'], value['agent'], value['sid'], saved)
         store.merge(value)
     finally:
         store.close()
@@ -3203,9 +3290,7 @@ def publish_association(value):
         except (OSError, ValueError, KeyError, TypeError):
             pass  # Optional native observations cannot prevent history publication.
     if os.environ.get('T_DISCOVERY_COLLECTOR') != '1':
-        operation = ('catalog-changed' if any(a.get('evidence') in ('resume', 'launch')
-                     for a in value.get('associations', [])) else 'event')
-        _CACHE_REQUEST(operation, {'targets': ['local']})
+        _CACHE_REQUEST('catalog-changed', {'refresh_active': True})
 
 
 def record_association(sid, agent, workspace, transcript_path='', event='launch', interface='unknown'):

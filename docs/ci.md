@@ -10,6 +10,12 @@ uncommitted work, and the remote `zsh -lic` contract. Recovery checks cover
 resuming the right conversation with an offline peer and retrying ownership
 checks without consuming the launch retry budget.
 
+Each slot agent has an exact `test_slot_work_reporting` case. The CLI contract
+compares these cases with `bin/t`’s slot agent list. The cases use stand-in
+clients, real isolated tmux panes, the delivered reporting commands, persisted
+history and the shared picker’s Ctrl-P filter. Smoke also checks structured
+PR receipts and picker refresh after lifecycle and work updates.
+
 CLI, history, installer and CI changes all select smoke in routine PR/push CI.
 There is no changed-path escalation. Manual **CI** defaults to
 `run_full=false`. Set `run_full=true` for complete Linux validation.

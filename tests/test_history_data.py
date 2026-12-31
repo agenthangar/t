@@ -867,7 +867,7 @@ def test_mcp_observation_failure_preserves_history_and_discovery(history, tmp_pa
     monkeypatch.setenv('T_DISCOVERY_COLLECTOR', '0')
     history.publish_association(value)
     assert calls == [('codex', workspace, 'captured', {'transcript_path': transcript})]
-    assert notifications == [('catalog-changed', {'targets': ['local']})]
+    assert notifications == [('catalog-changed', {'refresh_active': True})]
     store = history.Store()
     try:
         saved, = store.records()

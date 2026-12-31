@@ -30,6 +30,20 @@ flags only when the user explicitly requests flags or noninteractive control.
 Follow the resume picker section of DESIGN.md for refresh, active filters,
 legend order, spacing, and the status and pull-request columns.
 
+Require verified work-status reporting for every slot agent: Claude, Codex,
+OpenCode, Aider and Ori. Cursor has no slot. For a managed Ori session without
+startup instructions, run `t workflow context --tool ori` in the slot to load
+its current reporting commands. Use the current owner’s commands on every turn,
+including follow-ups. Waiting is unfinished. Report complete only when the task
+is done. Never infer completion from exit, inactivity or conversation text.
+
+Keep `test_slot_work_reporting` in required PR smoke for every agent in
+`bin/t`’s `AGENTS`. Exercise fresh and resumed instruction delivery, real
+isolated tmux ownership, rejection of stale reports, saved state and Ctrl-P
+in the shared open/resume picker. A mocked owner alone is insufficient. Add an
+exact smoke case and update the agent parity matrix and guide with any new slot
+agent. Preserve unknown work when verified evidence is absent.
+
 Prioritize simple UI flows with the fewest useful screens and actions. Keep the
 information needed for one task together; do not add a submenu merely to separate
 a few related fields. For example, show the originating session, worktree, worker

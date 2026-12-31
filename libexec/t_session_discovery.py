@@ -118,6 +118,48 @@ def _include_retained_rollouts(cfg, value, fields):
             value.setdefault('resume', []).append(history['resume_candidate'](retained, alias, association, 'local'))
 
 
+@lru_cache(maxsize=1)
+def _old_resume_projection(installed):
+    """A linked worktree uses the installed broker, even for a manual refresh."""
+    try:
+        with (installed / 'libexec/t_history.py').open() as stream:
+            return bool(re.search(r'^PARSER_VERSION = 10$', stream.read(4096), re.M))
+    except OSError:
+        return False
+
+
+def _include_indexed_sessions(cfg, value, catalog, options):
+    """Bridge the v10 collector using retained metadata only. Never scan on picker startup."""
+    history = _history_helpers()
+    aliases = {r['repo']: r['alias'] for r in catalog.get('repositories', [])}
+    lines = value.get('resume', [])
+    positions = {(f[10], f[8], f[3]): i for i, line in enumerate(lines) if len(f := line.split('\t')) >= 12}
+    scans = history['Store'].indexed_opencode_prs(**options)
+    for record in catalog.get('conversations', []):
+        key = record['repo'], record['agent'], record['sid']
+        index = positions.get(key)
+        refs = [pr for source in record.get('sources', []) if record['agent'] == 'opencode'
+                and source['host'] == 'local' for pr in scans.get((record['sid'], source['path']), ())]
+        if refs:
+            prs = {(pr['repo'], pr['number']): pr for pr in (*refs, *record.get('prs', []))}
+            record = dict(record, prs=list(prs.values()))
+        elif index is not None or record.get('title'):
+            continue
+        history['validate'](record)
+        if not history['resumable_record'](record):
+            continue
+        alias = aliases.get(record['repo']) or record['repo']
+        worktree = getattr(cfg, 'worktree', {}).get(alias) or getattr(cfg, 'worktree_default', '1')
+        if worktree in ('0', 'no', 'off', 'false'):
+            continue
+        association = max(record['associations'], key=lambda a: a.get('observed', 0))
+        line = history['resume_candidate'](record, alias, association, 'local')
+        if index is None:
+            lines.append(line)
+        else:
+            lines[index] = line
+
+
 def _legacy_row_catalogs(view, specs, options):
     """Use scope indexes from brokers that ignore the optional row catalog field."""
     for host in view.get('hosts', []):
@@ -294,6 +336,19 @@ def discover(cfg, *, local=False, host=None, fields=('rows', 'resume'), deadline
         for entry in view.get('hosts', []):
             if entry['host'] == 'local' and entry.get('value') is not None:
                 _include_retained_rollouts(cfg, entry['value'], fields)
+    if installed and 'resume' in fields and view and _old_resume_projection(installed):
+        for entry in view.get('hosts', []):
+            value = entry.get('value') or {}
+            if entry['host'] != 'local' or 'resume' not in value:
+                continue
+            catalog = value.get('catalog')
+            if catalog is None:
+                local = [spec for spec in payload['hosts'] if spec['target'] == 'local']
+                retained = _picker_cache_request('discover', dict(hosts=local, fields=['catalog'], observe=True), **options)
+                catalog = next(((h.get('value') or {}).get('catalog') for h in retained.get('hosts', [])
+                                if h.get('checked') == entry.get('checked')), None)
+            if catalog:
+                _include_indexed_sessions(cfg, value, catalog, options)
     if payload.get('row_projection') == 'resume' and view:
         # Older running services ignore the optional projection.
         _CACHE['compact_owner_rows'](view.get('hosts', []))
@@ -888,7 +943,7 @@ def _catalog_candidates(catalog, history, host):
         alias = history.repository_alias(row['repo']) or row['repo']
         if not history.worktree_enabled(alias if alias in history.cfg.repos else None):
             continue
-        if not row.get('title') or not row.get('sources') or not row.get('associations'):
+        if not helper['resumable_record'](row):
             continue
         if host != 'local':
             history.pr_states([row])
@@ -962,7 +1017,7 @@ def collect(spec, api):
             timings['history_seconds'] = round(time.monotonic() - stage, 4)
             stage = time.monotonic()
             phase = 'display metadata'
-            cache_key = 'display-v6:' + _CACHE['_digest'](spec.get('context', {}))
+            cache_key = 'display-v7:' + _CACHE['_digest'](spec.get('context', {}))
             previous = request('artifact', {'key': cache_key}).get('value') or {}
             state = {}
             old_context = previous.get('mcp', {})

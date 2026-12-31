@@ -760,6 +760,8 @@
         "tests/test_discovery_incremental.py::test_cold_service_failure_recovers_without_rerunning_command",
         "tests/test_terminal_close.py::test_public_terminal_closure",
         "tests/test_session_lifecycle.py::test_public_managed_slot_exact_resume",
+        "tests/test_session_lifecycle.py::test_slot_work_reporting",
+        "tests/test_discovery_incremental.py::test_close_and_report_wake_open_picker_without_another_discover",
         "tests/test_opencode_inference.py::test_launch_overlay_is_ephemeral_scoped_and_preserves_native_defaults"
       ],
       "modes": {
@@ -1503,6 +1505,9 @@
         "tests/test_discovery_incremental.py::test_cold_service_failure_recovers_without_rerunning_command",
         "tests/test_terminal_close.py::test_public_terminal_closure",
         "tests/test_picker_ui.py::test_resume_table_wheel_pans_header_and_rows_preserving_focus_marks",
+        "tests/test_session_lifecycle.py::test_slot_work_reporting",
+        "tests/test_history_resume.py::test_native_shell_pr_receipts_reach_saved_picker",
+        "tests/test_discovery_incremental.py::test_close_and_report_wake_open_picker_without_another_discover",
         "tests/test_session_lifecycle.py::test_public_managed_slot_exact_resume"
       ],
       "modes": {
@@ -11737,6 +11742,7 @@
         "tests/test_workflow_update.py::test_command_contract",
         "tests/test_workflow_update.py::test_installed_loaders_ship_session_discovery_policy",
         "tests/test_workflow_update.py::test_resolved_discovery_policy_respects_disabled_and_excluded_scopes",
+        "tests/test_session_lifecycle.py::test_slot_work_reporting",
         "tests/test_managed_agents.py::test_managed_workflow_is_scoped_and_keeps_native_settings"
       ],
       "modes": {

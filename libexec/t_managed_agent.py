@@ -167,14 +167,36 @@ def fields(row):
     return title[:160], model, last, prompts
 
 
-def metadata(path, agent, sid=None):
+def opencode_shell(block):
+    """Accept only a final successful shell result, not a background start."""
+    if not isinstance(block, dict) or block.get('type') != 'tool' or block.get('name') != 'shell':
+        return None
+    state = block.get('state')
+    if not isinstance(state, dict) or state.get('status') != 'completed':
+        return None
+    meta = state.get('metadata')
+    if (isinstance(state.get('input'), dict) and isinstance(meta, dict)
+            and type(meta.get('exit')) is int and meta['exit'] == 0
+            and meta.get('status', 'completed') == 'completed' and not meta.get('truncated')):
+        return state
+
+
+def metadata(path, agent, sid=None, *, shell_receipt=None):
     row = read(path, agent, sid)
     title, model, last, _ = fields(row)
     at = path.stat().st_mtime
-    return dict(agent=agent, sid=row['sid'], title=title, title_kind='name' if agent == 'opencode' and title else 'prompt',
-                summary=title, summary_source='transcript', model=model, model_source='transcript',
-                interface='cli', updated=at, last_turn=last, prs=[], mentions=[],
-                associations=[dict(workspace=row['cwd'], branch='', commit='', evidence='transcript', observed=at)])
+    record = dict(agent=agent, sid=row['sid'], title=title, title_kind='name' if agent == 'opencode' and title else 'prompt',
+                  summary=title, summary_source='transcript', model=model, model_source='transcript',
+                  interface='cli', updated=at, last_turn=last, prs=[], mentions=[],
+                  associations=[dict(workspace=row['cwd'], branch='', commit='', evidence='transcript', observed=at)])
+    if agent == 'opencode' and shell_receipt:
+        for message in row['native']['messages']:
+            if message.get('type') != 'assistant' or not isinstance(message.get('content'), list):
+                continue
+            for block in message['content']:
+                if state := opencode_shell(block):
+                    shell_receipt(record, row['cwd'], state['input'], state.get('content'))
+    return record
 
 
 def records(selected=None):
@@ -299,7 +321,7 @@ def prepare_opencode(row, cwd, fresh):
     return native_id
 
 
-def workflow(agent, cwd, path, env, stack=None):
+def workflow(agent, cwd, path, env, stack=None, report=''):
     helper = runpy.run_path(str(HERE / 't_workflow_context.py'))
     route = None
     if agent == 'opencode' and stack is not None:
@@ -307,6 +329,8 @@ def workflow(agent, cwd, path, env, stack=None):
         route = (policy or {}).get('opencode_inference')
     else:
         text = helper['context'](agent, cwd)
+    if report:
+        text = '\n\n'.join(filter(None, (text, report)))
     if not text and not route:
         return []
     instructions = path.with_suffix('.instructions.md')
@@ -482,6 +506,13 @@ def launch(agent, sid, mode, task=''):
     with claim(path) as fd, contextlib.ExitStack() as stack:
         if fresh and path.exists():
             raise ValueError('managed conversation already exists')
+        pid = os.getpid()
+        birth = runpy.run_path(str(HERE / 't_terminal_close.py'))['process_detail'](pid)['birth']
+        foreground = not os.environ.get('TMUX_PANE') or os.environ.get('CLAUDE_RESUME_ID') != sid
+        report = ''
+        if not foreground:
+            appearance = runpy.run_path(str(HERE / 't_session_appearance.py'))
+            report = appearance['reporting_instructions'](agent, sid, str(pid), birth=birth)
         label = {'opencode': 'OpenCode', 'aider': 'Aider', 'ori': 'Ori Code'}[agent]
         with _spinner(f'Preparing {label} session'):
             row = dict(agent=agent, sid=sid, version=1, cwd=cwd) if fresh else recover(path, agent, sid)
@@ -493,9 +524,9 @@ def launch(agent, sid, mode, task=''):
                 if task:
                     context = runpy.run_path(str(HERE / 't_workflow_context.py'))['context'](agent, cwd)
                     prompt = Path(task).read_text()
-                    args += ['--', context + '\n\n' + prompt if context else prompt]
+                    args += ['--', '\n\n'.join(filter(None, (context, report, prompt)))]
             else:
-                args = workflow(agent, cwd, path, env, stack)
+                args = workflow(agent, cwd, path, env, stack, report)
         interactive = None
         if agent == 'opencode':
             native_id = prepare_opencode(row, cwd, fresh)
@@ -524,14 +555,21 @@ def launch(agent, sid, mode, task=''):
                 args += ['--message-file', task]
             args.append('--no-restore-chat-history' if fresh else '--restore-chat-history')
         write(path, json.dumps(row))
-        reg = registry() / str(os.getpid())
+        reg = registry() / str(pid)
         marker = registry() / 'managed' / reg.name
-        native = runpy.run_path(str(HERE / 't_terminal_close.py'))['process_detail']
-        birth = native(os.getpid())['birth']
         pending = path.with_suffix('.pending')
         write(pending, '')
         watched = [] if agent == 'ori' else change_source(path, agent, binary)
         sync = OpenCodeSnapshots(watched, native_id) if agent == 'opencode' else None
+        # Even a first-turn tool call must see the same birth-bound owner.
+        write(reg, sid + '\t' + cwd + '\n')
+        stack.callback(reg.unlink, missing_ok=True)
+        owner = dict(agent=agent, sid=sid, cwd=cwd, birth=birth)
+        if agent == 'ori' and report:
+            # Ori's shared tool server need not inherit this client's environment.
+            owner.update(socket=env['TMUX'].rsplit(',', 2)[0], pane=env['TMUX_PANE'])
+        write(marker, json.dumps(owner))
+        stack.callback(marker.unlink, missing_ok=True)
         process = subprocess.Popen([binary, *args], env=env, pass_fds=(fd,))
         stopping = False
 
@@ -545,11 +583,8 @@ def launch(agent, sid, mode, task=''):
             signal.signal(sig, forward)
         signal.signal(signal.SIGINT, lambda *_: None)  # terminal also delivers Ctrl-C to the client
         try:
-            write(reg, sid + '\t' + cwd + '\n')
-            write(marker, json.dumps(dict(agent=agent, sid=sid, cwd=cwd, birth=birth)))
             # The lifecycle controller records verified tmux owners. Foreground
             # launches have no controller and must finish their own writes.
-            foreground = not os.environ.get('TMUX_PANE') or os.environ.get('CLAUDE_RESUME_ID') != sid
             if foreground:
                 history = runpy.run_path(str(HERE / 't_history.py'))
                 history['record_association'](sid, agent, cwd, str(path), 'launch' if fresh else 'resume', 'foreground')
@@ -590,8 +625,6 @@ def launch(agent, sid, mode, task=''):
             if process.poll() is None:
                 process.terminate()
                 process.wait()
-            marker.unlink(missing_ok=True)
-            reg.unlink(missing_ok=True)
 
 
 def identified(value):
