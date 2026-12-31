@@ -6009,7 +6009,7 @@
           "layout": "inherit"
         }
       },
-      "notes": "Show runner selection and workflow timing. Global includes related named workflows and registered overrides; NAME and --repo narrow the view. Distinguish a single default without fallback, inactive settings, parallel defaults and ordered placement. Keep SSH weights, enabled cache scopes and EC2 settings with their runner. --tool overrides the repository or account default. JSON includes tool, full scope and settings. No probes or prompts.",
+      "notes": "Show runner selection and workflow timing. Global includes related named workflows and registered overrides; NAME and --repo narrow the view. Distinguish a single default without fallback, inactive settings, parallel defaults and ordered placement. Keep SSH weights, enabled cache scopes and EC2 settings with their runner. Show alternative EC2 pools by OS and Mac host minimum and idle release. --tool overrides the repository or account default. JSON includes tool, full scope and settings. No probes or prompts.",
       "layout": "plain"
     },
     "runners edit": {
@@ -6077,7 +6077,9 @@
         "tests/test_workflow_runners.py::test_runner_cli_contract",
         "tests/test_runner_ec2.py::test_setup_reviews_region_and_separates_access_from_save",
         "tests/test_runner_ec2.py::test_setup_recovers_bootstrap_sign_in_in_terminal",
-        "tests/test_runner_ec2.py::test_setup_profile_retry_and_cancel"
+        "tests/test_runner_ec2.py::test_setup_profile_retry_and_cancel",
+        "tests/test_runner_ec2_mac.py::test_mac_setup_keyboard",
+        "tests/test_runner_ec2_mac.py::test_mac_removal_keyboard_preserves_linux_route"
       ],
       "modes": {
         "default": {
@@ -6105,7 +6107,7 @@
           "layout": "plain"
         }
       },
-      "notes": "SSH or regional EC2. Failed account checks identify the bootstrap profile and region. Sign in hands off to the AWS CLI for Console or SSO login only on explicit selection; change profile or retry rechecks identity before review. AWS access, template and capacity removal require separate confirmations. Saving settings cannot boot a worker. The legacy explicit broker route remains direct.",
+      "notes": "SSH or regional EC2. Failed account checks identify the bootstrap profile and region. Sign in hands off to the AWS CLI for Console or SSO login only on explicit selection; change profile or retry rechecks identity before review. AWS access, template and capacity removal require separate confirmations. Instance size selects Linux or Mac with independent access, 24-hour cost review and repository opt-in. Setup cannot allocate a host or boot a worker. The legacy explicit broker route remains direct.",
       "layout": "mixed"
     },
     "runners runs start": {
@@ -6186,7 +6188,7 @@
           "layout": "inherit"
         }
       },
-      "notes": "Snapshot the verified current repository; --tool overrides the repository or account tool. SSH paces large uploads per destination, then uses runner-side weighted FIFO admission. Both waits share the queue budget; command execution has a separate deadline. Both caches require explicit scopes.",
+      "notes": "Snapshot the verified current repository; --tool overrides the repository or account tool. SSH paces large uploads per destination, then uses runner-side weighted FIFO admission. Both waits share the queue budget; command execution has a separate deadline. Both caches require explicit scopes. Only --os macos or a named Mac target admits managed Mac capacity. Select at most one matching cloud pool and recheck admission before allocation, launch and upload.",
       "layout": "plain"
     },
     "runners runs list": {
@@ -12236,7 +12238,7 @@
         }
       },
       "layout": "plain",
-      "notes": "Show measured execution and non-command durations on labeled scales before snapshot and bounded evidence. Use observed queue data for active targets and tolerate missing metrics. Never infer success from logs. Distinguish response omissions, scan limits and storage loss; retain complete-log references. Explicit run ID required; no picker, provider access, configuration write or update prompt."
+      "notes": "Show measured execution and non-command durations on labeled scales before snapshot and bounded evidence. Use observed queue data for active targets and tolerate missing metrics. Show EC2 Mac region, size and observed state without host identities. Never infer success from logs. Distinguish response omissions, scan limits and storage loss; retain complete-log references. Explicit run ID required; no picker, provider access, configuration write or update prompt."
     },
     "remote runners runs inspect": {
       "patterns": [

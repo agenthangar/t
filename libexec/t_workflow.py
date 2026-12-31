@@ -606,6 +606,8 @@ def validate_runners(value):
         if provider == 'ec2':
             required |= {'region', 'account', 'role', 'profile', 'pool', 'config', 'size', 'idle'}
         optional = {'weight', 'cache_scope', 'source_cache_scope'} if provider == 'ssh' else set()
+        if provider == 'ec2' and target.get('os') == 'macos':
+            optional = {'queue_timeout_seconds'}
         if provider not in ('github', 'ssh', 'ec2') or set(target) - optional != required:
             raise ValueError('runner target requires a supported provider and its connection fields')
         if target['os'] not in ('linux', 'macos') or target['arch'] not in ('x64', 'arm64'):
@@ -641,12 +643,14 @@ def validate_runners(value):
         raise ValueError('Managed EC2 requires an explicit target or repository placement, not a fan-out default.')
     if 'placement' in value:
         order = value['placement']
-        if (not isinstance(order, list) or len(order) != 3
+        if (not isinstance(order, list) or len(order) not in (3, 4)
                 or any(not isinstance(n, str) or n not in targets for n in order)
-                or names != order[:1] or len(set(order)) != 3 or targets[order[2]]['provider'] != 'ec2'
+                or names != order[:1] or len(set(order)) != len(order)
+                or any(targets[n]['provider'] != 'ec2' for n in order[2:])
+                or len({targets[n]['os'] for n in order[2:]}) != len(order) - 2
                 or any(targets[n]['provider'] != 'ssh' or targets[n]['os'] != 'macos' for n in order[:2])
                 or targets[order[0]]['host'] == targets[order[1]]['host']):
-            raise ValueError('placement requires two distinct Mac SSH targets, then EC2, with the first Mac as default')
+            raise ValueError('placement requires two distinct Mac SSH targets, then one EC2 pool per OS, with the first Mac as default')
     paths = value['artifacts']
     if not isinstance(paths, list) or len(paths) > 32:
         raise ValueError('runner artifacts must be a list with at most 32 paths')
@@ -2183,10 +2187,20 @@ def use_runner_host(document, host, target):
     return after, changes
 
 
+def placement_label(value):
+    """Cloud destinations are alternatives selected by OS, never a failover chain."""
+    order = value['placement']
+    if len(order) == 3 and value['targets'][order[2]]['os'] == 'linux':
+        return ' → '.join(order)
+    pools = [name + (' (macOS)' if value['targets'][name]['os'] == 'macos' else ' (Linux)')
+             for name in order[2:]]
+    return ' → '.join([*order[:2], ' / '.join(pools)])
+
+
 def runners_summary(policy):
     value = policy.get('runners', RUNNER_DEFAULT)
     if value.get('placement'):
-        return f"{len(value['targets'])} targets · " + ' → '.join(value['placement'])
+        return f"{len(value['targets'])} targets · " + placement_label(value)
     return (f"{len(value['targets'])} targets · defaults: " + ', '.join(value['default_targets'])
             if value['default_targets'] else 'Local snapshot runner')
 
@@ -2353,9 +2367,12 @@ def _stage_text(policy, tool='codex', design_source=None):
         parts.append('Test runners: Not used for PR CI. Saved runner settings are retained for local test timing; they do not authorize a run now.')
     else:
         runners = policy.get('runners', {})
-        selection = ('ordered placement ' + ' → '.join(runners['placement']) + ' (omit --target for automatic placement)'
+        selection = ('ordered placement ' + placement_label(runners) + ' (omit --target for automatic placement)'
                      if runners.get('placement') else ', '.join(runners.get('default_targets', [])) or 'local snapshot runner')
         parts.append('Test execution target: ' + selection + '. Adding remote targets does not select them. Execution location does not change test timing or authorize additional tests. Explicit target failures never fall back to local. ')
+        if any(runners['targets'][n]['os'] == 'macos' for n in runners.get('placement', [])[2:]):
+            parts.append('EC2 Mac overflow requires --os macos. A new Dedicated Host costs at least 24 hours; '
+                         'use --queue-timeout 1800 for cold starts. Unfiltered tests never request a Mac host.')
         parts.append(('Test runners are configured. ' if policy.get('runners', {}).get('targets') else 'Local snapshot tests are available. ') + f'Use `t runners list --tool {tool}` '
                      '(with `--repo ALIAS` for repository settings) to inspect targets. '
                      f'Use `t runners runs start --tool {tool} -- COMMAND ...` to test one immutable snapshot '

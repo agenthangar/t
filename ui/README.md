@@ -616,8 +616,13 @@ Esc goes back, Ctrl-C discards pending edits. Completed AWS operations persist.
 If the account check fails, show the bootstrap profile and region, with Change
 profile, Retry and Back. Offer the selected profile's Console or SSO sign-in.
 Restore the terminal during sign-in and recheck identity before review.
-Registration, list and readiness checks never boot a worker. Ordered overflow
-is opt-in per repository; explicit targets still select the requested hosts.
+Registration, list and readiness checks never boot a worker or allocate a host.
+The instance-size row selects Linux or Mac. Switching platform resets access,
+template and routing to that platform's regional settings. Show the Dedicated
+Host rate, 24-hour minimum, queue and retirement policy before confirming Mac
+capacity. Ordered overflow is opt-in per repository. Display Linux and Mac as
+alternative destinations after the two SSH hosts; only `--os macos` enables
+automatic Mac overflow. Explicit targets still select the requested hosts.
 The legacy explicit broker setup form remains a direct compatibility action.
 
 `t eval` is the evaluation hub. `t eval config` manages persistent named
@@ -2927,6 +2932,8 @@ with an explicit run ID, no picker and no update prompt. Preserve execution
 status, identity and omission notices before bounded evidence. Lead with total
 time, then the command share and a separately scaled breakdown of time outside
 the command. Separate link wait before upload from the runner's slot queue.
+When a managed Mac was probed, include its recorded region, size and state
+with the route, even if a local Mac ultimately ran the job.
 Use green for execution, amber for waits, cyan for timings and
 dim for secondary details. Keep text labels and exact durations when color is
 disabled; never put color or graphs in JSON. Only draw bars for measured

@@ -217,6 +217,8 @@ def test_build_archive_is_deterministic_and_runtime_only(tmp_path):
     assert "t/libexec/t_runner_setup.py" in names
     assert "t/share/runners/ec2-dispatch.py" in names
     assert "t/share/runners/ec2-bootstrap.sh" in names
+    assert "t/share/runners/ec2-mac-dispatch.py" in names
+    assert "t/share/runners/ec2-mac-bootstrap.sh" in names
     assert "t/libexec/t_dashboard.py" in names
     assert "t/libexec/t_inference_activity.py" in names
     assert "t/libexec/t_watch_activity.py" in names
@@ -239,6 +241,21 @@ def test_build_archive_is_deterministic_and_runtime_only(tmp_path):
         "t/docs/guide.md", "t/docs/nosleep.md", "t/docs/routing-blueprint.html", "t/docs/test-runners.md",
     }
     assert not any(name.startswith("t/tests/") for name in names)
+
+
+def test_mac_runner_requires_complete_assets_only_for_capable_releases(tmp_path):
+    release.extract_verified(artifact()[0], tmp_path)
+    assets = tmp_path / "share/runners"
+    for name in ("ec2-mac-bootstrap.sh", "ec2-mac-dispatch.py"):
+        (assets / name).rename(tmp_path / name)
+        with pytest.raises(ValueError, match="EC2 Mac runner asset: " + name):
+            release.validate_tree(tmp_path)
+        (tmp_path / name).rename(assets / name)
+    for path in assets.glob("ec2-mac-*"):
+        path.unlink()
+    script = tmp_path / "install.sh"
+    script.write_text(''.join(line for line in script.read_text().splitlines(True) if 'share/runners/ec2-mac-' not in line))
+    assert release.validate_tree(tmp_path) == "v1.2.3"
 
 
 def test_main_downloads_selected_version_and_reports_network_error(sandbox, monkeypatch, capsys):

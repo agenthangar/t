@@ -45,6 +45,12 @@ def test_route_exposes_only_recorded_capacity_not_private_identity(inspection):
     assert route['capacity']['mini'] == dict(available=False, observed_at=12)
     assert route['cloud'] == dict(state='running', observed_at=20, region='eu-west-1')
     assert report['targets'][0]['provider'] == 'ec2' and report['targets'][0]['cleaned']
+    receipt['placement']['cloud'].update(os='macos', size='mac-m4.metal', dedicatedHost='private-host')
+    receipt['targets']['cloud'].update(os='macos', size='mac-m4.metal', arch='arm64', dedicated_host='private-host')
+    (folder / 'receipt.json').write_text(json.dumps(receipt))
+    report = m.inspect_run(ID)
+    assert 'EC2 Mac   eu-west-1 · mac-m4.metal · running' in m.render(report)
+    assert report['targets'][0]['arch'] == 'arm64' and 'private-' not in json.dumps(report)
 
 
 def test_timing_graph_uses_two_scales_without_changing_evidence(inspection, t_mod, monkeypatch):

@@ -7,9 +7,9 @@ import subprocess
 import textwrap
 
 
-def page_lines(ui, lines):
+def page_lines(ui, lines, indent='      '):
     width = max(12, getattr(ui, 'cols', lambda: 80)() - 7)
-    return ['      ' + row for line in lines for row in (textwrap.wrap(line, width, break_on_hyphens=False) or [''])]
+    return [indent + row for line in lines for row in (textwrap.wrap(line, width, break_on_hyphens=False) or [''])]
 
 
 def report(ui, title, lines):
@@ -53,12 +53,24 @@ def attempt(ui, spinner, label, operation):
 
 
 def route(settings):
-    return (' → '.join(settings['placement']) if settings.get('placement') else
-            ', '.join(settings['default_targets']) or 'local')
+    order = settings.get('placement')
+    if not order:
+        return ', '.join(settings['default_targets']) or 'local'
+    return ' → '.join([*order[:2], ' / '.join(order[2:])])
+
+
+def detach_pool(settings, key):
+    order = settings.get('placement', [])
+    if key in order[2:]:
+        order.remove(key)
+        if len(order) == 2:
+            del settings['placement']
 
 
 def details(target):
     if target['provider'] == 'ec2':
+        if target['os'] == 'macos':
+            return f"EC2 Mac / {target['region']} / {target['size']} / 24h minimum, release after {target['idle']}m idle"
         return f"EC2 / {target['region']} / {target['size']} / stop after {target['idle']}m"
     return f"{target['provider']} / {target['os']} {target['arch']} / " + target.get('host', target.get('label', ''))
 
@@ -70,22 +82,33 @@ def review(ui, settings, scope, key, target, order=None, use=False):
     updated = copy.deepcopy(settings)
     updated['targets'][key] = target
     if order:
-        updated.update(placement=order, default_targets=order[:1])
-    elif use or target['provider'] == 'ec2' and key in updated.get('placement', []):
+        pools = {settings['targets'][n]['os']: n for n in settings.get('placement', [])[2:]}
+        pools[target['os']] = key
+        updated.update(placement=order[:2] + [pools[system] for system in ('linux', 'macos') if system in pools],
+                       default_targets=order[:1])
+    elif use:
         updated.pop('placement', None)
-        if use:
-            updated['default_targets'] = [key]
+        updated['default_targets'] = [key]
+    elif target['provider'] == 'ec2':
+        detach_pool(updated, key)
     lines = [scope, f'{key} / {details(target)}', f'Before  {route(settings)}', f'After   {route(updated)}']
-    if order:
+    mac_overflow = order and target['os'] == 'macos'
+    if mac_overflow:
+        lines += ['Eligible tests may request a new Mac after 30s waiting for local capacity.',
+                  'Other jobs use the existing Linux route, if set.']
+    elif order:
         lines += ['Allow eligible test snapshots on EC2 after 30s or four pending slots.',
                   'Linux-only tests may start immediately.']
     lines += ['Save updates local settings only. No tests start.']
     if target['provider'] == 'ec2':
         lines += ['Discarding settings keeps confirmed AWS resources.']
+    if mac_overflow:
+        # Keep recurring consent next to the action even on a 32-column terminal.
+        lines += ['--os macos: Mac overflow', '24h minimum per new host']
     while True:
         choice = ui.pick('Review settings', [('save', 'Save changes'), ('back', 'Keep editing'),
                          ('discard', 'Discard changes'), ('review', 'Show full review ›')],
-                         context=lines, accents={'save': 'g', 'discard': 'w'})
+                         context=page_lines(ui, lines, indent=''), accents={'save': 'g', 'discard': 'w'})
         if choice == 'review':
             report(ui, 'Pending changes', lines)
         else:
@@ -139,12 +162,12 @@ def ssh_target(ui, helper, cfg, runners, spinner, settings, scope, existing):
                     return result
 
 
-def check_access(ui, aws, spinner, profiles, bootstrap, region):
+def check_access(ui, aws, spinner, profiles, bootstrap, region, mac=False):
     """Recover only the read-only check. Never replay a confirmed AWS change."""
     while region:
         try:
             with spinner('Checking account and access stack', machine=False):
-                plan = aws['access_plan'](bootstrap, region)
+                plan = aws['access_plan'](bootstrap, region, mac=True) if mac else aws['access_plan'](bootstrap, region)
             return bootstrap, region, plan
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             identity = isinstance(exc, aws['ProfileError'])
@@ -208,13 +231,23 @@ def capacity(ui, aws, spinner, bootstrap, spec, size, idle):
     if not plan:
         return
     reuse = plan['existing'] is not None
-    lines = [f"AWS  {spec['account']} / {plan['zone']}", f"On-Demand  {size} / {plan['cores']} vCPU / {plan['memory']} GiB",
-             f"Ubuntu 24.04 x64 / {plan['ami']}", f"Standard vCPU quota  {plan['quota']:g} (not current availability)",
-             '', 'Verify the existing regional pool without replacement.' if reuse else
-             'Create a dedicated VPC with no inbound rules, instance profile, dispatcher and launch template. SSH via Session Manager.',
-             '', f"Running  ${plan['hourly']:.4f}/h including IPv4 · idle stop after {idle}m",
-             f"Disk  ${plan['disk']:.2f}/month for 64 GiB encrypted gp3 after first boot, even when stopped.",
-             'Other charges may apply. Setup starts zero instances.']
+    lines = [f"AWS  {spec['account']} / {plan['zone']}", f"On-Demand  {size} / {plan['cores']} vCPU / {plan['memory']} GiB"]
+    if size in aws.get('MAC_SIZES', {}):
+        lines = [f"24h minimum: ${24 * plan['hourly']:.2f} per host", f"Host rate: ${plan['hourly']:.4f}/h", *lines,
+                  f"macOS {plan['arch']} / {plan['ami']}", f"Dedicated Host quota  {plan['quota']:g} (not availability)",
+                  f"IPv4  ${plan['ip']:.4f}/h · {plan['volume']} GiB encrypted gp3  ${plan['disk']:.2f}/month.",
+                  f"Reuse the Mac for at least 24h, then retire after {idle}m idle. Stopping alone does not release the host.",
+                  'Mac queue 30m, including startup (override with --queue-timeout).',
+                  'A new eligible test can allocate another host after release. Setup allocates none.',
+                  'Verify the existing Mac pool without replacement.' if reuse else
+                  'Create VPC, Session Manager access, launch template, dispatcher, lease table and scheduled release.']
+    else:
+        lines += [f"Ubuntu 24.04 x64 / {plan['ami']}", f"Standard vCPU quota  {plan['quota']:g} (not current availability)",
+                  '', 'Verify the existing regional pool without replacement.' if reuse else
+                  'Create a dedicated VPC with no inbound rules, instance profile, dispatcher and launch template. SSH via Session Manager.',
+                  '', f"Running  ${plan['hourly']:.4f}/h including IPv4 · idle stop after {idle}m",
+                  f"Disk  ${plan['disk']:.2f}/month for 64 GiB encrypted gp3 after first boot, even when stopped."]
+    lines.append('Other charges may apply. Setup starts zero instances.')
     if confirm(ui, 'Verify launch template' if reuse else 'Create launch template', lines,
                'verify' if reuse else 'create template'):
         return attempt(ui, spinner, 'Verifying regional capacity', lambda: aws['provision'](bootstrap, plan))
@@ -227,7 +260,7 @@ def choose_order(ui, settings, repository, key, order):
     if len(names) < 2 or not repository:
         ui.done('unavailable', 'Use --repo ALIAS with two registered macOS targets for cloud overflow.')
         return order
-    first, second = (order or names)[:2]
+    first, second = (order or settings.get('placement') or names)[:2]
     focus = 1 if order else 0
     while True:
         rows = [('keep', 'Register only'), ('use', f'{first} → {second} → {key}'),
@@ -266,15 +299,25 @@ def remove(ui, aws, spinner, settings, save, helper, document, repository, name)
     updated = copy.deepcopy(settings)
     del updated['targets'][key]
     updated['default_targets'] = [n for n in updated['default_targets'] if n != key]
-    if key in updated.get('placement', []):
-        del updated['placement']
+    detach_pool(updated, key)
     after = helper['set_runners'](document, updated, repository, name)
-    lines = [f"{target['account']} / {details(target)}", f"Worker  {plan.get('instance', 'none')}",
-             'Remove the regional stack for every workflow using it.',
-             'Permanently delete the stopped worker, disk and any uncollected evidence.',
-             'The access role and device keys remain. Other workflows must be edited separately.',
-             f'Remove {key} from this scope. Default  {route(updated)}']
-    if not confirm(ui, 'Delete capacity and disk?', lines, 'delete capacity'):
+    lines = [f"{key} / {target['region']}", f"{target['account']} / {target['size']}"]
+    if plan['state'] == 'removed':
+        title, action = 'Remove saved target?', 'remove target'
+        lines.append('Stack already absent. Only local settings will change.')
+    else:
+        title, action = 'Delete capacity and disk?', 'delete capacity'
+        if 'token' in plan:
+            lines.append('Unconfirmed allocation over 24h old. No host found by tag or request token.')
+        lines += [f"Worker  {plan.get('instance', 'none')}", 'Remove the regional stack for every workflow using it.']
+        if target['os'] == 'macos':
+            title = 'Delete Mac capacity?'
+            lines.append('Remove the launch template, lease table and retirement schedule.')
+        else:
+            lines.append('Permanently delete the stopped worker, disk and any uncollected evidence.')
+        lines.append('The access role and device keys remain. Other workflows must be edited separately.')
+    lines.append(f'Remove {key} from this scope. Default  {route(updated)}')
+    if not confirm(ui, title, lines, action):
         return False
     if attempt(ui, spinner, 'Removing regional capacity', lambda: aws['remove_capacity'](bootstrap, target, plan)):
         save(after)
@@ -283,14 +326,17 @@ def remove(ui, aws, spinner, settings, save, helper, document, repository, name)
     return False
 
 
-def regional_defaults(settings, region):
-    """Never carry paid routing consent over to another region."""
+def regional_defaults(settings, region, mac=False):
+    """Never carry paid routing consent over to another region or platform."""
+    system = 'macos' if mac else 'linux'
     for key, target in settings['targets'].items():
-        if target['provider'] == 'ec2' and target['region'] == region:
+        if target['provider'] == 'ec2' and target['region'] == region and target['os'] == system:
             order = settings.get('placement')
-            return key, target['size'], target['idle'], order if order and order[-1] == key else None
-    key = 'ec2' if 'ec2' not in settings['targets'] else 'ec2-' + region
-    return key, 'm7i.4xlarge', 10, None
+            return key, target['size'], target['idle'], order[:2] + [key] if order and key in order[2:] else None
+    key = 'ec2-mac' if mac else 'ec2'
+    if key in settings['targets']:
+        key += '-' + region
+    return key, 'mac-m4.metal' if mac else 'm7i.4xlarge', 10, None
 
 
 def managed(ui, helper, aws, spinner, settings, repository, scope):
@@ -306,6 +352,7 @@ def managed(ui, helper, aws, spinner, settings, repository, scope):
     if bootstrap not in profiles:
         bootstrap = profiles[0]
     region = aws['default_region'](bootstrap)
+    mac = False
     key, size, idle, order = regional_defaults(settings, region)
     spec = target = None
     focus = 0
@@ -314,7 +361,10 @@ def managed(ui, helper, aws, spinner, settings, repository, scope):
             ('bootstrap', 'Bootstrap profile ›'), ('key', 'Target name'), ('route', 'Routing ›'),
             ('review', 'Review settings ›'), ('back', 'Back')]
     while True:
-        choice = ui.pick('On-demand EC2', rows, default=focus, context=[scope, 'No boot during setup.'],
+        rows[4] = ('idle', 'Idle after 24h ›' if mac else 'Idle stop ›')
+        context = [scope, 'Mac Dedicated Host · 24h minimum' if mac else 'For macOS, change Instance size.',
+                   'No boot during setup.']
+        choice = ui.pick('On-demand EC2', rows, default=focus, context=page_lines(ui, context, indent=''),
                          values={'access': 'Verified' if spec else 'Create or verify', 'region': region or 'Choose region',
                                  'capacity': 'Verified' if target else 'Check regional pool',
                                  'bootstrap': bootstrap, 'key': key, 'size': size, 'idle': f'{idle} minutes',
@@ -329,7 +379,7 @@ def managed(ui, helper, aws, spinner, settings, repository, scope):
             if name != bootstrap:
                 bootstrap, region = name, aws['default_region'](name)
                 spec = target = None
-                key, size, idle, order = regional_defaults(settings, region)
+                key, size, idle, order = regional_defaults(settings, region, mac)
         elif choice == 'region':
             result = attempt(ui, spinner, 'Reading enabled regions',
                              lambda: aws['cli'](bootstrap, region or 'us-east-1', 'ec2', 'describe-regions'))
@@ -339,14 +389,20 @@ def managed(ui, helper, aws, spinner, settings, repository, scope):
                 new = select(ui, 'AWS region', names, region, ['Profile default' if n == default else '' for n in names])
                 if new != region:
                     region, spec, target = new, None, None
-                    key, size, idle, order = regional_defaults(settings, region)
+                    key, size, idle, order = regional_defaults(settings, region, mac)
         elif choice == 'size':
-            sizes = aws['SIZES']
-            new = select(ui, 'Instance size', list(sizes), size, [f'{c} vCPU / {m} GiB' for c, m in sizes.values()])
+            sizes = {**aws['SIZES'], **aws.get('MAC_SIZES', {})}
+            labels = [f"{'Linux' if n in aws['SIZES'] else 'Mac · 24h min'} / {c} vCPU / {m} GiB"
+                      for n, (c, m) in sizes.items()]
+            new = select(ui, 'Instance size', list(sizes), size, labels)
             if new != size:
+                if mac != (new in aws.get('MAC_SIZES', {})):
+                    mac = not mac
+                    spec, focus = None, 0
+                    key, _, idle, order = regional_defaults(settings, region, mac)
                 size, target = new, None
         elif choice == 'idle':
-            new = select(ui, 'Stop when idle (minutes)', [5, 10, 15, 30], idle)
+            new = select(ui, 'Idle after 24h (minutes)' if mac else 'Stop when idle (minutes)', [5, 10, 15, 30], idle)
             if new != idle:
                 idle, target = new, None
         elif choice == 'key':
@@ -359,10 +415,10 @@ def managed(ui, helper, aws, spinner, settings, repository, scope):
             ui.done('invalid', 'Choose an AWS region first.')
         elif choice == 'access':
             spec = target = None
-            selected, new_region, plan = check_access(ui, aws, spinner, profiles, bootstrap, region)
+            selected, new_region, plan = check_access(ui, aws, spinner, profiles, bootstrap, region, mac)
             if (selected, new_region) != (bootstrap, region):
                 bootstrap, region = selected, new_region
-                key, size, idle, order = regional_defaults(settings, region)
+                key, size, idle, order = regional_defaults(settings, region, mac)
             if not plan:
                 if not region:
                     focus = 2
@@ -400,7 +456,7 @@ def guided(ui, cfg, helper, runners, document, repository, name, save, spinner):
     while True:
         choice = ui.pick('Test runner setup', rows, default=focus, context=[scope, 'Default  ' + route(settings)],
                          values={'ssh': 'Use a host already in t', 'existing': 'Connect over SSH',
-                                 'managed': 'Set up access and idle stop'},
+                                 'managed': 'Linux or Mac Dedicated Host'},
                          sections={'ssh': 'Choose a runner', 'list': 'Manage'}, gap_before=('back',),
                          accents={'remove': 'w'})
         if choice in (None, 'back'):
@@ -426,7 +482,15 @@ def guided(ui, cfg, helper, runners, document, repository, name, save, spinner):
                     result = attempt(ui, spinner, 'Checking pool without starting it',
                                      lambda: aws['invoke'](t, {'action': 'status'}))
                     if result:
-                        report(ui, 'Regional pool', [details(t), 'State  ' + result['state']])
+                        lines = [details(t), 'State  ' + result['state']]
+                        if result.get('code'):
+                            lines.append('Reason  ' + result['code'])
+                        if result['state'] == 'unconfirmed':
+                            lines.append('Check Dedicated Hosts and CloudTrail. Keep scheduled release active.')
+                        if t['os'] == 'macos' and result['state'] == 'running':
+                            lines.append('Session Manager ready' if result.get('hostKey') or result.get('pinRequired')
+                                         else 'Waiting for setup and Session Manager')
+                        report(ui, 'Regional pool', lines)
                 elif t['host'] in cfg.hosts:
                     result = attempt(ui, spinner, 'Verifying SSH platform',
                                      lambda: runners['probe_ssh_target'](t['host'], cfg.hosts[t['host']]))

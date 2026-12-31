@@ -255,7 +255,8 @@ def _normalized_arch(value):
 def select_targets(config, targets=None, os_filter=None, capabilities=None):
     section = config.get("runners", config)
     available = section.get("targets", {})
-    names = targets if targets is not None else section.get("default_targets", [])
+    order = section.get('placement') if targets is None else None
+    names = targets if targets is not None else order or section.get("default_targets", [])
     if isinstance(names, str):
         names = [names]
     if not isinstance(available, dict) or not isinstance(names, (list, tuple)):
@@ -276,6 +277,10 @@ def select_targets(config, targets=None, os_filter=None, capabilities=None):
         target["type"] = kind
         if kind == 'ec2':
             _backend('ec2')['validate'](target)
+            # A generic test must never create a 24-hour host commitment.
+            # Only a named target or a macOS requirement can opt in.
+            if targets is None and target['os'] == 'macos' and not (order and os_filter == 'macos'):
+                continue
             target['type'] = 'ssh'  # Provisioned transport; no SSH before readiness.
         for key in ('source_key', 'cache_key'):
             target.pop(key, None)  # Internal namespaces are derived only from explicit scopes.
@@ -1115,10 +1120,15 @@ def start(root, config, command, targets=None, os_filter=None, capabilities=None
     """Wait for concurrent targets, retaining a durable receipt even on failure."""
     section = config.get("runners", config)
     order = section.get('placement') if targets is None else None
-    names = [n for n in order if n in section['targets']] if order else targets
-    if order and not names:
-        raise RunnerError('No eligible target remains in the placement order.')
-    selected = select_targets(config, names, os_filter, capabilities)
+    if order:
+        # The CLI has already filtered and resolved eligible SSH aliases. Keep
+        # the original order for primary/secondary budgets even when a
+        # capability excludes the primary from this run.
+        eligible = [name for name in order if name in section['targets']]
+        if not eligible:
+            raise RunnerError('No eligible target remains in the placement order.')
+        section = dict(section, placement=eligible)
+    selected = select_targets(section, targets, os_filter, capabilities)
     if os.environ.get('T_RUNNERS_OFFLINE') == '1' and list(selected) != ['local']:
         raise RunnerError('Offline execution requires the local snapshot runner.')
     managed = [n for n, spec in selected.items() if spec.get('provider') == 'ec2']
@@ -1133,7 +1143,10 @@ def start(root, config, command, targets=None, os_filter=None, capabilities=None
             if helper.excluded(helper.safe_path(path)):
                 raise RunnerError('credential or state artifact is excluded')
     timeout = timeout if timeout is not None else section.get("timeout_seconds", section.get("timeout", 1800))
-    queue_timeout = queue_timeout if queue_timeout is not None else section.get("queue_timeout_seconds", section.get("queue_timeout", 300))
+    if queue_timeout is None:
+        queue_timeout = section.get("queue_timeout_seconds", section.get("queue_timeout", 300))
+        if managed:
+            queue_timeout = selected[managed[0]].get('queue_timeout_seconds', queue_timeout)
     if (not isinstance(timeout, int) or isinstance(timeout, bool) or not 1 <= timeout <= 21600
             or not isinstance(queue_timeout, int) or isinstance(queue_timeout, bool) or not 1 <= queue_timeout <= 3600):
         raise RunnerError("runner deadlines require execution 1..21600 and queue 1..3600 seconds")

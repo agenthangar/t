@@ -17,12 +17,12 @@ policy = runpy.run_path(str(CAPACITY))
 PROBE = CAPACITY.read_text() + '\nprint(json.dumps(probe()))'
 
 
-def test_command(argv, files=None):
+def test_command(argv, files=None, *, mac=False):
     """Recognize direct test invocations, not discovery, setup or nested submissions."""
     no_work = {'-h', '--help', '-V', '--version', '--collect-only', '--collectonly', '--co',
                '--fixtures', '--funcargs', '--fixtures-per-test', '--markers', '--setup-plan',
                '--show-config', '--show-settings', '--show-files', '--dry-run', '--no-run',
-               '--list', '--benchmark-only', '--run-macos-ui', '--macos'}
+               '--list', '--benchmark-only', '--run-macos-ui'}
     if not argv or any(arg.partition('=')[0] in no_work for arg in argv):
         return False
     exe, *args = argv
@@ -31,6 +31,12 @@ def test_command(argv, files=None):
     def script(path):
         return files is None or any(f['path'] == path for f in files)
 
+    if any(arg.partition('=')[0] == '--macos' for arg in args):
+        # Only the two headless smoke selections can use a managed Mac.
+        return bool(mac and re.fullmatch(r'python(?:[0-9]+(?:\.[0-9]+)*)?', name)
+                    and args[0].removeprefix('./') == 'scripts/smoke.py' and script('scripts/smoke.py')
+                    and args[1:] in (['--macos', 'discovery'], ['--macos', 'terminal'],
+                                     ['--macos=discovery'], ['--macos=terminal']))
     if re.fullmatch(r'python(?:[0-9]+(?:\.[0-9]+)*)?', name):
         while args and re.fullmatch(r'-[BIuEsq]+', args[0]):
             args.pop(0)
@@ -156,8 +162,15 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
     job, targets = receipt['id'], receipt['targets']
     candidates = [(name, targets[name]) for name in order if name in targets]
     macs = [(n, t) for n, t in candidates if t['provider'] == 'ssh']
-    ec2 = next(((n, t) for n, t in candidates if t['provider'] == 'ec2'), None)
-    if ec2 and (not test_command(receipt['command'], receipt['snapshot'].get('files'))
+    pools = [(n, t) for n, t in candidates if t['provider'] == 'ec2']
+    if len(pools) > 1:
+        raise ValueError('Choose one eligible EC2 pool by OS before placement.')
+    ec2 = pools[0] if pools else None
+    mac_pool = bool(ec2 and ec2[1]['os'] == 'macos')
+    # A capability filter can exclude both SSH candidates. It cannot turn
+    # automatic Mac overflow into an explicit, immediate host purchase.
+    overflow_route = bool(macs) or (mac_pool and len(order) > 1)
+    if ec2 and (not test_command(receipt['command'], receipt['snapshot'].get('files'), mac=mac_pool)
                 or receipt['snapshot'].get('files') == []):
         ec2 = None
     if not macs and not ec2:
@@ -166,12 +179,42 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
     deadline = started + receipt['queue_timeout']
     pool = '/'.join(ec2[1][k] for k in ('account', 'region', 'pool', 'config')) if ec2 else ''
     lane = json.dumps([t['host'] for n, t in macs] + [pool])
-    placement = receipt['placement'] = {'order': order, 'state': 'waiting', 'weight': weight}
+    placement = receipt['placement'] = {'order': [name for name, _ in candidates], 'state': 'waiting', 'weight': weight}
     if ec2:
         lock = directory.parent.parent / ('boot-' + hashlib.sha256(pool.encode()).hexdigest())
 
     def observe(remote):
-        placement['cloud'] = dict(observed_at=time.time(), state=remote['state'], region=ec2[1]['region'])
+        placement['cloud'] = dict(observed_at=time.time(), state=remote['state'], region=ec2[1]['region'],
+                                  os=ec2[1]['os'], size=ec2[1]['size'])
+        if remote['state'] == 'refused':
+            placement['cloud']['code'] = remote['code']
+
+    def unavailable(remote, *, booting=False):
+        """A definitive cloud refusal must not evict a still-eligible local job."""
+        nonlocal ec2
+        lost_worker = booting and remote['state'] in ('absent', 'allocated', 'retiring')
+        if not mac_pool or not lost_worker and remote['state'] not in ('refused', 'unconfirmed', 'removing'):
+            return False
+        message = 'EC2 Mac ' + remote.get('code', remote['state']) + '. Check regional capacity in t runners setup.'
+        if not macs:
+            raise ValueError(message)
+        with transaction(db):
+            db.execute('UPDATE tickets SET host=? WHERE job=?', ('', job))
+        placement.pop('selected', None)
+        placement.update(state='waiting', reason=message)
+        save(receipt, directory)
+        ec2 = None
+        return True
+
+    def request(remote, checked):
+        event = dict(action='test', reason=reason, run=job, snapshot=receipt['snapshot']['id'],
+                     checked=checked, deadline=int(deadline), weight=slots, age=age, config=spec['config'])
+        if mac_pool:
+            # Bind each mutation to what the controller actually observed.
+            # A launch or readiness check can never buy a replacement host.
+            event.update(dedicatedHost=remote.get('dedicatedHost', '') if remote['state'] != 'absent' else '',
+                         instance=remote['instance'] if remote.get('pinRequired') else '')
+        return cloud['invoke'](spec, event)
 
     save(receipt, directory)
     db = sqlite3.connect(directory.parent.parent / 'placement.sqlite3', timeout=5, isolation_level=None)
@@ -182,6 +225,8 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                    (job, lane, pool, weight, '', deadline, receipt['snapshot']['id']))
         overflow = None
         next_save = 0
+        retry_after = 0
+        allocation_requested = False
         while time.time() < deadline:
             if (directory / 'cancel.requested').exists():
                 return None
@@ -202,11 +247,11 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
             if time.monotonic() >= next_save:
                 save(receipt, directory)
                 next_save = time.monotonic() + 5
-            if ec2:
+            if ec2 and time.monotonic() >= retry_after:
                 name, spec = ec2
                 if overflow is None:
                     overflow = time.monotonic()
-                # Serialize across eligibility lanes, even for explicit Linux runs.
+                # Serialize across eligibility lanes, including explicit runs.
                 with lock.open('a') as boot:
                     try:
                         fcntl.flock(boot, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -215,10 +260,23 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                         continue
                     remote = cloud['invoke'](spec, {'action': 'status'})
                     observe(remote)
+                    if unavailable(remote):
+                        continue
+                    if allocation_requested and remote['state'] == 'absent':
+                        raise ValueError('Mac allocation changed. Check the pool before requesting another host.')
                     age = int(time.monotonic() - overflow)
-                    cold = remote['state'] in ('absent', 'stopped')
+                    cold = remote['state'] in ('absent', 'stopped', 'allocated')
                     slots = min(4, sum(w for _, group, _, w in pending if group == lane))
-                    if remote['state'] == 'stopping' or (cold and macs and age < 30 and slots < 4):
+                    if mac_pool and remote['state'] == 'absent' and deadline - time.time() < 1215:
+                        message = 'EC2 Mac needs 20m remaining to allocate a host; use --queue-timeout 1800.'
+                        if not macs:
+                            raise ValueError(message)
+                        placement['reason'] = message
+                        fcntl.flock(boot, fcntl.LOCK_UN)
+                        time.sleep(min(3, max(0, deadline - time.time())))
+                        continue
+                    if (remote['state'] in ('stopping', 'allocating', 'retiring')
+                            or (cold and overflow_route and age < 30 and (mac_pool or slots < 4))):
                         fcntl.flock(boot, fcntl.LOCK_UN)
                         time.sleep(1)
                         continue
@@ -244,10 +302,10 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                             slots = min(4, sum(w for _, group, _, w in pending if group == lane))
                             if not any(j == job for j, *_ in pending):
                                 continue
-                            if cold and macs and age < 30 and slots < 4:
+                            if cold and overflow_route and age < 30 and (mac_pool or slots < 4):
                                 continue
                             db.execute('UPDATE tickets SET host=? WHERE job=?', (pool, job))
-                        reason = 'overflow' if macs else 'linux-required'
+                        reason = 'overflow' if overflow_route else spec['os'] + '-required'
                         placement.update(state='requesting' if cold else 'waiting for EC2', selected=name,
                                          reason=reason, pending_slots=slots, overflow_seconds=age)
                         save(receipt, directory)
@@ -257,15 +315,56 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                             checked = int(time.time())
                             if checked >= int(deadline):
                                 break
-                            remote = cloud['invoke'](spec, dict(action='test', reason=reason, run=job,
-                                snapshot=receipt['snapshot']['id'], checked=checked, deadline=int(deadline),
-                                weight=slots, age=age, config=spec['config']))
+                            if mac_pool and remote['state'] == 'absent' and int(deadline) - checked < 1215:
+                                with transaction(db):
+                                    db.execute('UPDATE tickets SET host=? WHERE job=?', ('', job))
+                                continue
+                            buying = mac_pool and remote['state'] == 'absent'
+                            remote = request(remote, checked)
                             observe(remote)
+                            if unavailable(remote):
+                                continue
+                            if remote['state'] == 'busy':
+                                retry_after = time.monotonic() + 2
+                            elif buying:
+                                allocation_requested = True
+                            if mac_pool and remote['state'] in ('busy', 'allocating', 'allocated', 'retiring'):
+                                # Allocation and launch are separate paid boundaries.
+                                # Return to the same FIFO position and recheck Macs,
+                                # cancellation, deadline, policy and the snapshot.
+                                with transaction(db):
+                                    db.execute('UPDATE tickets SET host=? WHERE job=?', ('', job))
+                                placement.update(state='waiting for EC2', reason='waiting for Dedicated Host')
+                                continue
                 placement['state'] = 'waiting for EC2'
                 save(receipt, directory)
                 while time.time() < deadline:
                     if (directory / 'cancel.requested').exists():
                         return None
+                    if unavailable(remote, booting=True):
+                        break
+                    if mac_pool and macs and not remote.get('hostKey'):
+                        chosen = claim_mac(db, directory, macs, order[0], ssh, deadline, receipt, from_pool=pool)
+                        if chosen:
+                            placement['reason'] = 'Mac available during EC2 startup'
+                            return chosen
+                    if mac_pool and remote.get('pinRequired'):
+                        if authorize:
+                            authorize()
+                        if (directory / 'cancel.requested').exists():
+                            return None
+                        if time.time() >= deadline:
+                            break
+                        with lock.open('a') as boot:
+                            try:
+                                fcntl.flock(boot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            except BlockingIOError:
+                                time.sleep(.25)
+                                continue
+                            remote = request(remote, int(time.time()))
+                            observe(remote)
+                            if unavailable(remote, booting=True):
+                                break
                     if remote.get('hostKey') and remote['state'] == 'running':
                         if authorize:
                             authorize()
@@ -280,8 +379,10 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                             break
                         spec.update(host='tjob@' + remote['instance'], instance=remote['instance'],
                                     host_key=remote['hostKey'])
+                        if mac_pool:
+                            spec['dedicated_host'] = remote['dedicatedHost']
                         return name
-                    if remote['state'] not in ('pending', 'running'):
+                    if remote['state'] not in ('pending', 'running', 'allocating', 'busy'):
                         raise ValueError('EC2 did not become ready. Check the worker before retrying.')
                     time.sleep(min(3, max(0, deadline - time.time())))
                     if time.time() >= deadline or (directory / 'cancel.requested').exists():
@@ -296,6 +397,8 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                         remote = cloud['invoke'](spec, {'action': 'status'})
                         observe(remote)
                         save(receipt, directory)
+                if not ec2:
+                    continue
                 break
             time.sleep(1)
         raise ValueError('Runner placement deadline expired.')

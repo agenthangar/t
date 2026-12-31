@@ -99,6 +99,7 @@ valid_source() {
         libexec/t_dashboard.py libexec/t_inference_activity.py libexec/t_watch_activity.py libexec/t_watch_jobs.py \
         libexec/t_runners.py libexec/t_runner_job.py libexec/t_runner_host.py libexec/t_run_inspect.py libexec/t_watch.py share/runners/broker.yml share/runners/sweeper.yml \
         libexec/t_runner_setup.py libexec/t_runner_ec2.py libexec/t_runner_placement.py libexec/t_runner_capacity.py share/runners/ec2-dispatch.py share/runners/ec2-bootstrap.sh \
+        share/runners/ec2-mac-dispatch.py share/runners/ec2-mac-bootstrap.sh \
         libexec/t_share.py libexec/t_share_sessions.py \
         libexec/t_share_context.py libexec/t_share_flow.py libexec/t_share_launch.py libexec/t_share_ui.py zsh/share.zsh \
         claude/commands/tpush.md claude/commands/tpop.md \

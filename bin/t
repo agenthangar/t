@@ -4727,7 +4727,7 @@ def _workflow_runners_menu(ui, cfg, helper, repository=None, name=None):
                      f"Timeout: {value['timeout_seconds']}s · queue: {value['queue_timeout_seconds']}s",
                      "Artifacts: " + (", ".join(value["artifacts"]) or "none")]
             if value.get('placement'):
-                lines.insert(1, "Placement: " + " → ".join(value['placement']))
+                lines.insert(1, "Placement: " + helper['placement_label'](value))
             lines += [f"{key}: {target['provider']} · {target['os']}/{target['arch']}" for key, target in value["targets"].items()]
             lines += _runner_ssh_settings(value['targets'])
             lines += ["Use t runners setup to register an SSH host or provision regional EC2 capacity.",
@@ -7102,7 +7102,7 @@ def _runner_workflow_rows(helper, document, repos, repository, name, targets):
         settings = policy.get('runners', {})
         defaults = settings.get('default_targets', [])
         order = settings.get('placement')
-        selection = ' → '.join(order) if order else ', '.join(defaults) or 'local'
+        selection = helper['placement_label'](settings) if order else ', '.join(defaults) or 'local'
         if not order and len(defaults) == 1 and len(settings['targets']) > 1:
             selection += ' (no fallback)'
         return label, when[0].upper() + when[1:], None if timing == 'pr_ci' else selection
@@ -7190,13 +7190,17 @@ def _runner_list_lines(value, tool, args, workflows):
             weight = str(target.get('weight', 'auto')) if provider == 'ssh' else '—'
             selection = 'Explicit only'
             if name in first:
-                selection = ('First', 'Fallback', 'Overflow')[route.index(name)] if route else 'Default'
+                selection = ('First', 'Fallback', 'Overflow')[min(2, route.index(name))] if route else 'Default'
                 if not active:
                     selection = 'Saved ' + selection.lower()
             rows.append((name, via, f"{system} {target['arch']}", selection, weight, ', '.join(target['capabilities']) or '—'))
             extra = []
             if provider == 'ec2':
-                extra.append(f"{target['region']} · {target['size']} · idle stop {target['idle']}m")
+                timer = (f"24h minimum · release after {target['idle']}m idle" if target['os'] == 'macos'
+                         else f"idle stop {target['idle']}m")
+                if 'queue_timeout_seconds' in target:
+                    timer += ' · queue ' + duration(target['queue_timeout_seconds'])
+                extra.append(f"{target['region']} · {target['size']} · {timer}")
             for key, cache in (('cache_scope', 'Dependency cache'), ('source_cache_scope', 'Source cache')):
                 if key in target:
                     extra.append(f'{cache}: {target[key]}')
@@ -7311,7 +7315,7 @@ def _runner_policy(cfg, args, canonical, targets=None, os_filter=None, capabilit
         targets = ['local']
     if targets is not None:
         config.pop('placement', None)
-    selected = _runners()["select_targets"](config, targets or config.get('placement'), os_filter, capabilities)
+    selected = _runners()["select_targets"](config, targets, os_filter, capabilities)
     config["targets"] = selected
     config["default_targets"] = list(selected)
     for target in selected.values():
@@ -7320,6 +7324,10 @@ def _runner_policy(cfg, args, canonical, targets=None, os_filter=None, capabilit
                 raise ValueError(f"SSH runner host {target['host']!r} is not registered; use t hosts add")
             target["host"] = cfg.hosts[target["host"]]
     if config.get("placement"):
+        # Keep the two budget roles in order, but bind smoke evidence and
+        # dispatch to just the eligible cloud destination.
+        route = config['placement']
+        config['placement'] = route[:2] + [n for n in route[2:] if n in selected]
         destinations = [t["host"] for t in selected.values() if t.get("provider") == "ssh"]
         if len(destinations) != len(set(destinations)):
             raise ValueError("Placement requires two different SSH destinations")
@@ -16046,23 +16054,20 @@ LEARN MORE
   t runners runs <verb> [options]
 
 COMMANDS
-  list   Show runners and workflows (--json)
-  watch  Follow jobs, results and capacity for this checkout or global defaults
-  setup  Add an SSH or EC2 runner
+  list   Show runners and workflows
+  watch  Follow jobs and capacity
+  setup  Add SSH, EC2 Linux or EC2 Mac
   edit   Edit settings as JSON
-  runs   Test this checkout or view results
+  runs   Run tests or view results
 
 SCOPE
   NAME          Workflow (default: global)
-  --repo ALIAS  Use a registered repository
-  --tool TOOL   Override the default tool
+  --repo ALIAS  Registered repository
+  --tool TOOL   Override default tool
 
 EXAMPLES
-  t runners watch
+  t help runners setup
   t runners runs start -- python3 -m pytest
-
-LEARN MORE
-  t help runners <verb>
 """)
     if group in ("runners runs", "workflow runs", "config workflow runs"):
         return _wrap_help("""USAGE
@@ -16102,6 +16107,9 @@ SCOPE
   cancel the underlying job; exit 2 means results are still pending.
   --os linux|macos and --capability NAME filter configured targets. Windows
   execution is not yet supported. Native desktop tests remain explicitly opt-in.
+  Managed EC2 Mac needs --os macos or its explicit --target. A new Dedicated
+  Host has a 24-hour minimum. Example with Mac overflow enabled:
+  t runners runs start --os macos --queue-timeout 1800 -- python3 -m pytest
   List, status, inspect and logs read local state without network access or update prompts.
 
 LEARN MORE
@@ -17757,7 +17765,7 @@ EXAMPLES
             "setup": "guide SSH and regional EC2 setup"}[verb],
             description="Global default unless NAME or --repo explicitly selects another scope. " +
             {"list": "Show test timing and runner selection. Use --repo ALIAS for fallback order. Global lists include related workflows and repository overrides. No runners are contacted.",
-             "setup": "Choose a registered SSH host, existing EC2 or on-demand EC2. Review AWS access, template and settings separately. Sign in supports AWS Console and SSO profiles. Setup never starts compute.",
+             "setup": "Choose a registered SSH host, existing EC2 or on-demand EC2. Instance size selects Linux or a Mac Dedicated Host (24-hour minimum). Review AWS access, template and settings separately. Sign in supports AWS Console and SSO profiles. Setup never starts compute.",
              "edit": "No checkout inference or picker."}[verb])
         leaf.add_argument("--tool", dest="workflow_tool", choices=WORKFLOW_TOOLS,
                           help="workflow tool; default: repository tool or account default")
@@ -17777,7 +17785,7 @@ EXAMPLES
                       help="workflow tool; default: repository tool or account default")
     leaf.add_argument("--repo", dest="workflow_repo", metavar="ALIAS", help="registered repository; must match the current checkout")
     leaf.add_argument("--target", dest="targets", action="append", metavar="NAME", help="configured target; repeat to select several")
-    leaf.add_argument("--os", dest="runner_os", choices=("linux", "macos"), help="filter configured target OS")
+    leaf.add_argument("--os", dest="runner_os", choices=("linux", "macos"), help="filter configured target OS; macos allows configured EC2 Mac overflow (24-hour minimum)")
     leaf.add_argument("--capability", dest="capabilities", action="append", metavar="NAME", help="require a configured capability; repeat for all requirements")
     leaf.add_argument("--include", dest="includes", action="append", metavar="PATH", help="explicit untracked input relative to this checkout")
     leaf.add_argument("--artifact", dest="artifact_paths", action="append", metavar="PATH", help="collect relative result path; repeat to add to configured artifacts")

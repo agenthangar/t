@@ -8,6 +8,8 @@
         "tests/test_config.py::test_config_mcp_narrow_navigation",
         "tests/test_onboarding_pty.py::test_real_setup_review_is_required_before_install_and_registration",
         "tests/test_runner_ec2.py::test_runner_setup_keyboard_flow",
+        "tests/test_runner_ec2_mac.py::test_mac_setup_keyboard",
+        "tests/test_runner_ec2_mac.py::test_mac_removal_keyboard_preserves_linux_route",
         "tests/test_runner_ec2.py::test_setup_recovers_bootstrap_sign_in_in_terminal",
         "tests/test_tui.py::test_air_unicode_check_gutter_and_physical_frame_budget",
         "tests/test_tui.py::test_shared_picker_keeps_focus_and_primary_action_visible",

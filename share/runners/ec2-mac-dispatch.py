@@ -1,0 +1,266 @@
+"""Serialized EC2 Mac dispatcher. A scheduled sweep can retire, never start, capacity."""
+import os
+import re
+import time
+import uuid
+
+import boto3
+from botocore.config import Config
+from botocore.exceptions import ClientError
+
+
+DAY = 24 * 3600
+BOOT_LIMIT = 3600
+RELEASED = ('released', 'released-permanent-failure')
+REFUSALS = ('UnauthorizedOperation', 'HostLimitExceeded', 'InvalidQuantity', 'InsufficientHostCapacity',
+            'InsufficientInstanceCapacity', 'InvalidHostConfiguration', 'Unsupported', 'InvalidParameterValue')
+
+
+def eligible(event, now):
+    if not isinstance(event, dict) or set(event) != {
+            'action', 'reason', 'run', 'snapshot', 'checked', 'deadline', 'weight', 'age', 'config',
+            'dedicatedHost', 'instance'}:
+        return False
+    if (event['action'] != 'test' or event['config'] != os.environ['CONFIG']
+            or event['reason'] not in ('macos-required', 'overflow')
+            or event['dedicatedHost'] != '' and not re.fullmatch('h-[0-9a-f]{17}', str(event['dedicatedHost']))
+            or event['instance'] != '' and (not event['dedicatedHost']
+                                            or not re.fullmatch('i-[0-9a-f]{17}', str(event['instance'])))):
+        return False
+    try:
+        if any(str(uuid.UUID(str(event[k]))) != event[k] for k in ('run', 'snapshot')):
+            return False
+    except ValueError:
+        return False
+    if any(type(event[k]) is not int for k in ('checked', 'deadline', 'weight', 'age')):
+        return False
+    return (0 <= now - event['checked'] <= 15 and now < event['deadline'] <= now + 3600
+            and 0 <= event['age'] <= 3600 and 0 < event['weight'] <= 4
+            and (event['reason'] == 'macos-required' or event['age'] >= 30 or bool(event['instance'])))
+
+
+def owned_host(ec2, pool, lease):
+    # Recover an allocation whose response was lost using the original token.
+    rows = ec2.describe_hosts(Filter=[{'Name': 'tag-key', 'Values': ['RunnerPool']}])
+    hosts = [h for h in rows['Hosts'] if {'Key': 'RunnerPool', 'Value': pool} in h['Tags']
+             and (h['State'] not in RELEASED or lease and h.get('ClientToken') == lease['Token'])]
+    if rows.get('NextToken') or len(hosts) > 1:
+        raise ValueError('ambiguous Mac pool')
+    if not hosts:
+        return None
+    host, = hosts
+    if (not lease or host.get('ClientToken') != lease['Token']
+            or host['HostId'] != lease.get('Host', host['HostId'])
+            or host['OwnerId'] != os.environ['ACCOUNT'] or host['AutoPlacement'] != 'off'
+            or host['AvailabilityZone'] != os.environ['ZONE']
+            or host['HostProperties']['InstanceType'] != os.environ['SIZE']):
+        raise ValueError('unexpected Dedicated Host')
+    return host
+
+
+def worker_token(lease):
+    return ('retry-' if lease.get('Retry') else 'worker-') + lease['Token']
+
+
+def forget_released(table, lease):
+    # A concurrent, reviewed removal must keep the allocation gate closed.
+    if not lease.get('Removing'):
+        table.delete_item(Key={'Pool': lease['Pool']},
+                          ConditionExpression='#token = :token AND attribute_not_exists(#removing)',
+                          ExpressionAttributeNames={'#token': 'Token', '#removing': 'Removing'},
+                          ExpressionAttributeValues={':token': lease['Token']})
+
+
+def worker_on(ec2, pool, host, lease):
+    rows = ec2.describe_instances(Filters=[
+        {'Name': 'tag:RunnerPool', 'Values': [pool]},
+        {'Name': 'instance-state-name', 'Values': ['pending', 'running', 'stopping', 'stopped', 'shutting-down']}])
+    workers = [i for r in rows['Reservations'] for i in r['Instances']]
+    if rows.get('NextToken') or len(workers) > 1:
+        raise ValueError('ambiguous Mac worker')
+    if not workers:
+        return None
+    worker, = workers
+    if (worker['Placement'].get('HostId') != host['HostId'] or worker['Placement']['Tenancy'] != 'host'
+            or worker['InstanceId'] != lease.get('Instance', worker['InstanceId'])
+            or worker.get('ClientToken') != worker_token(lease)
+            or worker['InstanceType'] != os.environ['SIZE'] or worker['SubnetId'] != os.environ['SUBNET']
+            or worker['ImageId'] != os.environ['AMI']
+            or worker['IamInstanceProfile']['Arn'] != os.environ['PROFILE']
+            or {g['GroupId'] for g in worker['SecurityGroups']} != {os.environ['GROUP']}):
+        raise ValueError('unexpected Mac worker')
+    return worker
+
+
+def connected(ssm, worker):
+    # A successful PutParameter is not proof that the Session Manager agent
+    # is online. Never hand out the SSH key for an unreachable worker.
+    target = worker['InstanceId']
+    try:
+        status = ssm.get_connection_status(Target=target)
+    except ClientError as exc:
+        if exc.response['Error']['Code'] in ('TargetNotConnected', 'InvalidInstanceId'):
+            return False
+        raise
+    return status.get('Target') == target and status.get('Status') == 'connected'
+
+
+def ready_key(ssm, pool, worker):
+    try:
+        ready = ssm.get_parameter(Name='/' + pool + '/ready')['Parameter']
+    except ClientError as exc:
+        if exc.response['Error']['Code'] == 'ParameterNotFound':
+            return None
+        raise
+    fields = ready['Value'].split()
+    # Never admit a bootstrap reporting after the failed-boot cleanup window.
+    age = (ready['LastModifiedDate'] - worker['LaunchTime']).total_seconds()
+    if (0 <= age < BOOT_LIMIT and len(fields) == 3 and fields[:2] == [worker['InstanceId'], 'ssh-ed25519']
+            and re.fullmatch('[A-Za-z0-9+/]{68}', fields[2])):
+        return ' '.join(fields[1:])
+
+
+def allocate(ec2, table, pool, event):
+    # Write before issuing the one billable mutation. A lost response, a
+    # suspended controller or an eventually consistent EC2 read cannot bill
+    # a second host. Only the scheduled reconciler clears a successful lease.
+    token = str(uuid.uuid4())
+    key = {'Pool': pool}
+    lease = dict(key, Token=token, Created=int(time.time()))
+    # POOL is a DynamoDB reserved word, including in condition expressions.
+    table.put_item(Item=lease, ConditionExpression='attribute_not_exists(#pool)',
+                   ExpressionAttributeNames={'#pool': 'Pool'})
+    now = int(time.time())
+    if not eligible(event, now) or event['deadline'] - now < 1200:
+        table.delete_item(Key=key)
+        return {'state': 'stale'}
+    try:
+        hosts = ec2.allocate_hosts(InstanceType=os.environ['SIZE'], AvailabilityZone=os.environ['ZONE'],
+                                   HostMaintenance='off', HostRecovery='off',
+                                   AutoPlacement='off', Quantity=1, ClientToken=token,
+                                   TagSpecifications=[{'ResourceType': 'dedicated-host', 'Tags': [
+                                       {'Key': 'RunnerPool', 'Value': pool}, {'Key': 'Project', 'Value': 't-runners'}]}])
+    except ClientError as exc:
+        # An ambiguous service/transport error must keep the lease.
+        code = exc.response['Error']['Code']
+        if code in REFUSALS:
+            table.delete_item(Key=key)
+            return {'state': 'refused', 'code': code}
+        raise
+    host, = hosts['HostIds']
+    table.put_item(Item=dict(lease, Host=host))
+    return {'state': 'allocating', 'dedicatedHost': host}
+
+
+def handler(event, context):
+    pool = os.environ['POOL']
+    sweep = event == {'action': 'sweep'}
+    test = not sweep and event != {'action': 'status'}
+    if test and not eligible(event, int(time.time())):
+        return {'state': 'no-eligible-test'}
+    # A delayed SDK retry must not create capacity after demand expires.
+    ec2 = boto3.client('ec2', config=Config(retries={'total_max_attempts': 1}))
+    table = boto3.resource('dynamodb').Table(os.environ['LEASES'])
+    key = {'Pool': pool}
+    lease = table.get_item(Key=key, ConsistentRead=True).get('Item', {})
+    result = dict(pool=pool, config=os.environ['CONFIG'])
+    if lease.get('Removing') and not (sweep and lease.get('Token')):
+        return dict(result, state='removing')
+    if not lease and not test:
+        return dict(result, state='absent')
+    host = owned_host(ec2, pool, lease)
+    if not lease:
+        if event['dedicatedHost']:
+            # An observed host disappeared between status and launch. This
+            # request never authorized paying for another one.
+            return dict(result, state='retiring')
+        return dict(result, **allocate(ec2, table, pool, event))
+    if not host:
+        # Never expire an ambiguous allocation by time alone. If EC2 later
+        # reports it, the sweep will still reconcile and release the host.
+        if time.time() - int(lease['Created']) > 300:
+            return dict(result, state='unconfirmed')
+        return dict(result, state='allocating')
+    host_id = host['HostId']
+    result['dedicatedHost'] = host_id
+    if host['State'] in RELEASED:
+        if sweep:
+            forget_released(table, lease)
+        return dict(result, state='retiring')
+
+    worker = worker_on(ec2, pool, host, lease)
+    now = int(time.time())
+    if worker:
+        state = worker['State']['Name']
+        result['instance'] = worker['InstanceId']
+        if state == 'running' and not lease.get('Retiring'):
+            ssm = boto3.client('ssm')
+            if lease.get('Ready'):
+                if not sweep and connected(ssm, worker):
+                    return dict(result, state='running', hostKey=lease['Ready'])
+                return dict(result, state='running')
+            public = ready_key(ssm, pool, worker)
+            if public and connected(ssm, worker):
+                # Before the first upload, durably pin the verified key. A
+                # missing or overwritten SSM parameter must never make the
+                # sweeper terminate an admitted (possibly busy) runner.
+                if not test or (event['dedicatedHost'], event['instance']) != (host_id, worker['InstanceId']):
+                    return dict(result, state='running', pinRequired=True)
+                if not eligible(event, int(time.time())):
+                    return {'state': 'stale'}
+                table.put_item(Item=dict(lease, Host=host_id, Instance=worker['InstanceId'], Ready=public))
+                return dict(result, state='running', hostKey=public)
+        if not lease.get('Retiring') and state in ('pending', 'running') and now - worker['LaunchTime'].timestamp() < BOOT_LIMIT:
+            return dict(result, state=state)
+        # Healthy workers close admission and shut down after their own idle
+        # check. Never terminate one merely because its allocation is old.
+        if sweep and (state == 'stopped' or not lease.get('Ready') and state in ('running', 'pending')):
+            # Remember our termination intent before a possibly lost reply.
+            # An empty EC2 read alone is not evidence of a failed launch.
+            if not lease.get('Retiring'):
+                table.put_item(Item=dict(lease, Host=host_id, Instance=worker['InstanceId'], Retiring=True))
+            ec2.terminate_instances(InstanceIds=[worker['InstanceId']])
+        return dict(result, state='retiring')
+
+    if now - host['AllocationTime'].timestamp() >= DAY:
+        if sweep and host['State'] == 'available' and not host['Instances']:
+            response = ec2.release_hosts(HostIds=[host_id])
+            if response['Successful'] == [host_id] and not response.get('Unsuccessful'):
+                forget_released(table, lease)
+        return dict(result, state='retiring')
+    if host['State'] != 'available' or host['Instances']:
+        return dict(result, state='allocating')
+    if lease.get('Retiring'):
+        if lease.get('Retry'):
+            return dict(result, state='refused', code='BootAttemptsExhausted')
+        # One more boot on this same paid host, only after a known termination,
+        # completed scrub, and a fresh job. Never recycle a pinned SSH identity.
+        if not test or event['dedicatedHost'] != host_id or event['instance']:
+            return dict(result, state='allocated')
+        lease = dict(key, Token=lease['Token'], Created=lease['Created'], Host=host_id, Retry=True)
+        table.put_item(Item=lease)
+    elif lease.get('Instance'):
+        return dict(result, state='allocating')
+    if not test or event['dedicatedHost'] != host_id or event['instance']:
+        return dict(result, state='allocated')
+    if not eligible(event, int(time.time())):
+        return {'state': 'stale'}
+    # The minimum runs from host allocation, not instance launch. Use a
+    # deterministic tag so a lost launch response retains the same parameters.
+    release_after = str(int(host['AllocationTime'].timestamp()) + DAY)
+    tags = [{'Key': 'RunnerPool', 'Value': pool}, {'Key': 'Project', 'Value': 't-runners'},
+            {'Key': 'RunnerReleaseAfter', 'Value': release_after}]
+    try:
+        created = ec2.run_instances(MinCount=1, MaxCount=1, ClientToken=worker_token(lease),
+                                    TagSpecifications=[{'ResourceType': 'instance', 'Tags': tags}],
+                                    Placement={'Tenancy': 'host', 'HostId': host_id, 'Affinity': 'host'},
+                                    LaunchTemplate={'LaunchTemplateId': os.environ['TEMPLATE'],
+                                                    'Version': os.environ['REVISION']})
+    except ClientError as exc:
+        code = exc.response['Error']['Code']
+        if code in REFUSALS:
+            return dict(result, state='refused', code=code)
+        raise
+    instance = created['Instances'][0]['InstanceId']
+    table.put_item(Item=dict(lease, Host=host_id, Instance=instance))
+    return dict(result, state='pending', instance=instance)

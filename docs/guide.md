@@ -1308,7 +1308,10 @@ Implementation and Review now behave as `auto` without rewriting settings on rea
 Open **t workflow → Default → Tests & pull requests → Before PR → Test runners** to configure
 runners for the workflow you are editing. **t config → Test runners** also lets you
 choose a global default, named workflow, or registered repository. Use runner settings to test current uncommitted work on
-a registered SSH host, an existing EC2 instance, or an on-demand Linux worker.
+a registered SSH host, an existing EC2 instance, or a managed Linux or macOS EC2 worker.
+In **On-demand EC2 → Instance size**, Mac types use a Dedicated Host with a
+24-hour minimum. Enable Mac overflow per repository and select `--os macos`
+to try the two SSH Macs before the managed Mac.
 One immutable snapshot serves every target; source files need no commit or push.
 Start in your registered repository and replace `api` with its alias:
 

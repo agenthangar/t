@@ -29,6 +29,9 @@ KEY = 'ssh-ed25519 ' + 'A' * 68
 INSTANCE = 'i-' + '1' * 17
 EC2 = dict(**IDENTITY, size='m7i.4xlarge', idle=10, os='linux', arch='x64', config='d' * 64,
            provider='ec2', capabilities=['tests'])
+MAC = dict(EC2, os='macos', arch='arm64', profile='t-runners-mac-' + REGION,
+           role='t-runners-operator-mac-' + REGION, pool='t-runners-mac-' + 'a' * 16,
+           size='mac-m4.metal', queue_timeout_seconds=1800)
 
 
 def module(name):
@@ -52,6 +55,8 @@ case "$*" in
   *"sts get-caller-identity") echo '{"Account":"000000000000"}' ;;
   *"cloudformation describe-stacks --stack-name t-runners-access")
     echo "Stack with id t-runners-access does not exist" >&2; exit 1 ;;
+  *"cloudformation describe-stacks --stack-name t-runners-mac-access")
+    echo "Stack with id t-runners-mac-access does not exist" >&2; exit 1 ;;
   *) exit 2 ;;
 esac
 ''')
@@ -61,6 +66,7 @@ esac
         script.chmod(0o700)
     command = [sys.executable, str(ROOT / 'bin/t'), 'runners']
     actions = [('Test runner setup', b'jj\r'), ('On-demand EC2', b'\r'),
+               ('Create AWS access', b'njjj\r'), ('Instance size', b'jj\r\r'),
                ('Create AWS access', b'nq'), ('Test runner setup', b'k\r'),
                ('Existing EC2 instance', b'\r\rjjj\r'), ('Review settings', b'\r')]
     code, output = run_terminal([*command, 'setup', '--tool', 'opencode'], env, tmp_path, size, actions)
@@ -69,7 +75,8 @@ esac
     prefix = '--no-cli-pager --profile demo --region eu-west-1 --output json '
     assert set(calls) == {'configure list-profiles', 'configure get region --profile demo',
                           prefix + 'sts get-caller-identity',
-                          prefix + 'cloudformation describe-stacks --stack-name t-runners-access'}
+                          prefix + 'cloudformation describe-stacks --stack-name t-runners-access',
+                          prefix + 'cloudformation describe-stacks --stack-name t-runners-mac-access'}
     assert not (home / '.aws').exists()
     result = subprocess.check_output([*command, 'list', '--tool', 'opencode', '--json'], env=env, cwd=tmp_path)
     runners = json.loads(result)['runners']
@@ -517,6 +524,8 @@ def test_route_save_preserves_assignments_timing_and_host_sync(workflow, tmp_pat
     settings = dict(w.RUNNER_DEFAULT, default_targets=['studio'], placement=['studio', 'mini', 'ec2'],
                     targets=dict(studio=dict(provider='ssh', host='a', os='macos', arch='arm64', capabilities=[]),
                                  mini=dict(provider='ssh', host='b', os='macos', arch='arm64', capabilities=[]), ec2=EC2))
+    settings['targets']['ec2-mac'] = MAC
+    settings['placement'].append('ec2-mac')
     edited = original
     for tool in ('codex', 'opencode'):
         selected = w.set_runners(w.tool_document(edited, tool), settings, repo)
@@ -526,12 +535,12 @@ def test_route_save_preserves_assignments_timing_and_host_sync(workflow, tmp_pat
     assert saved == before and [w.snapshot(path) for path in w.native_paths()] == native
     assert loaded == edited and loaded['repositories'] == original['repositories']
     assert w.runner_routes_path().stat().st_mode & 0o777 == 0o600
-    assert 'runner_routes' not in json.loads(saved[0]) and POOL not in saved[0]
+    assert 'runner_routes' not in json.loads(saved[0]) and POOL not in saved[0] and MAC['pool'] not in saved[0]
     sync = w.propagation()
     intent = sync['desired'](original, loaded)
     assert not intent['scopes'] and sync['current'](intent)
     payload, missing = sync['portable'](loaded, [repo, sync['scope_key']('opencode', repo)], {repo: 'example/repo'})
-    assert not missing and POOL not in json.dumps(payload)
+    assert not missing and POOL not in json.dumps(payload) and MAC['pool'] not in json.dumps(payload)
     for tool in ('codex', 'opencode'):
         ctx = w.resolve_context(loaded, tool=tool, common_dir=common)
         assert ctx['repository'] == repo and ctx['workflow']['runners'] == settings
@@ -685,8 +694,9 @@ def test_ready_worker_yields_to_recovered_mac_without_replaying(tmp_path):
     assert receipt['placement']['capacity']['mini']['eligible']
 
 
-@pytest.mark.parametrize('boundary', ['ready', 'revoked', 'cancelled', 'tampered'])
-def test_managed_snapshot_checks_the_upload_boundary(tmp_path, monkeypatch, boundary):
+@pytest.mark.parametrize('boundary', ['ready', 'revoked', 'cancelled', 'tampered', 'wrong-platform'])
+@pytest.mark.parametrize('spec', [EC2, MAC], ids=['linux', 'macos'])
+def test_managed_snapshot_checks_the_upload_boundary(tmp_path, monkeypatch, boundary, spec):
     """Real snapshot, placement, pinned transport and receipt; no AWS or SSH."""
     repo = tmp_path / 'repo'
     repo.mkdir()
@@ -705,15 +715,18 @@ def test_managed_snapshot_checks_the_upload_boundary(tmp_path, monkeypatch, boun
     requests, transfers, sessions = [], [], []
 
     def cli(profile, region, *args):
-        assert (profile, region) == ('t-runners', REGION)
+        assert (profile, region) == (spec['profile'], REGION)
         if args == ('sts', 'get-caller-identity'):
-            return dict(Account=IDENTITY['account'], Arn='arn:aws:sts::000000000000:assumed-role/t-runners-operator/test')
+            return dict(Account=IDENTITY['account'], Arn=f"arn:aws:sts::000000000000:assumed-role/{spec['role']}/test")
         assert args[:2] == ('lambda', 'invoke')
+        assert args[3].endswith(':' + (aws['MAC_FUNCTION'] if spec is MAC else aws['FUNCTION']))
         payload = json.loads(args[args.index('--payload') + 1])
         requests.append(payload['action'])
         assert 'command' not in payload
-        state = ['stopped', 'pending', 'running'][len(requests) - 1]
-        result = dict(pool=POOL, state=state, config=EC2['config'], instance=INSTANCE)
+        state = ['allocated' if spec is MAC else 'stopped', 'pending', 'running'][len(requests) - 1]
+        result = dict(pool=spec['pool'], state=state, config=spec['config'], instance=INSTANCE)
+        if spec is MAC:
+            result['dedicatedHost'] = 'h-' + '3' * 17
         if state == 'running':
             result['hostKey'] = KEY
         args[-1].write_text(json.dumps(result))
@@ -742,21 +755,28 @@ def test_managed_snapshot_checks_the_upload_boundary(tmp_path, monkeypatch, boun
                 (directory / 'cancel.requested').touch()
             if boundary == 'tampered':
                 (directory / 'snapshot.tar').write_bytes(b'changed')
-            return 'Linux\nx86_64\n'
+            return 'Darwin\narm64\n' if (spec is MAC) != (boundary == 'wrong-platform') else 'Linux\nx86_64\n'
         return 'result.json\n' if 'python3 -c' in command else ''
 
     monkeypatch.setitem(aws['invoke'].__globals__, 'cli', cli)
     monkeypatch.setitem(globals_, '_run', transport)
     targets = {key: dict(provider='ssh', host=key, os='macos', arch='arm64') for key in ('studio', 'mini')}
-    targets['ec2'] = EC2.copy()
+    targets['ec2'] = spec.copy()
     config = dict(placement=list(targets), targets=targets, default_targets=['studio'])
-    receipt = runner['start'](repo, config, ['python3', '-m', 'pytest'], os_filter='linux', authorize=authorize)
+    receipt = runner['start'](repo, config, ['python3', '-m', 'pytest'], os_filter=spec['os'], authorize=authorize,
+                              targets=['ec2'] if spec is MAC else None)
     assert requests == ['status', 'test', 'status']
     target = receipt['targets']['ec2']
+    if spec is MAC:
+        assert receipt['queue_timeout'] == 1800
+    if boundary == 'wrong-platform':
+        assert not transfers and not target.get('dispatched') and not target.get('resource_created')
+        assert 'OS/architecture' in target['error']
+        return
     assert target.get('cleaned') and sessions[-1].startswith('zsh -lic ') and 'rm -rf' in sessions[-1]
     if boundary == 'ready':
         assert receipt['status'] == 'succeeded' and len(transfers) == 2
-        assert receipt['placement']['reason'] == 'linux-required'
+        assert receipt['placement']['reason'] == spec['os'] + '-required'
         assert sum('nohup' in command for command in sessions) == 1
     else:
         assert not transfers and not target.get('dispatched')
