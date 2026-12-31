@@ -16511,10 +16511,11 @@ def build_parser():
         epilog='EXAMPLES\n  t models\n  t config models list --json')
     model_actions = models.add_subparsers(dest='models_action')
     def add_watch(parent, family, description):
+        paging = ' Use Page Up/Down for more sessions.' if family == 'session' else ''
         leaf = parent.add_parser('watch', help=description,
             description=description + '. Read-only. No repository argument or picker. '
                         'Use arrows or j/k to select, Enter for details, Esc to return and q to close. '
-                        'Resize the terminal to reflow the view. Redirect for a single snapshot.',
+                        'Resize the terminal to reflow the view. Redirect for a single snapshot.' + paging,
             epilog=f'EXAMPLES\n  t {family} watch\n  t {family} watch > snapshot.txt')
         leaf.set_defaults(dashboard=family)
         return leaf

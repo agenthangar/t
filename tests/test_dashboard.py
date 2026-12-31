@@ -96,6 +96,10 @@ def test_session_watch_keeps_verified_launch_title(t_mod, monkeypatch, tmp_path)
     (names / (sid+'.json')).write_text(json.dumps(dict(agent='opencode', cwd=cwd, title=title)))
     rows, _ = dashboard['snapshot'](cfg, args, api, {})
     assert rows[0]['work'] == title and 'PRIVATE' not in str(rows)
+    with sqlite3.connect(tmp_path / 'opencode/opencode.db') as db:
+        db.execute("UPDATE session_v2 SET title='Review the rollout'")
+    rows, _ = dashboard['snapshot'](cfg, args, api, {})
+    assert rows[0]['work'] == 'Review the rollout'
 
 
 def test_session_watch_live_reply_phase_and_measured_usage(t_mod):
@@ -342,6 +346,17 @@ def test_session_watch_mixed_waits_keep_worker_and_other_identity(t_mod):
     item.update(state='waiting: dependencies', action='Waiting for PR #32 checks · org/project · aaaaaaa',
                 action_seconds=1)
     assert any('PR #32' in line and 'for 00:01' in line for line in screen(view, 32, 20).splitlines())
+
+
+def test_session_watch_keeps_wait_references_at_wide_sizes(t_mod):
+    item = watch['row']('s', 'demo-1', 'idle', 'Review', 7)
+    ids = ('aaaaaaaa', 'bbbbbbbb', 'cccccccc', 'dddddddd')
+    waits = [f'Pregenerate packaging smoke receipts · Studio · {ref}' for ref in ids[:3]]
+    waits.append('Worker result · '+ids[3])
+    item.update(totals={'Dependencies': 7000}, waits=Counter({' + '.join(waits): 7000}))
+    view = dashboard['View']('session', vars(t_mod), False)
+    view.update([item], time.time())
+    assert any(all(ref in line for ref in ids) for line in screen(view, 184, 59).splitlines())
 
 
 @pytest.mark.parametrize('commands,subjects', [
@@ -692,14 +707,18 @@ def test_parallel_wait_excludes_work_and_counts_shared_intervals_once():
 
 
 def test_busy_model_explains_request_evidence_without_lending_usage(t_mod):
-    model = dict(id='nano-128k', state='loaded', running=1, queued=0, tokens_per_second=24.3)
+    model = dict(id='nano-128k', state='loaded', running=1, queued=0)
     host = dict(name='Studio', models=[model], tasks=[])
     v = dashboard['View']('models', vars(t_mod), False)
     def render():
         v.update(list(watch['model_rows']([host])), time.time())
         return screen(v, 97, 37)
     anonymous = render()
-    assert 'Generating tokens' in anonymous and 'No matching session' in anonymous
+    assert 'Processing inference' in anonymous and 'No matching session' in anonymous and 'Sampling…' in anonymous
+    model.update(decodes_per_second=61.3)
+    text = render()
+    assert 'Decode activity' in text and '61.3 calls/s' in text and 'tok/s' not in text
+    model.update(last_server_rate=24.3)
     for i in range(2):
         host['tasks'].append(dict(active=True, workspace='demo-1', session=f'child{i}', model='nano-128k',
                                   title=f'Scheduler review {i}', phase='activity unconfirmed', variant='max',
@@ -710,6 +729,10 @@ def test_busy_model_explains_request_evidence_without_lending_usage(t_mod):
         assert ('Possible match' if i == 0 else '2 possible sessions') in text
         assert 'Server in' in text and '24.3 tok/s' in text and '88.1' not in text and 'Turn ' not in text
     host['tasks'].pop()
+    model.update(running=0)
+    text = render()
+    assert 'Scheduler review 0' in text and 'Model ready · no active request' in text and 'Server in' in text
+    model.update(running=1)
     host['tasks'][0].update(confirmed=True, phase='generating')
     text = render()
     assert 'Generating response #9 for 00:18' in text and 'Last tool · Read queue.py' in text
@@ -1137,6 +1160,26 @@ def test_resize_keeps_latest_result_on_a_busy_runner(t_mod):
             assert 'UNCONFIRMED' in text and 'abcd1234' in text and '✓' in text, (width, height)
 
 
+def test_recent_runner_results_keep_receipt_metadata_together(t_mod):
+    now = time.time()
+    job = watch['Job']('studio', '12345678', 'demo-7 · Selected tests', 'succeeded',
+                       now-75, now, {}, 19, now+300, ('ssh', 'host'), scope='4 files', total=30)
+    smoke = job._replace(id='abc12345', label='demo-8 · Pre-push smoke suite', scope='', execute=152, total=165)
+    final = job._replace(id='33333333', label='demo-9 · Selected tests', scope='3 files')
+    item = watch['row']('studio', 'Studio', 'idle', '')
+    item.update(recent=[job, smoke, final], evidence={j.id: ('', '39 passed') for j in (job, smoke, final)})
+    view = dashboard['View']('runners', vars(t_mod), False)
+    view.update([item], now)
+    lines = screen(view, 144, 80).splitlines()
+    middle = next(i for i, line in enumerate(lines) if 'demo-8 · Pre-push smoke suite' in line)
+    assert '4 files' in lines[middle-3] and '12345678' in lines[middle-2]
+    assert not lines[middle-1].strip()
+    assert 'abc12345' in lines[middle+1] and not lines[middle+2].strip()
+    assert 'demo-9' in lines[middle+3] and '33333333' in lines[middle+5]
+    compact = screen(view, 80, 24)
+    assert '12345678' in compact and '39 passed' in compact
+
+
 def test_runner_receipts_match_destination_and_keep_host_queue(t_mod, monkeypatch, tmp_path):
     monkeypatch.delenv('T_RUNNERS_OFFLINE', raising=False)
     runner = runpy.run_path(str(ROOT / 't_runners.py'))
@@ -1400,6 +1443,30 @@ def test_watch_expands_with_wide_terminal(t_mod, family, last_column):
     assert '› demo-2' in screen(view, 184, 59)
 
 
+def test_watch_session_pages_follow_selection_through_resize(t_mod):
+    view = dashboard['View']('session', vars(t_mod), False)
+    rows = [watch['row'](i, f'demo-{i}', 'idle', f'Review task {i}', 12) for i in range(1, 27)]
+    view.update(rows, time.time())
+    wide = screen(view, 144, 80)
+    assert '1–20 of 26' in wide and 'PgUp/PgDn' in wide
+    assert 'demo-20 ' in wide and 'demo-21 ' not in wide
+    view.key('pagedown', 80)
+    assert '21–26 of 26' in screen(view, 144, 80) and '› demo-21 ' in screen(view, 144, 80)
+    view.key('enter', 80)
+    assert 'Review task 21' in screen(view, 44, 20)
+    view.key('esc', 20)
+    assert '› demo-21 ' in screen(view, 44, 20)
+    view.key('pagedown', 20)
+    assert '› demo-23 ' in screen(view, 44, 20)
+    view.key('pageup', 20)
+    assert '› demo-21 ' in screen(view, 144, 80)
+    view.update(list(reversed(rows)), time.time())
+    assert '› demo-21 ' in screen(view, 144, 80)
+    view.update(rows[-6:], time.time())
+    assert 'of 26' not in screen(view, 144, 80) and 'PgUp/PgDn' not in screen(view, 144, 80)
+    assert not view.key('q', 80)
+
+
 def test_selection_follows_identity(t_mod):
     v = dashboard['View']('session', vars(t_mod), False)
     a, b = [dict(key=k) for k in 'ab']
@@ -1639,7 +1706,7 @@ def test_first_reply_and_completed_actions_identify_each_worker(t_mod, tmp_path)
 def test_two_profiles_have_independent_sessions_and_phase_timers(t_mod, monkeypatch):
     models, tasks = [], []
     for n, name in enumerate(['nano-128k', 'muse-128k']):
-        models.append(dict(id=name, state='loaded', running=1, queued=0, tokens_per_second=25+n))
+        models.append(dict(id=name, state='loaded', running=1, queued=0, last_server_rate=25+n))
         tasks.append(dict(confirmed=True, active=True, title=f'Work {n}', model=name, workspace='same',
                           variant='max', session=f'ses_child{n}', parent_session=f'ses_parent{n}',
                           phase='awaiting first token', elapsed=842, phase_seconds=4, responses=0,
@@ -1722,7 +1789,7 @@ def test_model_positions_and_focus_survive_refresh(t_mod, size):
     if size[1] >= 20:
         assert any('Read queue.py' in line for line in first)
     task.update(responses=1, last_context=1400, input=510, output=900, last_tokens_per_second=31)
-    nano.update(tokens_per_second=46.9)
+    nano.update(last_server_rate=46.9)
     both = refresh()
     assert positions(first) == positions(both) and any('46.9 tok/s' in line for line in both)
     muse.update(state='loaded', running=1, queued=0)
@@ -1796,19 +1863,35 @@ def test_device_probe_reports_host_not_renderer_usage(gpu, expected, monkeypatch
     assert result['cpu_percent'] == 25 and result['cpu'] == 100 and result['swap_gib'] == 0.5
 
 
-def test_live_rate_is_from_output_tokens_not_decode_calls(monkeypatch):
+def test_model_rate_uses_server_generation_time_not_polling_time(monkeypatch):
     cache = {}
-    at = iter([10, 12, 14, 16])
+    at = iter([10, 12, 14, 16, 18])
     monkeypatch.setitem(activity['metrics'].__globals__, 'time', SimpleNamespace(monotonic=lambda: next(at)))
-    def sample(tokens, calls):
-        return activity['metrics']('llamacpp:requests_processing 1\nllamacpp:requests_deferred 0\n'
-                                   f'llamacpp:tokens_predicted_total {tokens}\nllamacpp:n_decode_total {calls}',
-                                   'muse', cache)
-    assert 'tokens_per_second' not in sample(100, 100)
-    second = sample(130, 110)
-    assert second['tokens_per_second'] == 15 and second['decodes_per_second'] == 5
-    assert 'tokens_per_second' not in sample(130, 120)
-    assert 'tokens_per_second' not in sample(1, 1)
+    def sample(tokens, seconds, calls, running=1):
+        return activity['metrics'](f'llamacpp:requests_processing {running}\nllamacpp:requests_deferred 0\n'
+                                   f'llamacpp:tokens_predicted_total {tokens}\nllamacpp:n_decode_total {calls}\n'
+                                   f'llamacpp:tokens_predicted_seconds_total {seconds}',
+                                    'muse', cache)
+    assert 'last_server_rate' not in sample(100, 5, 100)
+    second = sample(100, 5, 110)
+    assert second['decodes_per_second'] == 5 and 'last_server_rate' not in second
+    assert sample(550, 20, 120)['last_server_rate'] == 30
+    idle = sample(550, 20, 120, running=0)
+    assert idle['last_server_rate'] == 30 and 'decodes_per_second' not in idle
+    assert 'last_server_rate' not in sample(1, 1, 1)
+
+
+def test_model_watch_retains_partial_session_evidence(tmp_path, monkeypatch):
+    monkeypatch.setenv('XDG_DATA_HOME', str(tmp_path))
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path))
+    (tmp_path/'opencode').mkdir()
+    (tmp_path/'opencode/opencode.db').touch()
+    def tasks(*_):
+        yield dict(active=True, provider='studio', model='nano-128k', updated=8)
+        raise sqlite3.OperationalError('interrupted')
+    monkeypatch.setitem(activity['recent'].__globals__, 'tasks', tasks)
+    task, = activity['recent'](['studio'], 10)
+    assert task['active'] and task['partial_scan'] and task['model'] == 'nano-128k'
 
 
 def test_activity_summaries_omit_sensitive_or_ambiguous_input():
@@ -1819,6 +1902,35 @@ def test_activity_summaries_omit_sensitive_or_ambiguous_input():
     assert summarize('read', 'completed', None, None, '/private/demo/lib/action.py') == 'Read action.py'
     assert summarize('shell', 'completed', 0, 'rg "do not show this" .', None) == 'Searched files'
     assert 'secret' not in summarize('read', 'completed', None, None, '/demo/secrets.md')
+
+
+def test_session_activity_names_files_from_patch_metadata_without_diff(t_mod):
+    with sqlite3.connect(':memory:') as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,time_busy,time_idle);
+            INSERT INTO session_v2 VALUES('s','/work',1000,11000);
+            CREATE TABLE session_message(session_id,type,time_created,seq,data);
+            CREATE TABLE session_part(session_id,type,time_created,data);
+        """)
+        tools = [
+            dict(name='patch', state=dict(status='completed', input=dict(patchText='PRIVATE PATCH'),
+                 metadata=dict(files=[dict(file='/work/libexec/dashboard.py', patch='PRIVATE DIFF'),
+                                      dict(file='/work/docs/guide.md'), dict(file='/home/example/.ssh/config.json')]))),
+            dict(name='patch', state=dict(status='completed', input=dict(patchText='*** Update File: unverified.py'))),
+            dict(name='edit', state=dict(status='completed', input=dict(filePath='/work/tests/test_dashboard.py'))),
+        ]
+        for i, tool in enumerate(tools, 2):
+            tool['time'] = dict(ran=i*1000, completed=i*1000+500)
+            db.execute("INSERT INTO session_part VALUES('s','tool',?,?)", (i*1000, json.dumps(tool)))
+        item = watch['row']('s', 'demo-1', '', 'Verify dashboard')
+        state, seconds, totals, _, events, _ = watch['timing'](db, 's', '/work', 12, turn=item)
+    item.update(state=state, seconds=seconds, totals=totals, events=events)
+    view = dashboard['View']('session', vars(t_mod), False)
+    view.update([item], time.time())
+    text = screen(view, 144, 80)
+    assert 'Edited dashboard.py, guide.md +1 more' in text and 'Edited test_dashboard.py' in text
+    assert any(line.endswith('Edited files') for line in text.splitlines())
+    assert not any(word in text for word in ('PRIVATE', '/work/', '.ssh', 'config.json', 'unverified.py'))
 
 
 @pytest.mark.parametrize('local_only', ['T_RUNNERS_OFFLINE', 'T_REMOTE_QUERY_LOCAL'])
@@ -1849,6 +1961,8 @@ def test_activity_offline_sleep_and_ambiguity(tmp_path, monkeypatch, local_only)
     assert all(t['phase'] == 'activity unconfirmed' for t in host['tasks'])
     monkeypatch.setitem(g, 'recent', lambda *_: [task.copy()])
     assert activity['snapshot']({})[0]['tasks'][0]['confirmed']
+    monkeypatch.setitem(g, 'recent', lambda *_: [dict(task, partial_scan=True)])
+    assert not activity['snapshot']({})[0]['tasks'][0]['confirmed']
 
 
 def test_remote_observations_use_login_shell_and_preserve_arguments(monkeypatch):

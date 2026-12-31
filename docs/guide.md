@@ -2044,7 +2044,8 @@ Run `t models watch` for configured inference hosts, `t runners watch` for
 test capacity and receipts, or `t session watch` for local agent activity.
 Use ↑/↓ or j/k to select, Enter for details, Esc to return and q to close.
 Resize the terminal to see more of a long name or task. The table and open
-details adjust automatically and keep your selection.
+details adjust automatically and keep your selection. When the session table
+shows a range, use Page Up/Down to see the next or previous page.
 Redirect output for one plain-text snapshot. These views never start a job,
 load a model or provision a host.
 
@@ -2086,12 +2087,14 @@ session on the named model. Without a matching session, **Server in** and
 **Server out** are the model server's own counters.
 **Reply context** measures the last completed reply against that model's
 context window. Enter shows its input, cache and output token counts. It is
-not a progress estimate. **Last reply** is the output speed for that reply;
-**Model rate** is a change in the server's output counter between samples.
-Decode calls are server activity, not tokens. **Inferred match** means one
-recent session matches the provider, profile and request activity. **Possible
-match** shows a candidate's last operation separately from the server's
-counters. Neither proves that the session owns the request.
+not a progress estimate. **Last reply** is the output speed for that reply.
+**Last server rate** measures completed output against the server's reported
+generation time. During a request, **Decode activity** can show calls per
+second while an output measurement is pending. Decode calls are server
+activity, not tokens. **Inferred match** means one observed session matches
+the provider, profile and request activity. **Possible match** shows a
+candidate's operation separately from the server's counters. Neither proves
+that the session owns the request.
 
 **Recent activity** covers the selected Mac, including work on other profiles.
 Each row names a session, its task and the latest observed action. The overview
@@ -2100,8 +2103,9 @@ a live session. **#1**, **#2** and so on distinguish workers sharing a slot
 on that host for the life of this watch. Enter shows full IDs and the timeline.
 First replies appear as soon as a request or first token is observed. A
 successful completion keeps the last observed operation from that turn visible.
-Activity names recognized operations and source files without printing command
-lines, search terms or output. Available memory includes inactive and
+Activity names recognized operations and safe file basenames, including
+files recorded by a patch, without printing commands, search terms or output.
+Available memory includes inactive and
 speculative pages.
 
 Runner slots are weighted. Queue counts come from the host when available;

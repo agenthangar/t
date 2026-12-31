@@ -214,13 +214,18 @@ class View:
         if key in ('enter', 'esc') and self.rows:
             self.detail, self.scroll = not self.detail, 0
             self.follow_job = self.rows[self.index].get('placement_job') if self.detail else None
-        step = max(1, height//2)
+        step = self.session_page_size(height) if self.family == 'session' and not self.detail else max(1, height//2)
         delta = {'up': -1, 'k': -1, 'down': 1, 'j': 1, 'pageup': -step, 'pagedown': step}.get(key, 0)
         if self.detail:
             self.scroll = max(0, self.scroll+delta)
         elif self.rows:
             self.index = min(len(self.rows)-1, max(0, self.index+delta))
         return True
+
+    @staticmethod
+    def session_page_size(height):
+        """Leave room for the selected session and its main activity groups."""
+        return max(1, min(20, height//3, height-18))
 
     def paint(self, role, text):
         return self.colors[role] + text + self.colors['reset']
@@ -260,6 +265,8 @@ class View:
         if self.family == 'models':
             start = max(0, self.index-count+1, min(self.table_start, self.index, len(self.rows)-count))
             self.table_start = start
+        elif self.family == 'session':
+            start = self.index//count*count
         for i in [-1, *range(start, min(start+count, len(self.rows)))]:
             chosen = i == self.index
             lead = self.paint('heading', '› ') if chosen else '  '
@@ -330,17 +337,23 @@ class View:
     def model_usage(self, r, w, short=False):
         task = r.get('task') or {}
         model = r.get('profile') or {}
-        rate = model.get('tokens_per_second') if r.get('running') else None
-        label = 'Model rate'
-        if rate is None and task.get('last_tokens_per_second') is not None:
-            label, rate = 'Last reply', task['last_tokens_per_second']
+        if model.get('last_server_rate') is not None:
+            label, speed = 'Last server rate', f"{model['last_server_rate']:g} tok/s"
+        elif task.get('last_tokens_per_second') is not None:
+            label, speed = 'Last reply', f"{task['last_tokens_per_second']:g} tok/s"
+        elif r.get('running') and model.get('decodes_per_second') is not None:
+            label, speed = 'Decode activity', f"{model['decodes_per_second']:g} calls/s"
+        elif r.get('running') or r.get('queued'):
+            label, speed = 'Model rate', 'Sampling…'
+        else:
+            label, speed = 'Model rate', 'Idle' if r['state'] == 'ready' else '—'
         source, scope = (task, 'Session') if task else (model, 'Server')
-        cells = compact(source.get('input')), compact(source.get('output')), f'{rate:g} tok/s' if rate is not None else '—'
+        cells = compact(source.get('input')), compact(source.get('output')), speed
         if short:
             speed = f'{label} {cells[2]}'
             totals = f'{scope} in {cells[0]} · out {cells[1]}'
             if len(speed)+len(totals)+2 > w:
-                yield self.paint('bold', speed)
+                yield self.paint('bold', self.clip(speed, w))
             else:
                 yield self.pair(totals, speed, w, 'action', 'bold')
             return
@@ -507,8 +520,11 @@ class View:
         candidates = r.get('candidates', [])
         work = r['work']
         if candidates:
-            work = ('Possible match · '+candidates[0]['title'] if len(candidates) == 1
-                    else f'Session unconfirmed · {len(candidates)} possible sessions')
+            if r.get('running') or r.get('queued'):
+                work = ('Possible match · '+candidates[0]['title'] if len(candidates) == 1
+                        else f'{len(candidates)} possible sessions')
+            elif r['state'] == 'ready':
+                work = candidates[0]['title'] if len(candidates) == 1 else f'{len(candidates)} active OpenCode sessions'
         if task and task.get('slot') and task.get('session') and room < 10:
             work = self.session_tag(task, w)+' · '+work
         if task.get('active') and task.get('confirmed'):
@@ -566,6 +582,10 @@ class View:
                     stats = 'No request linked to a single session'
             elif model.get('state') in ('loaded', 'sleeping') and not model.get('error'):
                 phase = 'No recent session on this profile'
+                if candidates:
+                    phase = 'Model sleeping' if model['state'] == 'sleeping' else 'Model ready · no active request'
+                if len(candidates) == 1 and candidates[0].get('slot'):
+                    meta = self.session_tag(candidates[0], w)+' · '+meta
             if not stats and model.get('decodes_per_second') is not None:
                 stats = f"Model activity · {model['decodes_per_second']:g} decode calls/s"
         if room >= 10:
@@ -758,9 +778,15 @@ class View:
             return
         wide = w >= 58
         height = 3 if wide and room >= 10 else 2 if room >= 3 else 1
+        jobs = jobs[:(room-1)//height]
+        spaced = height == 3 and room >= len(jobs)*4
+        if not jobs:
+            return
         heading = 'RECENT ACTIVITY · '+r['name'] if wide else 'RECENT'
         yield self.pair(heading, 'Run · Total' if wide else 'Run', w, 'heading', 'hint')
-        for j in jobs[:(room-1)//height]:
+        for i, j in enumerate(jobs):
+            if spaced and i:
+                yield ''
             ok = j.state == 'succeeded'
             role = 'success' if ok else 'warning' if j.state == 'cancelled' else 'error'
             mark = self.paint(role, '✓ ' if ok else '× ')
@@ -792,7 +818,8 @@ class View:
                 delay.append('Queue <1s' if j.queue else 'No queue')
             if height == 3:
                 summary = ' · '.join(filter(None, (title, j.scope)))
-                yield '  '+self.clip(summary or ('No test counts reported' if not result else ''), w-2)
+                if summary or not result:
+                    yield '  '+self.clip(summary or 'No test counts reported', w-2)
                 delay.append(time.strftime('Finished %H:%M:%S' if j.finished else 'Updated %H:%M:%S',
                                            time.localtime(j.finished or j.observed)))
             elif wide and title:
@@ -939,8 +966,14 @@ class View:
                 fmt = activity['number'] if detail else compact
                 inputs, outputs = fmt(g['input']), fmt(g['output'])
                 count = g['replies']
-                usage = (f"{count} completed {'reply' if count == 1 else 'replies'} · {inputs} in · {outputs} out"
-                         if count else 'No completed reply')
+                replies = 'reply' if count == 1 else 'replies'
+                completed = f'{count} completed {replies}' if count else 'No completed reply'
+                usage = completed
+                if count:
+                    tokens = f' · {inputs} in · {outputs} out'
+                    usage += tokens
+                    if not detail and self.width(usage)+2 > w:
+                        usage = f'{count} {replies}'+tokens
                 role = g['role']+(f" #{numbers[g['owner']]}" if g['role'] == 'Worker' else '')
                 if detail:
                     yield from self.wrapped(role+' · '+g['name'], w)
@@ -957,8 +990,10 @@ class View:
                         available = w-self.width(label)-11
                         if self.width(usage) <= available:
                             label += ' · '+usage
-                        elif available >= 10:
-                            label += ' · '+usage.split(' · ')[0]
+                        elif self.width(completed) <= available:
+                            label += ' · '+completed
+                        elif count and self.width(f'{count} {replies}') <= available:
+                            label += f' · {count} {replies}'
                     yield self.pair(label, elapsed, w, 'inference')
                     if not short:
                         yield self.paint('hint', self.clip('  '+usage, w))
@@ -984,6 +1019,8 @@ class View:
                     yield self.paint('hint', self.clip('Shell: '+groups, w))
 
     def wait_label(self, label, space):
+        # pair() normalizes text with the shared 160-character display limit.
+        space = min(space, 160)
         if self.width(label) <= space:
             return label
         jobs = [wait_parts(job) for job in label.split(' + ')]
@@ -1120,7 +1157,8 @@ class View:
                     action = ('Wait · ' if self.width(subject)+7 <= space else 'Wait ')+subject
             yield self.pair(action+source, elapsed, w,
                             'inference' if r['state'] == 'inference' else tone(r['state']))
-            if r['state'] == 'inference' and room >= 12:
+            reported = any(n is not None for n in r.get('reply_tokens', ()))
+            if r['state'] == 'inference' and (room >= 15 or reported and room >= 12):
                 yield from self.reply_usage(r, w)
         elif r['state'].startswith('waiting: '):
             yield self.paint('warning', self.clip(wait_reason(r['state']), w))
@@ -1273,11 +1311,19 @@ class View:
             return [self.clip('q close · enlarge terminal', w+2)]
         title = TITLES[self.family]
         model_table = self.family == 'models' and not self.detail
-        count = min(len(self.rows), max(1, min(5, h-18) if self.family == 'session' else max(2, h//5)))
+        count = min(len(self.rows), max(2, h//5))
+        pages = False
         if model_table:
             count = 3 if h >= 16 else 2
             if len(self.rows) > count:
                 title = (title+' · ' if w >= 36 else 'Models ') + f'{self.index+1}/{len(self.rows)}'
+        if self.family == 'session' and not self.detail:
+            count = self.session_page_size(h)
+            pages = len(self.rows) > count
+            if pages:
+                start = self.index//count*count
+                end = min(start+count, len(self.rows))
+                title += f' · {start+1}–{end} of {len(self.rows)}'
         if self.detail:
             selected = clean(self.rows[self.index]['name'])
             if self.family == 'models' and self.rows[self.index].get('model'):
@@ -1293,9 +1339,11 @@ class View:
         if h >= 16 and (not model_table or h >= 22):
             head.append('')
         noun = {'session': 'Session', 'models': 'Model', 'runners': 'Host'}[self.family]
-        keys = self.key_labels('↑↓ Scroll    Esc Back    q Close' if self.detail else f'↑↓ {noun}    Enter Details    q Close')
+        paging = '    PgUp/PgDn Page' if pages else ''
+        keys = self.key_labels('↑↓ Scroll    Esc Back    q Close' if self.detail else f'↑↓ {noun}{paging}    Enter Details    q Close')
         if self.width(keys) > w:
-            keys = '↑↓ · Esc Back · q Close' if self.detail else '↑↓ · ↩ Details · q Close'
+            keys = ('↑↓ · Esc Back · q Close' if self.detail else
+                    '↑↓ PgUp/Dn ↩ q Close' if pages else '↑↓ · ↩ Details · q Close')
         footer = ['  ' + self.paint('hint', keys)]
         if not self.rows:
             message = 'Retrying…' if self.failed else EMPTY[self.family] if self.at else 'Collecting activity…'

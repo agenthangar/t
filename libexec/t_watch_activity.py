@@ -311,13 +311,11 @@ def model_rows(hosts, seen=None):
             if ((current.get('confirmed') and state in ('running', 'queued')) or
                     (current['phase'].startswith('tool:') and state in ('ready', 'sleeping'))):
                 task = current
-        work = ('Generating tokens · session unconfirmed' if running and model.get('tokens_per_second')
-                else 'Processing inference · session unconfirmed' if running else 'Waiting for inference' if waiting
+        work = ('Processing inference' if running else 'Waiting for inference' if waiting
                 else 'Cannot read inference activity' if host.get('error') or state in ('metrics unknown', 'No reading')
                 else 'Loading model' if state == 'loading' else 'Unloading model' if state == 'unloading'
                 else 'Model unloaded' if state == 'unloaded'
-                else 'Model activity unconfirmed' if active
-                else 'No active inference')
+                 else 'No active inference')
         if profile and not active and state in ('idle', 'ready', 'sleeping', 'unloaded'):
             task = next((t for t in tasks if not t.get('active')), {})
         if task:
@@ -328,7 +326,7 @@ def model_rows(hosts, seen=None):
                     connection=host.get('connection'), queued=waiting if loaded and not model.get('error') else None,
                     running=running, sampled_at=host.get('sampled_at'), feed=host_events(host.get('tasks', [])))
         item['vram'], item['buffers'] = allocation(model)
-        if active and not task and (running or waiting):
+        if active and not task:
             item['candidates'] = active
         if host.get('connection'):
             item['facts'].append(('Connection', host['connection']))
@@ -343,8 +341,8 @@ def model_rows(hosts, seen=None):
                                    if not host.get('error') and m.get('state') in ('loaded', 'sleeping')]
             rate = model.get('decodes_per_second')
             item['facts'].append(('Model', model['id'] + (f' · {rate} decode calls/s' if rate is not None else '')))
-            if model.get('tokens_per_second') is not None:
-                item['facts'].append(('Model rate', f"{model['tokens_per_second']:g} tok/s"))
+            if model.get('last_server_rate') is not None:
+                item['facts'].append(('Last server rate', f"{model['last_server_rate']:g} tok/s · completed output"))
         if task:
             if task.get('slot'):
                 item['facts'].append(('Owner', task['slot'] + ' · ' + task['managed_sid']))
@@ -380,7 +378,7 @@ def model_rows(hosts, seen=None):
         resources(item, host)
         if task:
             if task['active'] and task.get('confirmed'):
-                item['details'].append('One session matches the provider, profile and request activity. Request ownership is inferred.')
+                item['details'].append('Provider, profile and activity match. Request ownership is inferred.')
             elif not task['active']:
                 item['details'].append('Previous session · usage is historical')
             if task['responses']:
@@ -605,7 +603,7 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, pro
     if turn is None:
         turn = {}
     db.create_function('prompt_copy', 2, inference['prompt_copy'])
-    title_text = launch_title or inference['native_title'](db, sid, name, prompts)
+    title_text = inference['native_title'](db, sid, name, prompts) or launch_title
     if not title_text and discovery_title != name:
         title_text = inference['native_title'](db, sid, discovery_title, prompts)
     if title_text or name or discovery_title:

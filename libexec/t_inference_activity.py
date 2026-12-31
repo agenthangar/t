@@ -178,10 +178,23 @@ def source_name(value):
     if not isinstance(value, str):
         return ''
     name = value.rsplit('/', 1)[-1]
-    if (re.fullmatch(r'[a-zA-Z0-9_][\w.-]{0,62}\.(?:py|sh|zsh|js|jsx|ts|tsx|rs|go|swift|md|css|html)', name)
-            and not re.search(r'secret|credential|password|token|private[-_]key', value, re.I)):
+    if (re.search(r'secret|credential|password|token|private[-_]key|(?:^|/)\.(?:ssh|gnupg|aws)(?:/|$)', value, re.I)
+            or name.lower() in ('auth.json', 'settings.local.json')):
+        return ''
+    if (re.fullmatch(r'[a-zA-Z0-9_][\w.-]{0,62}\.(?:py|sh|zsh|js|jsx|ts|tsx|rs|go|swift|md|css|html|json|toml|ya?ml)', name)
+            or name in ('Dockerfile', 'Makefile') or value.endswith('/bin/t')):
         return name
     return ''
+
+
+def edited_files(path, metadata):
+    if metadata:
+        *files, count = json.loads(metadata)
+        names = list(dict.fromkeys(filter(None, map(source_name, files))))
+        if names:
+            extra = (count or 0)-len(names)
+            return ', '.join(names)+(f' +{extra} more' if extra > 0 else '')
+    return source_name(path) or 'files'
 
 
 class _WatchArguments(argparse.ArgumentParser):
@@ -257,15 +270,17 @@ def shell_operation(command):
     return None
 
 
-def tool_activity(name, status, code, command, path, background=False):
+def tool_activity(name, status, code, command, path, background=False, edits=None):
     """Generate only evidence-backed display labels; omit opaque successful calls."""
     op = shell_operation(command) if name == 'shell' else {
-        'read': ('file', source_name(path) or 'a file'), 'patch': ('edit', 'files'),
+        'read': ('file', source_name(path) or 'a file'),
         'grep': ('search', 'source files'), 'glob': ('search', 'project files'),
         'question': ('ask', 'user input'), 'wait_task': ('watch', 'worker result'),
         'wait_for_capacity': ('watch', 'capacity'),
         'subagent': ('delegate', 'a worker'),
     }.get(name)
+    if name in ('patch', 'apply_patch', 'edit', 'write'):
+        op = ('edit', edited_files(path, edits))
     if status == 'pending':
         return 'Pending '+clean(name)+(' · '+op[1] if op else '')
     failed = status in ('error', 'failed') or isinstance(code, int) and code != 0
@@ -293,12 +308,18 @@ def tool_activity(name, status, code, command, path, background=False):
 # Only this local SQL projection sees command arguments. Never retain them in
 # the snapshot, event timeline, JSON output or logs.
 def activity_query(db, prefix=''):
-    db.create_function('tool_activity', 6, tool_activity)
+    db.create_function('tool_activity', 7, tool_activity)
+    data = prefix+'data'
     return f"""tool_activity(json_extract({prefix}data,'$.name'),json_extract({prefix}data,'$.state.status'),
         json_extract({prefix}data,'$.state.metadata.exit'),
         substr(json_extract({prefix}data,'$.state.input.command'),1,2049),
-        substr(json_extract({prefix}data,'$.state.input.path'),1,1024),
-        json_extract({prefix}data,'$.state.input.background'))"""
+        substr(coalesce(json_extract({data},'$.state.input.path'),json_extract({data},'$.state.input.filePath')),1,1024),
+        json_extract({data},'$.state.input.background'),
+        CASE WHEN json_extract({data},'$.name') IN ('patch','apply_patch','edit','write') THEN json_array(
+            substr(json_extract({data},'$.state.metadata.files[0].file'),1,1024),
+            substr(json_extract({data},'$.state.metadata.files[1].file'),1,1024),
+            substr(json_extract({data},'$.state.metadata.files[2].file'),1,1024),
+            json_array_length({data},'$.state.metadata.files')) END)"""
 
 
 def tasks(path, providers, now):
@@ -317,7 +338,8 @@ def tasks(path, providers, now):
             idle_outcome
             FROM session_v2 WHERE time_updated >= ? AND time_archived IS NULL
             AND json_valid(model) AND json_extract(model,'$.providerID') IN (''' +
-            ','.join('?' for _ in providers) + ''') ORDER BY time_updated DESC LIMIT 32''',
+            ','.join('?' for _ in providers) + ''')
+            ORDER BY time_busy>coalesce(time_idle,0) DESC, time_updated DESC LIMIT 32''',
             [int((now - 86400) * 1000), *providers])
         for row in rows:
             info = json.loads(row['model'])
@@ -436,23 +458,26 @@ def recent(providers, now):
     rows = []
     for path in files:
         if path.is_file() and not path.is_symlink():
+            observed = []
             try:
-                observed = list(tasks(path, providers, now))
-                if path != files[0]:
-                    status = path.parents[2] / 'status.json'
-                    if status.is_file() and not status.is_symlink():
-                        try:
-                            assignment = json.loads(status.read_bytes())
-                            for task in observed:
-                                if (assignment['id'] == status.parent.name and
-                                        assignment['model'].split('#')[0] == task['provider']+'/'+task['model']):
-                                    task['role'] = clean(assignment['role'])
-                                    task['assignment'] = clean(assignment['id'])
-                        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-                            pass
-                rows.extend(observed)
+                observed.extend(tasks(path, providers, now))
             except (sqlite3.Error, OSError, KeyError, ValueError, TypeError):
-                continue
+                # Keep the active rows yielded before the bounded scan stopped.
+                for task in observed:
+                    task['partial_scan'] = True
+            if observed and path != files[0]:
+                status = path.parents[2] / 'status.json'
+                if status.is_file() and not status.is_symlink():
+                    try:
+                        assignment = json.loads(status.read_bytes())
+                        for task in observed:
+                            if (assignment['id'] == status.parent.name and
+                                    assignment['model'].split('#')[0] == task['provider']+'/'+task['model']):
+                                task['role'] = clean(assignment['role'])
+                                task['assignment'] = clean(assignment['id'])
+                    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                        pass
+            rows.extend(observed)
     return sorted(rows, key=lambda row: (row['active'], row['updated']), reverse=True)
 
 
@@ -510,15 +535,27 @@ def metrics(text, model, previous):
     values = {name: float(value) for name, value in re.findall(r'^llamacpp:(\w+) (\S+)', text, re.M)
               if math.isfinite(float(value))}
     sample = dict(running=int(values['requests_processing']), queued=int(values['requests_deferred']),
-                  decode_calls=values.get('n_decode_total'), peak_context=values.get('n_tokens_max'),
-                  input=values.get('prompt_tokens_total'), output=values.get('tokens_predicted_total'))
+                   decode_calls=values.get('n_decode_total'), peak_context=values.get('n_tokens_max'),
+                   input=values.get('prompt_tokens_total'), output=values.get('tokens_predicted_total'),
+                   generation_seconds=values.get('tokens_predicted_seconds_total'))
     stamp = time.monotonic()
     before = previous.get(model)
-    if before and sample['running'] and before['running'] and .3 <= stamp - before['stamp'] < 10:
-        for counter, rate in [('decode_calls', 'decodes_per_second'), ('output', 'tokens_per_second')]:
-            a, b = before[counter], sample[counter]
-            if a is not None and b is not None and b > a:
-                sample[rate] = round((b - a) / (stamp - before['stamp']), 1)
+    rate = values.get('predicted_tokens_seconds', 0)
+    if before and 0 < (elapsed := stamp-before['stamp']) < 10:
+        a, b = before['decode_calls'], sample['decode_calls']
+        if sample['running'] and elapsed >= .3 and a is not None and b is not None and b > a:
+            sample['decodes_per_second'] = round((b-a)/elapsed, 1)
+        tokens, seconds = sample['output'], sample['generation_seconds']
+        old_tokens, old_seconds = before['output'], before['generation_seconds']
+        if None not in (tokens, seconds, old_tokens, old_seconds):
+            # The server can post a whole reply's tokens at once. Divide by
+            # the generation time for that output, not the polling interval.
+            if tokens > old_tokens and seconds > old_seconds:
+                rate = (tokens-old_tokens)/(seconds-old_seconds)
+            elif tokens == old_tokens and seconds == old_seconds and not rate:
+                rate = before.get('last_server_rate', 0)
+    if rate > 0:
+        sample['last_server_rate'] = round(rate, 1)
     previous[model] = dict(sample, stamp=stamp)
     return sample
 
@@ -630,7 +667,7 @@ def snapshot(cache):
             if row['phase'] in ('generating', 'awaiting first token'):
                 matches = [item for item in host['models'] if item['id'] == row['model']]
                 unique = sum(t['model'] == row['model'] for t in live) == 1
-                if unique and matches and time.time() - row.get('updated', time.time()) < 120:
+                if unique and matches and not row.get('partial_scan') and time.time() - row.get('updated', time.time()) < 120:
                     model = matches[0]
                     if model.get('running') == 1 and model.get('queued') == 0:
                         row['confirmed'] = True

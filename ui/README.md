@@ -10,6 +10,8 @@ Use the shared `inference` and `memory` roles for context and memory meters;
 retain units and labels without color. On resize, use the full terminal width
 except for the two-cell focus gutter and one cell to prevent wrapping. Keep
 focus by identity. Enter toggles the scrollable detail view, Esc returns and q exits.
+Size session pages to leave room for current work. When more sessions are
+available, show the visible range and total with Page Up/Down in the key hints.
 Separate current host capacity from last-work metrics. Reply context belongs
 to a named session and model; when idle, show it only under details. Timelines
 name the session and observable actions, never prompts, raw command lines or
@@ -29,6 +31,9 @@ RAM separately and mark a sleeping profile's allocation as **last loaded**.
 Keep the action and its duration together. Identify a possible session match
 as such, even when its slot is known. Show runner suite and outcome before
 receipt identifiers, with **Run** distinct from end-to-end **Total**.
+Group each recent runner result with its metadata; omit an empty scope row.
+Label completed server output rate and decode activity separately. In activity
+summaries, use safe basenames from structured edit metadata when available.
 Session details explain which models contributed, what tools ran and which
 jobs, workers or decisions blocked the turn. Count overlapping time once;
 show missing readings as a dash, never as measured zero.
