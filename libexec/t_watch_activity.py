@@ -596,16 +596,17 @@ def receipt_targets(job, terminal):
     """Before placement the candidates describe one job, not a fan-out."""
     placement = job.get('placement') or {}
     targets = job['targets']
-    if not placement:
-        # The initial snapshot precedes the first placement update. Managed
-        # EC2 is never part of an explicit multi-target fan-out.
-        if job.get('status') != 'preparing' or not any(t.get('provider') == 'ec2' for t in targets.values()):
-            return targets
-    elif placement.get('state') == 'assigned':
+    if placement.get('state') == 'assigned':
+        return targets
+    # Older controllers wrote placement only after taking a snapshot. With
+    # those receipts, only a multi-target set including EC2 proves intent.
+    if not placement and (len(targets) < 2 or not any(t.get('provider') == 'ec2' for t in targets.values())):
         return targets
     state = job.get('status')
     if state not in terminal and state != 'unknown':
-        state = 'ec2_wait' if placement.get('state') in ('requesting', 'waiting for EC2') else 'placement_wait'
+        phase = placement.get('state', 'preparing')
+        state = {'preparing': 'preparing', 'requesting': 'ec2_wait',
+                 'waiting for EC2': 'ec2_wait'}.get(phase, 'placement_wait')
     return {'Unassigned': dict(type='placement', status=state, scheduler={'weight': placement.get('weight')})}
 
 

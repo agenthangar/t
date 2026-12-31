@@ -1159,6 +1159,10 @@ def _submit(receipt, directory, state_dir, section, include, artifacts, progress
     root, job_id, command = Path(receipt['root']), receipt['id'], receipt['command']
     selected = receipt['targets']
     timeout, queue_timeout = receipt['timeout'], receipt['queue_timeout']
+    if order:
+        # Until reserve() chooses a destination these are candidates, even if
+        # snapshot creation fails before the scheduler gets its first turn.
+        receipt['placement'] = dict(order=order, state='preparing')
     _save(receipt, directory)
     if progress:
         progress(receipt)
@@ -1275,7 +1279,7 @@ def _submit(receipt, directory, state_dir, section, include, artifacts, progress
                 target.update(status="error", exit_code=1)
     finally:
         _save(receipt, directory)
-        if receipt.get('placement'):
+        if receipt.get('placement') and receipt['placement']['state'] != 'preparing':
             # A subsequent scanner also drops all rows without a live lease.
             with suppress(sqlite3.Error, OSError):
                 _backend('placement')['release'](directory)

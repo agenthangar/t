@@ -300,6 +300,36 @@ def test_runner_receipts_match_destination_and_keep_host_queue(t_mod, monkeypatc
     assert '1 matching' in str(current['facts'])
 
 
+@pytest.mark.parametrize('automatic', [True, False])
+def test_snapshot_before_placement_is_distinct_from_fanout(tmp_path, monkeypatch, automatic):
+    runner = runpy.run_path(str(ROOT / 't_runners.py'))
+    runner['state_path'] = lambda: tmp_path
+    monkeypatch.delenv('T_RUNNERS_OFFLINE', raising=False)
+    targets = {name: dict(provider='ssh', host=name, os='macos', arch='arm64') for name in ('first', 'second')}
+    # A macOS filter leaves only SSH candidates in the placement order.
+    config = dict(placement=['first', 'second', 'cloud'], targets=targets, default_targets=['first'])
+    def fail(*args, **kwargs):
+        raise ValueError('snapshot failed')
+    monkeypatch.setitem(runner['start'].__globals__, '_helper', lambda: SimpleNamespace(create_snapshot=fail))
+    cache, initial = {}, []
+    def observe(_):
+        initial.extend(watch['receipts'](runner, cache))
+    result = runner['start'](tmp_path, config, ['python3', '-m', 'pytest'], state_dir=tmp_path,
+                             targets=None if automatic else list(targets), os_filter='macos', progress=observe)
+    assert result['status'] == 'error'
+    expected = ['Unassigned'] if automatic else ['first', 'second']
+    assert sorted(j.host for j in initial) == expected
+    assert all(j.state == 'preparing' for j in initial)
+    failed = watch['receipts'](runner, cache)
+    assert sorted(j.host for j in failed) == expected
+    assert all(j.state == 'error' for j in failed)
+    if automatic:
+        # A failed snapshot from before placement intent was persisted.
+        result.pop('placement')
+        result['targets']['cloud'] = dict(provider='ec2', type='ssh', status='error')
+        assert list(watch['receipt_targets'](result, runner['TERMINAL'])) == ['Unassigned']
+
+
 def test_placement_is_one_wait_then_one_assigned_pool(t_mod, monkeypatch, tmp_path):
     runner = runpy.run_path(str(ROOT / 't_runners.py'))
     runner['state_path'] = lambda: tmp_path
