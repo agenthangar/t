@@ -146,9 +146,16 @@ the repository's runner settings without copying its workflow. Named assignments
 test timing, exclusions and other preferences continue to follow the workflow.
 The private file `$XDG_CONFIG_HOME/t/runner-routes.json` (by default
 `~/.config/t/runner-routes.json`) stays out of host workflow sync. Clients that
-predate this file use the underlying workflow settings. Before downgrading to
-a Linux-only client that reads the file, remove any Mac targets from the
-settings with `t runners edit --repo ALIAS` or reset the route. To reset, choose
+predate this file use the underlying workflow settings.
+
+**Mixed versions:** Linux-only versions of `t` that read the routes file
+reject it if any EC2 Mac target is saved, even with **Register only**. This
+can prevent workflow loading and agent launch in older worktrees. Upgrade
+those clients before saving a Mac target. To preview the size picker in a
+development worktree, use an isolated configuration or back out before
+confirming AWS changes and saving. Before downgrading, use the Mac-capable
+client to remove Mac targets with `t runners edit --repo ALIAS` or reset the
+route. To reset, choose
 **Test runners → tool → Registered repository → Reset to defaults** in
 `t config`, then review and save. Resetting a route does not remove AWS resources.
 
@@ -238,7 +245,9 @@ tests when neither registered Mac can take the job. Automatic placement waits
 at least 30 seconds before buying a host, even for a full-pool job. If AWS
 refuses capacity, the job keeps waiting for eligible local Macs. An unavailable
 status probe is retried within the queue deadline; an ambiguous purchase is
-never replayed. Inspect the receipt for the regional refusal code. For
+never replayed. On an already allocated host, a lost launch or SSH readiness
+reply leads to a fresh status check before proceeding. Inspect the receipt
+for the regional refusal code. For
 `UnsupportedHostConfiguration`, remove the empty pool and choose another
 offered zone or size. Unfiltered jobs use the Linux
 overflow route, if configured. Only one destination receives the snapshot.
@@ -272,14 +281,15 @@ allocation it stops admitting new jobs. Once the minimum has elapsed and
 the worker has been idle for the selected interval, it shuts down. Every
 five minutes AWS checks for stopped or failed workers to terminate and empty
 hosts to release, even when the submitting computer is offline. If a process
-lingers or the worker cannot shut down, the dispatcher requests termination
+lingers or the worker sticks in `stopping`, the dispatcher requests termination
 at 32 hours from allocation. The eight-hour margin covers the maximum queue,
 execution and transfer time. Extra hours can be billed. The root disk is
 deleted on termination, including any uncollected results. AWS [host scrubbing](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/mac-instance-stop.html)
 can delay release by up to 4.5 hours on Apple silicon. AWS pauses host billing
 during scrubbing. After a failed boot and scrub, a fresh job can try one more
 boot on the same host. If no boot succeeds or a claimed SSH login is never
-verified, release blocks further purchases (`BootFailed`). A healthy worker
+verified, release blocks further purchases (`BootFailed`). This includes
+cancellation or loss of the controller during the first login. A healthy worker
 that nobody claimed, for example because a local Mac freed up during boot,
 doesn't block the next purchase. Before removing and recreating capacity, check the
 AMI, client setup, dispatcher logs and regional Parameter Store entry
@@ -493,7 +503,8 @@ Use `t runners runs list --active --json` for current jobs and
 `t runners runs inspect ID --json` for a bounded local view of one receipt.
 Neither command wakes a worker. Fields are optional on older runs.
 
-- `placement.order` is the configured order, even for a filtered Linux run.
+- `placement.order` lists the candidates remaining after target, OS and
+  capability filters, in configured order.
   `selected` identifies the assigned destination when `state` is `assigned`.
   `reason`, `weight`, `pending_slots` (capped at four), `overflow_seconds` and
   `timings.placement` describe the decision. Count a waiting route once per run,

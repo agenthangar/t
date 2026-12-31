@@ -274,8 +274,9 @@ def dispatch(event):
         if (age < DAY and not lease.get('Retiring') and state in ('pending', 'running')
                 and now - worker['LaunchTime'].timestamp() < BOOT_LIMIT):
             return dict(result, state=state)
-        if sweep and (state == 'stopped' or state in ('running', 'pending')
-                      and (not lease.get('Ready') or age >= DAY + DRAIN)):
+        failed_boot = state in ('running', 'pending') and not lease.get('Ready')
+        drained = age >= DAY + DRAIN and state in ('running', 'pending', 'stopping')
+        if sweep and (state == 'stopped' or failed_boot or drained):
             # Remember our termination intent before a possibly lost reply.
             # An empty EC2 read alone is not evidence of a failed launch.
             if not lease.get('Retiring'):
@@ -295,6 +296,7 @@ def dispatch(event):
         return dict(result, state='allocating')
     if DAY - age < BOOT_BUDGET:
         return dict(result, state='retiring')
+    before_launch = lease
     if lease.get('Retiring'):
         if lease.get('Retry'):
             return dict(result, state='refused', code='BootAttemptsExhausted')
@@ -311,20 +313,27 @@ def dispatch(event):
         lease = dict(lease, Host=host_id, Attempted=True)
         table.put_item(Item=lease)
     if not eligible(event, int(time.time())):
+        if lease != before_launch:
+            table.put_item(Item=before_launch)
         return {'state': 'stale'}
     # The minimum runs from host allocation, not instance launch. Use a
     # deterministic tag so a lost launch response retains the same parameters.
     release_after = str(int(host['AllocationTime'].timestamp()) + DAY)
-    tags = [{'Key': 'RunnerPool', 'Value': pool}, {'Key': 'Project', 'Value': 't-runners'},
-            {'Key': 'RunnerReleaseAfter', 'Value': release_after}]
+    tags = [{'Key': 'RunnerPool', 'Value': pool}, {'Key': 'Project', 'Value': 't-runners'}]
+    worker_tags = tags + [{'Key': 'RunnerReleaseAfter', 'Value': release_after}]
     try:
         created = ec2.run_instances(MinCount=1, MaxCount=1, ClientToken=worker_token(lease),
-                                    TagSpecifications=[{'ResourceType': 'instance', 'Tags': tags}],
+                                    TagSpecifications=[{'ResourceType': 'instance', 'Tags': worker_tags},
+                                                       {'ResourceType': 'volume', 'Tags': tags}],
                                     Placement={'Tenancy': 'host', 'HostId': host_id, 'Affinity': 'host'},
                                     LaunchTemplate={'LaunchTemplateId': os.environ['TEMPLATE'],
                                                     'Version': os.environ['REVISION']})
     except ClientError as exc:
         code = exc.response['Error']['Code']
+        if code == 'RequestLimitExceeded' and lease != before_launch:
+            # The service rejected this call before launch. Preserve any
+            # earlier attempt, but don't infer a boot failure from throttling.
+            table.put_item(Item=before_launch)
         if code in REFUSALS:
             return dict(result, state='refused', code=code)
         raise

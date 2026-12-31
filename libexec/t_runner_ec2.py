@@ -515,8 +515,6 @@ def capacity_template(plan):
             script = original
     config = fingerprint(script)
     tags = [dict(Key='RunnerPool', Value=pool), dict(Key='Project', Value='t-runners')]
-    # Mac instance tags include the host's billing clock, known only at launch.
-    tagged = ('volume',) if mac else ('instance', 'volume')
     vpc = ref('Network')
     param = sub('arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/' + pool + '/ready')
     instance = sub('arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/*')
@@ -548,7 +546,7 @@ def capacity_template(plan):
                                     Groups=[ref('Group')], SubnetId=ref('Subnet'))],
             BlockDeviceMappings=[dict(DeviceName=plan['root'] if mac else '/dev/sda1', Ebs=dict(
                 Encrypted=True, VolumeType='gp3', VolumeSize=plan['volume'] if mac else 64, DeleteOnTermination=True))],
-            TagSpecifications=[dict(ResourceType=kind, Tags=tags) for kind in tagged],
+            TagSpecifications=[dict(ResourceType=kind, Tags=tags) for kind in ('instance', 'volume')],
             UserData=base64.b64encode(script.encode()).decode())),
         'Dispatcher': role('lambda', [
             allow('ec2:DescribeInstances', '*', StringEquals={'aws:RequestedRegion': plan['region']}),
@@ -582,6 +580,9 @@ def mac_resources(resources, plan, key):
     host = sub('arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:dedicated-host/*')
     pool = plan['pool']
     launch = resources['Launch']['Properties']['LaunchTemplateData']
+    # The Mac dispatcher supplies both tag sets together, including the
+    # allocation clock. Never depend on merging two TagSpecifications lists.
+    del launch['TagSpecifications']
     launch['MetadataOptions']['InstanceMetadataTags'] = 'enabled'
     resources['Leases'] = resource('DynamoDB::Table', TableName=MAC_CAPACITY, BillingMode='PAY_PER_REQUEST',
                                    AttributeDefinitions=[dict(AttributeName='Pool', AttributeType='S')],

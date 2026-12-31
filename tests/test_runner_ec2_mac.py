@@ -132,7 +132,7 @@ def test_mac_pool_setup_without_allocating(monkeypatch, size, architecture):
         assert launch['BlockDeviceMappings'][0]['Ebs']['VolumeSize'] == 140
         assert launch['InstanceType'] == size and launch['ImageId'] == 'ami-approved'
         assert launch['MetadataOptions']['InstanceMetadataTags'] == 'enabled'
-        assert [s['ResourceType'] for s in launch['TagSpecifications']] == ['volume']
+        assert 'TagSpecifications' not in launch
         data = base64.b64decode(launch['UserData']).decode()
         assert KEY in data and spec['pool'] in data and 'systemctl' not in data
         assert resources['Dispatch']['Properties']['FunctionName'] == 't-runners-mac-dispatch'
@@ -550,11 +550,10 @@ class MacCloud:
         assert kw['Placement'] == dict(HostId=HOST, Affinity='host', Tenancy='host')
         assert kw['MinCount'] == kw['MaxCount'] == 1 and kw['LaunchTemplate']['Version'] == '1'
         assert kw['ClientToken'] != self.host['ClientToken']
-        tags, = kw['TagSpecifications']
-        assert tags['ResourceType'] == 'instance'
-        assert {t['Key']: t['Value'] for t in tags['Tags']} == {
-            'RunnerPool': MAC['pool'], 'Project': 't-runners',
-            'RunnerReleaseAfter': str(int(self.host['AllocationTime'].timestamp()) + 86400)}
+        tags = {s['ResourceType']: {t['Key']: t['Value'] for t in s['Tags']} for s in kw['TagSpecifications']}
+        assert tags['volume'] == {'RunnerPool': MAC['pool'], 'Project': 't-runners'}
+        assert tags['instance'] == dict(tags['volume'],
+                                      RunnerReleaseAfter=str(int(self.host['AllocationTime'].timestamp()) + 86400))
         self.changes.append('launch')
         self.worker = dict(Placement=kw['Placement'], ClientToken=kw['ClientToken'], LaunchTime=self.date(),
                            InstanceId=INSTANCE, State={'Name': 'running'}, InstanceType=self.host['HostProperties']['InstanceType'],
@@ -625,7 +624,8 @@ def test_no_purchase_without_local_transport(tmp_path, monkeypatch, missing):
     assert not cloud.item and not cloud.changes
 
 
-@pytest.mark.parametrize('outcome', ['success', 'cancel', 'local', 'revoked', 'throttled', 'transient', 'bad-ssh'])
+@pytest.mark.parametrize('outcome', ['success', 'cancel', 'local', 'revoked', 'throttled', 'transient', 'bad-ssh',
+                                     'lost-launch', 'lost-claim', 'lost-pin', 'lost-explicit-launch'])
 def test_controller_and_dispatcher_agree_on_cold_boot(tmp_path, monkeypatch, outcome):
     """Exercise the actual dispatcher wire protocol, including first admission."""
     cloud = MacCloud(monkeypatch)
@@ -637,6 +637,8 @@ def test_controller_and_dispatcher_agree_on_cold_boot(tmp_path, monkeypatch, out
     observed = []
     faults = []
     logins = []
+    lost = {'lost-launch': 2, 'lost-explicit-launch': 2, 'lost-claim': 3, 'lost-pin': 4}.get(outcome)
+    explicit = outcome == 'lost-explicit-launch'
 
     def invoke(spec, event):
         assert spec == MAC
@@ -647,6 +649,9 @@ def test_controller_and_dispatcher_agree_on_cold_boot(tmp_path, monkeypatch, out
         if outcome == 'throttled' and event['action'] == 'test' and not cloud.changes and event['age'] == 30:
             return {'state': 'busy'}
         result = cloud.handler(event, None)
+        if event['action'] == 'test' and sum(e['action'] == 'test' for e in observed) == lost:
+            faults.append(len(observed))
+            raise OSError('lost the successful Lambda response')
         if result.get('pinRequired') and outcome == 'cancel':
             (folder / 'cancel.requested').touch()
         return result
@@ -656,7 +661,11 @@ def test_controller_and_dispatcher_agree_on_cold_boot(tmp_path, monkeypatch, out
         return json.dumps(dict(normal=free, ram=80, cores=10, slots=4))
 
     def login(spec, remote, timeout):
-        assert spec == MAC and remote.get('probeKey') == KEY and 'Ready' not in cloud.item
+        assert spec == MAC
+        if cloud.item.get('Ready'):
+            assert outcome == 'lost-pin' and remote.get('hostKey') == KEY
+        else:
+            assert remote.get('probeKey') == KEY
         assert cloud.item['LoginStarted']
         logins.append(remote['instance'])
         if outcome == 'bad-ssh':
@@ -668,7 +677,7 @@ def test_controller_and_dispatcher_agree_on_cold_boot(tmp_path, monkeypatch, out
 
     with (folder / 'controller.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        args = (receipt, folder, list(receipt['targets']), ssh,
+        args = (receipt, folder, ['mac'] if explicit else list(receipt['targets']), ssh,
                 dict(invoke=invoke, verify_operator=lambda _: DEVICE, probe_login=login),
                 lambda *_: None, 4, authorize)
         if outcome == 'revoked':
@@ -680,17 +689,20 @@ def test_controller_and_dispatcher_agree_on_cold_boot(tmp_path, monkeypatch, out
         assert len(faults) == 2 and faults[0] == 100 and faults[1] > 130
     assert cloud.changes == ['allocate', 'launch']
     requests = [e for e in observed if e['action'] == 'test']
-    assert requests[0]['checked'] == 130 and requests[0]['weight'] == 4
+    assert requests[0]['checked'] == (100 if explicit else 130) and requests[0]['weight'] == 4
+    if lost:
+        fault, = faults
+        assert observed[fault] == {'action': 'status'}
     if outcome == 'throttled':
         first = requests.pop(0)
         assert requests[0]['checked'] >= first['checked'] + 2
-    admitted = outcome in ('success', 'throttled', 'transient')
+    admitted = outcome in ('success', 'throttled', 'transient') or lost is not None
     mutations = [(e['dedicatedHost'], e['instance']) for e in requests]
     assert mutations == [('', ''), (HOST, '')] + [(HOST, INSTANCE)] * (bool(logins) + admitted)
     if logins:
         assert 'verifiedKey' not in requests[2]
     if admitted:
-        assert logins == [INSTANCE] and requests[-1]['verifiedKey'] == KEY
+        assert logins == [INSTANCE] * (2 if outcome == 'lost-pin' else 1) and requests[-1]['verifiedKey'] == KEY
         assert receipt['targets']['mac']['host_key'] == cloud.item['Ready'] == KEY
     else:
         assert 'Ready' not in cloud.item
@@ -974,7 +986,8 @@ def test_abandoned_host_release_without_speculative_launch(monkeypatch):
     assert cloud.changes == ['allocate', 'release']
 
 
-def test_pinned_worker_drains_before_forced_retirement_and_release_alarm(monkeypatch, capsys):
+@pytest.mark.parametrize('state', ['running', 'stopping'])
+def test_pinned_worker_drains_before_forced_retirement_and_release_alarm(monkeypatch, capsys, state):
     cloud = MacCloud(monkeypatch)
     cloud.call('test')
     cloud.request.update(dedicatedHost=HOST)
@@ -989,6 +1002,7 @@ def test_pinned_worker_drains_before_forced_retirement_and_release_alarm(monkeyp
     cloud.request.update(checked=cloud.now, deadline=cloud.now+1800)
     assert cloud.call()['state'] == cloud.call('test')['state'] == 'retiring'
     # A hung job, lost session or full disk prevents the worker's idle shutdown.
+    cloud.worker['State']['Name'] = state
     cloud.now += 8 * 3600 - 1
     assert cloud.call('sweep')['state'] == 'retiring'
     assert cloud.changes == ['allocate', 'launch']
@@ -1015,6 +1029,8 @@ def test_overdue_retirement_stops_alarm_heartbeat(monkeypatch, capsys, stuck):
         cloud.request.update(dedicatedHost=HOST)
         cloud.call('test')
         cloud.worker['State']['Name'] = 'stopping'
+        # EC2 accepts the termination request but the state never advances.
+        monkeypatch.setattr(cloud, 'terminate_instances', lambda **kw: cloud.changes.append('terminate'))
     else:
         cloud.host['State'] = 'pending'
     cloud.now += 36 * 3600
@@ -1024,6 +1040,7 @@ def test_overdue_retirement_stops_alarm_heartbeat(monkeypatch, capsys, stuck):
     cloud.call('sweep')
     assert capsys.readouterr().out.strip() == 'MacSweepOverdue'
     assert cloud.item and 'release' not in cloud.changes
+    assert cloud.changes.count('terminate') == (2 if stuck == 'stopping' else 0)
     cloud.worker = None
     cloud.host['State'] = 'available'
     cloud.call('sweep')
@@ -1105,6 +1122,24 @@ def test_host_limit_recovers_but_ambiguous_allocation_stays_locked(monkeypatch, 
     cloud.item = {'Pool': MAC['pool'], 'Removing': True}
     assert cloud.call('test')['state'] == 'removing'
     assert not cloud.changes
+
+
+def test_throttled_first_launch_does_not_latch_boot_failure(monkeypatch):
+    cloud = MacCloud(monkeypatch)
+    cloud.call('test')
+    cloud.request.update(dedicatedHost=HOST)
+
+    def throttle(**kwargs):
+        exc = RuntimeError()
+        exc.response = {'Error': {'Code': 'RequestLimitExceeded'}}
+        raise exc
+
+    monkeypatch.setattr(cloud, 'run_instances', throttle)
+    assert cloud.call('test')['code'] == 'RequestLimitExceeded'
+    assert cloud.item['Host'] == HOST and cloud.call()['state'] == 'allocated'
+    cloud.now += 86400
+    cloud.call('sweep')
+    assert cloud.call()['state'] == 'absent' and cloud.changes == ['allocate', 'release']
 
 
 def test_never_admitted_boot_retired_without_killing_healthy_worker(monkeypatch):

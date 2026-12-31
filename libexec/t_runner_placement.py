@@ -236,10 +236,14 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
         try:
             return cloud['invoke'](spec, event)
         except (OSError, ValueError):
+            if mac_pool and event['dedicatedHost']:
+                # The purchase is already behind us. Reconcile a lost launch,
+                # login claim or key pin via status in the readiness loop.
+                # This never returns to the allocation path.
+                return {'state': 'unavailable'}
             if not mac_pool or not macs:
                 raise
-            # A mutation may have succeeded. Keep the local options, but
-            # never resubmit this request or assume a second host is needed.
+            # An ambiguous purchase may have succeeded. Keep only local options.
             return {'state': 'unconfirmed'}
 
     def login_request(remote, *, verified=False):
