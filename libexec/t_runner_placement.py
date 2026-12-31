@@ -131,7 +131,11 @@ def claim_mac(db, directory, macs, primary, ssh, deadline, receipt, *, from_pool
             continue
         with transaction(db):
             _, held = waiting(db, directory.parent, time.time())
-            row = db.execute('SELECT host FROM tickets WHERE job=?', (directory.name,)).fetchone()
+            # An EC2-eligible job may pass a local waiter for the cloud only.
+            # Recheck under the claim lock, including during EC2 startup.
+            row = db.execute("SELECT me.host FROM tickets me WHERE me.job=? AND NOT EXISTS ("
+                             "SELECT 1 FROM tickets older WHERE older.lane=me.lane "
+                             "AND older.rowid<me.rowid AND older.host='')", (directory.name,)).fetchone()
             if row != (from_pool or '',) or time.time() >= deadline:
                 return
             # Once the host reports this exact snapshot's locked ticket, it
@@ -185,8 +189,7 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
     started = time.time()
     deadline = started + receipt['queue_timeout']
     pool = '/'.join(ec2[1][k] for k in ('account', 'region', 'pool', 'config')) if ec2 else ''
-    local_hosts = [t['host'] for _, t in macs]
-    lane = json.dumps([*local_hosts, pool])
+    lane = json.dumps([t['host'] for _, t in macs] + [pool])
     placement = receipt['placement'] = {'order': [name for name, _ in candidates], 'state': 'waiting', 'weight': weight}
     if ec2:
         lock = directory.parent.parent / ('boot-' + hashlib.sha256(pool.encode()).hexdigest())
@@ -209,7 +212,7 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
 
     def unavailable(remote, *, booting=False):
         """A definitive cloud refusal must not evict a still-eligible local job."""
-        nonlocal ec2, lane
+        nonlocal ec2
         lost_worker = booting and remote['state'] in ('absent', 'allocated')
         if not mac_pool or not lost_worker and remote['state'] not in ('refused', 'unconfirmed', 'removing', 'retiring'):
             return False
@@ -218,14 +221,16 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
             raise ValueError(message)
         # Retain our place among local waiters, but let the next eligible
         # job reconcile a paid host even while both local Macs remain busy.
-        lane = json.dumps([*local_hosts, ''])
         with transaction(db):
-            db.execute("UPDATE tickets SET host='', cloud='', lane=? WHERE job=?", (lane, job))
+            db.execute("UPDATE tickets SET host='', cloud='' WHERE job=?", (job,))
         placement.pop('selected', None)
         placement.update(state='waiting', reason=message)
         save(receipt, directory)
         ec2 = None
         return True
+
+    def pending_slots(pending):
+        return min(4, sum(w for j, group, c, w in pending if group == lane and (c == pool or j == job)))
 
     def request(remote, checked, *, verified=False):
         event = dict(action='test', reason=reason, run=job, snapshot=receipt['snapshot']['id'],
@@ -283,7 +288,8 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
             with transaction(db):
                 pending, _ = waiting(db, directory.parent, time.time())
                 first = next((j for j, group, _, _ in pending if group == lane), None)
-            if first != job:
+                first_cloud = next((j for j, group, c, _ in pending if group == lane and c == pool), None)
+            if first != job and not (mac_pool and ec2 and first_cloud == job):
                 time.sleep(.25)
                 continue
             chosen = claim_mac(db, directory, macs, order[0], ssh, deadline, receipt)
@@ -325,12 +331,15 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                         raise ValueError('Mac allocation changed. Check the pool before requesting another host.')
                     age = int(time.monotonic() - overflow)
                     cold = remote['state'] in ('absent', 'stopped', 'allocated')
-                    slots = min(4, sum(w for _, group, _, w in pending if group == lane))
+                    slots = pending_slots(pending)
                     if mac_pool and remote['state'] == 'absent' and deadline - time.time() < 1515:
                         message = 'EC2 Mac needs 25m remaining for boot and setup; use --queue-timeout 1800.'
                         if not macs:
                             raise ValueError(message)
                         placement['reason'] = message
+                        # Keep checking for a warm worker, but yield the right
+                        # to buy one to a waiter with enough time left.
+                        db.execute("UPDATE tickets SET cloud='' WHERE job=? AND cloud<>''", (job,))
                         fcntl.flock(boot, fcntl.LOCK_UN)
                         time.sleep(min(3, max(0, deadline - time.time())))
                         continue
@@ -365,7 +374,7 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                             return None
                         with transaction(db):
                             pending, _ = waiting(db, directory.parent, time.time())
-                            slots = min(4, sum(w for _, group, _, w in pending if group == lane))
+                            slots = pending_slots(pending)
                             if not any(j == job for j, *_ in pending):
                                 continue
                             if cold and overflow_route and age < 30 and (mac_pool or slots < 4):

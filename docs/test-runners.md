@@ -248,8 +248,8 @@ status probe is retried within the queue deadline; an ambiguous purchase is
 never replayed. After a lost launch or SSH readiness reply, the controller
 checks status first. It can retry a missed or throttled launch twice, only on
 the same paid host with the same EC2 client token. If launch remains uncertain
-(`LaunchUnconfirmed`), the job waits only for the local Macs, leaving the
-regional pool available to later jobs. An explicit Mac target reports the
+(`LaunchUnconfirmed`), the job keeps its place in the local queue, leaving
+the regional pool available to later jobs. An explicit Mac target reports the
 error instead. Inspect the receipt for the regional refusal code. For
 `UnsupportedHostConfiguration`, remove the empty pool and choose another
 offered zone or size. Unfiltered jobs use the Linux
@@ -264,8 +264,10 @@ unqualified executable names. Commands such as `cargo test`, `go test`,
 New Mac targets use a 30-minute queue budget (`queue_timeout_seconds` on the
 target); `--queue-timeout` overrides it. [First boot](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-mac-instances.html)
 can take 6–20 minutes plus setup. A new allocation needs at least 25 minutes
-left for boot and setup, plus a short dispatch margin. A cold start can still
-exceed this budget. A fresh launch on an existing host also needs 25 minutes
+left for boot and setup, plus a short dispatch margin. A job with less time
+can still use an existing worker. It doesn't block a later job with enough
+time from requesting a host. A cold start can still exceed this budget.
+A fresh launch on an existing host also needs 25 minutes
 before the host closes admission. Jobs can still claim a local Mac
 during startup. Cancelling a job prevents further dispatch, but cannot undo
 an already accepted allocation.
@@ -290,9 +292,12 @@ execution and transfer time. Extra hours can be billed. The root disk is
 deleted on termination, including any uncollected results. AWS [host scrubbing](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/mac-instance-stop.html)
 can delay release by up to 4.5 hours on Apple silicon. AWS pauses host billing
 during scrubbing. After a failed boot and scrub, a fresh job can try one more
-boot on the same host. If no boot succeeds or a claimed SSH login is never
-verified, release blocks further purchases (`BootFailed`). This includes
-cancellation or loss of the controller during the first login. A healthy worker
+boot on the same host. If a boot was attempted but none succeeded, or a claimed
+SSH login was never verified, release blocks further purchases (`BootFailed`).
+This includes cancellation or loss of the controller during the first login.
+Launch requests rejected for throttling or insufficient capacity don't count
+as boot attempts. If all requests were rejected for those reasons, the next
+eligible job after release can start another 24-hour commitment. A healthy worker
 that nobody claimed, for example because a local Mac freed up during boot,
 doesn't block the next purchase. Before removing and recreating capacity, check the
 AMI, client setup, dispatcher logs and regional Parameter Store entry

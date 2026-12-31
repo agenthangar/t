@@ -860,8 +860,8 @@ def test_recover_only_the_observed_mac_launch(tmp_path, monkeypatch, fault):
     assert all(a['checked'] < b['checked'] for a, b in zip(requests, requests[1:]))
 
 
-@pytest.mark.parametrize('lost', ['purchase-reply', 'launch-request'])
-def test_local_waiter_yields_the_paid_host_to_the_next_job(tmp_path, monkeypatch, lost):
+@pytest.mark.parametrize('fault', ['purchase-reply', 'launch-request', 'short-deadline'])
+def test_local_waiter_yields_the_paid_host_to_the_next_job(tmp_path, monkeypatch, fault):
     cloud = MacCloud(monkeypatch)
     p = module('placement')
     first, second = job(tmp_path), job(tmp_path)
@@ -870,24 +870,36 @@ def test_local_waiter_yields_the_paid_host_to_the_next_job(tmp_path, monkeypatch
 
     def invoke(_, event):
         if event['action'] == 'test' and event['run'] == first[0]['id']:
-            if lost == 'purchase-reply':
+            if fault == 'purchase-reply':
                 cloud.handler(event, None)
                 raise TimeoutError
-            if event['dedicatedHost']:
+            if fault == 'launch-request' and event['dedicatedHost']:
                 attempts.append(event)
                 raise TimeoutError
+            assert fault != 'short-deadline', 'a short-deadline job must not buy a host'
         return cloud.handler(event, None)
 
     def ssh(*args, **kwargs):
-        return json.dumps(dict(normal=selected == ['mac'], ram=80, cores=10, slots=4))
+        # Two free slots fit the later pytest job, but it must not jump
+        # the local queue, even if capacity appears during EC2 startup.
+        slots = 0
+        if selected and (fault == 'purchase-reply' or cloud.worker):
+            slots = 2
+        if selected == ['mac'] and fault != 'short-deadline':
+            slots = 4
+        return json.dumps(dict(normal=True, ram=80, cores=10, slots=slots))
 
     def reserve(receipt, folder):
         receipt.update(targets={k: v for k, v in routes()['targets'].items() if k != 'ec2'}, queue_timeout=1800)
+        if receipt is first[0]:
+            receipt['command'] = ['python3', 'scripts/smoke.py', '--macos', 'discovery']
+            if fault == 'short-deadline':
+                receipt['queue_timeout'] = 900
         with (folder / 'controller.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             return p['reserve'](receipt, folder, list(receipt['targets']), ssh,
                                 dict(invoke=invoke, verify_operator=lambda _: DEVICE, probe_login=lambda *_: None),
-                                lambda *_: None, 2)
+                                lambda *_: None, p['estimate'](receipt['command'], receipt['targets']))
 
     # Submit another real ticket while the first controller is still alive
     # and waiting for a local Mac. Both share the same placement database.
@@ -896,12 +908,14 @@ def test_local_waiter_yields_the_paid_host_to_the_next_job(tmp_path, monkeypatch
         if not selected and first[0]['placement'].get('reason', '').startswith('EC2 Mac '):
             selected.append('pending')
             selected[0] = reserve(*second)
+            assert selected == ['mac'] and second[0]['targets']['mac']['host_key'] == KEY
 
     monkeypatch.setitem(p['reserve'].__globals__, 'time', SimpleNamespace(
         time=lambda: cloud.now, monotonic=lambda: cloud.now, sleep=sleep))
-    assert reserve(*first) == 'studio'
-    assert selected == ['mac'] and second[0]['targets']['mac']['host_key'] == KEY
-    assert len(attempts) == (3 if lost == 'launch-request' else 0)
+    # A short job can still join the worker bought by the second job.
+    assert reserve(*first) == ('mac' if fault == 'short-deadline' else 'studio')
+    assert selected == ['mac']
+    assert len(attempts) == (3 if fault == 'launch-request' else 0)
     assert cloud.changes == ['allocate', 'launch']
 
 
@@ -1244,7 +1258,8 @@ def test_host_limit_recovers_but_ambiguous_allocation_stays_locked(monkeypatch, 
     assert not cloud.changes
 
 
-@pytest.mark.parametrize('code', ['RequestLimitExceeded', 'InsufficientInstanceCapacity', 'InsufficientHostCapacity'])
+@pytest.mark.parametrize('code', ['RequestLimitExceeded', 'InsufficientInstanceCapacity', 'InsufficientHostCapacity',
+                                  'InsufficientCapacityOnHost'])
 def test_transient_launch_refusal_does_not_latch_boot_failure(monkeypatch, code):
     cloud = MacCloud(monkeypatch)
     cloud.call('test')

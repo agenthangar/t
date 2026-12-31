@@ -18,6 +18,8 @@ DRAIN = 8 * 3600
 # Allow for the last termination and up to 4.5h of host scrubbing.
 OVERDUE = DAY + DRAIN + 5 * 3600
 RELEASED = ('released', 'released-permanent-failure')
+TRANSIENT_LAUNCH = ('RequestLimitExceeded', 'InsufficientInstanceCapacity', 'InsufficientHostCapacity',
+                    'InsufficientCapacityOnHost')
 REFUSALS = ('UnauthorizedOperation', 'HostLimitExceeded', 'InvalidQuantity', 'InsufficientHostCapacity',
             'InsufficientInstanceCapacity', 'InvalidHostConfiguration', 'UnsupportedHostConfiguration',
             'Unsupported', 'UnsupportedOperation', 'InvalidParameterValue', 'InvalidParameterCombination',
@@ -333,11 +335,12 @@ def dispatch(event):
                                                     'Version': os.environ['REVISION']})
     except ClientError as exc:
         code = exc.response['Error']['Code']
-        if lease != before_launch and code in (
-                'RequestLimitExceeded', 'InsufficientInstanceCapacity', 'InsufficientHostCapacity'):
+        if code in TRANSIENT_LAUNCH:
             # A transient refusal before launch is not a failed boot.
             # Preserve earlier attempts, including ambiguous outcomes.
-            table.put_item(Item=before_launch)
+            if lease != before_launch:
+                table.put_item(Item=before_launch)
+            return dict(result, state='refused', code=code)
         if code in REFUSALS:
             return dict(result, state='refused', code=code)
         raise
