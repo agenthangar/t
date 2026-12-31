@@ -919,24 +919,38 @@ def test_local_waiter_yields_the_paid_host_to_the_next_job(tmp_path, monkeypatch
     assert cloud.changes == ['allocate', 'launch']
 
 
-@pytest.mark.parametrize('spare_slots', [0, 2])
-def test_mac_queue_separates_local_priority_reuse_and_purchase(tmp_path, monkeypatch, spare_slots):
+@pytest.mark.parametrize('scenario', ['busy', 'spare', 'lost-recheck', 'heavier'])
+def test_mac_queue_separates_local_priority_reuse_and_purchase(tmp_path, monkeypatch, scenario):
     cloud = MacCloud(monkeypatch)
     p = module('placement')
-    local, short, buyer = [job(tmp_path) for _ in range(3)]
+    local, middle, buyer = [job(tmp_path) for _ in range(3)]
     local[0]['command'] = ['python3', 'scripts/smoke.py', '--macos', 'discovery']
+    if scenario == 'heavier':
+        buyer[0]['command'] = list(local[0]['command'])
     started, finished = [], []
+    probes = set()
+    dropped = []
 
     def invoke(_, event):
         if event['action'] == 'test' and not event['dedicatedHost']:
             if event['run'] == local[0]['id']:
                 return dict(state='refused', code='InsufficientHostCapacity')
             assert event['run'] == buyer[0]['id']
-            assert not spare_slots or cloud.now >= 200, 'FIFO alone must not trigger a purchase'
+            if scenario in ('spare', 'lost-recheck'):
+                assert cloud.now >= 200, 'FIFO alone must not trigger a purchase'
+            if scenario == 'heavier':
+                assert cloud.now < 250, 'a two-slot local fit must not hold up the four-slot buyer'
         return cloud.handler(event, None)
 
     def ssh(host, *args, **kwargs):
-        slots = spare_slots if host == 'mini' and cloud.now < 200 else 0
+        slots = 0
+        if host == 'mini' and scenario != 'busy' and (cloud.now < 200 or scenario == 'heavier'):
+            slots = 2
+            if scenario == 'lost-recheck' and len(started) == 3:
+                if cloud.now in probes and not dropped:
+                    dropped.append(cloud.now)
+                    raise OSError('lost final probe')
+                probes.add(cloud.now)
         if len(finished) == 2:
             slots = 4
         return json.dumps(dict(normal=True, ram=80, cores=10, slots=slots))
@@ -954,18 +968,19 @@ def test_mac_queue_separates_local_priority_reuse_and_purchase(tmp_path, monkeyp
 
     def sleep(delay):
         cloud.now += delay
-        # Keep the older controllers and their FIFO tickets live. The short
-        # job sees an empty pool before the only eligible buyer arrives.
+        # Keep the earlier FIFO tickets live. The middle job has a short
+        # deadline or fits locally, while the last job needs the paid host.
         if len(started) == 1 and local[0]['placement'].get('reason', '').startswith('EC2 Mac '):
-            assert reserve(*short, 1400) == 'mac'
-        elif len(started) == 2 and short[0]['placement'].get('reason', '').startswith('EC2 Mac '):
+            assert reserve(*middle, 1800 if scenario == 'heavier' else 1400) == 'mac'
+        elif len(started) == 2 and middle[0]['placement'].get('reason'):
             assert reserve(*buyer, 1800) == 'mac'
 
     monkeypatch.setitem(p['reserve'].__globals__, 'time', SimpleNamespace(
         time=lambda: cloud.now, monotonic=lambda: cloud.now, sleep=sleep))
     assert reserve(*local, 1800) == 'studio'
-    assert finished == [buyer[0], short[0], local[0]]
-    assert buyer[0]['targets']['mac']['instance'] == short[0]['targets']['mac']['instance'] == INSTANCE
+    assert finished == [buyer[0], middle[0], local[0]]
+    assert buyer[0]['targets']['mac']['instance'] == middle[0]['targets']['mac']['instance'] == INSTANCE
+    assert len(dropped) == int(scenario == 'lost-recheck')
     assert cloud.changes == ['allocate', 'launch']
 
 

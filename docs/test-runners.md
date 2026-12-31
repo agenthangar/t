@@ -243,8 +243,9 @@ t runners runs start --tool opencode --target ec2-mac --queue-timeout 1800 -- py
 repository authorizes recurring Mac allocations for eligible `--os macos`
 tests when neither registered Mac can take the job. A job that fits locally
 but is waiting behind an older job can use an existing EC2 Mac; queue order
-alone never triggers a new purchase. Automatic placement waits at least
-30 seconds before buying a host, even for a full-pool job. If AWS
+alone never triggers a new purchase. A larger job that won't fit can still
+request a host. Automatic placement waits at least 30 seconds before buying
+a host, even for a full-pool job. If AWS
 refuses capacity, the job keeps waiting for eligible local Macs. An unavailable
 status probe is retried within the queue deadline; an ambiguous purchase is
 never replayed. After a lost launch or SSH readiness reply, the controller
