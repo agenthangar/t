@@ -622,6 +622,18 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                 except OSError: return
                 if not data: return
                 paint(data)
+    def restore_focus(picker, actions, deadline):
+        # Restoring marks can start and end at the same position. HTTP only
+        # acknowledges queuing, so a matching position doesn't prove the final
+        # pos() ran. Wait for the whole chain before releasing any arrows.
+        ready = directory / 'focus-restored'
+        ready.unlink(missing_ok=True)
+        picker.request('+'.join(actions) + '+execute-silent(touch "$T_PICKER_VIEWS/focus-restored")')
+        while not ready.exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError('picker focus restoration timed out')
+            time.sleep(.005)
+
     def synchronize(*, check_rows=True):
         nonlocal sync_number
         sync_number += 1
@@ -691,19 +703,7 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                     if actions or target != state['position'] + 1:
                         if 1 <= target <= len(expected):
                             actions.append(f'pos({target})')
-                        if restoring:
-                            # An HTTP response only acknowledges queuing. A
-                            # second pos() queued during a slow focus callback
-                            # can undo the user's next arrow key.
-                            ready = directory / 'search-focused'
-                            ready.unlink(missing_ok=True)
-                            actions.append('execute-silent(touch "$T_PICKER_VIEWS/search-focused")')
-                        picker.request('+'.join(actions))
-                        if restoring:
-                            while not ready.exists():
-                                if time.monotonic() >= deadline:
-                                    raise TimeoutError('picker search focus timed out')
-                                time.sleep(.005)
+                        restore_focus(picker, actions, deadline)
                         if 1 <= target <= len(expected):
                             wait_for_focus(picker, state['query'], expected, target)
                         continue
@@ -824,9 +824,10 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                 # position before the picker has finished loading.
                 restore = (int((directory / 'open-position').read_text())
                            if unified and operation == 'clear-search' else None)
-                # With track-current, fzf can retain the old query in its API
-                # until it completes a reload. Clear the query and reload together.
-                clear = 'clear-query+' if operation == 'clear-search' else ''
+                # We already rendered the empty query with the exact focused
+                # identity. A second reload from fzf's change event can undo
+                # the selection we are about to restore. Rebind after the load.
+                clear = 'unbind(change)+clear-query+' if operation == 'clear-search' else ''
                 reload = os.environ.get('T_PICKER_RELOAD', 'reload-sync(cat "$T_PICKER_CURRENT")')
                 picker.request(clear + 'transform-header(cat "$T_PICKER_CURRENT_HEADER")'
                                '+' + reload)
@@ -843,6 +844,8 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                     time.sleep(.005)
                 positions = {view_identity(item['text']): n for n, item in enumerate(state['matches'], 1)}
                 actions = ['deselect-all'] + [f'pos({positions[key]})+select' for key in marks if key in positions]
+                if clear:
+                    actions.insert(0, 'rebind(change)')
                 # After Escape, a search-only child can disappear. Wait for
                 # its projected parent before letting the next resize observe
                 # fzf's transient post-reload position.
@@ -850,7 +853,10 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                                if operation not in ('expand', 'collapse', 'query-focus') else None)
                 if destination is not None:
                     actions.append(f'pos({destination})')
-                picker.request('+'.join(actions))
+                if unified:
+                    restore_focus(picker, actions, deadline)
+                else:
+                    picker.request('+'.join(actions))
                 surviving = [key for key in marks if key in positions]
                 deadline = time.monotonic() + 10
                 while True:
