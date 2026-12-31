@@ -110,6 +110,9 @@ jobs:
       - name: rnnr pane and guided installer design contract
         if: matrix.fzf == '0.74.5'
         run: NODE_PATH="$RUNNER_TEMP/picker-browser/node_modules" node tests/rnnr_design.cjs
+      - name: Offline routing blueprint
+        if: matrix.fzf == '0.74.5'
+        run: NODE_PATH="$RUNNER_TEMP/picker-browser/node_modules" node tests/routing_blueprint.cjs
       - uses: actions/upload-artifact@v7
         if: always()
         with:

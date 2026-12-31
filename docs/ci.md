@@ -132,7 +132,10 @@ PATH="/path/to/fzf-0.74.5/bin:$PATH" scripts/check_design.sh 0.74.5
 ```
 
 The modern leg installs the pinned Playwright test dependency in a temporary
-directory and runs the CLI picker and the rnnr pane and installer references in its managed headless Chromium. The rnnr browser contract tests synthetic sessions in dark and compact light layouts and retains its captures under `artifacts/design/rnnr/`. Review
+directory and runs the CLI picker, the rnnr pane and installer references, and
+the [routing blueprint](routing-blueprint.html) in managed headless Chromium.
+The blueprint check loads the local file offline and exercises scheduling,
+model handoffs and layout. The rnnr browser contract tests synthetic sessions in dark and compact light layouts and retains its captures under `artifacts/design/rnnr/`. Review
 the affected rendered states separately. Nightly, release and explicit full
 validation use the same `design-adherence` matrix. It validates `ui/layout-contract.json` references and every command/mode's
 layout declaration, then runs those rendered fixtures with a no-skips outcome

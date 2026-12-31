@@ -1244,6 +1244,8 @@ t runners runs status RUN_UUID --json
 
 See [test runners](test-runners.md) for configuration, explicit untracked
 inputs, artifacts, costs, cancellation and resource cleanup.
+Try the [interactive routing proposal](test-runners.md#explore-the-routing-proposal)
+to see how model selection and runner capacity could work together.
 
 Create and assign reusable workflows directly:
 

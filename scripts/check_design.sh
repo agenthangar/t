@@ -22,4 +22,5 @@ if [[ $version == 0.74.5 ]]; then
     python3 scripts/preview_picker.py --output "$scratch/picker.html"
     NODE_PATH="$scratch/node_modules" node tests/picker_preview.cjs "$scratch/picker.html"
     NODE_PATH="$scratch/node_modules" node tests/rnnr_design.cjs
+    NODE_PATH="$scratch/node_modules" node tests/routing_blueprint.cjs
 fi
