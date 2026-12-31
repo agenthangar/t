@@ -169,10 +169,9 @@ def ready_sandbox(tmp_path):
         # The firewall refuses tjob unless imds-open simulates an ineffective rule.
         'bin/curl': 'case "$*" in\n*api/token*) if [ "${FAKE_USER:-root}" = tjob ] && [ ! -e "$T/imds-open" ];'
                     ' then exit 7; fi; echo token ;;\n*instance-id*) echo ' + INSTANCE + ' ;;\n*) exit 22 ;;\nesac\n',
-        # Newer OpenSSH dumps canonical directive names rather than lowercase.
-        # The first value obtained for a keyword wins.
+        # AllowUsers accumulates; the remaining directives use the first value.
         'bin/sshd': log + '[ "$1" = -T ] || exit 0\n'
-                    'awk \'!seen[tolower($1)]++\' "$T/effective"\n',
+                    'awk \'tolower($1) == "allowusers" || !seen[tolower($1)]++\' "$T/effective"\n',
         'bin/sleep': log,
         'bin/launchctl': log + '''case "$1 $2" in
   "print system/t-runner.idle") [ -e "$T/idle-loaded" ] ;;
@@ -201,12 +200,16 @@ esac
     return boot
 
 
-@pytest.mark.parametrize('lowercase', [True, False])
-def test_readiness_admits_only_after_the_firewall_and_ssh_policy_and_publishes_once(tmp_path, lowercase):
+@pytest.mark.parametrize('format_name', ['lowercase', 'lowercase-omitted', 'canonical-omitted'])
+def test_readiness_admits_only_after_the_firewall_and_ssh_policy_and_publishes_once(tmp_path, format_name):
     boot = ready_sandbox(tmp_path)
-    if lowercase:
-        effective = tmp_path / 'effective'
-        effective.write_text(re.sub(r'^\w+', lambda m: m[0].lower(), effective.read_text(), flags=re.M))
+    effective = tmp_path / 'effective'
+    text = effective.read_text()
+    if format_name.endswith('omitted'):
+        text = text.replace('AuthorizedKeysFile none\n', '')
+    if format_name.startswith('lowercase'):
+        text = re.sub(r'^\w+', lambda m: m[0].lower(), text, flags=re.M)
+    effective.write_text(text)
     code, log = boot()
     assert code == 0
     assert log == ['pfctl -E', f'pfctl -f {tmp_path}/opt/pf.conf', 'sshd -t',
@@ -241,13 +244,13 @@ def test_guard_must_be_gone_before_login_or_key_publication(tmp_path, mode):
 
 
 @pytest.mark.parametrize('weaken', ['imds', 'PasswordAuthentication yes', 'AuthorizedKeysFile .ssh/authorized_keys',
-                                    'AllowUsers TJob'])
+                                    'AllowUsers ec2-user', 'AuthorizedKeysCommand /opt/t-runner/Gate keys %u'])
 def test_readiness_fails_closed(tmp_path, weaken):
     boot = ready_sandbox(tmp_path)
     if weaken == 'imds':
         (tmp_path / 'imds-open').touch()
     else:
-        # An earlier sshd include wins over the runner policy.
+        # An earlier drop-in adds another user or overrides a runner setting.
         (tmp_path / 'effective').write_text(weaken + '\n' + (tmp_path / 'effective').read_text())
     code, log = boot()
     assert code != 0 and log[-1] == 'shutdown -h now'
@@ -282,14 +285,16 @@ def test_bootstrap_failure_reports_line_and_status_but_never_overwrites_a_publis
             assert f'--value {INSTANCE} failed bootstrap:2:17 ' in log[0]
 
 
-def test_sshd_policy_is_valid_and_effective_for_the_installed_openssh(tmp_path):
+@pytest.mark.parametrize('extra_user', [False, True])
+def test_sshd_policy_is_valid_and_effective_for_the_installed_openssh(tmp_path, extra_user):
     sshd = shutil.which('sshd') or ('/usr/sbin/sshd' if os.access('/usr/sbin/sshd', os.X_OK) else None)
     if not sshd or not shutil.which('ssh-keygen'):
         pytest.skip('OpenSSH server is not installed')
     policy = tmp_path / 'policy.conf'
     policy.write_text(heredoc(SOURCE, '/etc/ssh/sshd_config.d/000-t-runners.conf', 'SSHD') + '\n')
     subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(tmp_path / 'host')], check=True)
-    result = subprocess.run([sshd, '-T', '-f', str(policy), '-h', str(tmp_path / 'host'),
+    options = ['-o', 'AllowUsers=ec2-user'] if extra_user else []
+    result = subprocess.run([sshd, '-T', *options, '-f', str(policy), '-h', str(tmp_path / 'host'),
                              '-C', 'user=tjob,host=localhost,addr=127.0.0.1'], capture_output=True, text=True)
     if result.returncode and 'privilege separation' in result.stderr:
         pytest.skip('sshd needs its privilege separation directory')
@@ -304,7 +309,10 @@ def test_sshd_policy_is_valid_and_effective_for_the_installed_openssh(tmp_path):
     code = '\n'.join(['set -euo pipefail', f'conf={policy}', *ready[first + 1:last + 1], 'echo effective'])
     env = dict(os.environ, PATH=f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
     checked = subprocess.run([BASH, '-c', code], capture_output=True, text=True, env=env)
-    if checked.returncode or checked.stdout != 'effective\n':
+    if extra_user:
+        assert 'ec2-user' in result.stdout and 'tjob' in result.stdout
+        assert checked.returncode != 0 and not checked.stdout
+    elif checked.returncode or checked.stdout != 'effective\n':
         directives = {line.split()[0].lower() for line in policy.read_text().splitlines()}
         effective = [line for line in result.stdout.splitlines() if line.split(' ', 1)[0].lower() in directives]
         pytest.fail(f'sshd policy check exited {checked.returncode}: {checked.stderr}\n' + '\n'.join(effective))

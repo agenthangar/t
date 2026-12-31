@@ -307,10 +307,10 @@ conf=/etc/ssh/sshd_config.d/000-t-runners.conf
 sshd -t
 # Session Manager tunnels to Remote Login on port 22.
 launchctl print system/com.openssh.sshd >/dev/null
-# OpenSSH versions differ in keyword case and may omit AuthorizedKeysFile none.
-# Preserve case-sensitive usernames, paths and command arguments.
+# Normalize keywords only. AllowUsers accumulates across drop-ins.
 cfg=$(sshd -T -C user=tjob,host=localhost,addr=127.0.0.1 |
   awk '{print tolower($1) substr($0,length($1)+1)}' | grep -vx 'authorizedkeysfile none')
+[ "$(grep '^allowusers ' <<<"$cfg")" = 'allowusers tjob' ]
 if grep -q '^authorizedkeysfile ' <<<"$cfg"; then false; fi
 while read -r name value; do
   [ "$name" = AuthorizedKeysFile ] || grep -qxF "$(tr '[:upper:]' '[:lower:]' <<<"$name") $value" <<<"$cfg"
