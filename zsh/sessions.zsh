@@ -2415,7 +2415,7 @@ _dev_history_record() {
   # must freeze the revision now, without waiting for transcript discovery.
   [[ $mode == record-deferred ]] || tx=$(_dev_agent_transcript "$agent" "$sid" "$dir" 2>/dev/null)
   python3 "$T_HOME/libexec/t_history.py" "$mode" "$sid" "$agent" "$dir" "$tx" "$event" "$interface" >/dev/null 2>&1 || true
-  if [[ $event == (close|handoff) && $agent != (opencode|aider|ori) && -f $T_HOME/libexec/t_auto_recovery.py ]]; then
+  if [[ $event == (close|handoff) && $agent != (aider|ori) && -f $T_HOME/libexec/t_auto_recovery.py ]]; then
     python3 "$T_HOME/libexec/t_auto_recovery.py" retire "$agent" "$sid" || return 1
   fi
   return 0

@@ -285,7 +285,7 @@ _t_lifecycle_effect() {
       [[ -n $4 ]] && automatic=("$4" "${T_CLOSE_GENERATION:-}" "${T_CLOSE_PROOF:-}")
       client_token=$(python3 "$T_HOME/libexec/t_client_stop.py" capture "$1" "$2" "$immutable" "$pid" "$8" "${automatic[@]}") || return 1
       [[ $(_dev_session_sid "$1" "$2") == "$7" && $(_dev_agent_of_session "$1") == "$8" ]] || return 1
-      if [[ $8 != (opencode|aider|ori) ]]; then
+      if [[ $8 != (aider|ori) ]]; then
         recovery_receipt=$(python3 "$T_HOME/libexec/t_auto_recovery.py" prepare-close "$8" "$7") || return 1
       fi
       {

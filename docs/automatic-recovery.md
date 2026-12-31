@@ -28,6 +28,11 @@ eligible CLI conversations in detached tmux sessions on their original host and
 in their existing workspace. It does not unlock FileVault, log you in, open
 desktop applications, or recreate deleted worktrees. `nosleep` remains manual.
 
+The background worktree sweep checks open recovery records under the workspace
+launch lock, even before the login service starts. Its Git fetches cannot ask
+for SSH passphrases. When a fetch fails the sweep skips that comparison rather
+than relying on stale remote refs.
+
 ```sh
 t agent background status
 t system recovery status
@@ -47,6 +52,12 @@ recovery eligibility; they never stop an agent or submit a task. Disabling recov
 in `t config` removes its service and hooks while running agents continue.
 
 ## When work continues
+
+For OpenCode, `t` restores the exact managed conversation in its numbered tmux
+slot. It checks both the `t` ID and native OpenCode ID and finishes any interrupted
+history export under the writer lock. OpenCode resumes **without sending a
+prompt**: a saved conversation alone cannot prove that work was unfinished or
+that no approval was pending. A normal exit or explicit close ends recovery.
 
 Codex, Claude, and Cursor CLI launches managed by `t` record their exact
 conversation, workspace identity, explicit launch settings, and native lifecycle
