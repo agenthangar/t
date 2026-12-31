@@ -5,6 +5,7 @@ Commit first, then run with a Python that has requirements-dev.txt installed.
 Evidence lives in this worktree's Git directory, never in published source.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -42,6 +43,11 @@ def runner_config():
     return cli['_runner_policy'](cfg, argparse.Namespace(), canonical)[1]
 
 
+def route_identity(targets):
+    """Bind even the unselected destinations without retaining their addresses."""
+    return hashlib.sha256(json.dumps(targets, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
 def check_evidence(receipt, current, expected=None, placement=None):
     if expected is None:
         config = runner_config()
@@ -52,9 +58,12 @@ def check_evidence(receipt, current, expected=None, placement=None):
         claimed = receipt.get('placement', {})
         chosen = claimed.get('selected')
         if (claimed.get('order') != placement or claimed.get('state') != 'assigned'
+                or receipt.get('smoke_route') != route_identity(expected)
                 or chosen not in placement or chosen not in expected):
             raise ValueError('missing or stale smoke placement evidence')
         expected = {chosen: expected[chosen]}
+    elif receipt.get('placement'):
+        raise ValueError('unexpected or stale smoke placement evidence')
     command = receipt.get('command', [])
     local = set(expected) == {'local'}
     valid_command = (len(command) == 2 and command[1] == 'scripts/smoke.py'
@@ -117,6 +126,8 @@ def main(argv=None):
         ROOT, config, [python, 'scripts/smoke.py'], targets=None if config.get('placement') else targets,
         artifacts=['artifacts/smoke'], timeout=config.get('timeout_seconds', 300),
         progress=lambda value: print('Smoke run: ' + value['id'], flush=True), authorize=authorize)
+    if config.get('placement'):
+        receipt['smoke_route'] = route_identity(config['targets'])
     evidence_path().write_text(json.dumps(receipt) + '\n')
     print(json.dumps({key: receipt.get(key) for key in ('id', 'status', 'exit_code')}, indent=2))
     if receipt.get('status') != 'succeeded':

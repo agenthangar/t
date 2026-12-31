@@ -20,6 +20,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -555,14 +556,18 @@ def artifacts(job_id, target=None, destination=None, state_dir=None):
     return result
 
 
-def _extract_artifacts(archive, destination, records):
+def _artifact_manifest(records):
     if not isinstance(records, list):
         raise RunnerError("artifact result manifest unavailable; cannot verify bundle")
     try:
-        manifest = {"version": 1, "id": str(uuid.uuid4()), "files": records,
-                    "total_bytes": sum(record["size"] for record in records)}
+        return {"version": 1, "id": str(uuid.uuid4()), "files": records,
+                "total_bytes": sum(record["size"] for record in records)}
     except (KeyError, TypeError) as exc:
         raise RunnerError("invalid artifact result manifest") from exc
+
+
+def _extract_artifacts(archive, destination, records):
+    manifest = _artifact_manifest(records)
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
     _helper().extract_snapshot(archive, manifest, destination)
@@ -658,6 +663,30 @@ def _record_result(target, value):
         target['error'] = value['error']
 
 
+def _ssh_bundle(target, folder):
+    """A terminal result must be accompanied by the evidence it declares."""
+    if (folder / 'result.json').is_symlink():
+        raise RunnerError('unexpected SSH result link')
+    value = _verified_result(target, folder / 'result.json')
+    if 'log_bytes' in value:
+        log = folder / 'output.log'
+        size = value['log_bytes']
+        if (type(size) is not int or not 0 <= size <= RESULT_LIMITS['output.log']
+                or log.is_symlink() or not log.is_file() or log.stat().st_size != size):
+            raise RunnerError('SSH log missing or incomplete')
+    if value.get('artifacts'):
+        archive = folder / 'artifacts.tar'
+        if (archive.is_symlink() or not archive.is_file()
+                or not 0 < archive.stat().st_size <= RESULT_LIMITS['artifacts.tar']):
+            raise RunnerError('SSH artifact archive missing or incomplete')
+        helper = _helper()
+        try:
+            helper.validate_archive(archive, _artifact_manifest(value['artifacts']), max_bytes=helper.MAX_ARTIFACT_BYTES)
+        except (KeyError, TypeError, ValueError, tarfile.TarError) as exc:
+            raise RunnerError('invalid SSH artifact archive') from exc
+    return value
+
+
 def _remote_path(receipt, name, target):
     expected = f"/tmp/t-runner-{receipt['id']}-{name}"
     _job_dir(receipt["id"])
@@ -691,7 +720,7 @@ def _download_ssh_result(target, name, directory):
                   f"{target['host']}:{target['remote_path']}/{filename}", str(path)])
             if path.stat().st_size > limit:
                 raise RunnerError("SSH runner output exceeds transfer limit")
-        value = _verified_result(target, Path(staging) / 'result.json')
+        value = _ssh_bundle(target, Path(staging))
         # Verified metadata commits the complete bundle. Publish it last.
         for filename in RESULT_LIMITS:
             if filename != 'result.json' and filename in present:
@@ -812,7 +841,7 @@ def _upload_turn(receipt, target, directory):
         yield target['status'] == 'uploading'
 
 
-def _ssh_target(receipt, name, target, directory, timeout):
+def _ssh_target(receipt, name, target, directory, timeout, *, authorize=None):
     remote = _remote_path(receipt, name, target)
     host = target["host"]
     with _phase(target, 'connect'):
@@ -832,6 +861,15 @@ def _ssh_target(receipt, name, target, directory, timeout):
     with _upload_turn(receipt, target, directory) as ready:
         _save(receipt, directory)
         if not ready:
+            return
+        # Boot, connecting and waiting for the link can outlast the policy
+        # check that admitted the job. Recheck before disclosing any files.
+        if authorize:
+            authorize()
+        if target.get('provider') == 'ec2':
+            _backend('placement')['verify_input'](receipt, directory)
+        if (directory / 'cancel.requested').exists():
+            target.update(status='cancelled', exit_code=130)
             return
         with _phase(target, 'upload'):
             _upload(target, directory, name)
@@ -1089,6 +1127,11 @@ def start(root, config, command, targets=None, os_filter=None, capabilities=None
     if not isinstance(command, (list, tuple)) or not command or any(
             not isinstance(value, str) or "\0" in value for value in command):
         raise RunnerError("runner command must be a nonempty argv list")
+    if managed:
+        helper = _helper()
+        for path in [*section.get('artifacts', ()), *(artifacts or ())]:
+            if helper.excluded(helper.safe_path(path)):
+                raise RunnerError('credential or state artifact is excluded')
     timeout = timeout if timeout is not None else section.get("timeout_seconds", section.get("timeout", 1800))
     queue_timeout = queue_timeout if queue_timeout is not None else section.get("queue_timeout_seconds", section.get("queue_timeout", 300))
     if (not isinstance(timeout, int) or isinstance(timeout, bool) or not 1 <= timeout <= 21600
@@ -1187,7 +1230,7 @@ def _submit(receipt, directory, state_dir, section, include, artifacts, progress
                     _local_target(receipt, name, target, directory, timeout)
                 elif target["type"] == "ssh":
                     with _transport(target), _multiplex(target['host']):
-                        _ssh_target(receipt, name, target, directory, timeout)
+                        _ssh_target(receipt, name, target, directory, timeout, authorize=authorize if order else None)
                         if target['status'] in TERMINAL:
                             _save(receipt, directory)
                             _cleanup_ssh(receipt, name, target)
@@ -1337,7 +1380,11 @@ def _request_cancel(receipt, directory, owned):
             target["cancellation_requested"] = True
         except RunnerError as exc:
             target.update(status="unknown", error=str(exc))
-    receipt["status"] = "unknown" if any(t["status"] == "unknown" for t in receipt["targets"].values()) else receipt["status"]
+    states = {target['status'] for target in receipt['targets'].values()}
+    if states == {'cancelled'}:
+        receipt.update(status='cancelled', exit_code=130)
+    elif 'unknown' in states:
+        receipt['status'] = 'unknown'
 
 
 def cleanup(job_id=None, state_dir=None):
@@ -1381,8 +1428,11 @@ def _recover(job_id, state_dir):
                                               error="provider terminated without a command result")
                 else:
                     if not target.get("resource_created"):
-                        if receipt.get('placement') and not target.get('dispatched'):
-                            target.update(status='error', exit_code=1, error='controller stopped before dispatch')
+                        if not target.get('dispatched') and (receipt.get('placement') or target['status'] == 'preparing'):
+                            if (directory / 'cancel.requested').exists():
+                                target.update(status='cancelled', exit_code=130)
+                            else:
+                                target.update(status='error', exit_code=1, error='controller stopped before dispatch')
                         continue
                     _remote_path(receipt, name, target)
                     if target['status'] in ('upload_wait', 'uploading') and not target.get('dispatched'):
@@ -1392,14 +1442,15 @@ def _recover(job_id, state_dir):
                             target.update(status='error', exit_code=1, error='controller stopped during upload')
                     else:
                         try:
-                            _result(target, directory / name / 'result.json')
+                            _record_result(target, _ssh_bundle(target, directory / name))
                         except (OSError, ValueError):
                             with _transport(target):
                                 _download_ssh_result(target, name, directory)
             except (RunnerError, ValueError) as exc:
                 target["cleanup_error"] = str(exc)
         if all(t["status"] in TERMINAL for t in receipt["targets"].values()):
-            receipt["status"] = "succeeded" if all(t["status"] == "succeeded" for t in receipt["targets"].values()) else "failed"
+            outcomes = {t['status'] for t in receipt['targets'].values()}
+            receipt['status'] = next(iter(outcomes)) if outcomes in ({'succeeded'}, {'cancelled'}) else 'failed'
             receipt["exit_code"] = next((t.get("exit_code", 1) or 1 for t in receipt["targets"].values()
                                          if t["status"] != "succeeded"), 0)
         # Commit verified outcomes before removing the only remote evidence.

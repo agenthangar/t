@@ -113,8 +113,23 @@ def inspect_run(job_id, target=None, state_dir=None):
         result['error'] = clean(receipt['error'])[:1000]
     placement = receipt.get('placement')
     if isinstance(placement, dict):
-        result['placement'] = {k: clean(placement[k])[:120] for k in ('state', 'selected', 'reason') if k in placement}
-        result['placement']['order'] = [clean(n)[:64] for n in placement.get('order', [])[:16]]
+        route = result['placement'] = {k: clean(placement[k])[:120] for k in ('state', 'selected', 'reason') if k in placement}
+        route['order'] = [clean(n)[:64] for n in placement.get('order', [])[:16]]
+        route.update(_numbers(placement, ('weight', 'pending_slots', 'overflow_seconds')))
+        samples = placement.get('capacity')
+        if isinstance(samples, dict):
+            for name in route['order']:
+                sample = samples.get(name)
+                if isinstance(sample, dict):
+                    budget = _numbers(sample, ('observed_at', 'slots', 'used', 'held', 'weight'))
+                    budget.update({k: sample[k] for k in ('available', 'normal', 'eligible') if type(sample.get(k)) is bool})
+                    budget.update({k: sample[k] for k in ('ram', 'cores')
+                                   if type(sample.get(k)) in (float, int) and abs(sample[k]) < 2**60})
+                    route.setdefault('capacity', {})[name] = budget
+        cloud = placement.get('cloud')
+        if isinstance(cloud, dict):
+            route['cloud'] = {k: clean(cloud[k])[:32] for k in ('state', 'region') if k in cloud}
+            route['cloud'].update(_numbers(cloud, ('observed_at',)))
     for name in names:
         if not runners['NAME'].fullmatch(name):
             raise ValueError('invalid target name in local receipt')
@@ -127,6 +142,13 @@ def inspect_run(job_id, target=None, state_dir=None):
                     response_content_omitted=False, scan_limited=False, evidence=[], recognized=False,
                     retrieval=f't runners runs logs {job_id} --target {name}')
         item.update(_metrics(record, details))
+        if record.get('provider') in ('ssh', 'ec2', 'local', 'github'):
+            item['provider'] = record['provider']
+        if record.get('provider') == 'ec2':
+            item.update({k: clean(record[k])[:32] for k in ('region', 'size') if k in record})
+            item.update(_numbers(record, ('idle',)))
+        if type(record.get('cleaned')) is bool:
+            item['cleaned'] = record['cleaned']
         if record.get('error'):
             item['error'] = clean(record['error'])[:1000]
         path = directory / name / 'output.log'

@@ -522,6 +522,40 @@ def test_recovery_publishes_complete_evidence_then_receipt_before_cleanup(runner
     assert len(removed) == 1 and r.logs(value['id'])['worker'] == 'complete'
 
 
+@pytest.mark.parametrize('missing', ['log', 'archive', 'corrupt'])
+def test_recovery_requires_all_declared_evidence(runners, tmp_path, monkeypatch, missing):
+    r = runners
+    value, directory, target = receipt(r, tmp_path, status='running')
+    folder = directory / 'worker'
+    result = command_result(target, 'succeeded', 0)
+    result.update(log_bytes=4, artifacts=[dict(path='report', size=4, mode=0o644, sha256='a' * 64)])
+    r._write(folder / 'result.json', result)
+    (folder / 'output.log').write_bytes(b'x' if missing == 'log' else b'xxxx')
+    if missing == 'corrupt':
+        (folder / 'artifacts.tar').write_bytes(b'bad')
+
+    def offline(host, command, **kwargs):
+        assert not command.startswith('rm -rf')
+        raise r.RunnerError('provider offline')
+
+    monkeypatch.setattr(r, '_ssh', offline)
+    pending = r.cleanup(value['id'])['targets']['worker']
+    assert pending['status'] == 'running' and pending['cleanup_error'] == 'provider offline'
+    assert not pending.get('cleaned')
+
+
+def test_orphaned_placement_cancellation_remains_terminal(runners, tmp_path, monkeypatch):
+    r = runners
+    value, directory, target = receipt(r, tmp_path, status='preparing')
+    value['placement'] = dict(order=['worker'], state='waiting')
+    target['resource_created'] = False
+    r._save(value, directory)
+    monkeypatch.setattr(r, '_ssh', lambda *a, **k: pytest.fail('no SSH resources exist'))
+    assert r.cancel(value['id'])['status'] == 'cancelled'
+    result = r.cleanup(value['id'])
+    assert result['status'] == 'cancelled' and result['exit_code'] == 130
+
+
 def test_recovery_does_not_clean_from_unrelated_local_result(runners, tmp_path, monkeypatch):
     r = runners
     value, directory, target = receipt(r, tmp_path, status='running')
@@ -601,7 +635,7 @@ def test_elapsed_time_includes_controller_sleep_during_remote_command(runners, t
     elapsed = 0
     continuous = getattr(r.time, 'CLOCK_BOOTTIME', r.time.CLOCK_MONOTONIC)
 
-    def remote(receipt, name, target, directory, timeout):
+    def remote(receipt, name, target, directory, timeout, **kwargs):
         nonlocal elapsed
         elapsed += 120  # The laptop slept while the remote runner finished.
         target.update(status='succeeded', exit_code=0, result={'timings': {'execute': 113}})

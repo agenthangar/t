@@ -461,6 +461,10 @@
       "kind": "protocol",
       "reason": "Headless SSH launcher hands the existing queue ticket to the deadline supervisor; progress travels through the receipt."
     },
+    "libexec/t_runner_host.py:guarded_command:subprocess.Popen": {
+      "kind": "protocol",
+      "reason": "Private SSH command group retains admission through loss of the deadline supervisor. Its output and progress use the runner receipt."
+    },
     "libexec/t_runner_placement.py:reserve:time.sleep": {
       "kind": "phase",
       "reason": "Placement and readiness wait under the runner action spinner with the job queue deadline."
@@ -477,9 +481,13 @@
       "kind": "phase",
       "reason": "AWS profile discovery uses the guided setup spinner."
     },
-    "libexec/t_runner_ec2.py:default_region:subprocess.run": {
+    "libexec/t_runner_ec2.py:profile_setting:subprocess.run": {
       "kind": "protocol",
-      "reason": "Local profile setting lookup for the current region selector, without AWS service calls."
+      "reason": "Local region and sign-in method lookup for the selected profile, without AWS service calls."
+    },
+    "libexec/t_runner_ec2.py:sign_in:subprocess.run": {
+      "kind": "passthrough",
+      "reason": "An explicit Sign in hands the terminal to AWS CLI for Console or SSO login, then restores setup."
     },
     "libexec/t_runner_ec2.py:remove_capacity:time.sleep": {
       "kind": "phase",

@@ -23,6 +23,32 @@ import uuid
 import t_runner_job as job
 
 
+def guarded_command(ticket, snapshot_id, supervisor, argv):
+    """Last owner of the admission if the deadline supervisor itself disappears.
+
+    job.execute starts us as a new process group. Hold a shared ticket lock
+    outside the test, and signal only our own group, never a saved PID.
+    """
+    with open(ticket, 'rb') as lease:
+        fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        if lease.read(38) != b'1' + snapshot_id.encode('ascii') or os.getppid() != supervisor:
+            raise ValueError('runner supervisor or admission lost before execution')
+        child = subprocess.Popen(argv)
+        while True:
+            if os.getppid() != supervisor:
+                os.killpg(0, signal.SIGKILL)
+            try:
+                code = child.wait(timeout=.1)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        if code < 0:
+            if -code not in (signal.SIGKILL, signal.SIGSTOP):
+                signal.signal(-code, signal.SIG_DFL)
+            os.kill(os.getpid(), -code)
+        return code
+
+
 @contextmanager
 def measure(timings, name):
     start = time.monotonic()
@@ -116,6 +142,9 @@ class Admission:
             if (waiting and waiting[0] == self.ticket and used + self.weight <= self.capacity
                     and self.eligible(used)):
                 self.lease.write(b'1' + self.snapshot_id.encode('ascii'))
+                # The gate excludes a concurrent reaper during the downgrade.
+                # Existing scanners still need an exclusive lock to reclaim.
+                fcntl.flock(self.lease, fcntl.LOCK_SH)
                 used += self.weight
                 running += 1
                 waiting.pop(0)
@@ -150,6 +179,9 @@ class Admission:
                 return False
             info = self.scan()
             if info:
+                # The resource sample may itself have used the remaining budget.
+                if time.monotonic() >= deadline or job._cancelled(self.directory, self.token):
+                    continue
                 result['scheduler'] = info
                 self.report(info)
                 if not info['position']:
@@ -437,6 +469,9 @@ def run(args, argv, *, inherited=None):
                 return result
             before = resource.getrusage(resource.RUSAGE_CHILDREN)
             with measure(timings, 'execute'):
+                if ssh:
+                    argv = [sys.executable, '-ES', str(Path(__file__).resolve()), 'guard',
+                            str(admission.ticket), manifest['id'], str(os.getpid()), *argv]
                 result.update(job.execute(argv, workspace, home, directory, token, args.timeout, environment=env))
             after = resource.getrusage(resource.RUSAGE_CHILDREN)
             result['resources'] = dict(user_seconds=after.ru_utime - before.ru_utime,
@@ -467,6 +502,10 @@ def run(args, argv, *, inherited=None):
 
 
 def main():
+    if sys.argv[1:2] == ['guard']:
+        if os.getpgrp() != os.getpid() or os.getsid(0) != os.getpid():
+            raise ValueError('runner guard requires a private session')
+        return guarded_command(sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5:])
     if sys.argv[1:2] == ['supervise']:
         fd = int(sys.argv[2])
         os.set_inheritable(fd, False)

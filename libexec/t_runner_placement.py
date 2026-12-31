@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import runpy
@@ -16,24 +17,40 @@ policy = runpy.run_path(str(CAPACITY))
 PROBE = CAPACITY.read_text() + '\nprint(json.dumps(probe()))'
 
 
-def test_command(argv):
-    """A job submission is required; setup, status and arbitrary shell probes never boot EC2."""
-    if not argv or any(arg in ('-h', '--help', '--version', '--collect-only', '--co', '--dry-run',
-                               '--run-macos-ui', '--macos') for arg in argv):
+def test_command(argv, files=None):
+    """Recognize direct test invocations, not discovery, setup or nested submissions."""
+    no_work = {'-h', '--help', '-V', '--version', '--collect-only', '--collectonly', '--co',
+               '--fixtures', '--funcargs', '--fixtures-per-test', '--markers', '--setup-plan',
+               '--show-config', '--show-settings', '--show-files', '--dry-run', '--no-run',
+               '--list', '--benchmark-only', '--run-macos-ui', '--macos'}
+    if not argv or any(arg.partition('=')[0] in no_work for arg in argv):
         return False
     exe, *args = argv
     name = Path(exe).name
+
+    def script(path):
+        return files is None or any(f['path'] == path for f in files)
+
     if re.fullmatch(r'python(?:[0-9]+(?:\.[0-9]+)*)?', name):
         while args and re.fullmatch(r'-[BIuEsq]+', args[0]):
             args.pop(0)
         if args[:1] == ['-m']:
             return (args[1:2] in (['pytest'], ['unittest']) or args[1:3] == ['ruff', 'check']
                     or args[1:2] == ['py_compile'] and len(args) > 2)
-        return bool(args and Path(args[0]).name in
-                    {'smoke.py', 'design_check.py', 'lint_cli.py', 'lint_progress.py', 'local_smoke.py'})
-    if name in ('npm', 'pnpm', 'yarn', 'cargo', 'go', 'make'):
+        if not args:
+            return False
+        path = args[0].removeprefix('./')
+        if path == 'scripts/design_check.py':
+            return script(path) and args[1:] in (['check'], ['run'])
+        return (path in ('scripts/smoke.py', 'scripts/lint_cli.py', 'scripts/lint_progress.py')
+                and not args[1:] and script(path))
+    if name == 'make':
+        return args in (['test'], ['check'], ['lint'])
+    if name in ('npm', 'pnpm', 'yarn', 'cargo', 'go'):
         return args[:1] in (['test'], ['check'], ['lint'])
-    return (name in ('pytest', 'py.test', 'check_design.sh') or name == 'shellcheck' and bool(args)
+    if name == 'check_design.sh':
+        return args in (['0.44.1'], ['0.74.5']) and script(exe.removeprefix('./'))
+    return (name in ('pytest', 'py.test') or name == 'shellcheck' and bool(args)
             or name == 'ruff' and args[:1] == ['check'])
 
 
@@ -79,7 +96,8 @@ def waiting(db, jobs, now):
     return pending, held
 
 
-def claim_mac(db, directory, macs, primary, ssh, deadline, command):
+def claim_mac(db, directory, macs, primary, ssh, deadline, receipt, *, from_pool=None):
+    observations = receipt['placement'].setdefault('capacity', {})
     for name, target in macs:
         host = target['host']
         started = time.monotonic()
@@ -88,20 +106,34 @@ def claim_mac(db, directory, macs, primary, ssh, deadline, command):
         try:
             raw = ssh(host, shlex.join(['python3', '-c', PROBE]), timeout=min(5, max(1, deadline - time.time())))
             sample = json.loads(raw)
-            weight = policy['weight_for'](command, str(target.get('weight', 'auto')), 4)
-            if not policy['fits'](sample, 0, weight, name == primary):
-                continue
+            weight = policy['weight_for'](receipt['command'], str(target.get('weight', 'auto')), 4)
+            if (type(sample['normal']) is not bool or type(sample['slots']) is not int
+                    or type(sample.get('used', 0)) is not int
+                    or not all(type(sample[k]) in (int, float) and math.isfinite(sample[k]) for k in ('cores', 'ram'))
+                    or time.monotonic() - started > 5):
+                raise ValueError('invalid or stale capacity sample')
             claimed = set(sample.get('claims', []))
-        except (OSError, KeyError, ValueError, TypeError, AttributeError):
+        except (OSError, KeyError, ValueError, TypeError, AttributeError, OverflowError):
+            observations[name] = dict(observed_at=time.time(), available=False)
             continue
         with transaction(db):
-            pending, held = waiting(db, directory.parent, time.time())
-            if not any(j == directory.name for j, *_ in pending):
+            _, held = waiting(db, directory.parent, time.time())
+            row = db.execute('SELECT host FROM tickets WHERE job=?', (directory.name,)).fetchone()
+            if row != (from_pool or '',) or time.time() >= deadline:
                 return
             # Once the host reports this exact snapshot's locked ticket, it
             # is part of the sample. Only subtract not-yet-visible claims.
             reserved = sum(w for snap, w in held.get(host, {}).items() if snap not in claimed)
-            if time.monotonic() - started <= 5 and policy['fits'](sample, reserved, weight, name == primary):
+            if time.monotonic() - started > 5:
+                observations[name] = dict(observed_at=time.time(), available=False)
+                continue
+            eligible = policy['fits'](sample, reserved, weight, name == primary)
+            # Retain only the budget used for this decision, never host aliases,
+            # model identities or other jobs' claim IDs.
+            observations[name] = dict(observed_at=time.time(), available=True, eligible=eligible,
+                                      weight=weight, held=reserved,
+                                      **{k: sample[k] for k in ('normal', 'slots', 'used', 'ram', 'cores') if k in sample})
+            if eligible:
                 db.execute('UPDATE tickets SET host=?,weight=? WHERE job=?', (host, weight, directory.name))
                 target['placement_role'] = 'primary' if name == primary else 'secondary'
                 return name
@@ -125,7 +157,8 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
     candidates = [(name, targets[name]) for name in order if name in targets]
     macs = [(n, t) for n, t in candidates if t['provider'] == 'ssh']
     ec2 = next(((n, t) for n, t in candidates if t['provider'] == 'ec2'), None)
-    if ec2 and not test_command(receipt['command']):
+    if ec2 and (not test_command(receipt['command'], receipt['snapshot'].get('files'))
+                or receipt['snapshot'].get('files') == []):
         ec2 = None
     if not macs and not ec2:
         raise ValueError('Managed EC2 requires a supported test invocation, e.g. python3 -m pytest.')
@@ -134,6 +167,12 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
     pool = '/'.join(ec2[1][k] for k in ('account', 'region', 'pool', 'config')) if ec2 else ''
     lane = json.dumps([t['host'] for n, t in macs] + [pool])
     placement = receipt['placement'] = {'order': order, 'state': 'waiting', 'weight': weight}
+    if ec2:
+        lock = directory.parent.parent / ('boot-' + hashlib.sha256(pool.encode()).hexdigest())
+
+    def observe(remote):
+        placement['cloud'] = dict(observed_at=time.time(), state=remote['state'], region=ec2[1]['region'])
+
     save(receipt, directory)
     db = sqlite3.connect(directory.parent.parent / 'placement.sqlite3', timeout=5, isolation_level=None)
     try:
@@ -142,6 +181,7 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
         db.execute('INSERT INTO tickets VALUES (?,?,?,?,?,?,?)',
                    (job, lane, pool, weight, '', deadline, receipt['snapshot']['id']))
         overflow = None
+        next_save = 0
         while time.time() < deadline:
             if (directory / 'cancel.requested').exists():
                 return None
@@ -151,7 +191,7 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
             if first != job:
                 time.sleep(.25)
                 continue
-            chosen = claim_mac(db, directory, macs, order[0], ssh, deadline, receipt['command'])
+            chosen = claim_mac(db, directory, macs, order[0], ssh, deadline, receipt)
             if chosen:
                 placement['reason'] = 'first eligible Mac with headroom'
                 return chosen
@@ -159,12 +199,14 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                 return None
             if time.time() >= deadline:
                 break
+            if time.monotonic() >= next_save:
+                save(receipt, directory)
+                next_save = time.monotonic() + 5
             if ec2:
                 name, spec = ec2
                 if overflow is None:
                     overflow = time.monotonic()
                 # Serialize across eligibility lanes, even for explicit Linux runs.
-                lock = directory.parent.parent / ('boot-' + hashlib.sha256(pool.encode()).hexdigest())
                 with lock.open('a') as boot:
                     try:
                         fcntl.flock(boot, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -172,20 +214,27 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                         time.sleep(.25)
                         continue
                     remote = cloud['invoke'](spec, {'action': 'status'})
+                    observe(remote)
                     age = int(time.monotonic() - overflow)
                     cold = remote['state'] in ('absent', 'stopped')
                     slots = min(4, sum(w for _, group, _, w in pending if group == lane))
                     if remote['state'] == 'stopping' or (cold and macs and age < 30 and slots < 4):
+                        fcntl.flock(boot, fcntl.LOCK_UN)
                         time.sleep(1)
                         continue
-                    verify_input(receipt, directory)
-                    if authorize:
-                        authorize()
+                    if (directory / 'cancel.requested').exists():
+                        return None
+                    # Credential renewal can block. Do it before the last
+                    # capacity, policy, snapshot, lease and deadline checks.
+                    cloud['verify_operator'](spec)
                     if cold and macs:
-                        chosen = claim_mac(db, directory, macs, order[0], ssh, deadline, receipt['command'])
+                        chosen = claim_mac(db, directory, macs, order[0], ssh, deadline, receipt)
                         if chosen:
                             placement['reason'] = 'Mac available before EC2 start'
                             return chosen
+                    verify_input(receipt, directory)
+                    if authorize:
+                        authorize()
                     with (directory / 'dispatch.lock').open('a') as gate:
                         fcntl.flock(gate, fcntl.LOCK_EX)
                         if (directory / 'cancel.requested').exists():
@@ -211,6 +260,7 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                             remote = cloud['invoke'](spec, dict(action='test', reason=reason, run=job,
                                 snapshot=receipt['snapshot']['id'], checked=checked, deadline=int(deadline),
                                 weight=slots, age=age, config=spec['config']))
+                            observe(remote)
                 placement['state'] = 'waiting for EC2'
                 save(receipt, directory)
                 while time.time() < deadline:
@@ -219,13 +269,33 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                     if remote.get('hostKey') and remote['state'] == 'running':
                         if authorize:
                             authorize()
+                        if macs:
+                            chosen = claim_mac(db, directory, macs, order[0], ssh, deadline, receipt, from_pool=pool)
+                            if chosen:
+                                placement['reason'] = 'Mac available before EC2 upload'
+                                return chosen
+                        if (directory / 'cancel.requested').exists():
+                            return None
+                        if time.time() >= deadline:
+                            break
                         spec.update(host='tjob@' + remote['instance'], instance=remote['instance'],
                                     host_key=remote['hostKey'])
                         return name
                     if remote['state'] not in ('pending', 'running'):
                         raise ValueError('EC2 did not become ready. Check the worker before retrying.')
                     time.sleep(min(3, max(0, deadline - time.time())))
-                    remote = cloud['invoke'](spec, {'action': 'status'})
+                    if time.time() >= deadline or (directory / 'cancel.requested').exists():
+                        continue
+                    # Readiness uses the same single-concurrency Lambda as
+                    # dispatch. Don't let concurrent waiters throttle a boot.
+                    with lock.open('a') as boot:
+                        try:
+                            fcntl.flock(boot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            continue
+                        remote = cloud['invoke'](spec, {'action': 'status'})
+                        observe(remote)
+                        save(receipt, directory)
                 break
             time.sleep(1)
         raise ValueError('Runner placement deadline expired.')

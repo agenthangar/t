@@ -64,9 +64,28 @@ work stays on the laptop, including the lead and review.
 ## Configure
 
 ```sh
+t runners list
 t runners setup --tool opencode --repo api
 t runners list --tool opencode --repo api
 ```
+
+`t runners list` shows global settings for the selected tool. The workflow
+table starts with the global default and includes other named workflows and
+registered repository overrides that share a runner name and destination.
+Use `t runners list --repo api` to see just that repository's effective policy
+or `t runners list careful` for a named workflow.
+
+- **Selection** applies to the scope in the heading. **Explicit only** means
+  you must select that runner with `--target NAME` in this scope.
+- **When** shows the workflow's test timing. **On PR CI** uses CI instead of
+  the saved local runners. Disabled and excluded workflows also show `—`.
+- **Runner** shows the default selection. `studio (no fallback)` means a job
+  waits for Studio even if Mini is free. Commas mean concurrent targets;
+  arrows mean one eligible destination, tried in order. For example,
+  `studio → mini → ec2` uses EC2 for eligible overflow or Linux-only work.
+
+Enabled caches appear under their SSH runner. `--json` returns the scoped
+configuration. Listing never connects to a runner.
 
 Choose **Registered SSH host** or **Existing EC2 instance** for a machine you
 already manage. Register its SSH alias with `t hosts add` first. Setup checks the
@@ -86,6 +105,15 @@ For SSO, use `aws sso login --profile NAME`. Choose **Bootstrap profile** and
 and the idle interval before reviewing capacity. One device owns a regional
 pool per account. No worker or EBS disk is created by setup.
 
+If the account check fails, check the displayed bootstrap profile and region.
+**Sign in** hands the terminal to `aws login --profile NAME` for an existing
+AWS Console login profile, or `aws sso login --profile NAME` for IAM Identity
+Center. The AWS CLI manages the browser sign-in and updates its session.
+**Change profile** switches to the new profile's default region. Both actions
+recheck the account before showing the access review. For other
+credential sources, renew access with your usual tool and choose **Retry**.
+**Back** returns to the EC2 menu.
+
 1. **Review AWS access.** Confirm the account and region with `y`. Setup
    creates or verifies `t-runners-access`, a Keychain signing identity, a
    dedicated SSH key under `~/.aws/t-runners` and an AWS CLI operator profile.
@@ -99,11 +127,14 @@ pool per account. No worker or EBS disk is created by setup.
    inbound rules, instance role, pinned Ubuntu 24.04 image, encrypted 64 GiB
    gp3 launch template and serialized dispatcher. No static IP or NAT gateway
    is required. The initial size is `m7i.4xlarge` (16 vCPU, 64 GiB). Setup refuses
-   to overwrite a different deployment. Retry after a lost response to verify
-   the existing stacks. **Readiness checks** inspect the pool without booting.
+    to overwrite a different deployment. Retry after a lost response to verify
+    the existing stacks. **Readiness checks** inspect the pool without booting.
+    Changing regions loads that region's saved settings, or starts with
+    registration only. The bootstrap profile is not stored in runner settings.
 3. **Routing** defaults to registration only. For automatic placement select
    two different registered Mac runners in order, then the EC2 destination.
-   This requires `--repo`. **Review settings** shows the change. Return saves;
+    This requires `--repo`. Managed EC2 cannot be a fan-out default.
+    **Review settings** shows the change. Return saves;
    Esc goes back and Ctrl-C discards pending settings. Confirmed AWS changes
    remain available for reuse.
 
@@ -117,8 +148,11 @@ t runners runs start --tool opencode --target ec2 --queue-timeout 900 -- python3
 The second command explicitly requests a paid Linux run. Use a generous queue
 deadline on first boot for package installation. The dispatcher checks a fresh
 snapshot request and accepts no command, image or network overrides. Only
-recognized test commands can request EC2 (including pytest, unittest, smoke
-and lint scripts, and `go test`, `cargo test` or `npm test`). Run trusted code:
+recognized direct test commands can request EC2 (including pytest, unittest,
+`python3 scripts/smoke.py`, lint scripts, and `go test`, `cargo test` or
+`npm test`). Use the test command itself, not a shell wrapper, the local
+submission script or a discovery command such as `pytest --collect-only`.
+The runner checks the invocation, not what a test does. Run trusted code:
 SSH jobs have separate workspaces but share the worker account. Avoid secrets
 in test inputs. Session Manager provides the SSH tunnel, with a host key
 published by the worker and pinned for each connection.
@@ -133,8 +167,11 @@ additional resources for loading models using `~/.local/share/t/runners/inferenc
 records with `gib`, `cores` and `expires` (Unix seconds). Resident memory is
 already reflected in the host sample. A warm worker takes remaining eligible
 tests. A cold worker requires 30 seconds of waiting or four pending slot units;
-Linux-only runs may request immediate startup. A failure after dispatch is
-never replayed on another host. Explicit `--target` bypasses automatic placement.
+Linux-only runs may request immediate startup. Before a cold start the controller
+rechecks operator identity, Mac availability, the snapshot, repository policy,
+queue deadline and cancellation. If a Mac frees up while EC2 starts, the job
+can still use that Mac before upload. A failure after dispatch is never
+replayed on another host. Explicit `--target` bypasses automatic placement.
 Multiple ordinary defaults still mean one run on **each** selected target.
 
 The worker stops independently of the submitting Mac after 10 idle minutes
@@ -318,6 +355,34 @@ caches or test-created credentials.
 
 The active list reads receipts and the current user’s local process table. It groups test workers under their parent and shows direct pytest, smoke and design commands in registered checkouts and worktrees. Recognizable foreground Docker test clients appear under their worktree. Remote state is the last local observation. Unknown means execution could not be confirmed. Add `--json` for structured rows.
 
+### Read-only capacity observations
+
+Use `t runners runs list --active --json` for current jobs and
+`t runners runs inspect ID --json` for a bounded local view of one receipt.
+Neither command wakes a worker. Fields are optional on older runs.
+
+- `placement.order` is the configured order, even for a filtered Linux run.
+  `selected` identifies the assigned destination when `state` is `assigned`.
+  `reason`, `weight`, `pending_slots` (capped at four), `overflow_seconds` and
+  `timings.placement` describe the decision. Count a waiting route once per run,
+  not once per candidate.
+- `placement.capacity[NAME]` is the last pre-upload Mac observation for that
+  route. `ram` (GiB) and `cores` (idle equivalents) already account for pending
+  inference reservations. `normal` includes pressure, swap and thermal checks.
+  `slots` and `used` come from the host; `held` counts additional local claims
+  not yet visible there. `eligible` includes the job's weight and safety margins.
+  An absent sample means no observation; `available: false` means the sample
+  could not be used. Neither means zero free capacity.
+- `placement.cloud` records the last observed pool `state` and `region`.
+  Each sample's `observed_at` is Unix time in seconds. A successful job,
+  `cleaned: true` or expiry of the idle interval does **not** establish the
+  worker's current power state. `cleaned` refers to the remote job directory.
+- `targets[].scheduler` reports the SSH admission queue, including for
+  `provider: ec2`. Use one recent observation per host; do not sum duplicate
+  samples across jobs. A finished job's scheduler data is historical.
+  Keep the full `status --json` receipt private; it contains connection and
+  cancellation details.
+
 `runs list` includes elapsed time for measured runs. With `--active`, `███░`
 means three of four slots are occupied. Targets that resolve to the same SSH
 destination share a summary. It counts participating jobs observed on that
@@ -390,8 +455,10 @@ cleanup after restoring access.
 
 For SSH, the admission ticket is handed to a detached deadline supervisor.
 Losing the original launcher cannot release capacity under a running command.
-Recovery publishes verified logs and artifacts before the result and persists
-the terminal receipt before deleting remote evidence.
+A guard holds the same ticket outside the test and terminates its own process
+group if the supervisor dies. An unverified exit stays unknown. Recovery checks
+declared log lengths and artifact contents, publishes the result last, and
+persists the terminal receipt before deleting remote evidence.
 
 ## Concise evidence
 

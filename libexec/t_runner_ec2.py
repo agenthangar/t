@@ -34,6 +34,14 @@ class Unavailable(ValueError):
     """Surface a bounded error without copying CLI requests or credentials."""
 
 
+class ProfileError(Unavailable):
+    """A bootstrap identity check can be retried before reviewing any changes."""
+
+    def __init__(self, profile, region, detail):
+        self.detail = detail
+        super().__init__(f'AWS profile {profile} in {region}: {detail}')
+
+
 def environment():
     env = {k: v for k, v in os.environ.items() if not k.startswith(('AWS_', 'COV_CORE_'))}
     return dict(env, AWS_CLI_AUTO_PROMPT='off', AWS_EC2_METADATA_DISABLED='true',
@@ -43,15 +51,31 @@ def environment():
 def cli(profile, region, *args, timeout=35, missing=None):
     if not PROFILE.fullmatch(profile) or not REGION.fullmatch(region):
         raise ValueError('Choose a named AWS profile and a commercial AWS region.')
-    result = subprocess.run(['aws', '--no-cli-pager', '--profile', profile, '--region', region,
-                             '--output', 'json', *map(str, args)], capture_output=True,
-                            stdin=subprocess.DEVNULL, text=True, env=environment(), timeout=timeout)
+    try:
+        result = subprocess.run(['aws', '--no-cli-pager', '--profile', profile, '--region', region,
+                                 '--output', 'json', *map(str, args)], capture_output=True,
+                                stdin=subprocess.DEVNULL, text=True, env=environment(), timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if args[:2] == ('sts', 'get-caller-identity'):
+            raise ProfileError(profile, region, 'Account check timed out. Check your connection.') from None
+        raise Unavailable(f'{args[0]} {args[1]} timed out for {profile} in {region}. Verify the outcome before retrying.') from None
     if result.returncode:
         if missing and f'Stack with id {missing} does not exist' in result.stderr:
             return None
-        code = re.search(r'An error occurred \(([A-Za-z0-9.]+)\)', result.stderr)
+        code = re.search(r'An error occurred \(([A-Za-z0-9.]{1,64})\)', result.stderr)
+        if args[:2] == ('sts', 'get-caller-identity'):
+            error = result.stderr.lower()
+            if 'could not connect' in error or 'ssl validation failed' in error:
+                detail = 'Cannot reach AWS. Check your connection.'
+            elif any(text in error for text in ('sso', 'aws login', 'session has expired', 'token has expired')):
+                detail = 'Sign-in expired or unavailable.'
+            elif 'unable to locate credentials' in error:
+                detail = 'No credentials found for this profile.'
+            else:
+                detail = 'Account check failed' + (f': {code[1]}' if code else '.')
+            raise ProfileError(profile, region, detail)
         detail = code[1] if code else 'check the AWS CLI profile, sign-in and region'
-        raise Unavailable(f'{args[0]} {args[1]} failed in {region}: {detail}')
+        raise Unavailable(f'{args[0]} {args[1]} failed for {profile} in {region}: {detail}')
     return json.loads(result.stdout) if result.stdout.strip() else {}
 
 
@@ -61,11 +85,32 @@ def profiles():
     return [name for name in result.stdout.splitlines() if PROFILE.fullmatch(name)]
 
 
-def default_region(profile):
-    result = subprocess.run(['aws', 'configure', 'get', 'region', '--profile', profile],
+def profile_setting(profile, key):
+    result = subprocess.run(['aws', 'configure', 'get', key, '--profile', profile],
                             capture_output=True, text=True, stdin=subprocess.DEVNULL,
                             timeout=10, env=environment())
-    return result.stdout.strip() if REGION.fullmatch(result.stdout.strip()) else ''
+    return result.stdout.strip() if not result.returncode else ''
+
+
+def default_region(profile):
+    region = profile_setting(profile, 'region')
+    return region if REGION.fullmatch(region) else ''
+
+
+def sign_in_method(profile):
+    if profile_setting(profile, 'login_session'):
+        return 'console'
+    if profile_setting(profile, 'sso_session') or profile_setting(profile, 'sso_start_url'):
+        return 'sso'
+    return None
+
+
+def sign_in(profile, method):
+    """The user explicitly selected Sign in. AWS owns the foreground terminal."""
+    command = {'console': ['aws', 'login'], 'sso': ['aws', 'sso', 'login']}[method]
+    result = subprocess.run([*command, '--profile', profile], env=environment(), timeout=600)
+    if result.returncode:
+        raise Unavailable('AWS sign-in did not complete.')
 
 
 def stack(profile, region, name):
@@ -215,7 +260,8 @@ def access_template(cn, name):
 def access_plan(bootstrap, region):
     account = cli(bootstrap, region, 'sts', 'get-caller-identity')['Account']
     existing = stack(bootstrap, region, ACCESS)
-    suffix = '-' + region if 't-runners' in profiles() and default_region('t-runners') != region else ''
+    configured = profiles()
+    suffix = '-' + region if 't-runners' in configured and default_region('t-runners') != region else ''
     if existing:
         if existing.get('Role') == f'arn:aws:iam::{account}:role/t-runners-operator-{region}':
             suffix = '-' + region
@@ -224,7 +270,7 @@ def access_plan(bootstrap, region):
         else:
             suffix = ''
     operator = 't-runners' + suffix
-    if not existing and operator in profiles():
+    if not existing and operator in configured:
         raise Unavailable('Existing operator profile has no matching access stack. Check the account and region.')
     return dict(bootstrap=bootstrap, region=region, account=account, existing=existing,
                 profile=operator, role='t-runners-operator' + suffix)
@@ -233,7 +279,7 @@ def access_plan(bootstrap, region):
 def verify_operator(spec):
     identity = cli(spec['profile'], spec['region'], 'sts', 'get-caller-identity')
     expected = f"arn:aws:sts::{spec['account']}:assumed-role/{spec['role']}/"
-    if not identity['Arn'].startswith(expected):
+    if identity.get('Account') != spec['account'] or not identity.get('Arn', '').startswith(expected):
         raise Unavailable('The operator profile does not match the reviewed account and role.')
 
 
@@ -421,6 +467,10 @@ def capacity_template(plan):
 
 def invoke(spec, request):
     """Synchronous, one attempt. Status is read-only and cannot resurrect a worker."""
+    validate(spec)
+    if request != {'action': 'status'}:
+        if request.get('action') != 'test' or request.get('config') != spec['config']:
+            raise Unavailable('Only a prepared test can start this pool.')
     with tempfile.TemporaryDirectory(prefix='t-ec2-') as tmp:
         output = Path(tmp) / 'response.json'
         meta = cli(spec['profile'], spec['region'], 'lambda', 'invoke', '--function-name',
@@ -431,7 +481,9 @@ def invoke(spec, request):
         result = json.loads(output.read_bytes())
     if (not isinstance(result, dict) or result.get('pool') != spec['pool']
             or result.get('config') != spec['config']
-            or result.get('state') not in ('absent', 'running', 'pending', 'stopped', 'stopping')):
+            or result.get('state') not in ('absent', 'running', 'pending', 'stopped', 'stopping')
+            or result['state'] != 'absent' and not re.fullmatch(r'i-[a-f0-9]{17}', str(result.get('instance')))
+            or 'hostKey' in result and (result['state'] != 'running' or not KEY.fullmatch(str(result['hostKey'])))):
         raise Unavailable('Pool unavailable or changed. Check access and capacity in t runners setup.')
     return result
 

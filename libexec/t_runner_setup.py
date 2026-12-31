@@ -27,10 +27,18 @@ def confirm(ui, title, lines, action):
 
 
 def select(ui, title, values, current=None, details=None):
+    if not values:
+        ui.done('unavailable', 'No choices available. Check the selected profile and region.')
+        return current
     rows = [(str(i), str(item)) for i, item in enumerate(values)]
     chosen = ui.pick(title, rows, default=values.index(current) if current in values else 0,
                      values={str(i): v for i, v in enumerate(details or [])})
     return values[int(chosen)] if chosen is not None else current
+
+
+def error_message(exc):
+    message = str(exc) if isinstance(exc, (ValueError, FileNotFoundError)) else 'Check prerequisites and retry.'
+    return ''.join(c for c in message if c.isprintable())[:260]
 
 
 def attempt(ui, spinner, label, operation):
@@ -39,10 +47,8 @@ def attempt(ui, spinner, label, operation):
             with spinner(label, machine=False):
                 return operation()
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
-            message = str(exc) if isinstance(exc, (ValueError, FileNotFoundError)) else 'Check prerequisites and retry.'
-            message = ''.join(c for c in message if c.isprintable())[:260]
             if ui.pick('Unable to continue', [('retry', 'Retry'), ('back', 'Back')],
-                       context=[label, message]) != 'retry':
+                       context=[label, error_message(exc)]) != 'retry':
                 return None
 
 
@@ -133,14 +139,63 @@ def ssh_target(ui, helper, cfg, runners, spinner, settings, scope, existing):
                     return result
 
 
-def access(ui, aws, spinner, bootstrap, region):
-    plan = attempt(ui, spinner, 'Checking account and access stack', lambda: aws['access_plan'](bootstrap, region))
-    if not plan:
-        return
+def check_access(ui, aws, spinner, profiles, bootstrap, region):
+    """Recover only the read-only check. Never replay a confirmed AWS change."""
+    while region:
+        try:
+            with spinner('Checking account and access stack', machine=False):
+                plan = aws['access_plan'](bootstrap, region)
+            return bootstrap, region, plan
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            identity = isinstance(exc, aws['ProfileError'])
+            message = exc.detail if identity else error_message(exc)
+        method = None
+        if identity:
+            with spinner('Checking sign-in method', machine=False):
+                try:
+                    method = aws['sign_in_method'](bootstrap)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+        rows = []
+        if method:
+            rows.append(('login', 'Sign in with AWS SSO' if method == 'sso' else 'Sign in with AWS Console'))
+        rows += [('profile', 'Change profile ›'), ('retry', 'Retry'), ('back', 'Back')]
+        while True:
+            action = ui.pick('Check AWS access', rows, notice=f'Profile: {bootstrap} · {region} — {message}',
+                             accents={'login': 'g'}, gap_before=('back',))
+            if action in (None, 'back'):
+                return bootstrap, region, None
+            if action == 'retry':
+                break
+            if action == 'profile':
+                selected = select(ui, 'Bootstrap profile', profiles, bootstrap)
+                if selected == bootstrap:
+                    continue
+                default = attempt(ui, spinner, 'Reading profile region', lambda: aws['default_region'](selected))
+                if default is None:
+                    continue
+                bootstrap, region = selected, default
+                break
+            if action == 'login' and method:
+                ui.commit([])
+                ui.restore()
+                try:
+                    aws['sign_in'](bootstrap, method)
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    message = 'Sign-in did not complete.'
+                else:
+                    break
+                finally:
+                    ui.raw()
+    return bootstrap, region, None
+
+
+def access(ui, aws, spinner, plan):
+    bootstrap, region = plan['bootstrap'], plan['region']
     reuse = plan['existing'] is not None
     lines = [f"Account  {plan['account']} / {region}", f"Bootstrap  {bootstrap}", f"Profile  {plan['profile']}",
              f"Role  {plan['role']}", '', 'Verify the device identity, trust and temporary role.' if reuse else
-             'Create or reuse a Keychain device identity and SSH key. Create the Roles Anywhere trust anchor, profile and scoped role.',
+             'Create or reuse a Keychain device identity and SSH key. Create the Roles Anywhere trust anchor, profile and scoped IAM role.',
              'Register the AWS CLI profile for one-hour sessions. Renew the device certificate before expiry.',
              'Allows dispatch and SSH via Session Manager. No direct EC2 starts. No instance or disk created.']
     if confirm(ui, 'Verify AWS access' if reuse else 'Create AWS access', lines, 'verify' if reuse else 'create access'):
@@ -228,6 +283,16 @@ def remove(ui, aws, spinner, settings, save, helper, document, repository, name)
     return False
 
 
+def regional_defaults(settings, region):
+    """Never carry paid routing consent over to another region."""
+    for key, target in settings['targets'].items():
+        if target['provider'] == 'ec2' and target['region'] == region:
+            order = settings.get('placement')
+            return key, target['size'], target['idle'], order if order and order[-1] == key else None
+    key = 'ec2' if 'ec2' not in settings['targets'] else 'ec2-' + region
+    return key, 'm7i.4xlarge', 10, None
+
+
 def managed(ui, helper, aws, spinner, settings, repository, scope):
     profiles = attempt(ui, spinner, 'Reading AWS profiles', aws['profiles'])
     if profiles is None:
@@ -241,13 +306,8 @@ def managed(ui, helper, aws, spinner, settings, repository, scope):
     if bootstrap not in profiles:
         bootstrap = profiles[0]
     region = aws['default_region'](bootstrap)
-    key, size, idle = 'ec2', 'm7i.4xlarge', 10
-    for name, target in settings['targets'].items():
-        if target['provider'] == 'ec2' and target['region'] == region:
-            key, size, idle = name, target['size'], target['idle']
-            break
+    key, size, idle, order = regional_defaults(settings, region)
     spec = target = None
-    order = settings.get('placement') if key in settings.get('placement', []) else None
     focus = 0
     rows = [('access', 'Review AWS access ›'), ('capacity', 'Review template ›'),
             ('region', 'AWS region ›'), ('size', 'Instance size ›'), ('idle', 'Idle stop ›'),
@@ -269,6 +329,7 @@ def managed(ui, helper, aws, spinner, settings, repository, scope):
             if name != bootstrap:
                 bootstrap, region = name, aws['default_region'](name)
                 spec = target = None
+                key, size, idle, order = regional_defaults(settings, region)
         elif choice == 'region':
             result = attempt(ui, spinner, 'Reading enabled regions',
                              lambda: aws['cli'](bootstrap, region or 'us-east-1', 'ec2', 'describe-regions'))
@@ -278,6 +339,7 @@ def managed(ui, helper, aws, spinner, settings, repository, scope):
                 new = select(ui, 'AWS region', names, region, ['Profile default' if n == default else '' for n in names])
                 if new != region:
                     region, spec, target = new, None, None
+                    key, size, idle, order = regional_defaults(settings, region)
         elif choice == 'size':
             sizes = aws['SIZES']
             new = select(ui, 'Instance size', list(sizes), size, [f'{c} vCPU / {m} GiB' for c, m in sizes.values()])
@@ -296,7 +358,16 @@ def managed(ui, helper, aws, spinner, settings, repository, scope):
         elif not region:
             ui.done('invalid', 'Choose an AWS region first.')
         elif choice == 'access':
-            verified = access(ui, aws, spinner, bootstrap, region)
+            spec = target = None
+            selected, new_region, plan = check_access(ui, aws, spinner, profiles, bootstrap, region)
+            if (selected, new_region) != (bootstrap, region):
+                bootstrap, region = selected, new_region
+                key, size, idle, order = regional_defaults(settings, region)
+            if not plan:
+                if not region:
+                    focus = 2
+                continue
+            verified = access(ui, aws, spinner, plan)
             if verified:
                 spec, target, focus = verified, None, 1
         elif not spec:

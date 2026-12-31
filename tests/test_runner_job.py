@@ -598,6 +598,36 @@ time.sleep(15)
                 pass
 
 
+def test_lost_deadline_supervisor_cannot_release_a_live_group(launch, tmp_path):
+    start, processes = launch
+    code = f"""
+import json, os, time
+from pathlib import Path
+ready = Path({str(tmp_path)!r}) / 'ready.tmp'
+ready.write_text(json.dumps([os.getpid(), os.getppid()]))
+ready.rename(ready.with_suffix('.json'))
+time.sleep(15)
+"""
+    first = start(4, code=code)
+    child, guard = observed(tmp_path, 'ready.json')
+    assert guard == os.getpgid(child) and guard != processes[first].pid
+    supervisor = int(subprocess.check_output(['ps', '-o', 'ppid=', '-p', str(guard)], text=True))
+    assert int(subprocess.check_output(['ps', '-o', 'ppid=', '-p', str(supervisor)], text=True)) == processes[first].pid
+    os.kill(guard, signal.SIGSTOP)
+    try:
+        os.kill(supervisor, signal.SIGKILL)
+        assert processes[first].wait(timeout=3) != 0
+        second = start(4)
+        assert observed(second)['scheduler']['position'] == 1
+        assert not (second / 'output.log').exists() and not (first / 'result.json').exists()
+        os.kill(child, 0)
+    finally:
+        os.kill(guard, signal.SIGCONT)
+    assert observed(second, 'result.json')['status'] == 'succeeded'
+    state = subprocess.run(['ps', '-o', 'stat=', '-p', str(child)], capture_output=True, text=True).stdout.strip()
+    assert not state or state.startswith('Z')
+
+
 def test_queue_deadline_and_cancellation_never_execute(launch):
     start, processes = launch
     first = start(4, code='import time; time.sleep(14)')

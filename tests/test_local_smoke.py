@@ -53,6 +53,7 @@ def test_placement_requires_the_reviewed_route_and_one_verified_destination():
     receipt.update(command=['python3', 'scripts/smoke.py'],
                    placement=dict(order=order, state='assigned', selected='second'))
     expected = {name: dict(type='ssh', host=name) for name in order}
+    receipt['smoke_route'] = local.route_identity(expected)
     result = receipt['targets'].pop('local')
     receipt['targets']['second'] = dict(result, type='ssh', host='second')
     local.check_evidence(receipt, current, expected, order)
@@ -60,6 +61,10 @@ def test_placement_requires_the_reviewed_route_and_one_verified_destination():
         local.check_evidence(receipt, current, expected, order[::-1])
     with pytest.raises(ValueError, match='stale smoke'):
         local.check_evidence(receipt, current, expected)
+    with pytest.raises(ValueError, match='stale smoke'):
+        local.check_evidence(receipt, current, {'second': expected['second']})
+    with pytest.raises(ValueError, match='stale smoke'):
+        local.check_evidence(receipt, current, dict(expected, first=dict(type='ssh', host='new')), order)
     receipt['targets']['second']['host'] = 'substituted'
     with pytest.raises(ValueError, match='stale smoke'):
         local.check_evidence(receipt, current, expected, order)

@@ -632,6 +632,8 @@ def validate_runners(value):
     names = value['default_targets']
     if not isinstance(names, list) or any(not isinstance(name, str) or name not in targets for name in names) or len(set(names)) != len(names):
         raise ValueError('runner default_targets must name unique configured targets')
+    if any(targets[name]['provider'] == 'ec2' for name in names):
+        raise ValueError('Managed EC2 requires an explicit target or repository placement, not a fan-out default.')
     if 'placement' in value:
         order = value['placement']
         if (not isinstance(order, list) or len(order) != 3
@@ -1083,6 +1085,9 @@ def validate(value, *, migrate=True, tool=None):
         validate_name(value['default'])
         if value['default'] not in value['workflows']:
             raise ValueError('default workflow must name an existing workflow')
+    for policy in ([value['global']] if legacy else value['workflows'].values()):
+        if 'placement' in policy.get('runners', {}):
+            raise ValueError('Cloud overflow requires an explicit repository scope (--repo ALIAS).')
     for path, entry in value['repositories'].items():
         if not isinstance(path, str) or not os.path.isabs(path) or os.path.realpath(path) != path or any(ord(c) < 32 or ord(c) == 127 for c in path):
             raise ValueError('repository workflow keys must be canonical absolute checkout paths')
