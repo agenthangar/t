@@ -112,9 +112,9 @@ _t_lifecycle_run_impl() {
       else
         _t_lifecycle_effect "$action" "${arguments[@]}" >"$scratch/output" 2>"$scratch/error" || worker_rc=$?
       fi
-      # Keep the original error visible and retain a bounded copy in the receipt,
-      # including failures before a pane (and therefore its log) can be created.
-      cat "$scratch/error" >&2
+      # The close bridge reports failed effects with their diagnostics. Echoing
+      # them here too prints the same failure twice in the picker's terminal.
+      [[ $1 == (close|auto-close) ]] || cat "$scratch/error" >&2
       print -r -- "$worker_rc" >&$tx || break
     done
     exec {tx}>&-
@@ -283,12 +283,12 @@ _t_lifecycle_effect() {
          $(tmux display-message -p -t "=$1:" '#{session_id}') == "$immutable" ]] || return 1
       local -a automatic
       [[ -n $4 ]] && automatic=("$4" "${T_CLOSE_GENERATION:-}" "${T_CLOSE_PROOF:-}")
-      client_token=$(python3 "$T_HOME/libexec/t_client_stop.py" capture "$1" "$2" "$immutable" "$pid" "$8" "${automatic[@]}") || return 1
-      [[ $(_dev_session_sid "$1" "$2") == "$7" && $(_dev_agent_of_session "$1") == "$8" ]] || return 1
-      if [[ $8 != (aider|ori) ]]; then
-        recovery_receipt=$(python3 "$T_HOME/libexec/t_auto_recovery.py" prepare-close "$8" "$7") || return 1
-      fi
       {
+        client_token=$(python3 "$T_HOME/libexec/t_client_stop.py" close-capture "$1" "$2" "$immutable" "$pid" "$8" "${automatic[@]}") || return 1
+        [[ $(_dev_session_sid "$1" "$2") == "$7" && $(_dev_agent_of_session "$1") == "$8" ]] || return 1
+        if [[ $8 != (aider|ori) ]]; then
+          recovery_receipt=$(python3 "$T_HOME/libexec/t_auto_recovery.py" prepare-close "$8" "$7") || return 1
+        fi
         if [[ -n $4 && -n ${_T_TERMINAL_ATTACHMENT:-} ]]; then
           [[ $(tmux show-options -qv -t "$immutable:" @t_terminal_attachment) == "$_T_TERMINAL_ATTACHMENT" &&
              $(tmux display-message -p -t "$immutable:" '#{session_attached}') == 0 ]] || {
@@ -318,6 +318,8 @@ _t_lifecycle_effect() {
            python3 "$T_HOME/libexec/t_client_stop.py" verify-live "$client_token" 2>/dev/null; then
           python3 "$T_HOME/libexec/t_auto_recovery.py" restore-close "$recovery_receipt"
         fi
+        [[ -z $client_token ]] ||
+          python3 "$T_HOME/libexec/t_client_stop.py" release-close-guard "$client_token"
       }
       [[ -z $4 && -n $DEV_WORKTREE_ROOT && $2 == $DEV_WORKTREE_ROOT/* ]] && _dev_stop_rooted "$2"
       return 0 ;;

@@ -527,6 +527,38 @@ def test_public_close_terminates_hup_resistant_client_before_removing_pane(lifec
     assert _run([str(base / 'bin/tmux'), 'has-session', '-t', '=dev-repo-1:'], env=env, cwd=base).returncode != 0
 
 
+def test_public_open_closes_retained_pane(discovery_servers):
+    env, _, tmux, add, serve, _ = discovery_servers
+    if not shutil.which('fzf'):
+        pytest.skip('the interactive session picker requires fzf')
+    sid = add('repo-1')
+    tmux(['set-option', '-p', '-t', '=dev-repo-1:', 'remain-on-exit', 'on'])
+    serve(env)
+    tmux(['new-session', '-d', '-s', 'close-picker', '-x', '130', '-y', '40',
+          'zsh -lic "t open repo --local"'])
+
+    def screen():
+        return tmux(['capture-pane', '-p', '-J', '-t', '=close-picker:'])
+
+    _until(lambda: 'Close session' in screen() and 'Review session repo-1' in screen(), seconds=20)
+    tmux(['send-keys', '-t', '=close-picker:', 'C-k'])
+    _until(lambda: 'Close live session?' in screen(), seconds=10)
+    tmux(['send-keys', '-t', '=close-picker:', 'Down', 'Enter'])
+
+    def receipt():
+        for path in (Path(env['XDG_STATE_HOME']) / 't/lifecycle/operations').glob('*.json'):
+            value = json.loads(path.read_text())
+            if value['verb'] == 'close' and value['phase'] in ('complete', 'failed'):
+                return value
+
+    closed = _until(receipt, seconds=15)
+    assert closed['phase'] == 'complete', closed['error']
+    assert closed['arguments'][2] == sid and 'released' in closed['receipts']
+    assert 'dev-repo-1' not in tmux(['list-sessions', '-F', '#{session_name}']).splitlines()
+    _until(lambda: 'open repo>' in screen() and 'Close session' not in screen(), seconds=15)
+    assert 'nothing was stopped' not in screen()
+
+
 def test_public_close_timeout_keeps_pane_and_never_forces_redirected_caller(lifecycle):
     base, env = lifecycle
     env.update(T_TEST_IGNORE_HUP='1', T_TEST_IGNORE_TERM='1')
@@ -534,7 +566,7 @@ def test_public_close_timeout_keeps_pane_and_never_forces_redirected_caller(life
     assert opened.returncode == 0, opened.stderr or opened.stdout
     closed = _shell(base, env, 't session close repo 1 -y')
     assert closed.returncode != 0
-    assert 'agent has not exited; pane retained' in closed.stderr
+    assert closed.stderr.count('agent has not exited; pane retained') == 1
     assert _run([str(base / 'bin/tmux'), 'has-session', '-t', '=dev-repo-1:'], env=env, cwd=base).returncode == 0
     operations = list((base / 'state/t/lifecycle/operations').glob('*.json'))
     closes = [json.loads(path.read_text()) for path in operations if json.loads(path.read_text()).get('verb') == 'close']
@@ -549,6 +581,12 @@ def test_public_close_timeout_requires_separate_force_choice_on_original_termina
                TERM='xterm-256color')
     opened = _shell(base, env, 't session open repo 1 --codex')
     assert opened.returncode == 0, opened.stderr or opened.stdout
+    tmux = str(base / 'bin/tmux')
+    target = '=dev-repo-1:'
+    assert _run([tmux, 'set-option', '-p', '-t', target, 'remain-on-exit', 'on'],
+                env=env, cwd=base).returncode == 0
+    hook = ['-p', '-t', target, 'pane-created[7]']
+    before = _run([tmux, 'set-hook', *hook, 'display-message "custom pane hook"'], env=env, cwd=base)
     journal = base / 'state/t/recovery/journal.json'
     journal.parent.mkdir(parents=True, exist_ok=True)
     identity = 'codex:' + SID
@@ -563,8 +601,14 @@ def test_public_close_timeout_requires_separate_force_choice_on_original_termina
     closed = _shell_tty(base, env, 't session close repo 1 -y', respond=respond)
     assert answered, closed.stdout
     assert (closed.returncode == 0) == force, closed.stdout
-    alive = _run([str(base / 'bin/tmux'), 'has-session', '-t', '=dev-repo-1:'], env=env, cwd=base)
+    alive = _run([tmux, 'has-session', '-t', target], env=env, cwd=base)
     assert (alive.returncode != 0) == force
+    if not force and before.returncode == 0:
+        after = _run([tmux, 'show-hooks', *hook], env=env, cwd=base)
+        assert 'custom pane hook' in after.stdout
+        marker = _run([tmux, 'display-message', '-p', '-t', target, '#{@t_client_close_generation}'],
+                      env=env, cwd=base)
+        assert marker.returncode == 0 and not marker.stdout.strip()
     recorded = json.loads(journal.read_text())['sessions'][identity]
     assert recorded['open'] is not force
     assert recorded['reason'] == ('Explicit close or transfer' if force else 'Waiting for connection')

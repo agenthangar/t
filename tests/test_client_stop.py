@@ -3,8 +3,10 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
+import tempfile
 import time
 
 import pytest
@@ -69,6 +71,43 @@ def test_natural_exit_without_tmux_is_success(helper, owner, monkeypatch):
     monkeypatch.setattr(helper, 'pane', lambda *a: None)
     monkeypatch.setattr(helper.os, 'kill', lambda *a: pytest.fail('exited process signalled'))
     helper.stop(token)
+
+
+def test_finalize_keeps_exited_replacement_with_same_pane_id(helper, monkeypatch, tmp_path):
+    if not shutil.which('tmux'):
+        pytest.skip('tmux is required')
+    with tempfile.TemporaryDirectory(prefix='t-close-guard-', dir='/tmp') as directory:
+        socket = str(Path(directory) / 'tmux')
+
+        def tmux(*args, check=True):
+            return subprocess.run(['tmux', '-S', socket, '-f', '/dev/null', *args],
+                                  capture_output=True, text=True, timeout=5, check=check)
+
+        try:
+            tmux('new-session', '-d', '-s', 'repo-1', '-c', str(tmp_path), 'exec sleep 60')
+            if tmux('show-hooks', '-g', 'pane-created', check=False).returncode:
+                pytest.skip('tmux does not support the pane-created hook')
+            tmux('set-option', '-p', '-t', '%0', 'remain-on-exit', 'on')
+            token = helper.capture('repo-1', str(tmp_path), '$0', '', 'claude', socket, for_close=True)
+            assert token.get('close_guard')
+
+            tmux('respawn-pane', '-k', '-t', '%0', 'exit 0')
+            deadline = time.monotonic() + 3
+            while tmux('display-message', '-p', '-t', '%0', '#{pane_dead}').stdout.strip() != '1':
+                assert time.monotonic() < deadline
+                time.sleep(.02)
+            assert tmux('display-message', '-p', '-t', '%0', '#{@t_client_close_generation}').stdout.strip() == (
+                'changed-' + token['owner']['generation'])
+            with pytest.raises(ValueError, match='owner changed'):
+                helper.verify(token)
+
+            # Simulate a respawn between the process check and tmux finalization.
+            monkeypatch.setattr(helper, 'verify', lambda _: False)
+            with pytest.raises(ValueError, match='pane changed before close'):
+                helper.finalize(token)
+            assert tmux('list-panes', '-t', '$0:', '-F', '#{pane_id}').stdout.strip() == '%0'
+        finally:
+            tmux('kill-server', check=False)
 
 
 def receipt(tmp_path, **updates):
