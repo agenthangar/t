@@ -2,6 +2,7 @@ from pathlib import Path
 import os
 import plistlib
 import runpy
+import shlex
 import sqlite3
 import json
 import time
@@ -759,6 +760,25 @@ def test_activity_offline_sleep_and_ambiguity(tmp_path, monkeypatch):
     assert all(t['phase'] == 'activity unconfirmed' for t in host['tasks'])
     monkeypatch.setitem(g, 'recent', lambda *_: [task.copy()])
     assert activity['snapshot']({})[0]['tasks'][0]['confirmed']
+
+
+def test_remote_observations_use_login_shell_and_preserve_arguments(monkeypatch):
+    commands = []
+    def ssh(argv, **options):
+        assert argv[0] == 'ssh' and argv[-3:-1] == ['--', 'test-host']
+        assert 'BatchMode=yes' in argv and 'ClearAllForwardings=yes' in argv
+        shell, flags, command = shlex.split(argv[-1])
+        assert (shell, flags) == ('zsh', '-lic')
+        words = shlex.split(command)
+        assert words[:4] == ['exec', 'python3', '-IB', '-c']
+        compile(words[4], '<probe>', 'exec')
+        commands.append(words[5:])
+        return '{}'
+    monkeypatch.setattr(activity['subprocess'], 'check_output', ssh)
+    key = "~/monitor's keys/$(example)"
+    activity['memory']('test-host', 'runner')
+    activity['studio_status']('test-host', dict(port=18081, key=key), ['nano-128k', 'muse-128k'])
+    assert commands == [['runner'], ['18081', key, 'nano-128k', 'muse-128k']]
 
 
 def test_closed_forward_reads_studio_without_loading_sleepers(tmp_path, monkeypatch):

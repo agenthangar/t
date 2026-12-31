@@ -370,12 +370,15 @@ def recent(providers, now):
     return sorted(rows, key=lambda row: (row['active'], row['updated']), reverse=True)
 
 
+def remote_probe(target, script, *args):
+    command = shlex.join(['exec', 'python3', '-IB', '-c', script, *args])
+    return ['ssh', '-Ta', '-o', 'BatchMode=yes', '-o', 'ClearAllForwardings=yes',
+            '-o', 'ConnectTimeout=2', '-o', 'PermitLocalCommand=no', '--', target,
+            shlex.join(['zsh', '-lic', command])]
+
+
 def memory(target, mode='model'):
-    argv = [sys.executable, '-IB', '-c', PROBE, mode]
-    if target:
-        argv = ['ssh', '-Ta', '-o', 'BatchMode=yes', '-o', 'ClearAllForwardings=yes',
-                '-o', 'ConnectTimeout=2', '-o', 'PermitLocalCommand=no', '--', target,
-                shlex.join(['python3', '-IB', '-c', PROBE, mode])]
+    argv = remote_probe(target, PROBE, mode) if target else [sys.executable, '-IB', '-c', PROBE, mode]
     return json.loads(subprocess.check_output(argv, timeout=3, text=True, stderr=subprocess.DEVNULL,
                                               stdin=subprocess.DEVNULL))
 
@@ -412,11 +415,9 @@ def studio_status(target, spec, models):
     if not 1 <= int(spec['port']) <= 65535 or not re.fullmatch(r'~?/[^\n]+', spec['key']):
         raise ValueError
     script = inspect.getsource(profile_info) + '\n' + REMOTE_STATUS
-    command = shlex.join(['python3', '-IB', '-c', script, str(int(spec['port'])), spec['key'], *models])
-    return json.loads(subprocess.check_output(
-        ['ssh', '-Ta', '-o', 'BatchMode=yes', '-o', 'ClearAllForwardings=yes',
-         '-o', 'ConnectTimeout=2', '-o', 'PermitLocalCommand=no', '--', target, command],
-        timeout=5, text=True, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL))
+    argv = remote_probe(target, script, str(int(spec['port'])), spec['key'], *models)
+    return json.loads(subprocess.check_output(argv, timeout=5, text=True, stderr=subprocess.DEVNULL,
+                                              stdin=subprocess.DEVNULL))
 
 
 def metrics(text, model, previous):
