@@ -301,7 +301,8 @@ def test_packaged_install_loads_function_in_fresh_shell_and_repairs_missing_rc(s
                                 env=env, cwd=home, capture_output=True, text=True, timeout=45)
         assert result.returncode == 0, result.stderr
         assert 't: function' in result.stdout
-        assert 't / tmux / agent session diagnostics' in result.stdout
+        assert 't doctor agent session diagnostics' in ' '.join(result.stdout.split())
+        assert 'Findings' in result.stdout
         assert 'Review local settings' not in result.stdout
     (home / '.zshrc').unlink()
     before_security = {str(p.relative_to(home)): p.read_bytes() for directory in ('.claude', '.codex')
