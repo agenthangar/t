@@ -20,14 +20,37 @@ import time
 ASSETS = Path(__file__).resolve().parents[1] / 'share/runners'
 DEVICE = Path.home() / '.aws/t-runners'
 SIZES = {'m7i.2xlarge': (8, 32), 'm7i.4xlarge': (16, 64), 'm7i.8xlarge': (32, 128)}
+MAC_SIZES = {
+    'mac-m4.metal': (10, 24), 'mac-m4pro.metal': (14, 48),
+    'mac2.metal': (8, 16), 'mac2-m2.metal': (8, 24), 'mac2-m2pro.metal': (12, 32),
+    'mac2-m1ultra.metal': (20, 128), 'mac-m3ultra.metal': (28, 256),
+    'mac-m4max.metal': (16, 128), 'mac1.metal': (12, 32),
+}
+HOST_QUOTAS = {
+    'mac-m4': 'L-2CBA8B92', 'mac-m4pro': 'L-6919FC30', 'mac-m4max': 'L-D82CB68A',
+    'mac-m3ultra': 'L-7108A7B5', 'mac2': 'L-5D8DADF5', 'mac2-m1ultra': 'L-AE4D744C',
+    'mac2-m2': 'L-B90B5B66', 'mac2-m2pro': 'L-14F120D1', 'mac1': 'L-A8448DC5',
+}
 REGION = re.compile(r'(?:af|ap|ca|eu|il|me|mx|sa|us)-[a-z]+-\d')
 PROFILE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}')
 POOL = re.compile(r't-runners-[0-9a-f]{16}')
+MAC_POOL = re.compile(r't-runners-mac-[0-9a-f]{16}')
 KEY = re.compile(r'ssh-ed25519 [A-Za-z0-9+/]{68}')
 ACCESS = 't-runners-access'
 CAPACITY = 't-runners-capacity'
 FUNCTION = 't-runners-dispatch'
+MAC_ACCESS = 't-runners-mac-access'
+MAC_CAPACITY = 't-runners-mac-capacity'
+MAC_FUNCTION = 't-runners-mac-dispatch'
 AMI_PATH = '/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id'
+
+
+def platform(size):
+    if size in MAC_SIZES:
+        return 'macos', 'x64' if size == 'mac1.metal' else 'arm64'
+    if size in SIZES:
+        return 'linux', 'x64'
+    raise ValueError('Choose a supported EC2 instance size.')
 
 
 class Unavailable(ValueError):
@@ -232,10 +255,11 @@ def template(resources, **outputs):
             'Outputs': {key: {'Value': value} for key, value in outputs.items()}}
 
 
-def access_template(cn, name):
-    pool = cn.replace('mac-', '')
+def access_template(cn, name, mac=False):
+    pool = cn if mac else cn.replace('mac-', '')
+    function = MAC_FUNCTION if mac else FUNCTION
     operator = role('rolesanywhere', [
-        allow('lambda:InvokeFunction', sub('arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:' + FUNCTION)),
+        allow('lambda:InvokeFunction', sub('arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:' + function)),
         allow('ssm:StartSession', sub('arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/*'),
               StringEquals={'ssm:resourceTag/RunnerPool': pool},
               BoolIfExists={'ssm:SessionDocumentAccessCheck': 'true'}),
@@ -257,10 +281,21 @@ def access_template(cn, name):
     }, Trust=attr('Anchor', 'TrustAnchorArn'), Role=attr('Operator'), Profile=attr('DeviceProfile', 'ProfileArn'))
 
 
-def access_plan(bootstrap, region):
+def access_plan(bootstrap, region, mac=False):
     account = cli(bootstrap, region, 'sts', 'get-caller-identity')['Account']
-    existing = stack(bootstrap, region, ACCESS)
+    existing = stack(bootstrap, region, MAC_ACCESS if mac else ACCESS)
     configured = profiles()
+    if mac:
+        # Separate trust and operator scopes let an installed Linux pool
+        # coexist without rewriting its IAM policy or local CLI profile.
+        operator = 't-runners-mac-' + region
+        name = 't-runners-operator-mac-' + region
+        if existing and existing.get('Role') != f'arn:aws:iam::{account}:role/{name}':
+            raise Unavailable('Unexpected Mac runner role in this account.')
+        if not existing and operator in configured:
+            raise Unavailable('Existing Mac operator profile has no matching access stack.')
+        return dict(bootstrap=bootstrap, region=region, account=account, existing=existing,
+                    profile=operator, role=name, mac=True)
     suffix = '-' + region if 't-runners' in configured and default_region('t-runners') != region else ''
     if existing:
         if existing.get('Role') == f'arn:aws:iam::{account}:role/t-runners-operator-{region}':
@@ -281,11 +316,20 @@ def verify_operator(spec):
     expected = f"arn:aws:sts::{spec['account']}:assumed-role/{spec['role']}/"
     if identity.get('Account') != spec['account'] or not identity.get('Arn', '').startswith(expected):
         raise Unavailable('The operator profile does not match the reviewed account and role.')
+    if spec.get('os') == 'macos':
+        for tool_name in ('session-manager-plugin', 'ssh', 'scp', 'ssh-keygen'):
+            if not shutil.which(tool_name):
+                raise Unavailable(f'Missing {tool_name} for managed Mac SSH.')
+        try:
+            return hashlib.sha256(public_key().encode()).hexdigest()
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise Unavailable('Check the dedicated runner SSH identity before using EC2 Mac.') from exc
 
 
 def configure_access(plan):
     bootstrap, region = plan['bootstrap'], plan['region']
-    if access_plan(bootstrap, region) != plan:
+    mac = plan.get('mac', False)
+    if access_plan(bootstrap, region, mac) != plan:
         raise Unavailable('Account or access stack changed. Review again.')
     DEVICE.mkdir(mode=0o700, parents=True, exist_ok=True)
     if DEVICE.is_symlink() or DEVICE.stat().st_mode & 0o077:
@@ -302,11 +346,12 @@ def configure_access(plan):
         cn = device_name()
         tool(helper, 'sign-string', '--cert-selector', 'Key=x509Subject,Value=CN=' + cn)
         if not any((DEVICE / f).exists() for f in ('ssh', 'ssh.pub')):
-            if stack(bootstrap, region, CAPACITY):
+            if stack(bootstrap, region, CAPACITY) or stack(bootstrap, region, MAC_CAPACITY):
                 raise Unavailable('Existing worker SSH identity is missing.')
             tool('ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 't-runners', '-f', DEVICE / 'ssh')
         public_key()
-        outputs = plan['existing'] or deploy(bootstrap, region, ACCESS, access_template(cn, plan['role']))
+        outputs = plan['existing'] or deploy(bootstrap, region, MAC_ACCESS if mac else ACCESS,
+                                             access_template(cn, plan['role'], mac))
         account = plan['account']
         if outputs.get('Role') != f"arn:aws:iam::{account}:role/{plan['role']}":
             raise Unavailable('Unexpected operator role.')
@@ -331,7 +376,8 @@ def configure_access(plan):
                 stream.seek(0, os.SEEK_END)
                 stream.write(f"\n[{name}]\nregion = {region}\noutput = json\ncredential_process = {' '.join(cmd)}\n")
     verify_operator(plan)
-    return {k: plan[k] for k in ('profile', 'region', 'account', 'role')} | {'pool': cn.replace('mac-', '')}
+    return {k: plan[k] for k in ('profile', 'region', 'account', 'role')} | {
+        'pool': cn if mac else cn.replace('mac-', '')}
 
 
 def public_key():
@@ -360,15 +406,50 @@ def price(profile, region, service, unit, usage='', **filters):
     return rates.pop()
 
 
+def mac_plan(bootstrap, region, size, existing):
+    """Host quotas, AMIs, root disks and rates differ from shared-tenancy Linux."""
+    family = size.removesuffix('.metal')
+    args = ('--service-code', 'ec2', '--quota-code', HOST_QUOTAS[family])
+    try:
+        quota = cli(bootstrap, region, 'service-quotas', 'get-service-quota', *args)['Quota']
+    except Unavailable as exc:
+        if 'NoSuchResourceException' not in str(exc):
+            raise
+        quota = cli(bootstrap, region, 'service-quotas', 'get-aws-default-service-quota', *args)['Quota']
+    if quota['QuotaCode'] != HOST_QUOTAS[family] or quota['Value'] < 1:
+        raise Unavailable(f'Request a Running Dedicated {family} Hosts quota of at least 1 in {region} '
+                          f'({HOST_QUOTAS[family]}).')
+    arch = platform(size)[1]
+    architecture = 'arm64_mac' if arch == 'arm64' else 'x86_64_mac'
+    path = f'/aws/service/ec2-macos/sequoia/{architecture}/latest/image_id'
+    ami = existing['Ami'] if existing else cli(bootstrap, region, 'ssm', 'get-parameter',
+                                               '--name', path)['Parameter']['Value']
+    images = cli(bootstrap, region, 'ec2', 'describe-images', '--owners', 'amazon', '--image-ids', ami)['Images']
+    if (len(images) != 1 or images[0]['Architecture'] != architecture or images[0]['State'] != 'available'
+            or images[0]['RootDeviceType'] != 'ebs'):
+        raise Unavailable(f'No eligible Amazon macOS {arch} image in {region}.')
+    root = images[0]['RootDeviceName']
+    volumes = [m['Ebs']['VolumeSize'] for m in images[0]['BlockDeviceMappings']
+               if m['DeviceName'] == root and 'Ebs' in m]
+    if len(volumes) != 1:
+        raise Unavailable('Cannot verify the macOS AMI root disk.')
+    hourly = price(bootstrap, region, 'AmazonEC2', 'Hrs', 'HostUsage:' + family,
+                   productFamily='Dedicated Host', instanceType=family, tenancy='Host')
+    if hourly <= 0:
+        raise Unavailable('Check the Dedicated Host rate before creating capacity.')
+    return dict(arch=arch, ami=ami, root=root, volume=max(100, volumes[0]), quota=quota['Value'], hourly=hourly)
+
+
 def capacity_plan(bootstrap, spec, size, idle):
     region = spec['region']
-    if size not in SIZES or idle not in (5, 10, 15, 30):
-        raise ValueError('Choose a supported instance size and idle interval.')
+    mac = platform(size)[0] == 'macos'
+    if not (MAC_POOL if mac else POOL).fullmatch(spec['pool']) or idle not in (5, 10, 15, 30):
+        raise ValueError('Verify access for the selected platform and choose an idle interval.')
     if cli(bootstrap, region, 'sts', 'get-caller-identity')['Account'] != spec['account']:
         raise Unavailable('Account changed. Verify access again.')
     if not shutil.which('session-manager-plugin'):
         raise Unavailable('Install the AWS Session Manager plugin for SSH.')
-    existing = stack(bootstrap, region, CAPACITY)
+    existing = stack(bootstrap, region, MAC_CAPACITY if mac else CAPACITY)
     if existing and existing.get('Pool') != spec['pool']:
         raise Unavailable('This region already has a pool for another device.')
     if existing and (existing.get('Size'), existing.get('Idle')) != (size, str(idle)):
@@ -376,10 +457,20 @@ def capacity_plan(bootstrap, spec, size, idle):
     zones = sorted(v['Location'] for v in cli(bootstrap, region, 'ec2', 'describe-instance-type-offerings',
                    '--location-type', 'availability-zone', '--filters',
                    'Name=instance-type,Values=' + size)['InstanceTypeOfferings'])
-    cores, memory = SIZES[size]
+    if not zones or existing and existing['Zone'] not in zones:
+        raise Unavailable(f'{size} needs a supported availability zone in {region}.')
+    cores, memory = (MAC_SIZES if mac else SIZES)[size]
+    plan = dict(**spec, existing=existing, size=size, idle=idle, zone=existing['Zone'] if existing else zones[0],
+                cores=cores, memory=memory)
+    ip = price(bootstrap, region, 'AmazonVPC', 'Hrs', 'PublicIPv4:InUseAddress', group='VPCPublicIPv4Address')
+    disk = price(bootstrap, region, 'AmazonEC2', 'GB-Mo', 'EBS:VolumeUsage.gp3',
+                 volumeApiName='gp3', productFamily='Storage')
+    if mac:
+        plan.update(mac_plan(bootstrap, region, size, existing))
+        return dict(plan, disk=plan['volume'] * disk, ip=ip, zones=[existing['Zone']] if existing else zones)
     quota = cli(bootstrap, region, 'service-quotas', 'get-service-quota', '--service-code', 'ec2',
                 '--quota-code', 'L-1216C47A')['Quota']['Value']
-    if not zones or quota < cores:
+    if quota < cores:
         raise Unavailable(f'{size} needs a supported zone and at least {cores} Standard On-Demand vCPUs in {region}.')
     ami = (existing['Ami'] if existing else cli(bootstrap, region, 'ssm', 'get-parameter',
                                               '--name', AMI_PATH)['Parameter']['Value'])
@@ -390,29 +481,35 @@ def capacity_plan(bootstrap, spec, size, idle):
         raise Unavailable('No eligible Canonical Ubuntu x64 image in this region.')
     hourly = price(bootstrap, region, 'AmazonEC2', 'Hrs', instanceType=size, operatingSystem='Linux',
                    tenancy='Shared', preInstalledSw='NA', capacitystatus='Used', operation='RunInstances')
-    ip = price(bootstrap, region, 'AmazonVPC', 'Hrs', 'PublicIPv4:InUseAddress', group='VPCPublicIPv4Address')
-    disk = price(bootstrap, region, 'AmazonEC2', 'GB-Mo', 'EBS:VolumeUsage.gp3',
-                 volumeApiName='gp3', productFamily='Storage')
-    return dict(**spec, existing=existing, size=size, idle=idle, ami=ami, zone=existing['Zone'] if existing else zones[0],
-                cores=cores, memory=memory, hourly=hourly + ip, disk=64 * disk, quota=quota)
+    return dict(plan, ami=ami, hourly=hourly + ip, disk=64 * disk, quota=quota)
 
 
 def capacity_template(plan):
     pool, size, ami, zone = (plan[k] for k in ('pool', 'size', 'ami', 'zone'))
-    if not POOL.fullmatch(pool) or not REGION.fullmatch(plan['region']) or size not in SIZES:
+    mac = size in MAC_SIZES
+    if (not (MAC_POOL if mac else POOL).fullmatch(pool) or not REGION.fullmatch(plan['region'])
+            or not mac and size not in SIZES):
         raise ValueError('Invalid runner pool, size or region.')
-    script = (ASSETS / 'ec2-bootstrap.sh').read_text()
-    for name, value in dict(PUBLIC_KEY=public_key(), IDLE=int(plan['idle']) * 60, SLOTS=SIZES[size][0] // 2,
+    prefix = 'ec2-mac' if mac else 'ec2'
+    script = (ASSETS / (prefix + '-bootstrap.sh')).read_text()
+    cores = (MAC_SIZES if mac else SIZES)[size][0]
+    key = public_key()
+    for name, value in dict(PUBLIC_KEY=key, IDLE=int(plan['idle']) * 60, SLOTS=cores // 2,
                             REGION=plan['region'], POOL=pool).items():
         script = script.replace('@' + name + '@', str(value))
-    code = (ASSETS / 'ec2-dispatch.py').read_text()
+    if len(script.encode()) > 16384:
+        raise ValueError('EC2 bootstrap exceeds the user data limit.')
+    code = (ASSETS / (prefix + '-dispatch.py')).read_text()
 
     def fingerprint(bootstrap):
-        return hashlib.sha256('\n'.join([bootstrap, code, size, ami, zone]).encode()).hexdigest()
+        fields = [bootstrap, code, size, ami, zone]
+        if mac:
+            fields.extend([plan['root'], str(plan['volume'])])
+        return hashlib.sha256('\n'.join(fields).encode()).hexdigest()
 
     # Existing pools pin the exact user data. Recognize the original package
     # list only if the full template fingerprint (including the key) matches.
-    if plan.get('existing'):
+    if plan.get('existing') and not mac:
         original = script.replace('gcc libc6-dev lsof ', '', 1)
         if fingerprint(original) == plan['existing'].get('Config'):
             script = original
@@ -421,6 +518,7 @@ def capacity_template(plan):
     vpc = ref('Network')
     param = sub('arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/' + pool + '/ready')
     instance = sub('arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/*')
+    volume = sub('arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:volume/*')
     template_arn = sub('arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:launch-template/${Launch}')
     resources = {
         'Network': resource('EC2::VPC', CidrBlock='10.73.0.0/24', EnableDnsSupport=True,
@@ -446,8 +544,8 @@ def capacity_template(plan):
             MetadataOptions=dict(HttpTokens='required', HttpPutResponseHopLimit=1, HttpProtocolIpv6='disabled'),
             NetworkInterfaces=[dict(DeviceIndex=0, AssociatePublicIpAddress=True, DeleteOnTermination=True,
                                     Groups=[ref('Group')], SubnetId=ref('Subnet'))],
-            BlockDeviceMappings=[dict(DeviceName='/dev/sda1', Ebs=dict(Encrypted=True, VolumeType='gp3',
-                                                                       VolumeSize=64, DeleteOnTermination=True))],
+            BlockDeviceMappings=[dict(DeviceName=plan['root'] if mac else '/dev/sda1', Ebs=dict(
+                Encrypted=True, VolumeType='gp3', VolumeSize=plan['volume'] if mac else 64, DeleteOnTermination=True))],
             TagSpecifications=[dict(ResourceType=kind, Tags=tags) for kind in ('instance', 'volume')],
             UserData=base64.b64encode(script.encode()).decode())),
         'Dispatcher': role('lambda', [
@@ -458,13 +556,13 @@ def capacity_template(plan):
                                        sub('arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:subnet/${Subnet}'),
                                        sub('arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:security-group/${Group}'),
                                        sub('arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*')]),
-            allow('ec2:RunInstances', [instance, sub('arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:volume/*')],
+            allow('ec2:RunInstances', volume if mac else [instance, volume],
                   ArnEquals={'ec2:LaunchTemplate': template_arn}, StringEquals={'aws:RequestTag/RunnerPool': pool}),
-            allow('ec2:CreateTags', [instance, sub('arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:volume/*')],
+            allow('ec2:CreateTags', [instance, volume],
                   StringEquals={'ec2:CreateAction': 'RunInstances', 'aws:RequestTag/RunnerPool': pool}),
-            allow('ec2:StartInstances', instance, StringEquals={'ec2:ResourceTag/RunnerPool': pool,
-                                                               'ec2:InstanceType': size})]),
-        'Dispatch': resource('Lambda::Function', FunctionName=FUNCTION, Code={'ZipFile': code},
+            allow('ec2:TerminateInstances' if mac else 'ec2:StartInstances', instance,
+                  StringEquals={'ec2:ResourceTag/RunnerPool': pool, 'ec2:InstanceType': size})]),
+        'Dispatch': resource('Lambda::Function', FunctionName=MAC_FUNCTION if mac else FUNCTION, Code={'ZipFile': code},
                              Role=attr('Dispatcher'), Handler='index.handler', Runtime='python3.13',
                              Timeout=25, ReservedConcurrentExecutions=1,
                              Environment={'Variables': dict(POOL=pool, SIZE=size, SUBNET=ref('Subnet'),
@@ -472,27 +570,112 @@ def capacity_template(plan):
                                                             REVISION=attr('Launch', 'LatestVersionNumber'),
                                                             TEMPLATE=ref('Launch'), CONFIG=config)})
     }
+    if mac:
+        mac_resources(resources, plan, key)
     return template(resources, Pool=pool, Size=size, Idle=str(plan['idle']), Zone=zone, Ami=ami, Config=config)
 
 
+def mac_resources(resources, plan, key):
+    """Only verified demand can acquire a lease; cleanup runs without a controller."""
+    host = sub('arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:dedicated-host/*')
+    pool = plan['pool']
+    launch = resources['Launch']['Properties']['LaunchTemplateData']
+    # The Mac dispatcher supplies both tag sets together, including the
+    # allocation clock. Never depend on merging two TagSpecifications lists.
+    del launch['TagSpecifications']
+    launch['MetadataOptions']['InstanceMetadataTags'] = 'enabled'
+    resources['Leases'] = resource('DynamoDB::Table', TableName=MAC_CAPACITY, BillingMode='PAY_PER_REQUEST',
+                                   AttributeDefinitions=[dict(AttributeName='Pool', AttributeType='S')],
+                                   KeySchema=[dict(AttributeName='Pool', KeyType='HASH')])
+    dispatch = resources['Dispatch']['Properties']
+    dispatch['Environment']['Variables'].update(LEASES=ref('Leases'), ACCOUNT=plan['account'], ZONE=plan['zone'],
+                                                DEVICE=hashlib.sha256(key.encode()).hexdigest())
+    resources['DispatchLog'] = resource('Logs::LogGroup', LogGroupName='/aws/lambda/' + MAC_FUNCTION, RetentionInDays=14)
+    policy = resources['Dispatcher']['Properties']['Policies'][0]['PolicyDocument']['Statement']
+    policy.extend([
+        allow(['logs:CreateLogStream', 'logs:PutLogEvents'], attr('DispatchLog')),
+        allow('ec2:RunInstances', sub('arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/*'),
+              ArnEquals={'ec2:LaunchTemplate': sub('arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:launch-template/${Launch}')},
+              StringEquals={'aws:RequestTag/RunnerPool': pool, 'ec2:InstanceType': plan['size'], 'ec2:Tenancy': 'host'}),
+        allow('ssm:GetConnectionStatus', sub('arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/*'),
+              StringEquals={'ssm:resourceTag/RunnerPool': pool}),
+        allow(['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:DeleteItem'], attr('Leases')),
+        allow('ec2:DescribeHosts', '*', StringEquals={'aws:RequestedRegion': plan['region']}),
+        allow('ec2:AllocateHosts', host, NumericEquals={'ec2:Quantity': 1},
+              StringEquals={'aws:RequestTag/RunnerPool': pool, 'ec2:AutoPlacement': 'off',
+                            'ec2:HostRecovery': 'off', 'ec2:InstanceType': plan['size'],
+                            'ec2:AvailabilityZone': plan['zone']}),
+        allow('ec2:CreateTags', host, StringEquals={'ec2:CreateAction': 'AllocateHosts',
+                                                   'aws:RequestTag/RunnerPool': pool}),
+        allow('ec2:ReleaseHosts', host, StringEquals={'ec2:ResourceTag/RunnerPool': pool}),
+    ])
+    resources['Retirement'] = resource('Events::Rule', ScheduleExpression='rate(5 minutes)',
+                                        Targets=[dict(Arn=attr('Dispatch'), Id='Retire', Input='{"action":"sweep"}')])
+    resources['ScheduledInvoke'] = resource('Lambda::Permission', FunctionName=ref('Dispatch'),
+                                             Principal='events.amazonaws.com', Action='lambda:InvokeFunction',
+                                             SourceArn=attr('Retirement'))
+    # Count successful scheduled reconciliations only: ordinary status traffic
+    # cannot mask a disabled schedule, a failed release, or a throttled sweep.
+    metric = dict(MetricNamespace='T/Runners', MetricName='MacSweepOK')
+    resources['SweepMetric'] = resource('Logs::MetricFilter', LogGroupName=ref('DispatchLog'),
+                                        FilterPattern='"MacSweepOK"', MetricTransformations=[dict(metric, MetricValue='1')])
+    resources['SweepAlarm'] = resource('CloudWatch::Alarm', Namespace=metric['MetricNamespace'],
+                                       MetricName=metric['MetricName'], Statistic='Sum', Period=300,
+                                       EvaluationPeriods=3, TreatMissingData='breaching',
+                                       ComparisonOperator='LessThanThreshold', Threshold=1,
+                                       AlarmDescription='Check EC2 Mac Dedicated Hosts and retirement logs.')
+
+
 def invoke(spec, request):
-    """Synchronous, one attempt. Status is read-only and cannot resurrect a worker."""
+    """Synchronous, one mutation attempt. Only read-only Mac probes can retry."""
     validate(spec)
     if request != {'action': 'status'}:
         if request.get('action') != 'test' or request.get('config') != spec['config']:
             raise Unavailable('Only a prepared test can start this pool.')
+    mac = spec['os'] == 'macos'
+    function = MAC_FUNCTION if mac else FUNCTION
     with tempfile.TemporaryDirectory(prefix='t-ec2-') as tmp:
         output = Path(tmp) / 'response.json'
-        meta = cli(spec['profile'], spec['region'], 'lambda', 'invoke', '--function-name',
-                   f"arn:aws:lambda:{spec['region']}:{spec['account']}:function:{FUNCTION}",
-                   '--cli-binary-format', 'raw-in-base64-out', '--payload', json.dumps(request), output)
+        # The five-minute sweeper shares the one reserved invocation with
+        # readiness checks. A cold Mac boot can span several such sweeps.
+        throttles = iter((1, 2, 4) if mac and request == {'action': 'status'} else ())
+        while True:
+            try:
+                meta = cli(spec['profile'], spec['region'], 'lambda', 'invoke', '--function-name',
+                           f"arn:aws:lambda:{spec['region']}:{spec['account']}:function:{function}",
+                           '--cli-binary-format', 'raw-in-base64-out', '--payload', json.dumps(request), output)
+                break
+            except Unavailable as exc:
+                if 'TooManyRequestsException' not in str(exc):
+                    raise
+                if mac and request['action'] == 'test':
+                    # Lambda rejected the invocation before executing it. The
+                    # controller must re-admit demand, not replay this event.
+                    return dict(pool=spec['pool'], config=spec['config'], state='busy')
+                delay = next(throttles, None)
+                if delay is None:
+                    raise
+                time.sleep(delay)
         if meta.get('FunctionError') or meta.get('StatusCode') != 200:
             raise Unavailable('EC2 dispatcher failed. Inspect the regional pool before retrying.')
         result = json.loads(output.read_bytes())
+    states = ('absent', 'running', 'pending', 'stopped', 'stopping')
+    if mac:
+        states = ('absent', 'allocating', 'allocated', 'pending', 'running', 'retiring', 'unconfirmed', 'removing', 'refused')
     if (not isinstance(result, dict) or result.get('pool') != spec['pool']
             or result.get('config') != spec['config']
-            or result.get('state') not in ('absent', 'running', 'pending', 'stopped', 'stopping')
-            or result['state'] != 'absent' and not re.fullmatch(r'i-[a-f0-9]{17}', str(result.get('instance')))
+            or result.get('state') not in states
+            or result['state'] == 'refused' and (not isinstance(result.get('code'), str)
+                                                 or not re.fullmatch('[A-Za-z0-9.]{1,64}', result['code']))
+            or result['state'] in ('running', 'pending', 'stopping', 'stopped')
+            and not re.fullmatch(r'i-[a-f0-9]{17}', str(result.get('instance')))
+            or mac and result['state'] in ('allocated', 'pending', 'running')
+            and not re.fullmatch(r'h-[a-f0-9]{17}', str(result.get('dedicatedHost')))
+            or 'retry' in result and (not mac or result['state'] != 'allocated' or type(result['retry']) is not bool)
+            or ('pinRequired' in result or 'probeKey' in result or 'loginStarted' in result) and (
+                not mac or result['state'] != 'running' or 'hostKey' in result
+                or type(result.get('loginStarted')) is not bool
+                or result.get('pinRequired') is not True or not KEY.fullmatch(str(result.get('probeKey'))))
             or 'hostKey' in result and (result['state'] != 'running' or not KEY.fullmatch(str(result['hostKey'])))):
         raise Unavailable('Pool unavailable or changed. Check access and capacity in t runners setup.')
     return result
@@ -504,17 +687,33 @@ def provision(bootstrap, plan):
     if cli(bootstrap, region, 'sts', 'get-caller-identity')['Account'] != plan['account']:
         raise Unavailable('Account changed. Review access again.')
     body = capacity_template(plan)
-    outputs = stack(bootstrap, region, CAPACITY)
+    system, arch = platform(plan['size'])
+    capacity = MAC_CAPACITY if system == 'macos' else CAPACITY
+    outputs = stack(bootstrap, region, capacity)
     if outputs != plan['existing']:
         raise Unavailable('Capacity changed. Review again.')
     if not outputs:
-        outputs = deploy(bootstrap, region, CAPACITY, body)
+        outputs = deploy(bootstrap, region, capacity, body)
     if outputs != {k: v['Value'] for k, v in body['Outputs'].items()}:
         raise Unavailable('Installed capacity differs from this template. Existing resources kept.')
     target = {k: plan[k] for k in ('account', 'profile', 'role', 'pool', 'region', 'size', 'idle')}
-    target.update(config=outputs['Config'], provider='ec2', os='linux', arch='x64', capabilities=['tests'])
+    target.update(config=outputs['Config'], provider='ec2', os=system, arch=arch, capabilities=['tests'])
+    if system == 'macos':
+        target['queue_timeout_seconds'] = 1800
     invoke(target, {'action': 'status'})
     return target
+
+
+def _check_mac_hosts(bootstrap, target, token=None):
+    # Dedicated Hosts outlive the stack. Check the allocation token separately
+    # when reconciling an ambiguous response, even if the tags are missing.
+    tag = {'Key': 'RunnerPool', 'Value': target['pool']}
+    for selector in ['tag-key,Values=RunnerPool'] + (['client-token,Values=' + token] if token else []):
+        rows = cli(bootstrap, target['region'], 'ec2', 'describe-hosts', '--filter', 'Name=' + selector)
+        if rows.get('NextToken') or any(
+                (selector.startswith('client-token') or tag in h['Tags'])
+                and h['State'] not in ('released', 'released-permanent-failure') for h in rows['Hosts']):
+            raise Unavailable('Dedicated Host still allocated. Verify automatic release in AWS before removal.')
 
 
 def removal_plan(bootstrap, target):
@@ -522,10 +721,33 @@ def removal_plan(bootstrap, target):
     region = target['region']
     if cli(bootstrap, region, 'sts', 'get-caller-identity')['Account'] != target['account']:
         raise Unavailable('Bootstrap profile is in a different account.')
-    outputs = stack(bootstrap, region, CAPACITY)
+    mac = target['os'] == 'macos'
+    outputs = stack(bootstrap, region, MAC_CAPACITY if mac else CAPACITY)
+    if mac and outputs is None:
+        # The delete waiter or local save may have been interrupted. There
+        # is no stack left to authorize another AWS mutation.
+        _check_mac_hosts(bootstrap, target)
+        return {'state': 'removed'}
     if not outputs or outputs.get('Pool') != target['pool'] or outputs.get('Config') != target['config']:
         raise Unavailable('Could not verify the saved capacity stack.')
     state = invoke(target, {'action': 'status'})
+    if mac:
+        if state['state'] == 'refused' and state['code'] == 'BootFailed':
+            _check_mac_hosts(bootstrap, target)
+            return state
+        if state['state'] not in ('absent', 'removing', 'unconfirmed'):
+            raise Unavailable('Wait for the Mac to retire and the Dedicated Host to be released before removal.')
+        if state['state'] in ('unconfirmed', 'removing'):
+            lease = cli(bootstrap, region, 'dynamodb', 'get-item', '--table-name', MAC_CAPACITY,
+                        '--key', json.dumps({'Pool': {'S': target['pool']}}), '--consistent-read').get('Item', {})
+            if state['state'] == 'unconfirmed' or 'Token' in lease:
+                token = lease.get('Token', {}).get('S', '')
+                created = int(lease.get('Created', {}).get('N', '0'))
+                if not re.fullmatch('[0-9a-f-]{36}', token) or not 0 < created <= time.time() - 86400:
+                    raise Unavailable('Unconfirmed allocation. Check AWS and wait 24h from the request before removal.')
+                _check_mac_hosts(bootstrap, target, token)
+                state['token'] = token
+        return state
     if state['state'] not in ('absent', 'stopped'):
         raise Unavailable('Wait for idle shutdown and finish collecting all results first.')
     return state
@@ -535,12 +757,43 @@ def remove_capacity(bootstrap, target, reviewed):
     if removal_plan(bootstrap, target) != reviewed:
         raise Unavailable('Worker changed. Review again.')
     region = target['region']
-    # Stop new dispatches before releasing storage. The operator cannot reverse this.
-    cli(bootstrap, region, 'lambda', 'put-function-concurrency', '--function-name', FUNCTION,
-        '--reserved-concurrent-executions', '0')
+    mac = target['os'] == 'macos'
+    capacity = MAC_CAPACITY if mac else CAPACITY
+    if mac:
+        if reviewed['state'] == 'removed':
+            return True
+        # Compete for the very same conditional lease as AllocateHosts. Do
+        # not turn off the sweeper, even briefly, while it could be needed.
+        # An interrupted removal is resumable; it never permits a new host.
+        key = {'Pool': {'S': target['pool']}}
+        names, values = {'#removing': 'Removing'}, {':yes': {'BOOL': True}}
+        if reviewed.get('code') == 'BootFailed':
+            condition = '#blocked = :yes AND attribute_not_exists(#token)'
+            names.update({'#blocked': 'Blocked', '#token': 'Token'})
+        elif 'token' in reviewed:
+            condition = '#token = :token'
+            names['#token'] = 'Token'
+            values[':token'] = {'S': reviewed['token']}
+        else:
+            condition = 'attribute_not_exists(#pool) OR #removing = :yes'
+            names['#pool'] = 'Pool'
+        try:
+            # Keep the original lease so the sweeper can still identify and
+            # release a late host if the final empty-pool check fails.
+            cli(bootstrap, region, 'dynamodb', 'update-item', '--table-name', capacity, '--key', json.dumps(key),
+                '--update-expression', 'SET #removing = :yes', '--condition-expression', condition,
+                '--expression-attribute-names', json.dumps(names), '--expression-attribute-values', json.dumps(values))
+        except Unavailable as exc:
+            if 'ConditionalCheckFailedException' in str(exc):
+                raise Unavailable('Dedicated Host still allocated. Keep the automatic release schedule active.') from None
+            raise
+    else:
+        cli(bootstrap, region, 'lambda', 'put-function-concurrency', '--function-name', FUNCTION,
+            '--reserved-concurrent-executions', '0')
     try:
-        # The function has a 25s deadline; drain an already accepted invocation.
-        time.sleep(26)
+        if not mac:
+            # The Linux function has a 25s deadline; drain an accepted invocation.
+            time.sleep(26)
         rows = cli(bootstrap, region, 'ec2', 'describe-instances', '--filters',
                    'Name=tag:RunnerPool,Values=' + target['pool'],
                    'Name=instance-state-name,Values=running,pending,stopping,stopped')
@@ -548,30 +801,40 @@ def remove_capacity(bootstrap, target, reviewed):
         expected = [(reviewed['instance'], 'stopped')] if reviewed['state'] == 'stopped' else []
         if instances != expected or rows.get('NextToken'):
             raise Unavailable('Worker changed. Wait for idle shutdown before removal.')
+        if mac:
+            _check_mac_hosts(bootstrap, target, reviewed.get('token'))
+            # Delete readiness while our marker still prevents any launch.
+            # After stack deletion this name could belong to a new pool.
+            cli(bootstrap, region, 'ssm', 'delete-parameters', '--names', '/' + target['pool'] + '/ready')
         if instances:
             instance = reviewed['instance']
             cli(bootstrap, region, 'ec2', 'terminate-instances', '--instance-ids', instance)
             cli(bootstrap, region, 'ec2', 'wait', 'instance-terminated', '--instance-ids', instance, timeout=650)
     except BaseException:
-        cli(bootstrap, region, 'lambda', 'put-function-concurrency', '--function-name', FUNCTION,
-            '--reserved-concurrent-executions', '1')
+        if not mac:
+            cli(bootstrap, region, 'lambda', 'put-function-concurrency', '--function-name', FUNCTION,
+                '--reserved-concurrent-executions', '1')
         raise
-    cli(bootstrap, region, 'cloudformation', 'delete-stack', '--stack-name', CAPACITY)
-    cli(bootstrap, region, 'cloudformation', 'wait', 'stack-delete-complete', '--stack-name', CAPACITY, timeout=650)
+    cli(bootstrap, region, 'cloudformation', 'delete-stack', '--stack-name', capacity)
+    cli(bootstrap, region, 'cloudformation', 'wait', 'stack-delete-complete', '--stack-name', capacity, timeout=650)
     if instances:
         cli(bootstrap, region, 'ssm', 'delete-parameters', '--names', '/' + target['pool'] + '/ready')
     return True
 
 
 def validate(spec):
+    mac = spec.get('os') == 'macos'
     if (not all(isinstance(spec.get(k), str) and re.fullmatch(pattern, spec[k]) for k, pattern in
-                [('profile', PROFILE), ('role', PROFILE), ('account', r'\d{12}'), ('pool', POOL),
+                [('profile', PROFILE), ('role', PROFILE), ('account', r'\d{12}'), ('pool', MAC_POOL if mac else POOL),
                  ('config', r'[a-f0-9]{64}'), ('region', REGION)])
             or (spec['profile'], spec['role']) not in [
-                ('t-runners' + suffix, 't-runners-operator' + suffix) for suffix in ('', '-' + spec['region'])]
-            or not isinstance(spec.get('size'), str) or spec['size'] not in SIZES
+                ('t-runners' + suffix, 't-runners-operator' + suffix)
+                for suffix in (('-mac-' + spec['region'],) if mac else ('', '-' + spec['region']))]
+            or not isinstance(spec.get('size'), str) or spec['size'] not in (MAC_SIZES if mac else SIZES)
             or type(spec.get('idle')) is not int or spec['idle'] not in (5, 10, 15, 30)
-            or (spec.get('os'), spec.get('arch')) != ('linux', 'x64')):
+            or 'queue_timeout_seconds' in spec and (not mac or type(spec['queue_timeout_seconds']) is not int
+                                                     or not 1 <= spec['queue_timeout_seconds'] <= 3600)
+            or (spec.get('os'), spec.get('arch')) != platform(spec['size'])):
         raise ValueError('Invalid managed EC2 runner. Use t runners setup to verify its settings.')
 
 

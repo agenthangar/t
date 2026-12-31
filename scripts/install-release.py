@@ -102,6 +102,12 @@ def validate_tree(root, expected_version=None):
             path = runtime.with_name(helper)
             if not path.is_file() or path.is_symlink():
                 raise ValueError("release is missing a regular cache migration helper: " + helper)
+    # Older Linux-only payloads do not advertise a Mac launch template.
+    if b"share/runners/ec2-mac-" in (root / "install.sh").read_bytes():
+        for name in ("ec2-mac-bootstrap.sh", "ec2-mac-dispatch.py"):
+            path = root / "share/runners" / name
+            if not path.is_file() or path.is_symlink():
+                raise ValueError("release is missing a regular EC2 Mac runner asset: " + name)
     # A published pre-nosleep release remains installable. New payloads must
     # include the complete companion, never a dangling executable or adapter.
     if any((root / name).exists() or (root / name).is_symlink() for name in NOSLEEP_ASSETS):

@@ -83,6 +83,8 @@ or `t runners list careful` for a named workflow.
   waits for Studio even if Mini is free. Commas mean concurrent targets;
   arrows mean one eligible destination, tried in order. For example,
   `studio → mini → ec2` uses EC2 for eligible overflow or Linux-only work.
+  `studio → mini → ec2 (Linux) / ec2-mac (macOS)` chooses the cloud pool
+  by OS. Only `--os macos` can use automatic EC2 Mac overflow.
 
 Enabled caches appear under their SSH runner. `--json` returns the scoped
 configuration. Listing never connects to a runner.
@@ -102,8 +104,9 @@ profile with permission to inspect instance offerings, quotas and prices and
 deploy CloudFormation, IAM, Roles Anywhere, networking, EC2 and Lambda resources.
 For SSO, use `aws sso login --profile NAME`. Choose **Bootstrap profile** and
 **AWS region**; the selected profile provides the initial region. Choose a size
-and the idle interval before reviewing capacity. One device owns a regional
-pool per account. No worker or EBS disk is created by setup.
+and the idle interval before reviewing capacity. One device owns each regional
+pool per account. Linux and [EC2 Mac](#ec2-mac) can coexist in a region.
+Setup creates no worker, Dedicated Host or EBS disk.
 
 If the account check fails, check the displayed bootstrap profile and region.
 **Sign in** hands the terminal to `aws login --profile NAME` for an existing
@@ -121,29 +124,38 @@ credential sources, renew access with your usual tool and choose **Retry**.
    Session Manager SSH connection. It cannot provision infrastructure or use
    the EC2 start API directly. The device certificate lasts one year. Plan
    re-enrollment before expiration. Keep the device directory private.
-2. **Review template.** Check the zone, CPU quota, hourly rate and retained
+2. **Review template (Linux).** Check the zone, CPU quota, hourly rate and retained
    storage. A quota is not a reservation. Confirm `t-runners-capacity` with
    `y`. It creates a separate VPC, outbound internet access, a group without
    inbound rules, instance role, pinned Ubuntu 24.04 image, encrypted 64 GiB
    gp3 launch template and serialized dispatcher. No static IP or NAT gateway
    is required. The initial size is `m7i.4xlarge` (16 vCPU, 64 GiB). Setup refuses
-    to overwrite a different deployment. Retry after a lost response to verify
-    the existing stacks. **Readiness checks** inspect the pool without booting.
-    Changing regions loads that region's saved settings, or starts with
-    registration only. The bootstrap profile is not stored in runner settings.
+   to overwrite a different deployment. Retry after a lost response to verify
+   the existing stacks. **Readiness checks** inspect the pool without booting.
+   Changing regions loads that region's saved settings, or starts with
+   registration only. The bootstrap profile is not stored in runner settings.
 3. **Routing** defaults to registration only. For automatic placement select
    two different registered Mac runners in order, then the EC2 destination.
-    This requires `--repo`. Managed EC2 cannot be a fan-out default.
-    **Review settings** shows the change. Return saves;
-   Esc goes back and Ctrl-C discards pending settings. Confirmed AWS changes
-   remain available for reuse.
+   Adding a Mac pool preserves the Linux destination and vice versa.
+   This requires `--repo`. Managed EC2 cannot be a fan-out default.
+   **Review settings** shows the change. Return saves; Esc goes back and
+   Ctrl-C discards pending settings. Confirmed AWS changes remain available for reuse.
 
 Repository EC2 settings are local to this controller and tool. They override
 the repository's runner settings without copying its workflow. Named assignments,
 test timing, exclusions and other preferences continue to follow the workflow.
 The private file `$XDG_CONFIG_HOME/t/runner-routes.json` (by default
-`~/.config/t/runner-routes.json`) stays out of host workflow sync. Older clients
-use the underlying workflow settings. To restore those settings, choose
+`~/.config/t/runner-routes.json`) stays out of host workflow sync. Clients that
+predate this file use the underlying workflow settings.
+
+**Mixed versions:** Linux-only versions of `t` that read the routes file
+reject it if any EC2 Mac target is saved, even with **Register only**. This
+can prevent workflow loading and agent launch in older worktrees. Upgrade
+those clients before saving a Mac target. To preview the size picker in a
+development worktree, use an isolated configuration or back out before
+confirming AWS changes and saving. Before downgrading, use the Mac-capable
+client to remove Mac targets with `t runners edit --repo ALIAS` or reset the
+route. To reset, choose
 **Test runners → tool → Registered repository → Reset to defaults** in
 `t config`, then review and save. Resetting a route does not remove AWS resources.
 
@@ -175,7 +187,7 @@ its admission lock. The host can reserve
 additional resources for loading models using `~/.local/share/t/runners/inference/*.json`
 records with `gib`, `cores` and `expires` (Unix seconds). Resident memory is
 already reflected in the host sample. A warm worker takes remaining eligible
-tests. A cold worker requires 30 seconds of waiting or four pending slot units;
+tests. A cold Linux worker requires 30 seconds of waiting or four pending slot units;
 Linux-only runs may request immediate startup. Before a cold start the controller
 rechecks operator identity, Mac availability, the snapshot, repository policy,
 queue deadline and cancellation. If a Mac frees up while EC2 starts, the job
@@ -183,7 +195,7 @@ can still use that Mac before upload. A failure after dispatch is never
 replayed on another host. Explicit `--target` bypasses automatic placement.
 Multiple ordinary defaults still mean one run on **each** selected target.
 
-The worker stops independently of the submitting Mac after 10 idle minutes
+The Linux worker stops independently of the submitting Mac after 10 idle minutes
 by default. Running time, including initialization and idle time, incurs
 compute and public IPv4 charges. The disk stays billable after the first boot.
 New pools include GCC, C development headers and `lsof` for the smoke suite.
@@ -194,6 +206,134 @@ To retire a pool, collect results, wait for shutdown, then use **Remove EC2
 capacity** in setup. Review the account and worker before permanently deleting
 the disk and regional stack. Other workflows referencing this pool must also
 be edited. Delete the separate access stack only after retiring all its uses.
+
+### EC2 Mac
+
+Use **On-demand EC2 → Instance size** to select an Apple silicon Mac (start
+with `mac-m4.metal` for arm64) or `mac1.metal` for Intel x64. Choose a region
+with a suitable offering and a [Dedicated Host quota for that family](https://docs.aws.amazon.com/ec2/latest/instancetypes/ec2-instance-quotas.html).
+The default is zero; request at least one host before setup. Review access
+**after** choosing the size:
+Mac uses a separate `t-runners-mac-access` stack, regional operator profile
+and `t-runners-mac-capacity` stack. Switching platform or region resets the
+pending access and template choices. **Review template** lets you pick an
+availability zone when the region offers several. An existing pool stays in
+its reviewed zone. The Mac stack also uses DynamoDB, EventBridge and CloudWatch
+for a durable allocation record, scheduled retirement, logs and an alarm.
+
+**Review the cost before enabling overflow.** [AWS bills the Dedicated
+Host](https://aws.amazon.com/ec2/dedicated-hosts/pricing/) for a minimum of
+24 hours, even for one short test. The reviewed host rate excludes disk, IP
+and other service charges. Setup checks the regional price and quota, pins
+an Amazon macOS AMI and its encrypted root disk, and shows the minimum
+commitment. Registration, listing and readiness checks allocate nothing.
+The controller uses [Amazon macOS public parameters](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/macos-ami-ids-parameter-store.html)
+for the selected architecture. New AMIs do not silently change an existing pool.
+
+```sh
+t runners setup --tool opencode --repo api
+t runners list --tool opencode --repo api
+# After choosing automatic routing, try the two SSH Macs before EC2 Mac:
+t runners runs start --tool opencode --os macos -- python3 -m pytest
+# Explicit paid Mac test, bypassing the two SSH hosts:
+t runners runs start --tool opencode --target ec2-mac --queue-timeout 1800 -- python3 -m pytest
+```
+
+**Register only** requires an explicit target. Choosing **Routing** for a
+repository authorizes recurring Mac allocations for eligible `--os macos`
+tests when neither registered Mac can take the job. A job that fits locally
+but is waiting behind an older job can use an existing EC2 Mac; queue order
+alone never triggers a new purchase. A larger job that won't fit can still
+request a host. Automatic placement waits at least 30 seconds before buying
+a host, even for a full-pool job. If AWS
+refuses capacity, the job keeps waiting for eligible local Macs. An unavailable
+status probe is retried within the queue deadline; an ambiguous purchase is
+never replayed. After a lost launch or SSH readiness reply, the controller
+checks status first. It can retry a missed or throttled launch twice, only on
+the same paid host with the same EC2 client token. If launch remains uncertain
+(`LaunchUnconfirmed`), the job keeps its place in the local queue, leaving
+the regional pool available to later jobs. An explicit Mac target reports the
+error instead. Inspect the receipt for the regional refusal code. For
+`UnsupportedHostConfiguration`, remove the empty pool and choose another
+offered zone or size. Unfiltered jobs use the Linux
+overflow route, if configured. Only one destination receives the snapshot.
+Use `--os macos` with `scripts/smoke.py --macos discovery` or `--macos terminal`;
+the managed worker is headless and does not admit the native UI selection.
+Mac admission is limited to the worker's supplied tools: Python 3.12, pytest,
+unittest, supported repository checks, make, `npm test` and shellcheck. Use
+unqualified executable names. Commands such as `cargo test`, `go test`,
+`pnpm test` and `ruff check` remain eligible for the registered SSH runners.
+
+New Mac targets use a 30-minute queue budget (`queue_timeout_seconds` on the
+target); `--queue-timeout` overrides it. [First boot](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-mac-instances.html)
+can take 6–20 minutes plus setup. A new allocation needs at least 25 minutes
+left for boot and setup, plus a short dispatch margin. A job with less time
+can still use an existing worker. It doesn't block a later job with enough
+time from requesting a host. A cold start can still exceed this budget.
+A fresh launch on an existing host also needs 25 minutes
+before the host closes admission. Jobs can still claim a local Mac
+during startup. Cancelling a job prevents further dispatch, but cannot undo
+an already accepted allocation.
+
+The headless Sequoia worker checks its Python test environment, SSH policy,
+metadata isolation, compiler, tmux, fzf, shellcheck, ripgrep, Node and OpenCode
+V2 before publishing its SSH key. Before allocating, the controller checks
+the Session Manager plugin, SSH tools and key pair. The dispatcher verifies
+the enrolled public key and Session Manager connection. The controller proves
+a `tjob` login over pinned SSH and verifies the OS and architecture before
+confirming the key and uploading any files. Repeated login failures return
+an automatic job to the local Macs.
+
+The regional dispatcher reuses one host and one worker. At 24 hours from
+allocation it stops admitting new jobs. Once the minimum has elapsed and
+the worker has been idle for the selected interval, it shuts down. Every
+five minutes AWS checks for stopped or failed workers to terminate and empty
+hosts to release, even when the submitting computer is offline. If a process
+lingers or the worker sticks in `stopping`, the dispatcher requests termination
+at 32 hours from allocation. The eight-hour margin covers the maximum queue,
+execution and transfer time. Extra hours can be billed. The root disk is
+deleted on termination, including any uncollected results. AWS [host scrubbing](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/mac-instance-stop.html)
+can delay release by up to 4.5 hours on Apple silicon. AWS pauses host billing
+during scrubbing. After a failed boot and scrub, a fresh job can try one more
+boot on the same host. If a boot was attempted but none succeeded, or a claimed
+SSH login was never verified, release blocks further purchases (`BootFailed`).
+This includes cancellation or loss of the controller during the first login.
+Launch requests rejected for throttling or insufficient capacity don't count
+as boot attempts. If all requests were rejected for those reasons, the next
+eligible job after release can start another 24-hour commitment. A healthy worker
+that nobody claimed, for example because a local Mac freed up during boot,
+doesn't block the next purchase. Before removing and recreating capacity, check the
+AMI, client setup, dispatcher logs and regional Parameter Store entry
+`/<pool>/ready`. Before publishing a key, a failing worker tries to record
+the instance ID, `failed`, script (`bootstrap` or `ready`), line and exit
+status there. Check the modification time and instance ID. Early CLI or
+network failure can prevent reporting. A later boot or stack removal replaces
+or removes this evidence.
+After a normal release a later eligible test can start a **new** 24-hour period.
+
+Check the `SweepAlarm` resource in the capacity stack. It watches for missing
+successful retirement checks over three five-minute periods. A host still
+waiting for termination or scrubbing 37 hours after allocation logs
+`MacSweepOverdue` instead of a successful check. The alarm has no notification
+action by default; configure one in CloudWatch for alerts. If it fires, check the
+regional `/aws/lambda/t-runners-mac-dispatch` log group (14-day retention),
+EventBridge schedule, lease and EC2 Dedicated Hosts. Keep the schedule active
+and confirm actual release in EC2; a shutdown or alarm is not proof of release.
+
+For a live check, confirm **Readiness checks** shows `absent` before the
+first paid test. Inspect its receipt for the selected target, platform and
+outcome, then run a second eligible test to verify reuse. Check AWS for a
+single tagged Dedicated Host and its eventual release. If allocation stays
+`unconfirmed`, compare the lease's `Token` in the regional `t-runners-mac-capacity`
+table with EC2 Dedicated Hosts and CloudTrail `AllocateHosts` events. A lost
+response does not authorize a second purchase. Use **Remove EC2 capacity**
+only after collecting results and confirming release. An unconfirmed request
+can be removed after 24 hours if EC2 finds no active host by tag or request
+token. Keep the release schedule deployed while a host exists. If removal was
+interrupted, retry it. When the stack has already been deleted, setup checks
+for remaining hosts before offering to remove just the saved target.
+
+### Other runner settings
 
 Use **t config → Test runners → Use a registered host for all workflows** to verify an SSH host and stage it as the default across enabled tool catalogues and repository overrides. Review and save the changes. Advanced settings stay available per workflow.
 
@@ -374,7 +514,8 @@ Use `t runners runs list --active --json` for current jobs and
 `t runners runs inspect ID --json` for a bounded local view of one receipt.
 Neither command wakes a worker. Fields are optional on older runs.
 
-- `placement.order` is the configured order, even for a filtered Linux run.
+- `placement.order` lists the candidates remaining after target, OS and
+  capability filters, in configured order.
   `selected` identifies the assigned destination when `state` is `assigned`.
   `reason`, `weight`, `pending_slots` (capped at four), `overflow_seconds` and
   `timings.placement` describe the decision. Count a waiting route once per run,

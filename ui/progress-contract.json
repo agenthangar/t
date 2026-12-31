@@ -493,6 +493,10 @@
       "kind": "phase",
       "reason": "Regional control-plane calls run under the initiating setup or runner action spinner."
     },
+    "libexec/t_runner_ec2.py:invoke:time.sleep": {
+      "kind": "phase",
+      "reason": "Read-only Mac readiness checks back off briefly under the setup or runner spinner when the retirement sweep owns the dispatcher."
+    },
     "libexec/t_runner_ec2.py:tool:subprocess.run": {
       "kind": "phase",
       "reason": "Bounded identity tools run during reviewed access and capacity phases."

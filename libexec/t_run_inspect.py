@@ -128,7 +128,7 @@ def inspect_run(job_id, target=None, state_dir=None):
                     route.setdefault('capacity', {})[name] = budget
         cloud = placement.get('cloud')
         if isinstance(cloud, dict):
-            route['cloud'] = {k: clean(cloud[k])[:32] for k in ('state', 'region') if k in cloud}
+            route['cloud'] = {k: clean(cloud[k])[:64] for k in ('state', 'region', 'os', 'size', 'code') if k in cloud}
             route['cloud'].update(_numbers(cloud, ('observed_at',)))
     for name in names:
         if not runners['NAME'].fullmatch(name):
@@ -145,7 +145,7 @@ def inspect_run(job_id, target=None, state_dir=None):
         if record.get('provider') in ('ssh', 'ec2', 'local', 'github'):
             item['provider'] = record['provider']
         if record.get('provider') == 'ec2':
-            item.update({k: clean(record[k])[:32] for k in ('region', 'size') if k in record})
+            item.update({k: clean(record[k])[:32] for k in ('region', 'size', 'os', 'arch') if k in record})
             item.update(_numbers(record, ('idle',)))
         if type(record.get('cleaned')) is bool:
             item['cleaned'] = record['cleaned']
@@ -404,6 +404,9 @@ def render(result, width=80, style=None):
         if 'placement' in result['timings']:
             parts.append(f"{result['timings']['placement']:.2f}s")
         lines.append('Route     ' + ' · '.join(p for p in parts if p))
+        cloud = placement.get('cloud', {})
+        if cloud.get('os') == 'macos':
+            lines.append('EC2 Mac   ' + ' · '.join(cloud[k] for k in ('region', 'size', 'state', 'code') if k in cloud))
     if result.get('error'):
         lines.append(_paint(style, 'w', result['error']))
     for item in result['targets']:
