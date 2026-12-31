@@ -671,6 +671,7 @@ def invoke(spec, request):
             and not re.fullmatch(r'i-[a-f0-9]{17}', str(result.get('instance')))
             or mac and result['state'] in ('allocated', 'pending', 'running')
             and not re.fullmatch(r'h-[a-f0-9]{17}', str(result.get('dedicatedHost')))
+            or 'retry' in result and (not mac or result['state'] != 'allocated' or type(result['retry']) is not bool)
             or ('pinRequired' in result or 'probeKey' in result or 'loginStarted' in result) and (
                 not mac or result['state'] != 'running' or 'hostKey' in result
                 or type(result.get('loginStarted')) is not bool

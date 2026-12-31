@@ -245,9 +245,12 @@ tests when neither registered Mac can take the job. Automatic placement waits
 at least 30 seconds before buying a host, even for a full-pool job. If AWS
 refuses capacity, the job keeps waiting for eligible local Macs. An unavailable
 status probe is retried within the queue deadline; an ambiguous purchase is
-never replayed. On an already allocated host, a lost launch or SSH readiness
-reply leads to a fresh status check before proceeding. Inspect the receipt
-for the regional refusal code. For
+never replayed. After a lost launch or SSH readiness reply, the controller
+checks status first. It can retry a missed or throttled launch twice, only on
+the same paid host with the same EC2 client token. If launch remains uncertain
+(`LaunchUnconfirmed`), the job waits only for the local Macs, leaving the
+regional pool available to later jobs. An explicit Mac target reports the
+error instead. Inspect the receipt for the regional refusal code. For
 `UnsupportedHostConfiguration`, remove the empty pool and choose another
 offered zone or size. Unfiltered jobs use the Linux
 overflow route, if configured. Only one destination receives the snapshot.

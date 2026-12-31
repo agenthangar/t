@@ -26,13 +26,14 @@ REFUSALS = ('UnauthorizedOperation', 'HostLimitExceeded', 'InvalidQuantity', 'In
 
 
 def eligible(event, now):
-    if not isinstance(event, dict) or set(event) - {'verifiedKey'} != {
+    if not isinstance(event, dict) or set(event) - {'verifiedKey', 'retry'} != {
             'action', 'reason', 'run', 'snapshot', 'checked', 'deadline', 'weight', 'age', 'config', 'device',
             'dedicatedHost', 'instance'}:
         return False
     if (event['action'] != 'test' or event['config'] != os.environ['CONFIG']
             or event['device'] != os.environ['DEVICE']
             or 'verifiedKey' in event and not event['instance']
+            or 'retry' in event and (event['retry'] is not True or not event['dedicatedHost'] or event['instance'])
             or event['reason'] not in ('macos-required', 'overflow')
             or event['dedicatedHost'] != '' and not re.fullmatch('h-[0-9a-f]{17}', str(event['dedicatedHost']))
             or event['instance'] != '' and (not event['dedicatedHost']
@@ -302,13 +303,15 @@ def dispatch(event):
             return dict(result, state='refused', code='BootAttemptsExhausted')
         # One more boot on this same paid host, only after a known termination,
         # completed scrub, and a fresh job. Never recycle a pinned SSH identity.
-        if not test or event['dedicatedHost'] != host_id or event['instance']:
-            return dict(result, state='allocated')
         lease = dict(key, Token=lease['Token'], Created=lease['Created'], Host=host_id, Retry=True)
     elif lease.get('Instance'):
         return dict(result, state='allocating')
     if not test or event['dedicatedHost'] != host_id or event['instance']:
-        return dict(result, state='allocated')
+        return dict(result, state='allocated', retry=bool(lease.get('Retry')))
+    # Only a new admission that observed the scrubbed host can launch
+    # with a different client token. Delayed first-boot requests cannot.
+    if event.get('retry', False) != bool(lease.get('Retry')):
+        return dict(result, state='retiring')
     if not lease.get('Attempted'):
         lease = dict(lease, Host=host_id, Attempted=True)
         table.put_item(Item=lease)
@@ -330,9 +333,10 @@ def dispatch(event):
                                                     'Version': os.environ['REVISION']})
     except ClientError as exc:
         code = exc.response['Error']['Code']
-        if code == 'RequestLimitExceeded' and lease != before_launch:
-            # The service rejected this call before launch. Preserve any
-            # earlier attempt, but don't infer a boot failure from throttling.
+        if lease != before_launch and code in (
+                'RequestLimitExceeded', 'InsufficientInstanceCapacity', 'InsufficientHostCapacity'):
+            # A transient refusal before launch is not a failed boot.
+            # Preserve earlier attempts, including ambiguous outcomes.
             table.put_item(Item=before_launch)
         if code in REFUSALS:
             return dict(result, state='refused', code=code)

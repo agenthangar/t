@@ -185,7 +185,8 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
     started = time.time()
     deadline = started + receipt['queue_timeout']
     pool = '/'.join(ec2[1][k] for k in ('account', 'region', 'pool', 'config')) if ec2 else ''
-    lane = json.dumps([t['host'] for n, t in macs] + [pool])
+    local_hosts = [t['host'] for _, t in macs]
+    lane = json.dumps([*local_hosts, pool])
     placement = receipt['placement'] = {'order': [name for name, _ in candidates], 'state': 'waiting', 'weight': weight}
     if ec2:
         lock = directory.parent.parent / ('boot-' + hashlib.sha256(pool.encode()).hexdigest())
@@ -208,15 +209,18 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
 
     def unavailable(remote, *, booting=False):
         """A definitive cloud refusal must not evict a still-eligible local job."""
-        nonlocal ec2
+        nonlocal ec2, lane
         lost_worker = booting and remote['state'] in ('absent', 'allocated')
         if not mac_pool or not lost_worker and remote['state'] not in ('refused', 'unconfirmed', 'removing', 'retiring'):
             return False
         message = 'EC2 Mac ' + remote.get('code', remote['state']) + '. Check regional capacity in t runners setup.'
         if not macs:
             raise ValueError(message)
+        # Retain our place among local waiters, but let the next eligible
+        # job reconcile a paid host even while both local Macs remain busy.
+        lane = json.dumps([*local_hosts, ''])
         with transaction(db):
-            db.execute('UPDATE tickets SET host=? WHERE job=?', ('', job))
+            db.execute("UPDATE tickets SET host='', cloud='', lane=? WHERE job=?", (lane, job))
         placement.pop('selected', None)
         placement.update(state='waiting', reason=message)
         save(receipt, directory)
@@ -231,15 +235,16 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
             # A launch or readiness check can never buy a replacement host.
             event.update(device=operator, dedicatedHost=remote.get('dedicatedHost', '') if remote['state'] != 'absent' else '',
                          instance=remote['instance'] if remote.get('pinRequired') else '')
+            if remote.get('retry'):
+                event['retry'] = True
             if verified:
                 event['verifiedKey'] = remote['probeKey']
         try:
             return cloud['invoke'](spec, event)
         except (OSError, ValueError):
             if mac_pool and event['dedicatedHost']:
-                # The purchase is already behind us. Reconcile a lost launch,
-                # login claim or key pin via status in the readiness loop.
-                # This never returns to the allocation path.
+                # Reconcile via status before attempting this same launch,
+                # login claim or key pin again.
                 return {'state': 'unavailable'}
             if not mac_pool or not macs:
                 raise
@@ -270,6 +275,8 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
         next_save = 0
         retry_after = 0
         allocation_requested = False
+        launch = None
+        launch_errors = 0
         while time.time() < deadline:
             if (directory / 'cancel.requested').exists():
                 return None
@@ -302,6 +309,12 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                         time.sleep(.25)
                         continue
                     remote = status()
+                    if launch and (remote['state'] == 'absent' or remote.get('dedicatedHost', launch[0]) != launch[0]
+                                   or remote['state'] == 'allocated' and (
+                                       launch_errors >= 3 or remote.get('retry', False) != launch[1])):
+                        # A lost launch may only be retried on the same host
+                        # with the very same EC2 ClientToken, never a new boot.
+                        remote = {'state': 'refused', 'code': 'LaunchUnconfirmed'}
                     observe(remote)
                     if remote['state'] == 'unavailable':
                         retry_after = time.monotonic() + 5
@@ -373,7 +386,15 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                                     db.execute('UPDATE tickets SET host=? WHERE job=?', ('', job))
                                 continue
                             buying = mac_pool and remote['state'] == 'absent'
+                            if mac_pool and not buying:
+                                launch = (remote['dedicatedHost'], remote.get('retry', False))
                             remote = request(remote, checked)
+                            if launch and (remote['state'] == 'unavailable' or remote.get('code') == 'RequestLimitExceeded'):
+                                # Re-enter admission after backoff. Recheck local
+                                # headroom, authorization and cancellation first.
+                                launch_errors += 1
+                                retry_after = time.monotonic() + 2 * launch_errors
+                                remote = {'state': 'unavailable'}
                             observe(remote)
                             if unavailable(remote):
                                 continue
@@ -381,7 +402,7 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                                 retry_after = time.monotonic() + 2
                             elif buying:
                                 allocation_requested = True
-                            if mac_pool and remote['state'] in ('busy', 'allocating', 'allocated', 'retiring'):
+                            if mac_pool and remote['state'] in ('busy', 'allocating', 'allocated', 'unavailable'):
                                 # Allocation and launch are separate paid boundaries.
                                 # Return to the same FIFO position and recheck Macs,
                                 # cancellation, deadline, policy and the snapshot.
