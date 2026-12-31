@@ -84,6 +84,31 @@ def test_confirmed_migration_preserves_and_backs_up(modules, tmp_path):
     migration.install(vars(w), roots=[root], confirm=lambda: pytest.fail('unchanged migration prompted'))
 
 
+@pytest.mark.parametrize('migrate', [False, True])
+def test_installer_keeps_local_runner_routes_separate(modules, tmp_path, migrate):
+    w, installer, _, _ = modules
+    installer.install(vars(w), roots=[], confirm=lambda: True)
+    config = w.config_path()
+    repo = str(tmp_path.resolve())
+    settings = dict(w.RUNNER_DEFAULT, timeout_seconds=137)
+    w.runner_routes_path().write_text(w.encode({'opencode': {repo: settings}}))
+    routes = w.snapshot(w.runner_routes_path())
+    if migrate:
+        previous = w.decode(config.read_text())
+        del previous['tools']['claude']
+        config.write_text(w.encode(previous))
+    before = w.snapshot(config)
+    prompts = []
+    installer.install(vars(w), roots=[], confirm=lambda: prompts.append(True) or True)
+    assert len(prompts) == int(migrate)
+    assert (w.snapshot(config) != before) == migrate
+    assert 'runner_routes' not in w.decode(config.read_text())
+    assert w.snapshot(w.runner_routes_path()) == routes
+    loaded, _ = w.load()
+    assert 'claude' in loaded['tools']
+    assert w.runners(w.tool_document(loaded, 'opencode'), repo) == settings
+
+
 @pytest.mark.parametrize('upgrade', [False, True])
 def test_installed_loaders_ship_session_discovery_policy(modules, upgrade):
     w, migration, _, _ = modules

@@ -4,6 +4,25 @@ This is the repository's terminal design system, indexed by [DESIGN.md](../DESIG
 
 ## Interface copy
 
+Operational watches (`t models watch`, `t runners watch`, `t session watch`)
+use `_RailUI` chrome and input with a single table above the selected item.
+Use the shared `inference` and `memory` roles for context and memory meters;
+retain units and labels without color. Keep focus by identity, including after
+resize. Enter toggles the scrollable detail view, Esc returns and q exits.
+Separate current host capacity from last-work metrics. Reply context belongs
+to a named session and model; when idle, show it only under details. Timelines
+name the session and observable actions, never prompts, raw command lines or
+inferred intentions. Keep model-specific counters on separate selectable rows
+and label GPU and CPU readings as host-wide. Pair phase time with the operation
+and label total turn time separately. Preserve queue counts and run IDs in
+compact layouts; mark retained observations with their last known status.
+The selected profile shows its model name, version, parameter count and provider.
+Choose initial focus once. Keep the selected profile and row positions stable
+through load, sleep, unload, missing samples and recovery. Size the table and
+the work, meter, usage and activity areas by terminal height. Show one recent
+action per session on the selected host, with a readable task title. Give
+workers sharing a slot stable numbers and show full IDs in details.
+
 Show the action, current value, and only the context needed to choose. Omit
 extraneous prose, implementation details, policy reminders, and repeated caveats
 from routine settings screens. Add a short subtext when a control would otherwise
@@ -579,6 +598,18 @@ Terminal profiles can append foreground arguments independently of these titles.
 Remote foreground workers use single-quoted outer commands.
 
 ## Command types
+
+`t runners setup [NAME] [--repo ALIAS] [--tool TOOL]` is a terminal-only
+RailUI wizard. Choose a registered SSH destination, an existing EC2 instance
+over SSH, or regional on-demand EC2. Use separate `y` confirmations for the
+operator profile, capacity and removal. Return saves reviewed runner settings;
+Esc goes back, Ctrl-C discards pending edits. Completed AWS operations persist.
+If the account check fails, show the bootstrap profile and region, with Change
+profile, Retry and Back. Offer the selected profile's Console or SSO sign-in.
+Restore the terminal during sign-in and recheck identity before review.
+Registration, list and readiness checks never boot a worker. Ordered overflow
+is opt-in per repository; explicit targets still select the requested hosts.
+The legacy explicit broker setup form remains a direct compatibility action.
 
 `t eval` is the evaluation hub. `t eval config` manages persistent named
 configurations using the shared rail editor and review/save. `t eval runs start`
@@ -1259,8 +1290,12 @@ policies migrate in memory without writing on reads or installer synchronization
 Test runners appear within each workflow policy. Their JSON subeditor exposes targets,
 default targets, timeout/queue deadlines and artifact paths; Show configured targets
 prints a reviewable summary. Menu changes stay staged until existing Review and Save.
-`t runners list [NAME] [--repo ALIAS] [--json]` is a local read-only
-list; `edit` opens the terminal editor, and `setup --github-repo OWNER/REPO [--create]`
+`t runners list [NAME | --repo ALIAS] [--tool TOOL] [--json]` is a local
+read-only list. Show selection next to each runner and test timing next to each
+workflow. When there are multiple targets and only one default, show whether it
+has a fallback. Distinguish saved defaults from execution on PR CI, disabled
+workflows and exclusions. JSON returns the scoped settings. `edit` opens the terminal
+editor, and `setup --github-repo OWNER/REPO [--create]`
 explicitly bootstraps a dedicated private broker. Configuration save never provisions.
 
 `t runners runs start [--repo ALIAS] -- COMMAND ...` is an explicit direct
@@ -1367,6 +1402,20 @@ Marks survive searches, filters, collapsed history and refresh. Enter opens
 every marked session in a separate window in Terminal.app or iTerm2, including
 marks outside the current view. A single focused selection also opens in a
 new window in these apps.
+
+After a successful multi-selection in `t open`, rediscover sessions in the
+original scope and reopen the picker with no marks. For example, in
+`t open api --days all`, mark two saved conversations with Tab and press Enter.
+The original terminal shows all history for api again. Select another batch or
+press Esc to finish successfully. Canceling before any launch returns 130.
+If window creation fails, leave the exact attach commands visible and return
+nonzero. Numbered saved-only recovery keeps its restrictions on every pass.
+
+`t session open api 2 3 4` and `t open api 2 3 4` request separate windows
+directly. Resolve the repository before opening windows, validate all slots,
+and dispatch each distinct number in argument order. Each window runs a normal
+numbered open. The invoking terminal returns to its prompt. If creation fails,
+print the failed command, continue with the other slots and return nonzero.
 
 Filter, History period, Sort, Legend and Session actions each have a shaded section. Ctrl-T cycles
 from Open + Resume to Resume only, Open only, Attached, Unattached, Resume +
@@ -1898,7 +1947,8 @@ Compact rows use the shared Unicode width helpers; full task text and metadata
 remain searchable. Hidden host/session/state identity fields remain unchanged.
 One selection attaches in the invoking terminal. With multiple selections, every
 selected session, including the first, opens in its own new Terminal or iTerm2
-window; leave the invoking terminal available. Commands target only new windows:
+window. After a successful batch, `t open` refreshes the picker in the
+invoking terminal with no marks. Commands target only new windows:
 both Terminal and iTerm create the window with its command atomically. iTerm's
 command runs through `zsh -lic`. Do not send keystrokes or activate an existing
 window. If creation fails or the terminal is unsupported, report the exact attach

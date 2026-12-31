@@ -498,7 +498,7 @@ def launch(host, repo, tmp_path):
     processes = {}
     env = {k: v for k, v in os.environ.items() if not k.startswith('COV_CORE_')}
 
-    def start(weight, *, wait=15, code='print("started")'):
+    def start(weight, *, wait=15, timeout=15, code='print("started")'):
         folder, archive, manifest, data = snapshot(repo, tmp_path)
         token = str(uuid.uuid4())
         (folder / 'token').write_text(token)
@@ -507,7 +507,7 @@ def launch(host, repo, tmp_path):
                    '--archive-sha256', hashlib.sha256(archive.read_bytes()).hexdigest(),
                    '--manifest-sha256', hashlib.sha256(manifest.read_bytes()).hexdigest(),
                    '--os', job.probe()['os'], '--arch', job.probe()['arch'], '--token', token,
-                   '--timeout', '15', '--queue-timeout', str(wait), '--weight', str(weight),
+                   '--timeout', str(timeout), '--queue-timeout', str(wait), '--weight', str(weight),
                    '--', sys.executable, '-c', code]
         processes[folder] = subprocess.Popen(command, env=env)
         return folder
@@ -550,6 +550,84 @@ def test_shared_fifo_blocks_backfill_and_reclaims_crashed_waiter(launch):
     assert not list((Path.home() / '.local/share/t/runners/queue').glob('*.ticket'))
 
 
+@pytest.mark.parametrize('outcome', ['cancelled', 'timed_out'])
+def test_admitted_job_survives_killed_ssh_launcher(launch, tmp_path, outcome):
+    start, processes = launch
+    queue = Path.home() / '.local/share/t/runners/queue'
+    code = f"""
+import json, os, subprocess, sys, time
+from pathlib import Path
+ticket = next(Path({str(queue)!r}).glob('*.ticket')).stat()
+for fd in os.listdir('/dev/fd'):
+    try:
+        assert not os.path.samestat(os.fstat(int(fd)), ticket)
+    except OSError:
+        pass
+child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(15)'])
+ready = Path({str(tmp_path)!r}) / 'ready.tmp'
+ready.write_text(json.dumps([os.getpid(), child.pid]))
+ready.rename(ready.with_suffix('.json'))
+time.sleep(15)
+"""
+    first = start(4, code=code, timeout=3 if outcome == 'timed_out' else 12)
+    leader, descendant = observed(tmp_path, 'ready.json')
+    try:
+        processes[first].kill()
+        processes[first].wait(timeout=3)
+        second = start(4)
+        queued = observed(second)['scheduler']
+        assert (queued['used'], queued['running'], queued['position']) == (4, 1, 1)
+        os.kill(leader, 0)
+        os.kill(descendant, 0)
+        assert (first / 'snapshot.tar').exists() and not (second / 'output.log').exists()
+        if outcome == 'cancelled':
+            job.cancel_job(first, (first / 'token').read_text())
+        result = observed(first, 'result.json')
+        assert result['status'] == outcome and result['exit_code'] == -signal.SIGKILL
+        assert not (first / 'snapshot.tar').exists() and not list(first.glob('runtime-*'))
+        assert observed(second, 'result.json')['status'] == 'succeeded'
+        state = subprocess.run(['ps', '-o', 'stat=', '-p', str(descendant)],
+                               capture_output=True, text=True).stdout.strip()
+        assert not state or state.startswith('Z')
+    finally:
+        if not (first / 'result.json').exists():
+            job.cancel_job(first, (first / 'token').read_text())
+            try:
+                os.killpg(leader, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def test_lost_deadline_supervisor_cannot_release_a_live_group(launch, tmp_path):
+    start, processes = launch
+    code = f"""
+import json, os, time
+from pathlib import Path
+ready = Path({str(tmp_path)!r}) / 'ready.tmp'
+ready.write_text(json.dumps([os.getpid(), os.getppid()]))
+ready.rename(ready.with_suffix('.json'))
+time.sleep(15)
+"""
+    first = start(4, code=code)
+    child, guard = observed(tmp_path, 'ready.json')
+    assert guard == os.getpgid(child) and guard != processes[first].pid
+    supervisor = int(subprocess.check_output(['ps', '-o', 'ppid=', '-p', str(guard)], text=True))
+    assert int(subprocess.check_output(['ps', '-o', 'ppid=', '-p', str(supervisor)], text=True)) == processes[first].pid
+    os.kill(guard, signal.SIGSTOP)
+    try:
+        os.kill(supervisor, signal.SIGKILL)
+        assert processes[first].wait(timeout=3) != 0
+        second = start(4)
+        assert observed(second)['scheduler']['position'] == 1
+        assert not (second / 'output.log').exists() and not (first / 'result.json').exists()
+        os.kill(child, 0)
+    finally:
+        os.kill(guard, signal.SIGCONT)
+    assert observed(second, 'result.json')['status'] == 'succeeded'
+    state = subprocess.run(['ps', '-o', 'stat=', '-p', str(child)], capture_output=True, text=True).stdout.strip()
+    assert not state or state.startswith('Z')
+
+
 def test_queue_deadline_and_cancellation_never_execute(launch):
     start, processes = launch
     first = start(4, code='import time; time.sleep(14)')
@@ -564,6 +642,50 @@ def test_queue_deadline_and_cancellation_never_execute(launch):
         assert 'execute' not in result['timings'] and result['timings']['queue'] > 0
         assert not (folder / 'snapshot.tar').exists() and not (folder / 'output.log').exists()
     assert processes[first].poll() is None
+
+
+@pytest.mark.parametrize('argv,expected', [
+    (['python3', '-B', '-u', '-I', 'scripts/smoke.py'], 6),
+    (['/usr/bin/env', '-i', 'X=1', 'Y=2', '/venv/bin/python3.12', '-X', 'dev', 'scripts/local_smoke.py'], 6),
+    (['env', '-u', 'HOME', 'FLAG=on', 'python3', '-W', 'ignore', '--', 'scripts/design_check.py'], 6),
+    (['env', 'A=1', 'B=2', 'bash', '-euo', 'pipefail', 'scripts/check_design.sh'], 6),
+    (['python3', '-I', '-m', 'scripts.smoke'], 6),
+    (['uv', 'run', 'python', 'scripts/smoke.py'], 6),
+    (['env', 'PATH=/tmp/smoke.py', 'python3', '-m', 'pytest', 'scripts/smoke.py'], 2),
+    (['python3', '-c', 'pass', 'scripts/smoke.py'], 2),
+    (['ruff', 'check', 'scripts/design_check.py'], 1),
+    (['env', '-i', 'X=1', 'python3', '-m', 'py_compile', 'scripts/smoke.py'], 1),
+])
+def test_auto_weight_follows_wrapped_program(host, argv, expected):
+    assert host.weight_for(argv, 'auto', 6) == expected
+    assert host.weight_for(argv, '3', 6) == 3
+
+
+@pytest.mark.parametrize('failure', ['spawn', 'lost'])
+def test_supervisor_failure_cleans_only_definite_nonlaunch(host, repo, tmp_path, monkeypatch, failure):
+    from types import SimpleNamespace
+    folder, archive, manifest, _ = snapshot(repo, tmp_path)
+    token = str(uuid.uuid4())
+    (folder / 'token').write_text(token)
+    args = SimpleNamespace(job_dir=folder, token=token, archive=archive, manifest=manifest,
+                           archive_sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),
+                           manifest_sha256=hashlib.sha256(manifest.read_bytes()).hexdigest(),
+                           ssh_environment=True, weight='4', queue_timeout=3, **job.probe())
+
+    def unavailable(*args, **kwargs):
+        if failure == 'lost':
+            return SimpleNamespace(wait=lambda: -signal.SIGKILL)
+        raise OSError('cannot start supervisor')
+
+    monkeypatch.setattr(host.subprocess, 'Popen', unavailable)
+    result = host.run(args, ['true'])
+    assert not (folder / 'output.log').exists()
+    if failure == 'lost':
+        assert result['status'] == 'unknown' and not (folder / 'result.json').exists()
+        assert archive.exists() and manifest.exists()
+    else:
+        assert result['status'] == 'error' and 'cannot start supervisor' in result['error']
+        assert not archive.exists() and not list((Path.home() / '.local/share/t/runners/queue').glob('*.ticket'))
 
 
 def test_host_limits_weights_and_snapshot_integrity(host, repo, tmp_path):

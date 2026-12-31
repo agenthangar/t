@@ -59,6 +59,117 @@ def test_cancelled_close_cannot_restore_a_replaced_recovery_enrollment(auto, tmp
     assert auto.read(auto.root()/'journal.json')['sessions'][auto.key('claude', SID)] == replacement
 
 
+def test_cold_login_preserves_open_worktree_before_worker_starts(auto, tmp_path):
+    enable(auto)
+    row = session(auto, tmp_path, phase='attention', paused=True)
+    assert not auto.status()['running']
+    assert not auto.sweep_allowed(row['cwd'])
+    auto.retire('claude', SID)
+    assert auto.sweep_allowed(row['cwd'])
+
+
+@pytest.mark.skipif(not shutil.which('tmux') or not shutil.which('zsh'), reason='tmux and zsh required')
+def test_opencode_cold_start_recovers_pending_export_in_real_pane(terminal, monkeypatch):
+    _, tmux, _, env, home = terminal
+    auto = load_script(REPO_ROOT/'libexec/t_auto_recovery.py', 'auto_managed')
+    managed = auto.helper('t_managed_agent')
+    work = home/'workspace'
+    work.mkdir()
+    cwd = str(work.resolve())
+    native = dict(info=dict(id='ses_exact', location=dict(directory=cwd)), messages=[])
+    path = managed['path_for']('opencode', SID)
+    managed['write'](path, json.dumps(dict(version=1, agent='opencode', sid=SID, cwd=cwd, native=native)))
+    managed['write'](path.with_suffix('.pending'), '')
+    native['messages'].append({'type': 'user', 'text': 'saved before crash'})
+    (home/'native').write_text(json.dumps(native))
+    (home/'bin').mkdir()
+    fake = home/'bin/opencode'
+    fake.write_text('''#!/bin/sh
+case "$1 $2" in
+  "session export") test "$3" = ses_exact && cat "$HOME/native" ;;
+  "debug paths") exit 1 ;;
+  "--standalone --session") echo "$*" >> "$HOME/resumed"; exec sleep 60 ;;
+  *) exit 2 ;;
+esac
+''')
+    fake.chmod(0o755)
+    (home/'.zshrc').write_text('export PATH="$HOME/bin:$PATH"\n')
+    env['PATH'] = str(home/'bin') + os.pathsep + env['PATH']
+    monkeypatch.setenv('PATH', env['PATH'])
+    tmux('new-session', '-d', '-s', 'anchor', 'sleep', '60').check_returncode()
+    socket = tmux('display-message', '-p', '-t', '=anchor:', '#{socket_path}').stdout.strip()
+    monkeypatch.setenv('TMUX', socket+',0,0')
+    enable(auto)
+    session(auto, home, agent='opencode', native_id='ses_exact', cwd=cwd, safe=False,
+            phase='unknown', argv_verified=True, executable='opencode')
+    engine = auto.Engine()
+    engine.tick()
+    until(lambda: (home/'resumed').exists(), timeout=15, detail=lambda: str(auto.detail('opencode', SID)))
+    engine.tick(force=True)
+    assert (home/'resumed').read_text().splitlines() == ['--standalone --session ses_exact']
+    assert managed['read'](path, 'opencode', SID)['native'] == native
+    assert auto.detail('opencode', SID)['reason'] == 'Session open'
+
+
+def test_manual_resume_clears_old_ownership_wait(auto, tmp_path):
+    enable(auto)
+    row = session(auto, tmp_path, agent='codex', reason='Waiting for ownership checks',
+                  next_retry=time.time()+300, attempts=5)
+    token = auto.begin('codex', ['codex', 'resume', SID], row['cwd'])
+    auto.event('codex', {'event': 'SessionStart', 'session_id': SID}, token)
+    assert auto.detail('codex', SID)['reason'] == 'Session open'
+    assert auto.detail('codex', SID)['next_retry'] == 0
+
+
+def test_adopted_managed_client_final_export_retires_recovery(auto, tmp_path):
+    enable(auto)
+    managed = auto.helper('t_managed_agent')
+    path = managed['path_for']('opencode', SID)
+    cwd = str(tmp_path.resolve())
+    native = dict(info=dict(id='ses_exact', location=dict(directory=cwd)), messages=[])
+    managed['write'](path, json.dumps(dict(version=1, agent='opencode', sid=SID, cwd=cwd, native=native)))
+    managed['write'](path.with_suffix('.pending'), '')
+    owner = dict(agent='opencode', sid=SID, pid='42', session='dev-api-1', cwd=cwd)
+    runtime = FakeRuntime([owner])
+    engine = auto.Engine(runtime)
+    engine.tick()
+    assert auto.enrolled('opencode', SID)['open']
+    path.with_suffix('.pending').unlink()
+    runtime.owners.clear()
+    engine.tick()
+    assert not auto.enrolled('opencode', SID)['open']
+    assert not runtime.started
+
+
+def test_managed_reboot_resumes_exact_native_conversation_once(auto, tmp_path, monkeypatch):
+    enable(auto)
+    cwd = str(tmp_path.resolve())
+    monkeypatch.setenv('TMUX', '/isolated,1,0')
+    monkeypatch.setenv('TMUX_PANE', '%3')
+    monkeypatch.setattr(auto, 'run', lambda args, **kw:
+                        result(f'dev-api-1|%3|42|{cwd}\n') if args[0] == 'tmux' else result(rc=1))
+    spec = dict(sid=SID, native_id='ses_example', safe=False)
+    first = auto.begin('opencode', [], cwd, managed=spec)
+    monkeypatch.setattr(auto, 'boot', lambda: 'boot-two')
+    runtime = auto.Runtime()
+    monkeypatch.setattr(runtime, 'live', lambda: [])
+    launches = []
+    monkeypatch.setattr(runtime, 'shell', lambda row, task, command, *args: launches.append(command))
+    engine = auto.Engine(runtime)
+    engine.tick()
+    engine.tick()
+    assert len(launches) == 1
+    assert f't_managed_agent.py launch opencode {SID} resume' in launches[0]
+    assert '--prompt' not in launches[0]
+    with pytest.raises(ValueError, match='identity changed'):
+        auto.begin('opencode', [], cwd, managed={**spec, 'native_id': 'ses_other'}, restore_generation=first)
+    token = auto.begin('opencode', [], cwd, managed=spec, restore_generation=first)
+    auto.finish_launch('opencode', first, 0, False, SID)
+    assert auto.enrolled('opencode', SID)['open']
+    auto.finish_launch('opencode', token, 0, True, SID)
+    assert not auto.enrolled('opencode', SID)['open']
+
+
 class FakeRuntime:
     def __init__(self, owners=(), available=True, error=None):
         self.owners, self.online, self.error = list(owners), available, error
@@ -578,7 +689,7 @@ def test_enrollment_preserves_identity_pause_and_detects_lossy_settings(auto, tm
     auto.pause('claude:'+SID, True)
     native = {'argv': ['claude', '--model', 'model with spaces'], 'executable': '/bin/claude',
               'cwd': row['cwd'], 'import_safe': True}
-    recovery = {'process_detail': lambda pid: native, 'current': lambda row: True,
+    recovery = {'process_detail': lambda pid: native, 'current': lambda row: True, 'live': lambda: [],
                 'panes': lambda s: [row], 'owner': lambda s,p: row}
     monkeypatch.setattr(auto, 'helper', lambda name: recovery)
     monkeypatch.setattr(auto, 'run', lambda *a, **k: result('/tmp/socket\n'))

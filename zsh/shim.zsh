@@ -429,6 +429,68 @@ _t_open() {
   return $rc
 }
 
+# Repeat only the scoped picker, never the numbered open or recovery dispatch.
+# Each pass gets fresh discovery and a new fzf worker with no previous marks.
+_t_open_picker_loop() {
+  local _T_OPEN_BATCH_STATE=initial
+  while true; do
+    "$@" || return $?
+    [[ $_T_OPEN_BATCH_STATE == opened ]] || return 0
+    _T_OPEN_BATCH_STATE=returned
+  done
+}
+
+_t_open_has_multiple_slots() {
+  (( $# > 2 )) || [[ $# == 2 && $1 == <-> && $2 == <-> && -z ${DEV_REPOS[$1]:-} ]]
+}
+
+_t_open_window_or_hint() {
+  _dev_open_window "$1" && return 0
+  print -u2 -r -- "Could not open a terminal window. Attach with: $1"
+  return 1
+}
+
+# Resolve the repo here, since a new terminal may start in another directory.
+# Each child runs the normal single-slot ownership and recovery checks.
+_t_open_numbered_windows() {
+  local host=$1 remote=$2 local_only=$3 repo slot cmd rc=0
+  shift 3
+  local -aU slots
+  local -a flags=(--cli)
+  if [[ $1 == <-> && -z ${DEV_REPOS[$1]:-} ]]; then
+    repo=$(_t_infer_repo "$1") || {
+      print -u2 't open: specify a repository before the slot numbers'
+      return 2
+    }
+  else
+    repo=$1
+    if [[ -z $host && -z $remote ]]; then
+      repo=$(_dev_resolve_repo "$repo") || {
+        (( $? == 2 )) || print -u2 -r -- "t open: unknown repository '$1'"
+        return 2
+      }
+    fi
+    shift
+  fi
+  for slot in "$@"; do
+    if [[ $slot != <-> || $slot == 0* ]]; then
+      print -u2 't open: use positive slot numbers, for example t open api 2 3 4'
+      return 2
+    fi
+    slots+=("$slot")
+  done
+  if [[ -n $host ]]; then flags+=(--host "$host")
+  elif [[ -n $remote ]]; then flags+=(--remote)
+  elif [[ -n $local_only ]]; then flags+=(--local)
+  fi
+  [[ ${T_DISCOVERY_EXPLICIT_WAIT:-0} != 1 ]] || flags+=(--wait)
+  for slot in "${slots[@]}"; do
+    cmd="t open ${(q)repo} $slot ${(j: :)${(@q)flags}}"
+    _t_open_window_or_hint "$cmd" || rc=1
+  done
+  return $rc
+}
+
 _t_open_impl() {
   if (( ${@[(Ie)--last]} || ${@[(Ie)--days]} )) || [[ -n ${(M)@:#--days=*} ]]; then
     local -a history_args
@@ -442,7 +504,7 @@ _t_open_impl() {
         *) history_args+=("$history_arg") ;;
       esac
     done
-    _T_OPEN_HISTORY=1 _t_resume_entry "${history_args[@]}"
+    _T_OPEN_HISTORY=1 _t_open_picker_loop _t_resume_entry "${history_args[@]}"
     return $?
   fi
   local -a a rest mode_pos; local arg want_host= has_host= host= remote= isnew= local_only= app= cli= cli_intent= include_attached=
@@ -463,9 +525,12 @@ _t_open_impl() {
       -r|--remote)       remote=1; a+=(-r) ;;
       -l|--local|--here) local_only=1; a+=(--local) ;;
       --codex)           a+=("$arg") ;;
-      *)                 a+=("$arg"); [[ $arg == -* ]] && cli_intent=1 ;;
+      -*)                a+=("$arg"); cli_intent=1 ;;
+      *)                 a+=("$arg"); mode_pos+=("$arg") ;;
     esac
   done
+  local multiple_slots=0
+  _t_open_has_multiple_slots "${mode_pos[@]}" && multiple_slots=1
   if [[ -n $T_SESSION_SOURCE ]]; then
     local source_host=${T_SESSION_SOURCE#host:}
     if [[ -n $host && $T_SESSION_SOURCE != all && $host != $source_host &&
@@ -479,6 +544,8 @@ _t_open_impl() {
     fi
     local source_handle= source_repo=
     for arg in "${rest[@]}"; do
+      # Validate a batch as a whole before acting on any foreground handle.
+      (( multiple_slots )) && break
       [[ $arg == -* ]] && continue
       if [[ $arg == fg ]]; then
         source_handle=${source_repo:-$(_t_infer_repo fg)}
@@ -516,6 +583,16 @@ _t_open_impl() {
   fi
   if (( ${a[(Ie)--force]} )) && [[ -n $isnew ]]; then
     print -u2 't open: --force cannot be combined with --new'; return 2
+  fi
+  if (( multiple_slots )); then
+    for arg in "${rest[@]}"; do
+      case $arg in
+        --cli|-l|--local|--here|-r|--remote) ;;
+        -*|new) print -u2 -r -- "t open: $arg cannot be used with multiple slots"; return 2 ;;
+      esac
+    done
+    _t_open_numbered_windows "$host" "$remote" "$local_only" "${mode_pos[@]}"
+    return $?
   fi
 
   # A slot-less interactive open browses the same complete rows as `t ls`.
@@ -561,14 +638,14 @@ _t_open_impl() {
           T_PICKER_OFFLINE=1
         fi
         if [[ -n $picker_repo ]]; then
-          _T_UNIFIED_REQUEST=1 _t_resume "$picker_repo"
+          _T_UNIFIED_REQUEST=1 _t_open_picker_loop _t_resume "$picker_repo"
         else
-          _T_UNIFIED_REQUEST=1 _t_resume --all
+          _T_UNIFIED_REQUEST=1 _t_open_picker_loop _t_resume --all
         fi
         return $?
       fi
       [[ -n $picker_repo || -n $picker_all ]] || picker_repo=$(_t_infer_repo)
-      _t_open_picker "$picker_repo" "$picker_remote" "$app" "$cli" "$include_attached" "" "$remote"; picker_rc=$?
+      _t_open_picker_loop _t_open_picker "$picker_repo" "$picker_remote" "$app" "$cli" "$include_attached" "" "$remote"; picker_rc=$?
       if (( picker_rc == 3 )); then
         _t_open_new_local "$picker_repo"
         return $?
@@ -788,13 +865,18 @@ _t_open_picker_impl() {
     rm -rf -- "$action_dir"
   }
   # The caller reserves 2 for no candidates. Shell and fzf errors also use 2.
+  [[ $picker_rc == 130 && ${_T_OPEN_BATCH_STATE:-} == returned ]] && return 0
   if (( picker_rc == 2 )); then
     print -u2 -- 't open: session picker failed.'
     return 1
   fi
   (( picker_rc == 0 )) || return $picker_rc
   [[ -n $selected ]] || return 130
-  _t_open_selected "$selected" "$app" "$cli"
+  _t_open_selected "$selected" "$app" "$cli" || return $?
+  if [[ -n ${_T_OPEN_BATCH_STATE:-} && $selected == *$'\n'* ]]; then
+    _T_OPEN_BATCH_STATE=opened
+  fi
+  return 0
 }
 
 _t_picker_close_script() {
@@ -914,7 +996,7 @@ _t_open_selected() {
       [[ -n $socket ]] || socket="${TMUX_TMPDIR:-/tmp}/tmux-$UID/default"
       if (( $#rows > 1 )); then
         cmd="source ${(q)T_HOME}/t.plugin.zsh && _t_open_existing ${(q)label} ${(q)fields[6]} ${(q)socket}"
-        _dev_open_window "$cmd" || rc=1
+        _t_open_window_or_hint "$cmd" || rc=1
       else
         _t_open_existing "$label" "$fields[6]" "$socket" || rc=1
       fi
@@ -940,7 +1022,7 @@ _t_open_selected() {
     fi
     if (( $#rows > 1 )); then
       cmd="t open ${(j: :)${(@q)args}}"
-      _dev_open_window "$cmd" || { print -u2 -r -- "Could not open a terminal window. Attach with: $cmd"; rc=1; }
+      _t_open_window_or_hint "$cmd" || rc=1
     else
       first=("${args[@]}")
     fi
@@ -1096,16 +1178,16 @@ _t() {
     return
   fi
   case $group in
-    models) actions=(ls usage) ;;
+    models) actions=(ls usage watch) ;;
     mcp) actions=(list ls status install uninstall) ;;
     remote) actions=(open move resume kill) ;;
-    session) actions=(open list ls close restart push pop resume cd move read view-plan search goal recovery) ;;
+    session) actions=(open list ls watch close restart push pop resume cd move read view-plan search goal recovery) ;;
     repo) actions=(list ls cd locate create clone add) ;;
     cursor) actions=(list ls resume send) ;;
     agentcore) actions=(invoke stop) ;;
     hosts) actions=(list ls show add edit remove default reset run) ;;
     workflow) actions=(context list ls open delete add use exclude inherit edit instructions) ;;
-    runners) actions=(list ls edit setup runs) ;;
+    runners) actions=(list ls watch edit setup runs) ;;
     config) actions=(open show edit setup onboard local models) ;;
     profile) actions=(init edit show apply) ;;
     policy) actions=(check show apply) ;;
@@ -1159,6 +1241,8 @@ _t() {
   if [[ $group == runners ]]; then
     if [[ ${words[CURRENT-1]} == --tool ]]; then
       _values 'CLI tool' codex claude cursor opencode aider ori
+    elif [[ $action == watch ]]; then
+      _values 'flag' --tool -h --help
     elif [[ ${words[CURRENT-1]} == --repo ]]; then
       _values 'repo' "${(@f)$(_dev_repo_selectors)}"
     elif [[ $action == runs ]] && (( CURRENT == first )); then
@@ -1168,7 +1252,7 @@ _t() {
     elif [[ $action == runs ]]; then
       _values 'flag' --tool --repo --target --os --capability --include --artifact --timeout --queue-timeout --next-step --json --output -h --help
     elif [[ $action == setup ]]; then
-      _values 'flag' --github-repo --create -h --help
+      _values 'flag' --tool --repo -h --help
     else
       _values 'flag' --tool --repo --json -h --help
     fi
@@ -1337,6 +1421,8 @@ _t() {
         else _values 'host' ${(k)REMOTE_HOSTS}; fi
       elif [[ ${words[CURRENT-1]} == --url ]]; then _message 'preview URL'
       elif [[ ${words[CURRENT-1]} == --plan ]]; then _files -g '*.md'
+      elif [[ $action == open && ${words[CURRENT]} != -* && ${words[CURRENT-1]} == <-> ]] && (( CURRENT > first + 1 )); then
+        _message 'another slot number'
       elif [[ ${words[CURRENT]} == -* ]] || (( CURRENT > first + 1 )); then
         local -a flags=(-h --help)
         [[ $action == (open|close|move|resume) ]] && flags+=(--repo --source -a --all)
@@ -1418,6 +1504,7 @@ _t() {
       else _files -/; fi ;;
     policy/check|policy/apply)
       _values 'flag' --defaults -h --help ;;
+    models/watch|session/watch) _values 'flag' -h --help ;;
     models/ls|models/usage)
       if [[ ${words[CURRENT-1]} == --days ]]; then _values 'days' 7 30 90
       elif [[ ${words[CURRENT-1]} == --provider ]]; then _message 'provider name'

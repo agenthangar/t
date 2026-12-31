@@ -211,6 +211,15 @@ def test_build_archive_is_deterministic_and_runtime_only(tmp_path):
     assert "t/libexec/t_runners.py" in names
     assert "t/libexec/t_runner_job.py" in names
     assert "t/libexec/t_runner_host.py" in names
+    assert "t/libexec/t_runner_capacity.py" in names
+    assert "t/libexec/t_runner_ec2.py" in names
+    assert "t/libexec/t_runner_placement.py" in names
+    assert "t/libexec/t_runner_setup.py" in names
+    assert "t/share/runners/ec2-dispatch.py" in names
+    assert "t/share/runners/ec2-bootstrap.sh" in names
+    assert "t/libexec/t_dashboard.py" in names
+    assert "t/libexec/t_inference_activity.py" in names
+    assert "t/libexec/t_watch_activity.py" in names
     assert "t/libexec/t_run_inspect.py" in names
     assert "t/share/runners/broker.yml" in names
     assert "t/share/runners/sweeper.yml" in names
@@ -226,7 +235,7 @@ def test_build_archive_is_deterministic_and_runtime_only(tmp_path):
     assert "t/.t-release-version" in names
     assert "t/private.txt" not in names
     assert {name for name in names if name.startswith("t/docs/")} == {
-        "t/docs/guide.md", "t/docs/nosleep.md",
+        "t/docs/guide.md", "t/docs/nosleep.md", "t/docs/routing-blueprint.html", "t/docs/test-runners.md",
     }
     assert not any(name.startswith("t/tests/") for name in names)
 

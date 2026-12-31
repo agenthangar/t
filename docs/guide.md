@@ -205,6 +205,13 @@ worktrees and agent history should not be manually renamed to bridge hosts.
 checkout. `t open my-project` selects a repository and `--all` widens the scope. Attached CLI sessions are hidden by default; `--attached` includes them. Idle sessions and
 inactive CLI sessions remain visible. An explicit slot still opens directly.
 
+Run `t open api 2 3 4` or `t session open api 2 3 4` to open three numbered
+sessions in separate Terminal or iTerm2 windows. Inside the checkout, use
+`t open 2 3 4`. Each distinct number runs the usual single-slot open, including
+any saved-conversation choice, in its own window. The original prompt returns
+after the windows open. Add `--local`, `--remote` or `--host HOST` to set the
+location for the whole batch.
+
 `t resume 5` browses every saved conversation associated with slot 5 in the
 current repository. `t resume t 5` and `t session resume t 5` name the repository
 explicitly. The slot browser uses retained conversation history internally. It retains inactive and live conversations, archived records, and records
@@ -393,9 +400,10 @@ requires a clean worktree and proof that its commits have landed; open/unknown
 PRs and uncertain work stay hidden until Ctrl-P or Ctrl-A. `t resume --live`
 and `t open --attached` start with all rows; Ctrl-F restores their defaults.
 
-With `t open`, one selection opens in this terminal. Mark several sessions with
-Tab and press Enter to open every selection, including the first, in its own new
-window in Terminal or iTerm2. The invoking terminal stays free. If window creation
+In `t open api`, mark several sessions with **Tab** and press **Enter**.
+Terminal and iTerm2 open each selection in its own new window. After a successful
+batch, the picker refreshes in the original terminal with the same scope and
+no marks. Select another batch or press **Esc** to finish. If window creation
 is unavailable or fails, each unopened selection prints its exact attach command
 and the batch returns a failure status. Commands never target an existing window.
 `--fg` opens one session. In `t kill`, mark sessions with Tab and
@@ -1268,12 +1276,13 @@ Implementation and Review now behave as `auto` without rewriting settings on rea
 Open **t workflow → Default → Tests & pull requests → Before PR → Test runners** to configure
 runners for the workflow you are editing. **t config → Test runners** also lets you
 choose a global default, named workflow, or registered repository. Use runner settings to test current uncommitted work on
-managed GitHub-hosted Linux/macOS machines or a registered SSH host. One immutable
-snapshot serves every target; source files need no commit or push. Bootstrap a
-dedicated private GitHub broker explicitly, then run:
+a registered SSH host, an existing EC2 instance, or an on-demand Linux worker.
+One immutable snapshot serves every target; source files need no commit or push.
+Start in your registered repository and replace `api` with its alias:
 
 ```sh
-t runners list
+t runners setup --repo api
+t runners list --repo api
 t runners runs start -- python3 -m pytest
 t runners runs status RUN_UUID --json
 ```
@@ -1978,6 +1987,83 @@ set `OPENROUTER_API_KEY` and optionally `AIDER_MODEL` in that environment.
 Aider keeps its own Git commit settings. Neither tool changes Claude or Codex
 sign-in. See [OpenCode setup](https://opencode.ai/docs/) and
 [Aider with OpenRouter](https://aider.chat/docs/llms/openrouter.html).
+
+### Watching current work
+
+Run `t models watch` for configured inference hosts, `t runners watch` for
+test capacity and receipts, or `t session watch` for local agent activity.
+Use ↑/↓ or j/k to select, Enter for details, Esc to return and q to close.
+Redirect output for one plain-text snapshot. These views never start a job,
+load a model or provision a host.
+
+The model table gives each loaded or sleeping profile its own row. When two
+models run on one Mac, select each to see its own request, queue and output
+rate. The watch initially selects busy work, then keeps your selection as
+requests change. A profile seen during the watch stays selectable if it
+unloads or the connection drops. Its state changes to **Unloaded** or
+**No reading**. Managed models also have individual rows. Open details on a
+queued request to follow it through loading and see its provider and revision.
+The selected model shows its name and version, parameter count and OpenCode
+provider. Enter shows the publisher and quantization when known, and distinguishes
+the release size from the exact parameter count reported by the running build.
+If OpenCode cannot connect through its local endpoint, the monitor checks
+Studio directly over SSH.
+**Studio online via SSH** means monitoring still works. Enter shows the failed
+address and the status source. Offline mode skips Studio.
+
+**Host capacity** shows current memory, GPU, CPU and swap for the whole Mac.
+The GPU percentage includes other applications. A dash means no reading.
+Enter shows pressure, compressed memory, llama.cpp process usage and the state
+of all configured profiles. The time beside an operation is time in that
+phase; **Turn** includes the other operations in the turn. **Last work** shows
+the previous task and its finish time, or the last observed activity if no
+finish was recorded. **Session in** and **Session out** are totals for that
+session on the named model. Without a matching session, **Server in** and
+**Server out** are the model server's own counters.
+**Reply context** measures the last completed reply against that model's
+context window. Enter shows its input, cache and output token counts. It is
+not a progress estimate. **Last reply** is the output speed for that reply;
+**Model rate** is a change in the server's output counter between samples.
+Decode calls are server activity, not tokens. A provider and model match is
+an observation, not proof of ownership.
+
+**Recent activity** covers the selected Mac, including work on other profiles.
+Each row names a session, its task and the latest observed action. The overview
+shows up to three sessions. A slot name means the worker or its parent matched
+a live session. **#1**, **#2** and so on distinguish workers sharing a slot
+on that host for the life of this watch. Enter shows full IDs and the timeline.
+First replies appear as soon as a request or first token is observed. A
+successful completion keeps the last observed operation from that turn visible.
+Activity names recognized operations and source files without printing command
+lines, search terms or output. Available memory includes inactive and
+speculative pages.
+
+Runner slots are weighted. Queue counts come from the host when available;
+the listed jobs are those with matching receipts on this machine. During
+automatic placement, **Unassigned** shows each job once until a runner takes
+it. Open details there to follow the selected job through assignment and
+completion, even as other jobs arrive. EC2 results follow the configured pool
+across instance changes. **Waiting
+to upload** precedes the host queue. Unknown and stale receipts are marked
+**Unconfirmed**. Short run IDs
+distinguish jobs with the same test name across checkouts. Receipts from a
+previous destination stay separate when a target name is reused. **Total**
+includes setup and queue time for an active job. Enter separates **Job age**
+from the measured **Queue wait** and the state of the host. **Recent**
+shows measured execution time. After 45 seconds without an update, an outstanding job
+shows its last reported state and age until the job's time budget expires.
+An unobserved host may still be running.
+
+Session meters partition the current or last measured OpenCode turn. Concurrent
+inference and tools count once. A direct foreground runner start or watch is a
+dependency wait; a matching queued receipt can identify resource wait within
+that interval. The watch retains observed queue intervals when the job starts.
+Background observers are separate. Gaps without timing evidence stay
+unattributed. The wait breakdown is cumulative for that turn. Other clients
+show discovery state when timing is unavailable. Untitled sessions use a
+neutral label. Refreshing or retained session data is marked in the header.
+
+### Managed conversation history
 
 Each managed session has a private ID under
 `${XDG_STATE_HOME:-~/.local/state}/t/agents`. OpenCode resumes its native

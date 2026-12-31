@@ -21,6 +21,18 @@
     ["libexec/t_session_discovery.py", "bounded_snapshot", "discover"]
   ],
   "exceptions": {
+    "libexec/t_inference_activity.py:studio_status:subprocess.check_output": {
+      "kind": "protocol",
+      "reason": "One bounded read-only SSH request when the local inference forward is unavailable; runs off the live input thread."
+    },
+    "libexec/t_dashboard.py:run:select.select": {
+      "kind": "passthrough",
+      "reason": "The live dashboard owns the terminal and checks input between refreshes."
+    },
+    "libexec/t_inference_activity.py:memory:subprocess.check_output": {
+      "kind": "protocol",
+      "reason": "Bounded read-only capacity probe; interactive watches sample off the input thread."
+    },
     "libexec/t_core.py:Core._run_shell:subprocess.run": {
       "kind": "protocol",
       "reason": "The desktop bridge returns a single JSON result. Its client displays progress while the bounded action runs."
@@ -189,6 +201,10 @@
       "kind": "protocol",
       "reason": "The active fzf screen owns the terminal. Five-millisecond polls confirm the cursor position during a reload or mark repair within the existing picker request deadline."
     },
+    "libexec/t_picker_viewport.py:relay.restore_focus:time.sleep": {
+      "kind": "protocol",
+      "reason": "After a reload or mark repair, the relay checks fzf's acknowledgement every five milliseconds until the caller's deadline. The PTY keeps draining and fzf owns the screen throughout."
+    },
     "libexec/t_picker_viewport.py:relay.synchronize:time.sleep": {
       "kind": "protocol",
       "reason": "Five-millisecond polls await the native input acknowledgement and settled canonical rows under the input and picker API deadlines. The active fzf screen supplies the interaction; an added spinner would overwrite it."
@@ -203,7 +219,7 @@
     },
     "libexec/t_picker_viewport.py:relay:select.select": {
       "kind": "passthrough",
-      "reason": "The live picker event loop polls terminal input and PTY output in forty-millisecond steps, forwarding fzf rendering and handling resize/paste events. A second progress renderer would corrupt the picker screen."
+      "reason": "The live picker waits up to forty milliseconds for terminal input and PTY output, or eight milliseconds when a shortcut refresh is pending. A second progress renderer would corrupt the picker screen."
     },
     "bin/t:cmd_read:subprocess.Popen": {
       "kind": "passthrough",
@@ -452,6 +468,46 @@
     "libexec/t_runner_job.py:execute:subprocess.Popen": {
       "kind": "background",
       "reason": "Remote execution starts a dedicated process group and supervises its deadline while bounded logs are captured for the receipt."
+    },
+    "libexec/t_runner_capacity.py:read:subprocess.check_output": {
+      "kind": "protocol",
+      "reason": "The headless admission controller samples macOS resources under the submitting session's test spinner."
+    },
+    "libexec/t_runner_host.py:Admission.delegate:subprocess.Popen": {
+      "kind": "protocol",
+      "reason": "Headless SSH launcher hands the existing queue ticket to the deadline supervisor; progress travels through the receipt."
+    },
+    "libexec/t_runner_host.py:guarded_command:subprocess.Popen": {
+      "kind": "protocol",
+      "reason": "Private SSH command group retains admission through loss of the deadline supervisor. Its output and progress use the runner receipt."
+    },
+    "libexec/t_runner_placement.py:reserve:time.sleep": {
+      "kind": "phase",
+      "reason": "Placement and readiness wait under the runner action spinner with the job queue deadline."
+    },
+    "libexec/t_runner_ec2.py:cli:subprocess.run": {
+      "kind": "phase",
+      "reason": "Regional control-plane calls run under the initiating setup or runner action spinner."
+    },
+    "libexec/t_runner_ec2.py:tool:subprocess.run": {
+      "kind": "phase",
+      "reason": "Bounded identity tools run during reviewed access and capacity phases."
+    },
+    "libexec/t_runner_ec2.py:profiles:subprocess.run": {
+      "kind": "phase",
+      "reason": "AWS profile discovery uses the guided setup spinner."
+    },
+    "libexec/t_runner_ec2.py:profile_setting:subprocess.run": {
+      "kind": "protocol",
+      "reason": "Local region and sign-in method lookup for the selected profile, without AWS service calls."
+    },
+    "libexec/t_runner_ec2.py:sign_in:subprocess.run": {
+      "kind": "passthrough",
+      "reason": "An explicit Sign in hands the terminal to AWS CLI for Console or SSO login, then restores setup."
+    },
+    "libexec/t_runner_ec2.py:remove_capacity:time.sleep": {
+      "kind": "phase",
+      "reason": "Drain any already accepted dispatcher call before deletion under the removal spinner."
     },
     "libexec/t_runners.py:_run:subprocess.run": {
       "kind": "phase",

@@ -26,6 +26,27 @@ def inspection(tmp_path, monkeypatch):
     return m, folder, receipt
 
 
+def test_route_exposes_only_recorded_capacity_not_private_identity(inspection):
+    m, folder, receipt = inspection
+    receipt['placement'] = dict(order=['studio', 'mini', 'cloud'], state='assigned', selected='cloud',
+        reason='overflow', pending_slots=4, overflow_seconds=5, weight=2,
+        capacity={'studio': dict(available=True, observed_at=10, normal=True, eligible=False,
+                                 slots=2, used=2, held=1, ram=21, cores=-.5, claims=['private-id']),
+                  'mini': dict(available=False, observed_at=12)},
+        cloud=dict(state='running', observed_at=20, region='eu-west-1', hostKey='private-key'))
+    receipt['targets']['cloud'] = dict(receipt['targets'].pop('local'), type='ssh', provider='ec2',
+                                      region='eu-west-1', size='m7i.4xlarge', idle=10, cleaned=True,
+                                      profile='private-profile', token='private-token')
+    (folder / 'receipt.json').write_text(json.dumps(receipt))
+    report = m.inspect_run(ID)
+    assert 'private-' not in json.dumps(report)
+    route = report['placement']
+    assert route['capacity']['studio']['cores'] == -.5 and route['pending_slots'] == 4
+    assert route['capacity']['mini'] == dict(available=False, observed_at=12)
+    assert route['cloud'] == dict(state='running', observed_at=20, region='eu-west-1')
+    assert report['targets'][0]['provider'] == 'ec2' and report['targets'][0]['cleaned']
+
+
 def test_timing_graph_uses_two_scales_without_changing_evidence(inspection, t_mod, monkeypatch):
     m, folder, receipt = inspection
     receipt['timings'] = {'total': 100.0, 'snapshot': .5}

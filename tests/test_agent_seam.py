@@ -2808,7 +2808,10 @@ def test_open_local_multi_picker(zsh, tmp_path, windows):
     (zsh.home / "code/api").mkdir(parents=True)
     stub = tmp_path / "stubbin/fzf"
     stub.write_text(
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$FZF_LOG\"\n"
+        "#!/bin/sh\n"
+        "if [ \"$1\" = --help ]; then exit 0; fi\n"
+        "if [ -e \"$FZF_LOG\" ]; then touch \"$FZF_LOG.reopened\"; exit 130; fi\n"
+        "printf '%s\\n' \"$@\" > \"$FZF_LOG\"\n"
         "for arg do\n"
         "    if [ \"$arg\" = --print-query ]; then printf '\\n'; break; fi\n"
         "done\ncat\n"
@@ -2832,6 +2835,7 @@ def test_open_local_multi_picker(zsh, tmp_path, windows):
     assert "WINDOW t open api 2 --cli --local" in result.stdout
     assert ("Attach with: t open alias 4 --cli --local" in result.stdout) == (not windows)
     assert ("Attach with: t open api 2 --cli --local" in result.stdout) == (not windows)
+    assert (tmp_path / 'fzf.args.reopened').exists() == windows
     calls = zsh.log.read_text() if zsh.log.exists() else ''
     assert "attach-session" not in calls and "switch-client" not in calls
     assert "new-session" not in calls and "dev-web-3" not in calls

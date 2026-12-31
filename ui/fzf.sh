@@ -550,9 +550,10 @@ Tab mark ✓"
           printf 1 > "$_t_picker_dir/info-command"
           export T_PICKER_INFO_SEPARATOR=' · '
           [ "$T_PICKER_SESSION_FILTERS" != recovery ] || T_PICKER_INFO_SEPARATOR='  '
-          # Keep fzf's native counts and selected count intact.
+          # fzf runs this synchronously on every arrow. Use only builtins;
+          # read sets count even at EOF without a trailing newline.
           # shellcheck disable=SC2016
-          set -- --info-command='count=$(cat "$T_PICKER_VIEWS/hidden-count"); if [ "${T_PICKER_COLOR:-0}" = 1 ] && [ "$count" != 0 ]; then printf "%s%s\033[1m%s hidden\033[0m" "$FZF_INFO" "$T_PICKER_INFO_SEPARATOR" "$count"; else printf "%s%s%s hidden" "$FZF_INFO" "$T_PICKER_INFO_SEPARATOR" "$count"; fi' "$@"
+          set -- --info-command='read -r count < "$T_PICKER_VIEWS/hidden-count" || :; if [ "${T_PICKER_COLOR:-0}" = 1 ] && [ "$count" != 0 ]; then printf "%s%s\033[1m%s hidden\033[0m" "$FZF_INFO" "$T_PICKER_INFO_SEPARATOR" "$count"; else printf "%s%s%s hidden" "$FZF_INFO" "$T_PICKER_INFO_SEPARATOR" "$count"; fi' "$@"
           ;;
       esac
     fi
@@ -792,8 +793,11 @@ SH
       # shellcheck disable=SC2016
       [ -n "$T_PICKER_CLEAR_MARKS" ] || set -- --bind='load:execute-silent(touch "$T_PICKER_VIEWS/marks-reload")' "$@"
     fi
-    # shellcheck disable=SC2016
-    set -- --bind='focus:execute-silent(sh "$T_PICKER_TOGGLE" focus {})+transform-header(cat "$T_PICKER_CURRENT_HEADER")' "$@"
+    if [ "${T_PICKER_PAN:-}" != 1 ]; then
+      # With a viewport the resident relay updates shortcuts after fzf paints.
+      # shellcheck disable=SC2016
+      set -- --bind='focus:execute-silent(sh "$T_PICKER_TOGGLE" focus {})+transform-header(cat "$T_PICKER_CURRENT_HEADER")' "$@"
+    fi
     if [ -n "${T_PICKER_KILL_CALLBACK:-}" ]; then
       # shellcheck disable=SC2016
       set -- --bind='ctrl-k:execute(if zsh -f "$T_PICKER_KILL_CALLBACK" {}; then sh "$T_PICKER_TOGGLE" unmark {}; touch "$T_PICKER_VIEWS/refresh-request"; fi; rm -f "$T_PICKER_VIEWS/open-close-pending")+transform-header(cat "$T_PICKER_CURRENT_HEADER")' "$@"

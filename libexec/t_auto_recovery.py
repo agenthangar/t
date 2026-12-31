@@ -25,7 +25,7 @@ LABEL = 'com.agenthangar.t.recovery'
 DISPLAY_NAME = 't Recovery'
 LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
 SID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,199}\Z')
-AGENTS = ('codex', 'claude', 'cursor')
+AGENTS = ('codex', 'claude', 'cursor', 'opencode')
 LIMIT = 8 * 1024 * 1024
 
 
@@ -94,6 +94,17 @@ def enabled():
     return read(settings_path()).get('enabled') is True
 
 
+def sweep_allowed(cwd):
+    """The journal survives a reboot even before launchd starts the worker."""
+    if not enabled():
+        return True
+    target = Path(cwd).resolve(strict=True)
+    for row in read(root()/'journal.json').get('sessions', {}).values():
+        if row.get('open') and Path(row['cwd']).resolve().is_relative_to(target):
+            return False
+    return True
+
+
 def run(argv, **kwargs):
     return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                           timeout=kwargs.pop('timeout', 30), **kwargs)
@@ -158,8 +169,18 @@ def snapshot():
     sockets = {result.stdout.strip()} if result.returncode == 0 else set()
     sockets.update(r.get('socket', '') for r in read(root()/'journal.json').get('sessions', {}).values())
     rows = []
+    managed = [(pid, mark) for pid, mark in helper('t_managed_agent')['live']()
+               if mark['agent'] == 'opencode']
     for socket in sorted(sockets - {''}):
         for pane in recovery['panes'](socket):
+            if pane['session'].startswith('dev-') and pane.get('pane_dead') != '1':
+                matches = [(pid, mark) for pid, mark in managed if mark['cwd'] == pane['cwd']
+                           and recovery['descendant'](pid, pane['pane_pid'])]
+                if matches:
+                    for pid, mark in matches:
+                        rows.append({**pane, 'agent': 'opencode', 'sid': mark['sid'],
+                                     'pid': str(pid), 'socket': socket})
+                    continue
             owner = recovery['owner'](socket, pane)
             if owner and owner.get('sid') and owner.get('pid'):
                 rows.append(owner)
@@ -184,6 +205,14 @@ def enroll(rows):
         spec = {'safe': False}
         try:
             location = workspace(row['cwd'])
+            if row['agent'] == 'opencode':
+                managed = helper('t_managed_agent')
+                saved = managed['read'](managed['path_for']('opencode', row['sid']), 'opencode', row['sid'])
+                if saved['cwd'] == row['cwd']:
+                    spec['native_id'] = saved['native']['info']['id']
+                    spec['adopted'] = True
+                    pending[identity] = (row, old.get('generation'), location, spec)
+                continue
         except (ValueError, OSError, subprocess.SubprocessError):
             continue
         try:
@@ -382,9 +411,9 @@ def cached_remote_rows(host):
     print(discovery['rows'](dict(hosts=[recorded]), remote_only=True, prefixed=False), end='')
 
 
-def begin(agent, argv, cwd):
+def begin(agent, argv, cwd, *, managed=None, restore_generation=None):
     token = uuid.uuid4().hex
-    spec = launch_options(agent, argv)
+    spec = managed if managed is not None else launch_options(agent, argv)
     record = {**spec, 'agent': agent, 'cwd': str(Path(cwd).resolve()), 'workspace': workspace(cwd),
               'boot': boot(), 'generation': token, 'phase': 'unknown', 'open': True,
               'paused': False, 'updated': time.time(), 'supervisor_pid': os.getpid()}
@@ -397,11 +426,26 @@ def begin(agent, argv, cwd):
             record.update(dict(zip(('session', 'pane', 'pane_pid', 'cwd'), fields)),
                           socket=os.environ['TMUX'].rsplit(',', 2)[0])
     def change(data):
-        restoring = os.environ.get('T_RECOVERY_RESTORE_GENERATION')
+        restoring = restore_generation if managed else os.environ.get('T_RECOVERY_RESTORE_GENERATION')
         if restoring:
             old = data['sessions'].get(key(agent, spec['sid']), {})
             if (not enabled() or old.get('generation', '') != restoring or not old.get('open') or old.get('paused')):
                 raise ValueError('recovery intent changed before native launch')
+            if managed and (old.get('native_id') != spec['native_id'] or
+                            old.get('phase') == 'attention' or old.get('submission', {}).get('state') == 'prepared'
+                            or old.get('session') != record.get('session') or not workspace_matches(old, cwd)):
+                raise ValueError('managed recovery identity changed before native launch')
+        if managed:
+            if not re.fullmatch(r'dev-.+-[1-9][0-9]*', record.get('session', '')):
+                if restoring:
+                    raise ValueError('managed recovery requires the original numbered pane')
+                return None
+            identity = key(agent, spec['sid'])
+            old = data['sessions'].get(identity, {})
+            data['sessions'][identity] = {**record, 'paused': old.get('paused', False),
+                                          'argv_verified': True, 'reason': 'Waiting for native session confirmation',
+                                          'failures': old.get('failures', 0) if restoring else 0}
+            return token
         data['launches'][token] = record
         if spec['sid'] and SID.fullmatch(spec['sid']):
             old = data['sessions'].get(key(agent, spec['sid']))
@@ -410,10 +454,11 @@ def begin(agent, argv, cwd):
                 if pending.get('state') == 'queued' and any(pending['marker'] in value for value in argv):
                     pending['state'] = 'prepared'
                 old.update(record, paused=old.get('paused', False), restoring=False)
-                if restoring:
-                    old.update(outcome='', reason='Waiting for native session confirmation')
-    update(change)
-    return token
+                if not old.get('paused'):
+                    old.update(outcome='', reason='Waiting for native session confirmation',
+                               next_retry=0, attempts=0)
+        return token
+    return update(change)
 
 
 def event(agent, payload, token=None):
@@ -454,6 +499,8 @@ def event(agent, payload, token=None):
         if kind in ('SessionStart', 'sessionStart'):
             row.setdefault('phase', 'unknown')
             row.update(next_retry=0, outcome='')
+            if not row.get('paused'):
+                row.update(reason='Session open', restoring=False)
             if launch.get('socket') and launch.get('session'):
                 for name, value in (('CLAUDE_RESUME_ID', sid), ('DEV_AGENT', agent)):
                     run(['tmux', '-S', launch['socket'], 'set-environment', '-t', '='+launch['session'], name, value])
@@ -1093,9 +1140,14 @@ class Runtime:
                 raise ValueError('session is ineligible for default-settings recovery')
             row = {**row, 'executable': {'cursor': 'cursor-agent'}.get(row['agent'], row['agent']), 'options': []}
             prompt = ''
-        argv = resume_argv(row, prompt)
-        launch = shlex.join(['env', 'T_RECOVERY_RESTORE_GENERATION='+row.get('generation', ''),
-                            sys.executable, str(ROOT/'libexec/t_auto_recovery.py'), 'launch', row['agent'], *argv])
+        if row['agent'] == 'opencode':
+            if not row.get('native_id') or prompt:
+                raise ValueError('managed recovery requires an exact conversation without a prompt')
+            command = [sys.executable, str(ROOT/'libexec/t_managed_agent.py'), 'launch', 'opencode', row['sid'], 'resume']
+        else:
+            command = [sys.executable, str(ROOT/'libexec/t_auto_recovery.py'), 'launch', row['agent'],
+                       *resume_argv(row, prompt)]
+        launch = shlex.join(['env', 'T_RECOVERY_RESTORE_GENERATION='+row.get('generation', ''), *command])
         if pane:
             self.shell(row, '_t_auto_resume_holding_claimed', launch, *pane, row['generation'])
         else:
@@ -1132,8 +1184,10 @@ class Engine:
             if owner:
                 verified = {k: owner[k] for k in ('session', 'socket', 'pane', 'pane_pid', 'pid', 'start') if k in owner}
                 if (owner.get('cwd') == row['cwd'] and row.get('reason') in
-                        ('Waiting for native session confirmation', 'Restored; waiting for native lifecycle confirmation')):
-                    verified.update(reason='Session open', outcome='', next_retry=0, failures=0)
+                        ('Waiting for native session confirmation', 'Restored; waiting for native lifecycle confirmation',
+                         'Waiting for ownership checks', 'Waiting for connection', 'Restoring session',
+                         'Existing session: waiting for verified lifecycle events') and row['phase'] != 'outage'):
+                    verified.update(reason='Session open', outcome='', next_retry=0, failures=0, restoring=False)
                 self.save(identity, row.get('generation'), **verified)
                 if row['phase'] != 'outage':
                     continue
@@ -1159,6 +1213,14 @@ class Engine:
         generation = row.get('generation')
         original_phase = row['phase']
         try:
+            if row['agent'] == 'opencode' and row.get('adopted') and not owner:
+                # Pre-upgrade supervisors remove .pending only after their final
+                # export. A crash leaves it behind for the next writer to finish.
+                managed = helper('t_managed_agent')
+                path = managed['path_for']('opencode', row['sid'])
+                if not managed['safe_file'](path.with_suffix('.pending')):
+                    self.save(identity, generation, open=False, restoring=False, reason='Managed session ended')
+                    return
             if not workspace_matches(row):
                 raise ValueError('workspace is missing or has been replaced')
             phase = transcript_state(row)
@@ -1167,7 +1229,8 @@ class Engine:
             submission = row.get('submission', {})
             if submission.get('state') == 'prepared':
                 raise ValueError('continuation delivery is uncertain; inspect the saved conversation before retrying')
-            continuing = row.get('safe') is True and row['phase'] in ('running', 'outage') and submission.get('state') != 'acknowledged'
+            continuing = (row['agent'] != 'opencode' and row.get('safe') is True
+                          and row['phase'] in ('running', 'outage') and submission.get('state') != 'acknowledged')
             if continuing and not self.runtime.available(row):
                 attempts = row.get('attempts', 0)+1
                 self.save(identity, generation, attempts=attempts, next_retry=time.time()+retry_delay(attempts), reason='Waiting for connection')
@@ -1272,9 +1335,14 @@ def launch(agent, argv, chosen=None):
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print('t recovery: ' + display_text(error), file=sys.stderr)
         result = 1
+    finish_launch(agent, token, result, restoring)
+    return result
+
+
+def finish_launch(agent, token, result, restoring, sid=None):
     def finish(data):
         record = data['launches'].pop(token, {})
-        row = data['sessions'].get(agent + ':' + record.get('sid', ''))
+        row = data['sessions'].get(agent + ':' + (sid or record.get('sid', '')))
         if row and row.get('generation') == token:
             if result in (0, 130) and not row.get('restoring'):
                 row.update(open=False, phase='interrupted' if result == 130 else 'idle')
@@ -1285,7 +1353,6 @@ def launch(agent, argv, chosen=None):
                            reason=f'Agent exited with status {result} during recovery')
             row['exit_code'] = result
     update(finish)
-    return result
 
 
 def prefix(agent):
@@ -1449,6 +1516,8 @@ if __name__ == '__main__':
             event(args[0], {'session_id': args[1], 'cwd': args[2], 'transcript_path': args[3], 'event': 'SessionStart'})
         elif action == 'retire':
             retire(*args)
+        elif action == 'sweep-allowed':
+            raise SystemExit(0 if sweep_allowed(*args) else 1)
         elif action == 'prepare-close':
             receipt = retire(*args)
             if receipt is not None:

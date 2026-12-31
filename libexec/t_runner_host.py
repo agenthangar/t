@@ -8,9 +8,11 @@ import os
 from pathlib import Path
 import re
 import resource
+import runpy
 import shutil
 import signal
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -19,6 +21,32 @@ import time
 import uuid
 
 import t_runner_job as job
+
+
+def guarded_command(ticket, snapshot_id, supervisor, argv):
+    """Last owner of the admission if the deadline supervisor itself disappears.
+
+    job.execute starts us as a new process group. Hold a shared ticket lock
+    outside the test, and signal only our own group, never a saved PID.
+    """
+    with open(ticket, 'rb') as lease:
+        fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        if lease.read(38) != b'1' + snapshot_id.encode('ascii') or os.getppid() != supervisor:
+            raise ValueError('runner supervisor or admission lost before execution')
+        child = subprocess.Popen(argv)
+        while True:
+            if os.getppid() != supervisor:
+                os.killpg(0, signal.SIGKILL)
+            try:
+                code = child.wait(timeout=.1)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        if code < 0:
+            if -code not in (signal.SIGKILL, signal.SIGSTOP):
+                signal.signal(-code, signal.SIG_DFL)
+            os.kill(os.getpid(), -code)
+        return code
 
 
 @contextmanager
@@ -50,36 +78,39 @@ def lock(path):
     return os.fdopen(fd, 'r+b', buffering=0)
 
 
-def weight_for(argv, weight, capacity):
-    if weight != 'auto':
-        if weight not in ('1', '2', '3', '4') or int(weight) > capacity:
-            raise ValueError('job weight exceeds runner capacity or is invalid')
-        return int(weight)
-    names = {Path(arg).name for arg in argv[:4]}
-    if names & {'smoke.py', 'local_smoke.py', 'design_check.py', 'check_design.sh'}:
-        return capacity
-    if names & {'lint_cli.py', 'lint_progress.py', 'shellcheck', 'py_compile', 'ruff'}:
-        return 1
-    return min(2, capacity)
+capacity_policy = runpy.run_path(str(Path(__file__).with_name('t_runner_capacity.py')))
+weight_for = capacity_policy['weight_for']
 
 
 class Admission:
-    """One FIFO per SSH account. The kernel drops a dead helper's ticket lock.
+    """One FIFO per SSH account. The last owner releases the kernel lock.
 
     The gate only protects ticket creation and transitions. A live ticket is
-    empty while waiting and contains one byte once admitted. Inspectors never
+    empty while waiting and contains a marker once admitted. Inspectors never
     infer liveness from an elapsed timeout or a potentially recycled PID.
     """
-    def __init__(self, root, capacity, weight, directory, token, snapshot_id):
+    def __init__(self, root, capacity, weight, directory, token, snapshot_id, role=None):
+        self.role = role
         self.queue = root / 'queue'
         self.queue.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.capacity, self.weight = capacity, weight
         self.directory, self.token = directory, token
         self.snapshot_id = snapshot_id
         self.ticket = self.lease = None
+        self.delegated = False
         self.stop = threading.Event()
         self.observer = None
         self.started = time.monotonic()
+
+    def eligible(self, used):
+        if not self.role:
+            return True
+        try:
+            info = capacity_policy['resources'](self.queue.parent)
+            info.update(slots=self.capacity - used, used=used)
+            return capacity_policy['fits'](info, 0, self.weight, self.role == 'primary')
+        except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
+            return False
 
     def scan(self):
         gate = lock(self.queue / 'gate')
@@ -108,8 +139,12 @@ class Admission:
                 if self.lease is None:
                     raise ValueError('runner queue ticket is already owned')
                 waiting.append(self.ticket)
-            if waiting and waiting[0] == self.ticket and used + self.weight <= self.capacity:
-                self.lease.write(b'1')
+            if (waiting and waiting[0] == self.ticket and used + self.weight <= self.capacity
+                    and self.eligible(used)):
+                self.lease.write(b'1' + self.snapshot_id.encode('ascii'))
+                # The gate excludes a concurrent reaper during the downgrade.
+                # Existing scanners still need an exclusive lock to reclaim.
+                fcntl.flock(self.lease, fcntl.LOCK_SH)
                 used += self.weight
                 running += 1
                 waiting.pop(0)
@@ -144,20 +179,55 @@ class Admission:
                 return False
             info = self.scan()
             if info:
+                # The resource sample may itself have used the remaining budget.
+                if time.monotonic() >= deadline or job._cancelled(self.directory, self.token):
+                    continue
                 result['scheduler'] = info
                 self.report(info)
                 if not info['position']:
-                    self.observer = threading.Thread(target=self.observe, daemon=True)
-                    self.observer.start()
                     return True
             self.stop.wait(min(.25, max(0, deadline - time.monotonic())))
+
+    def delegate(self, args, argv, result, policy):
+        """Transfer the locked open file description before starting any command."""
+        fd = self.lease.fileno()
+        inherited = dict(ticket=self.ticket.name, scheduler=result['scheduler'],
+                         queue=result['timings']['queue'], policy=policy)
+        # An anonymous file survives the launcher's death, unlike an input pipe.
+        with tempfile.TemporaryFile(mode='w+', dir=self.directory) as spec:
+            json.dump([dict(vars(args), argv=argv), inherited], spec, default=str)
+            spec.seek(0)
+            env = {k: v for k, v in os.environ.items() if not k.startswith('COV_CORE_')}
+            # Only a definite launch failure gives cleanup back to the caller.
+            # An interrupted launch or wait may leave a live supervisor.
+            self.delegated = True
+            try:
+                return subprocess.Popen([sys.executable, __file__, 'supervise', str(fd)],
+                                        stdin=spec, pass_fds=(fd,), start_new_session=True, env=env)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                self.delegated = False
+                raise
+
+    def adopt(self, fd, name, info):
+        self.lease = os.fdopen(fd, 'r+b', buffering=0)
+        self.ticket = self.queue / name
+        held = os.fstat(fd)
+        if (not re.fullmatch(r'[0-9]{20}-' + str(self.weight) + r'\.ticket', name)
+                or held.st_size != 1 + len(self.snapshot_id) or not os.path.samestat(held, self.ticket.lstat())):
+            self.lease.close()
+            raise ValueError('runner admission ticket mismatch')
+        self.wait = info['wait_seconds']
+        self.observer = threading.Thread(target=self.observe, daemon=True)
+        self.observer.start()
 
     def close(self):
         self.stop.set()
         if self.observer:
             self.observer.join()
-        if self.lease:
+        if self.lease and not self.lease.closed:
             with self.lease:
+                if self.delegated:
+                    return  # Only the supervisor may unlink a handed-off ticket.
                 gate = lock(self.queue / 'gate')
                 if gate:
                     with gate:
@@ -334,7 +404,7 @@ def dependencies(root, policy, scope, manifest, env, result):
                     result['cache']['state'] = 'unavailable'
 
 
-def run(args, argv):
+def run(args, argv, *, inherited=None):
     directory = Path(args.job_dir)
     token = args.token
     uuid.UUID(token)
@@ -346,7 +416,7 @@ def run(args, argv):
                   timings=timings, **job.probe())
     root = Path.home() / '.local/share/t/runners'
     ssh = args.ssh_environment
-    sandbox = Path(tempfile.mkdtemp(prefix='runtime-', dir=directory))
+    sandbox = admission = None
     try:
         if (job._normal_os(args.os) != job._normal_os(result['os'])
                 or job._normal_arch(args.arch) != job._normal_arch(result['arch'])):
@@ -358,13 +428,23 @@ def run(args, argv):
         result.update(snapshot_id=manifest['id'], source_head=manifest['source_head'])
         with ExitStack() as stack:
             if ssh:
-                policy = limits(root)
+                policy = limits(root) if inherited is None else inherited['policy']
                 cap = policy['capacity']
-                admission = Admission(root, cap, weight_for(argv, args.weight, cap), directory, token, manifest['id'])
+                admission = Admission(root, cap, weight_for(argv, args.weight, cap), directory, token, manifest['id'],
+                                      getattr(args, 'placement_role', None))
                 stack.callback(admission.close)
-                with measure(timings, 'queue'):
-                    if not admission.acquire(args.queue_timeout, result):
-                        return result
+                if inherited is None:
+                    with measure(timings, 'queue'):
+                        if not admission.acquire(args.queue_timeout, result):
+                            return result
+                    supervisor = admission.delegate(args, argv, result, policy)
+                    if supervisor.wait() < 0 or not (directory / 'result.json').is_file():
+                        return dict(status='unknown', error='supervisor exited without a result')
+                    return json.loads(job.read_regular(directory, 'result.json', 8 * 1024 * 1024)[0])
+                result['scheduler'] = inherited['scheduler']
+                timings['queue'] = inherited['queue']
+                admission.adopt(inherited['fd'], inherited['ticket'], result['scheduler'])
+            sandbox = Path(tempfile.mkdtemp(prefix='runtime-', dir=directory))
             with measure(timings, 'prepare'):
                 workspace, home = sandbox / 'workspace', sandbox / 'home'
                 digest = hashlib.sha256()
@@ -389,6 +469,9 @@ def run(args, argv):
                 return result
             before = resource.getrusage(resource.RUSAGE_CHILDREN)
             with measure(timings, 'execute'):
+                if ssh:
+                    argv = [sys.executable, '-ES', str(Path(__file__).resolve()), 'guard',
+                            str(admission.ticket), manifest['id'], str(os.getpid()), *argv]
                 result.update(job.execute(argv, workspace, home, directory, token, args.timeout, environment=env))
             after = resource.getrusage(resource.RUSAGE_CHILDREN)
             result['resources'] = dict(user_seconds=after.ru_utime - before.ru_utime,
@@ -401,19 +484,34 @@ def run(args, argv):
                     except (OSError, ValueError, tarfile.TarError) as exc:
                         result['artifact_error'] = str(exc)[:1000]
                         (directory / 'artifacts.tar').unlink(missing_ok=True)
-    except (OSError, ValueError, KeyError, TypeError, tarfile.TarError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, subprocess.SubprocessError) as exc:
         result.update(status='error', exit_code=None, error=str(exc)[:1000])
     finally:
-        with measure(timings, 'workspace_cleanup'):
-            shutil.rmtree(sandbox)
-            for path in (archive, manifest_path):
-                if path.parent == directory:
-                    path.unlink(missing_ok=True)
-        publish(directory / 'result.json', result)
+        if admission is None or not admission.delegated:
+            try:
+                with measure(timings, 'workspace_cleanup'):
+                    if sandbox is not None:
+                        shutil.rmtree(sandbox)
+                    for path in (archive, manifest_path):
+                        if path.parent == directory:
+                            path.unlink(missing_ok=True)
+            except OSError as exc:
+                result['cleanup_error'] = str(exc)[:1000]
+            publish(directory / 'result.json', result)
     return result
 
 
 def main():
+    if sys.argv[1:2] == ['guard']:
+        if os.getpgrp() != os.getpid() or os.getsid(0) != os.getpid():
+            raise ValueError('runner guard requires a private session')
+        return guarded_command(sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5:])
+    if sys.argv[1:2] == ['supervise']:
+        fd = int(sys.argv[2])
+        os.set_inheritable(fd, False)
+        args, inherited = json.load(sys.stdin)
+        result = run(argparse.Namespace(**args), args['argv'], inherited=dict(inherited, fd=fd))
+        return 0 if result['status'] == 'succeeded' else 1
     cli = argparse.ArgumentParser()
     commands = cli.add_subparsers(dest='action', required=True)
     seed = commands.add_parser('seed')
@@ -426,6 +524,7 @@ def main():
     parser.add_argument('--timeout', type=int, required=True)
     parser.add_argument('--queue-timeout', type=int, default=300)
     parser.add_argument('--weight', default='auto')
+    parser.add_argument('--placement-role', choices=('primary', 'secondary'))
     parser.add_argument('--cache-key')
     parser.add_argument('--source-key')
     parser.add_argument('--artifact', action='append', default=[])

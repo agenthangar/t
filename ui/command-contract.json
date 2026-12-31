@@ -817,6 +817,11 @@
             "tests/test_picker_ui.py::test_public_open_aligns_title_actions_and_resizes_visible_columns",
             "tests/test_picker_ui.py::test_public_open_reveals_and_scrolls_associated_prs",
             "tests/test_resume_multiselect.py::test_unified_mixed_picks_dispatch_to_separate_exact_owner_windows",
+            "tests/test_picker_ui.py::test_open_repeats_batches_with_fresh_unmarked_results",
+            "tests/test_agent_seam.py::test_open_local_multi_picker",
+            "tests/test_open_picker.py::test_open_remote_picker_retains_model_and_selected_host",
+            "tests/test_open_picker.py::test_open_default_and_remote_keep_local_and_remote_duplicate_slots",
+            "tests/test_open_picker.py::test_open_help_describes_simple_picker",
             "tests/test_open_picker.py::test_open_wait_reports_picker_failure_without_starting_a_session",
             "tests/test_open_picker.py::test_open_incomplete_empty_scope_never_starts_fresh",
             "tests/test_picker_ui.py::test_open_empty_picker_shows_pending_discovery_and_stays_open",
@@ -836,7 +841,7 @@
             "tests/test_resume_last.py::test_picker_close_refuses_conflicting_source_evidence",
             "tests/test_resume_last.py::test_picker_close_ownership_probe_requires_related_peers_only"
           ],
-          "notes": "Open and resume share the terminal picker for live sessions and the last 30 days of history across registered hosts. A named repository narrows the scope. Only top-level conversations are resumable. Saved conversations group by exact live worktree. Duplicate repository names require fresh matching GitHub identity proofs to coalesce. Right and Left expand or collapse, and search reveals matches. Esc closes PR details, clears search or cancels. Return opens or resumes. Tab marks survive search, filters and collapsed history. Terminal.app and iTerm2 open each selection in a separate window. The Host row updates independently of row refresh. Ctrl-U refreshes. Session actions shows Ctrl-K Close session for the focused live owner, Ctrl-N New session and Ctrl-B Resume last closed with its exact target or None recorded. Ctrl-B checks the source and ownership of its displayed target even when unrelated hosts are offline. Ctrl-] filters to the unique latest verified close from the full scoped snapshot, even outside the history period. Alt-C and F5 are aliases. Ctrl-E Change sits below History period. Ctrl-F clears filters and preserves the period. Ctrl-X is an alias. Ctrl-T cycles session states, Ctrl-P toggles In progress, Ctrl-D cycles PR states across all associated PRs, and Ctrl-Y cycles sort choices. Unknown work shows ? on live and saved rows. Active, interrupted and failed OpenCode turns count as unfinished unless superseded by a work report. PR numbers precede their state glyphs. The hidden count is +N. Ctrl-V opens full references and states for multi-PR rows. Shift-Up and Shift-Down scroll.",
+          "notes": "Open and resume share the terminal picker for live sessions and the last 30 days of history across registered hosts. A named repository narrows the scope. Only top-level conversations are resumable. Saved conversations group by exact live worktree. Duplicate repository names require fresh matching GitHub identity proofs to coalesce. Right and Left expand or collapse, and search reveals matches. Esc closes PR details, clears search or cancels. Return opens or resumes. Tab marks survive search, filters and collapsed history. Terminal.app and iTerm2 open each selection in a separate window. After a successful batch, open refreshes the same scope with no marks. Esc then exits successfully. A window failure leaves attach commands visible and returns nonzero. The Host row updates independently of row refresh. Ctrl-U refreshes. Session actions shows Ctrl-K Close session for the focused live owner, Ctrl-N New session and Ctrl-B Resume last closed with its exact target or None recorded. Ctrl-B checks the source and ownership of its displayed target even when unrelated hosts are offline. Ctrl-] filters to the unique latest verified close from the full scoped snapshot, even outside the history period. Alt-C and F5 are aliases. Ctrl-E Change sits below History period. Ctrl-F clears filters and preserves the period. Ctrl-X is an alias. Ctrl-T cycles session states, Ctrl-P toggles In progress, Ctrl-D cycles PR states across all associated PRs, and Ctrl-Y cycles sort choices. Unknown work shows ? on live and saved rows. Active, interrupted and failed OpenCode turns count as unfinished unless superseded by a work report. PR numbers precede their state glyphs. The hidden count is +N. Ctrl-V opens full references and states for multi-PR rows. Shift-Up and Shift-Down scroll.",
           "layout": "inherit"
         },
         "explicit": {
@@ -851,9 +856,22 @@
           ],
           "read_only": false,
           "tests": [
-            "tests/test_open_picker.py::test_explicit_open_target_bypasses_picker"
+            "tests/test_open_picker.py::test_explicit_open_target_bypasses_picker",
+            "tests/test_resume_history.py::test_numbered_open_saved_fallback_opens_every_pick_in_a_new_window"
           ],
-          "notes": "A numbered live slot opens directly. Several recent saved conversations in a verified local slot require a selection. Canceling never starts a session.",
+          "notes": "A numbered live slot opens directly. Several recent saved conversations in a verified local slot require a selection. Multi-selection opens separate windows and returns to the scoped picker, including saved-only recovery. Canceling never starts a session.",
+          "layout": "inherit"
+        },
+        "multiple_slots": {
+          "argv": ["session", "open", "api", "2", "3", "4"],
+          "patterns": ["action"],
+          "read_only": false,
+          "tests": [
+            "tests/test_open_picker.py::test_open_numbered_batch_in_order",
+            "tests/test_open_picker.py::test_open_numbered_batch_rejects_invalid_input_before_launch",
+            "tests/test_open_picker.py::test_open_numbered_batch_prints_failed_command_and_continues"
+          ],
+          "notes": "Validate one repository and multiple positive slot numbers. Each distinct slot opens in its own terminal window in argument order. Return to the prompt and report any windows that failed to open.",
           "layout": "inherit"
         },
         "local": {
@@ -5925,10 +5943,14 @@
         "machine"
       ],
       "renderer": "plain",
-      "scope": "global or named workflow; explicit --repo registered alias; setup explicit private broker",
+      "scope": "global or named workflow; explicit --repo registered alias",
       "confirmation": "none",
       "tests": [
         "tests/test_workflow_runners.py::test_runner_cli_contract",
+        "tests/test_workflow_runners.py::test_runner_quick_reference",
+        "tests/test_workflow_runners.py::test_runner_list_shows_execution_order_and_settings",
+        "tests/test_workflow_runners.py::test_runner_workflow_associations_follow_scope_and_timing",
+        "tests/test_runner_ec2.py::test_runner_list_distinguishes_repository_fallback",
         "tests/test_workflow_tool_runners.py::test_runner_list_selects_tool_without_writes",
         "tests/test_workflow_tool_runners.py::test_config_runner_tool_picker_keeps_edits_in_selected_tool",
         "tests/test_workflow_tool_runners.py::test_runner_start_tool_flag_and_repository_default"
@@ -5982,7 +6004,7 @@
           "layout": "inherit"
         }
       },
-      "notes": "Show SSH weights and independent dependency and source cache scopes. --tool selects a tool's workflow runners. Omission uses the repository tool override or account default. List/edit use explicit --repo; start uses its verified current repository. JSON list includes tool. Edits preserve other catalogues.",
+      "notes": "Show runner selection and workflow timing. Global includes related named workflows and registered overrides; NAME and --repo narrow the view. Distinguish a single default without fallback, inactive settings, parallel defaults and ordered placement. Keep SSH weights, enabled cache scopes and EC2 settings with their runner. --tool overrides the repository or account default. JSON includes tool, full scope and settings. No probes or prompts.",
       "layout": "plain"
     },
     "runners edit": {
@@ -5990,7 +6012,7 @@
         "action"
       ],
       "renderer": "external",
-      "scope": "global or named workflow; explicit --repo registered alias; setup explicit private broker",
+      "scope": "global or named workflow; explicit --repo registered alias",
       "confirmation": "external",
       "tests": [
         "tests/test_workflow_runners.py::test_runner_cli_contract",
@@ -6039,16 +6061,29 @@
     },
     "runners setup": {
       "patterns": [
+        "wizard",
+        "review",
         "action"
       ],
-      "renderer": "plain",
-      "scope": "global or named workflow; explicit --repo registered alias; setup explicit private broker",
-      "confirmation": "none",
+      "renderer": "mixed",
+      "scope": "selected tool and global, named or explicit repository workflow",
+      "confirmation": "review",
       "tests": [
-        "tests/test_workflow_runners.py::test_runner_cli_contract"
+        "tests/test_workflow_runners.py::test_runner_cli_contract",
+        "tests/test_runner_ec2.py::test_setup_reviews_region_and_separates_access_from_save",
+        "tests/test_runner_ec2.py::test_setup_recovers_bootstrap_sign_in_in_terminal",
+        "tests/test_runner_ec2.py::test_setup_profile_retry_and_cancel"
       ],
       "modes": {
         "default": {
+          "argv": ["runners", "setup"],
+          "terminal": true,
+          "patterns": ["wizard", "review"],
+          "read_only": false,
+          "tests": ["tests/test_runner_ec2.py::test_setup_reviews_region_and_separates_access_from_save"],
+          "layout": "rail"
+        },
+        "private_broker": {
           "argv": [
             "runners",
             "setup",
@@ -6062,10 +6097,11 @@
           "tests": [
             "tests/test_workflow_runners.py::test_runner_cli_contract"
           ],
-          "layout": "inherit"
+          "layout": "plain"
         }
       },
-      "layout": "plain"
+      "notes": "SSH or regional EC2. Failed account checks identify the bootstrap profile and region. Sign in hands off to the AWS CLI for Console or SSO login only on explicit selection; change profile or retry rechecks identity before review. AWS access, template and capacity removal require separate confirmations. Saving settings cannot boot a worker. The legacy explicit broker route remains direct.",
+      "layout": "mixed"
     },
     "runners runs start": {
       "patterns": [
@@ -13939,6 +13975,45 @@
       },
       "layout": "mixed",
       "remote_policy": "single"
+    },
+    "models watch": {
+      "patterns": ["detail"], "renderer": "mixed", "scope": "local model activity and configured hosts",
+      "confirmation": "none", "tests": ["tests/test_dashboard.py::test_watch_commands"],
+      "modes": {
+        "default": {"argv": ["models","watch"], "patterns": ["detail"], "read_only": true, "terminal": true, "tests": ["tests/test_dashboard.py::test_watch_commands"], "layout": "inherit"},
+        "redirected": {"argv": ["models","watch"], "patterns": ["detail"], "read_only": true, "terminal": false, "tests": ["tests/test_dashboard.py::test_watch_commands"], "layout": "plain"}
+      }, "layout": "mixed"
+    },
+    "session watch": {
+      "patterns": ["detail"], "renderer": "mixed", "scope": "local live sessions across repositories",
+      "confirmation": "none", "tests": ["tests/test_dashboard.py::test_watch_commands"],
+      "modes": {
+        "default": {"argv": ["session","watch"], "patterns": ["detail"], "read_only": true, "terminal": true, "tests": ["tests/test_dashboard.py::test_watch_commands"], "layout": "inherit"},
+        "redirected": {"argv": ["session","watch"], "patterns": ["detail"], "read_only": true, "terminal": false, "tests": ["tests/test_dashboard.py::test_watch_commands"], "layout": "plain"}
+      }, "layout": "mixed"
+    },
+    "runners watch": {
+      "patterns": ["detail"], "renderer": "mixed", "scope": "current checkout or global targets and local receipts",
+      "confirmation": "none", "tests": ["tests/test_dashboard.py::test_watch_commands"],
+      "modes": {
+        "default": {"argv": ["runners","watch"], "patterns": ["detail"], "read_only": true, "terminal": true, "tests": ["tests/test_dashboard.py::test_watch_commands"], "layout": "inherit"},
+        "redirected": {"argv": ["runners","watch"], "patterns": ["detail"], "read_only": true, "terminal": false, "tests": ["tests/test_dashboard.py::test_watch_commands"], "layout": "plain"}
+      }, "layout": "mixed"
+    },
+    "remote models watch": {
+      "patterns": ["action"], "renderer": "mixed", "scope": "launching machine only", "confirmation": "external",
+      "remote_policy": "unsupported", "tests": ["tests/test_remote_prefix.py::test_registry_policy_and_parser"],
+      "modes": {"default": {"argv": ["remote","models","watch"], "patterns": ["action"], "read_only": false, "tests": ["tests/test_remote_prefix.py::test_registry_policy_and_parser"], "layout": "inherit"}}, "layout": "mixed"
+    },
+    "remote session watch": {
+      "patterns": ["action"], "renderer": "mixed", "scope": "launching machine only", "confirmation": "external",
+      "remote_policy": "unsupported", "tests": ["tests/test_remote_prefix.py::test_registry_policy_and_parser"],
+      "modes": {"default": {"argv": ["remote","session","watch"], "patterns": ["action"], "read_only": false, "tests": ["tests/test_remote_prefix.py::test_registry_policy_and_parser"], "layout": "inherit"}}, "layout": "mixed"
+    },
+    "remote runners watch": {
+      "patterns": ["action"], "renderer": "mixed", "scope": "launching machine only", "confirmation": "external",
+      "remote_policy": "unsupported", "tests": ["tests/test_remote_prefix.py::test_registry_policy_and_parser"],
+      "modes": {"default": {"argv": ["remote","runners","watch"], "patterns": ["action"], "read_only": false, "tests": ["tests/test_remote_prefix.py::test_registry_policy_and_parser"], "layout": "inherit"}}, "layout": "mixed"
     },
     "models ls": {
       "patterns": [

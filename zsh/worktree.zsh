@@ -822,8 +822,31 @@ _dev_branch_merged() {
     [[ -n $open ]] && return 1
   fi
   local origin_base; origin_base=$(_dev_origin_base "$repodir") || return 1
-  git -C "$repodir" fetch -q origin "${origin_base#origin/}" 2>/dev/null
-  main_oid=$(git -C "$repodir" rev-parse --verify -q "refs/remotes/$origin_base" 2>/dev/null)
+  if [[ ${_t_sweeping:-} == 1 ]]; then
+    # A detached prompt hook still has a controlling terminal. Redirecting
+    # stderr alone cannot stop OpenSSH reading a passphrase from /dev/tty.
+    # Never replace a custom transport or use stale refs on a failed fetch.
+    local fetch_key="$repodir/$origin_base"
+    if [[ -z ${_t_sweep_fetch[$fetch_key]:-} ]]; then
+      _t_sweep_fetch[$fetch_key]=failed
+      [[ -z $GIT_SSH_COMMAND && -z $GIT_SSH ]] || return 1
+      git -C "$repodir" config --get core.sshCommand >/dev/null 2>&1 && return 1
+      # A narrow remote.fetch may not update origin/<base>, and other Git
+      # commands can race FETCH_HEAD. Pin this fetch to a sweep-only ref.
+      local fetched_ref="refs/t/sweep/$$-$RANDOM-$RANDOM"
+      GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=5' \
+        git -C "$repodir" fetch -q --no-tags --no-write-fetch-head --refmap= origin \
+          "refs/heads/${origin_base#origin/}:$fetched_ref" 2>/dev/null || return 1
+      main_oid=$(git -C "$repodir" rev-parse --verify -q "$fetched_ref^{commit}") || return 1
+      git -C "$repodir" update-ref -d "$fetched_ref" "$main_oid" || return 1
+      _t_sweep_fetch[$fetch_key]=$main_oid
+    fi
+    main_oid=${_t_sweep_fetch[$fetch_key]}
+    [[ $main_oid != failed ]] || return 1
+  else
+    git -C "$repodir" fetch -q origin "${origin_base#origin/}" 2>/dev/null
+    main_oid=$(git -C "$repodir" rev-parse --verify -q "refs/remotes/$origin_base" 2>/dev/null)
+  fi
   [[ -n $main_oid ]] || return 1
   [[ "$tip" != "$main_oid" ]] || return 1         # equal to the default → no unique history yet; uncommitted edits may still be live
   git -C "$repodir" merge-base --is-ancestor "$tip" "$main_oid" 2>/dev/null || return 1
@@ -833,7 +856,27 @@ _dev_branch_merged() {
 # _dev_worktree_sweep_run — the actual reap (runs detached). Walks every
 # $DEV_WORKTREE_ROOT/<basename>/<slot> worktree; skips ones with a live tmux session
 # rooted there; removes the worktree + branch when merged.
+_dev_sweep_remove() {
+  local wt=$1 repodir=$2 br=$3 expected=$4 dirt
+  # Recheck under the same workspace lock used by restore and manual launch.
+  python3 "$T_HOME/libexec/t_auto_recovery.py" sweep-allowed "$wt" || return 0
+  local current
+  current=$(tmux list-sessions -F '#{session_path}' 2>/dev/null)
+  [[ $'\n'$current$'\n' != *$'\n'"$wt"$'\n'* ]] || return 0
+  [[ $(git -C "$wt" symbolic-ref --short HEAD 2>/dev/null) == "$br" ]] || return 0
+  [[ -n $expected && $(git -C "$wt" rev-parse HEAD 2>/dev/null) == "$expected" ]] || return 0
+  dirt=$(git -C "$wt" status --porcelain 2>/dev/null) || return 0
+  [[ -z $dirt ]] || return 0
+  print -r -- "[$(strftime '%F %T' $EPOCHSECONDS 2>/dev/null)] sweep: $wt (branch $br merged)"
+  _dev_stop_rooted "$wt" "reaped"
+  git -C "$repodir" worktree remove "$wt" 2>/dev/null \
+    && git -C "$repodir" branch -D "$br" 2>/dev/null
+}
+
 _dev_worktree_sweep_run() {
+  local -x GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1 SSH_ASKPASS_REQUIRE=never
+  local _t_sweeping=1
+  local -A _t_sweep_fetch
   local root=$DEV_WORKTREE_ROOT
   [[ -n $root && -d $root ]] || return
   local -a livepaths
@@ -843,7 +886,7 @@ _dev_worktree_sweep_run() {
   # ~/.zshrc, which takes `dots` itself down with it. Merge the PR, wait for a sweep,
   # and the machine loses its shell config with no obvious cause.
   local livewt=$T_HOME
-  local wt repo slot repodir br r dirt
+  local wt repo slot repodir br r dirt expected
   for wt in $root/*/*(N/); do                       # <basename>/<slot> dirs
     [[ -e "$wt/.git" ]] || continue
     (( ${livepaths[(Ie)$wt]} )) && continue         # live session here → keep
@@ -860,6 +903,7 @@ _dev_worktree_sweep_run() {
     repodir=${DEV_REPOS[$repo]}
     [[ -n $repodir && -d $repodir ]] || continue
     br=$(_dev_worktree_branch "$repo" "$slot")
+    expected=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || continue
     _dev_branch_merged "$repodir" "$br" || continue
     # Merged tip ≠ clean tree: post-merge uncommitted work sits on a merged sha, and
     # `remove --force` (needed below because git refuses dirty removals) would erase it.
@@ -871,13 +915,7 @@ _dev_worktree_sweep_run() {
       print -r -- "[$(strftime '%F %T' $EPOCHSECONDS 2>/dev/null)] sweep: keeping $wt — agent infrastructure may still use this directory"
       continue
     fi
-    print -r -- "[$(strftime '%F %T' $EPOCHSECONDS 2>/dev/null)] sweep: $wt (branch $br merged)"
-    # The slot's dev server first: left running it serves stale code on the slot's
-    # port and rewrites .vite/deps into the path we are about to remove.
-    _dev_stop_rooted "$wt" "reaped"
-    git -C "$repodir" worktree remove --force "$wt" 2>/dev/null \
-      && git -C "$repodir" branch -D "$br" 2>/dev/null
-    git -C "$repodir" worktree prune 2>/dev/null
+    _dev_with_launch_locks "$wt" '' _dev_sweep_remove "$wt" "$repodir" "$br" "$expected"
   done
   # Debris: a reaped path that _dev_worktree_create moved aside because a process
   # still rooted there had recreated it. Nothing tracked can live in it (the remove

@@ -1,13 +1,13 @@
 # Test current work in isolated snapshots
 
 `t runners runs start` sends one immutable snapshot of current files to
-the local snapshot runner, configured GitHub-hosted Linux/macOS runners or
-registered SSH hosts. With no configured targets, local is the default. It waits
+the local snapshot runner, registered SSH hosts or regional on-demand EC2.
+With no configured targets, local is the default. It waits
 for every selected target and retains a local receipt, combined logs and declared
 artifacts. Source edits do not need a commit or push. This is test execution;
 agent sessions and their one-live-owner rules are independent.
 
-GitHub Actions provisions and disposes of the managed machine. SSH uses an
+SSH uses an
 existing host with Python 3.9 or later and `zsh`; it creates a private temporary
 workspace without changing that host's checkout, agents, tmux or login settings.
 Linux and macOS support `x64` and `arm64` where the selected backend provides
@@ -29,8 +29,8 @@ capacity, then **Test burst** and **No tests** to compare cloud decisions.
 Under **Models**, vary the author and independent review budgets separately.
 
 This is a simulation. It does not read settings, load models or submit tests.
-The shared SSH queue described below exists today. Automatic placement across
-hosts, offline orchestration and managed EC2 startup are proposals.
+The shared SSH queue and opt-in EC2 placement are described below.
+The model assignment and offline orchestration examples are proposals.
 
 <details>
 <summary>View the proposed architecture here</summary>
@@ -63,6 +63,138 @@ work stays on the laptop, including the lead and review.
 
 ## Configure
 
+```sh
+t runners list
+t runners setup --tool opencode --repo api
+t runners list --tool opencode --repo api
+```
+
+`t runners list` shows global settings for the selected tool. The workflow
+table starts with the global default and includes other named workflows and
+registered repository overrides that share a runner name and destination.
+Use `t runners list --repo api` to see just that repository's effective policy
+or `t runners list careful` for a named workflow.
+
+- **Selection** applies to the scope in the heading. **Explicit only** means
+  you must select that runner with `--target NAME` in this scope.
+- **When** shows the workflow's test timing. **On PR CI** uses CI instead of
+  the saved local runners. Disabled and excluded workflows also show `—`.
+- **Runner** shows the default selection. `studio (no fallback)` means a job
+  waits for Studio even if Mini is free. Commas mean concurrent targets;
+  arrows mean one eligible destination, tried in order. For example,
+  `studio → mini → ec2` uses EC2 for eligible overflow or Linux-only work.
+
+Enabled caches appear under their SSH runner. `--json` returns the scoped
+configuration. Listing never connects to a runner.
+
+Choose **Registered SSH host** or **Existing EC2 instance** for a machine you
+already manage. Register its SSH alias with `t hosts add` first. Setup checks the
+OS and architecture before offering to save. It never starts an existing host.
+Choose **On-demand EC2** to create or verify a regional pool. `--repo` scopes
+the change to one registered repository. Without it, setup edits the global
+default or the named workflow you supply.
+
+### On-demand EC2
+
+Use a Mac with AWS CLI v2, the Session Manager plugin, the AWS Roles Anywhere
+signing helper, OpenSSL 3 and a login Keychain. Sign in once to a bootstrap
+profile with permission to inspect instance offerings, quotas and prices and
+deploy CloudFormation, IAM, Roles Anywhere, networking, EC2 and Lambda resources.
+For SSO, use `aws sso login --profile NAME`. Choose **Bootstrap profile** and
+**AWS region**; the selected profile provides the initial region. Choose a size
+and the idle interval before reviewing capacity. One device owns a regional
+pool per account. No worker or EBS disk is created by setup.
+
+If the account check fails, check the displayed bootstrap profile and region.
+**Sign in** hands the terminal to `aws login --profile NAME` for an existing
+AWS Console login profile, or `aws sso login --profile NAME` for IAM Identity
+Center. The AWS CLI manages the browser sign-in and updates its session.
+**Change profile** switches to the new profile's default region. Both actions
+recheck the account before showing the access review. For other
+credential sources, renew access with your usual tool and choose **Retry**.
+**Back** returns to the EC2 menu.
+
+1. **Review AWS access.** Confirm the account and region with `y`. Setup
+   creates or verifies `t-runners-access`, a Keychain signing identity, a
+   dedicated SSH key under `~/.aws/t-runners` and an AWS CLI operator profile.
+   The operator uses one-hour credentials and can request dispatch and open a
+   Session Manager SSH connection. It cannot provision infrastructure or use
+   the EC2 start API directly. The device certificate lasts one year. Plan
+   re-enrollment before expiration. Keep the device directory private.
+2. **Review template.** Check the zone, CPU quota, hourly rate and retained
+   storage. A quota is not a reservation. Confirm `t-runners-capacity` with
+   `y`. It creates a separate VPC, outbound internet access, a group without
+   inbound rules, instance role, pinned Ubuntu 24.04 image, encrypted 64 GiB
+   gp3 launch template and serialized dispatcher. No static IP or NAT gateway
+   is required. The initial size is `m7i.4xlarge` (16 vCPU, 64 GiB). Setup refuses
+    to overwrite a different deployment. Retry after a lost response to verify
+    the existing stacks. **Readiness checks** inspect the pool without booting.
+    Changing regions loads that region's saved settings, or starts with
+    registration only. The bootstrap profile is not stored in runner settings.
+3. **Routing** defaults to registration only. For automatic placement select
+   two different registered Mac runners in order, then the EC2 destination.
+    This requires `--repo`. Managed EC2 cannot be a fan-out default.
+    **Review settings** shows the change. Return saves;
+   Esc goes back and Ctrl-C discards pending settings. Confirmed AWS changes
+   remain available for reuse.
+
+Repository EC2 settings are local to this controller and tool. They override
+the repository's runner settings without copying its workflow. Named assignments,
+test timing, exclusions and other preferences continue to follow the workflow.
+The private file `$XDG_CONFIG_HOME/t/runner-routes.json` (by default
+`~/.config/t/runner-routes.json`) stays out of host workflow sync. Older clients
+use the underlying workflow settings. To restore those settings, choose
+**Test runners → tool → Registered repository → Reset to defaults** in
+`t config`, then review and save. Resetting a route does not remove AWS resources.
+
+For example, in the registered repository:
+
+```sh
+t runners runs start --tool opencode -- python3 -m pytest
+t runners runs start --tool opencode --target ec2 --queue-timeout 900 -- python3 -m pytest
+```
+
+The second command explicitly requests a paid Linux run. Use a generous queue
+deadline on first boot for package installation. The dispatcher checks a fresh
+snapshot request and accepts no command, image or network overrides. Only
+recognized direct test commands can request EC2 (including pytest, unittest,
+`python3 scripts/smoke.py`, lint scripts, and `go test`, `cargo test` or
+`npm test`). Use the test command itself, not a shell wrapper, the local
+submission script or a discovery command such as `pytest --collect-only`.
+The runner checks the invocation, not what a test does. Run trusted code:
+SSH jobs have separate workspaces but share the worker account. Avoid secrets
+in test inputs. Session Manager provides the SSH tunnel, with a host key
+published by the worker and pinned for each connection.
+
+With placement enabled, sessions sharing local runner state queue before
+upload, oldest first within a compatible route. Capacity accounts for pending
+claims, host tickets, memory pressure and load. The first Mac keeps 15 GiB and
+four cores free; the second keeps 6 GiB and two cores, with one ordinary job,
+two linters or a full-pool job. Each host rechecks pressure and headroom under
+its admission lock. The host can reserve
+additional resources for loading models using `~/.local/share/t/runners/inference/*.json`
+records with `gib`, `cores` and `expires` (Unix seconds). Resident memory is
+already reflected in the host sample. A warm worker takes remaining eligible
+tests. A cold worker requires 30 seconds of waiting or four pending slot units;
+Linux-only runs may request immediate startup. Before a cold start the controller
+rechecks operator identity, Mac availability, the snapshot, repository policy,
+queue deadline and cancellation. If a Mac frees up while EC2 starts, the job
+can still use that Mac before upload. A failure after dispatch is never
+replayed on another host. Explicit `--target` bypasses automatic placement.
+Multiple ordinary defaults still mean one run on **each** selected target.
+
+The worker stops independently of the submitting Mac after 10 idle minutes
+by default. Running time, including initialization and idle time, incurs
+compute and public IPv4 charges. The disk stays billable after the first boot.
+New pools include GCC, C development headers and `lsof` for the smoke suite.
+Setup preserves the original launch template for an existing pool. On an
+older worker without `cc`, have the pool administrator install `gcc`,
+`libc6-dev` and `lsof` on its retained disk before running smoke.
+To retire a pool, collect results, wait for shutdown, then use **Remove EC2
+capacity** in setup. Review the account and worker before permanently deleting
+the disk and regional stack. Other workflows referencing this pool must also
+be edited. Delete the separate access stack only after retiring all its uses.
+
 Use **t config → Test runners → Use a registered host for all workflows** to verify an SSH host and stage it as the default across enabled tool catalogues and repository overrides. Review and save the changes. Advanced settings stay available per workflow.
 
 Use **t config → Test runners** and choose the current global default, a named
@@ -93,11 +225,10 @@ Example runners JSON (replace connection values with your own):
   "artifacts": ["test-results"],
   "targets": {
     "linux": {
-      "provider": "github",
-      "repository": "OWNER/private-test-runners",
+      "provider": "ssh",
+      "host": "linux-lab",
       "os": "linux",
       "arch": "x64",
-      "label": "ubuntu-24.04",
       "capabilities": ["tests"]
     },
     "mini": {
@@ -112,9 +243,7 @@ Example runners JSON (replace connection values with your own):
 ```
 
 SSH `host` names a `t hosts list` registration. Its configured SSH target is
-resolved at execution. GitHub labels must match their OS and architecture:
-`ubuntu-24.04`/`ubuntu-22.04` use Linux x64, `macos-15`/`macos-14` use macOS
-arm64, and `macos-15-intel` uses macOS x64. Capabilities are explicit selection
+resolved at execution. Capabilities are explicit selection
 attributes, not installed-software probes. SSH refuses a mismatched OS or CPU.
 
 ### Shared SSH capacity
@@ -190,29 +319,6 @@ cache. Size and age limits are applied on cache access, not by a background
 service. Active stores are protected from eviction; a low free-space reserve
 skips reuse. These limits govern retained data, not a running command's writes.
 
-A dedicated **private** GitHub control repository is required even when the
-source repository is public. Bootstrap it explicitly:
-
-```sh
-gh auth status
-t runners setup --github-repo OWNER/private-test-runners --create
-```
-
-Omit `--create` for an existing empty or already managed private broker. Public
-and internal repositories are refused. Setup installs protocol files and helper
-workflows on the broker's default branch, verifies its immutable repository ID,
-and refuses incompatible or unmanaged content. This uses the existing `gh`
-authentication; it does not print tokens or change scopes. The credential needs
-contents/actions write access to the broker and permission to install workflows
-(classic tokens require `workflow`). Organization policies can also restrict
-Actions and macOS capacity.
-
-If GitHub refuses workflow installation with 403 or 404, check the credential's
-workflow-write permission. For a classic `gh` OAuth token, `gh auth refresh -s
-workflow` explicitly requests that permission; `t` never changes scopes for you.
-After granting access, retry setup without `--create`. The protocol marker makes
-an interrupted installation resumable.
-
 ## Run and inspect
 
 Run from the source checkout or any of its linked worktrees:
@@ -261,6 +367,34 @@ actual result. Keep result paths specific so they do not select dependency
 caches or test-created credentials.
 
 The active list reads receipts and the current user’s local process table. It groups test workers under their parent and shows direct pytest, smoke and design commands in registered checkouts and worktrees. Recognizable foreground Docker test clients appear under their worktree. Remote state is the last local observation. Unknown means execution could not be confirmed. Add `--json` for structured rows.
+
+### Read-only capacity observations
+
+Use `t runners runs list --active --json` for current jobs and
+`t runners runs inspect ID --json` for a bounded local view of one receipt.
+Neither command wakes a worker. Fields are optional on older runs.
+
+- `placement.order` is the configured order, even for a filtered Linux run.
+  `selected` identifies the assigned destination when `state` is `assigned`.
+  `reason`, `weight`, `pending_slots` (capped at four), `overflow_seconds` and
+  `timings.placement` describe the decision. Count a waiting route once per run,
+  not once per candidate.
+- `placement.capacity[NAME]` is the last pre-upload Mac observation for that
+  route. `ram` (GiB) and `cores` (idle equivalents) already account for pending
+  inference reservations. `normal` includes pressure, swap and thermal checks.
+  `slots` and `used` come from the host; `held` counts additional local claims
+  not yet visible there. `eligible` includes the job's weight and safety margins.
+  An absent sample means no observation; `available: false` means the sample
+  could not be used. Neither means zero free capacity.
+- `placement.cloud` records the last observed pool `state` and `region`.
+  Each sample's `observed_at` is Unix time in seconds. A successful job,
+  `cleaned: true` or expiry of the idle interval does **not** establish the
+  worker's current power state. `cleaned` refers to the remote job directory.
+- `targets[].scheduler` reports the SSH admission queue, including for
+  `provider: ec2`. Use one recent observation per host; do not sum duplicate
+  samples across jobs. A finished job's scheduler data is historical.
+  Keep the full `status --json` receipt private; it contains connection and
+  cancellation details.
 
 `runs list` includes elapsed time for measured runs. With `--active`, `███░`
 means three of four slots are occupied. Targets that resolve to the same SSH
@@ -314,7 +448,7 @@ preparation, use `t runners runs cancel RUN_UUID` followed by
 
 ## Privacy, lifecycle and provider choice
 
-GitHub source payloads are temporary private release assets, not commits in the
+For existing GitHub broker configurations, source payloads are temporary private release assets, not commits in the
 broker. The controller verifies private visibility, identity and protocol before
 upload, dispatches a UUID-correlated workflow, and deletes the source release/tag
 after confirmed completion. Hosted capacity is disposed of by GitHub. A scheduled
@@ -332,34 +466,12 @@ token, and removes its workspace and isolated home. Cleanup removes only the
 exact recorded job directory. Network failure can prevent confirmation; retry
 cleanup after restoring access.
 
-As evaluated on 2026-10-28, GitHub Actions supplies managed Linux/macOS capacity
-without a separate cloud account, AWS credentials or self-hosted cloud agents.
-Private repository allowances, billed runner minutes, storage and account limits
-apply; startup queue time is variable. Check [GitHub runner
-availability](https://docs.github.com/en/actions/reference/runners/github-hosted-runners),
-[runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing)
-and [Actions limits](https://docs.github.com/en/actions/reference/limits) for your
-account. The control plane uses documented [release
-assets](https://docs.github.com/en/rest/releases/assets) and [workflow
-dispatch](https://docs.github.com/en/rest/actions/workflows).
-
-[CircleCI's execution environments](https://circleci.com/execution-environments/)
-were considered. They offer managed OS environments but require another account,
-project/configuration and API integration, with the same need to transport an
-uncommitted snapshot. This version implements GitHub Actions and SSH only.
-
-## Validation evidence
-
-The implementation was exercised with one synthetic worktree containing a
-modified tracked input and an explicitly included new input. GitHub-hosted
-Ubuntu x64 and an existing SSH macOS arm64 machine ran the same snapshot ID,
-produced matching result-artifact hashes, and returned successful command
-results. The source HEAD and working-tree status stayed unchanged. GitHub
-release/tag deletion and removal of the SSH job directory were verified after
-retrieval. The validation credential lacked workflow-installation permission,
-so the control workflows were bootstrapped through an existing authorized Git
-connection before setup verified and bound the broker; normal setup requires
-the permission described above.
+For SSH, the admission ticket is handed to a detached deadline supervisor.
+Losing the original launcher cannot release capacity under a running command.
+A guard holds the same ticket outside the test and terminates its own process
+group if the supervisor dies. An unverified exit stays unknown. Recovery checks
+declared log lengths and artifact contents, publishes the result last, and
+persists the terminal receipt before deleting remote evidence.
 
 ## Concise evidence
 

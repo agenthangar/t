@@ -273,6 +273,10 @@ _t_resume() {
       *)           pos+=("$a") ;;
     esac
   done
+  if [[ ${_T_OPEN_HISTORY:-} == 1 ]] && _t_open_has_multiple_slots "${pos[@]}"; then
+    print -u2 't open: --last and --days accept at most one slot'
+    return 2
+  fi
   if [[ $T_RESUME_LAST == 1 ]]; then
     [[ -z $live_flag && -z $days_set ]] || { print -u2 't resume: --last cannot be combined with --live or --days'; return 2; }
     days=all
@@ -1145,6 +1149,9 @@ _t_resume() {
       [[ -z $all_mode ]] || new_repo=
       _t_open_new_local "$new_repo"; return $?
     fi
+    # Dismissing the refreshed picker finishes the successful batch. Preserve
+    # cancellations during discovery, preparation and later launch attempts.
+    [[ $picker_rc == 130 && ${_T_OPEN_BATCH_STATE:-} == returned ]] && return 0
     (( picker_rc == 0 )) || return $picker_rc
     [[ -n $pick ]] || return 130
     interactive_pick=1
@@ -1200,12 +1207,8 @@ _t_resume() {
   fi
   # Multi-pick (only the fzf branch can produce one — $pick then holds one row
   # per line, in the selected sort order).
-  # Revive every marked dead row detached, then attach the FIRST revived slot —
-  # a resume ends inside a session, same as a single pick; the rest open in
-  # their own terminal tabs (attach-hint fallback). Live marks attach to their
-  # existing owner (one-live-owner: never a second `claude -r`), and a second conversation
-  # marked for a slot an earlier mark just took can't have the tmux name —
-  # failures stop the batch with a visible summary and ready-session hints.
+  # Prepare saved rows detached and attach live marks to their existing owners.
+  # Open batches use a new window for every row, including saved-only recovery.
   [[ $T_RESUME_LAST == 1 ]] && T_RESUME_LAST_CLOSED=${f[14]:--}
   local -a picks; picks=("${(@f)pick}")
   if (( $#picks > 1 )); then
@@ -1228,8 +1231,12 @@ _t_resume() {
   done
   pick=$picks[1]
   local open_windows=0
-  if (( interactive_pick )) && [[ $T_PICKER_UNIFIED == 1 && -z $no_tmux ]]; then
-    if (( $#picks > 1 )) || _dev_window_program >/dev/null; then open_windows=1; fi
+  if (( interactive_pick )) && [[ -z $no_tmux ]]; then
+    if (( $#picks > 1 )) && [[ -n ${_T_OPEN_BATCH_STATE:-} || $T_PICKER_UNIFIED == 1 ]]; then
+      open_windows=1
+    elif [[ $T_PICKER_UNIFIED == 1 ]] && _dev_window_program >/dev/null; then
+      open_windows=1
+    fi
   fi
   if (( $#picks > 1 || open_windows )); then
     if [[ -n $no_tmux ]]; then
@@ -1376,6 +1383,9 @@ _t_resume() {
       for mp_live_cmd in "${mp_windows[@]}"; do
         _dev_open_window "$mp_live_cmd" || { print -u2 -r -- "Attach with: $mp_live_cmd"; mp_failed=1; }
       done
+      if (( ! mp_failed && $#picks > 1 )) && [[ -n ${_T_OPEN_BATCH_STATE:-} ]]; then
+        _T_OPEN_BATCH_STATE=opened
+      fi
       return "$mp_failed"
     fi
     # A live mark gets the same attachment path as a single pick. When no dead

@@ -544,12 +544,16 @@ def test_runners_completion_exposes_nested_runs_and_scopes(tmp_path):
         words=(t runners runs '') CURRENT=4; _t
         words=(t runners setup --) CURRENT=4; _t
         words=(t runners list --repo '') CURRENT=5; _t
+        words=(t runners watch --) CURRENT=4; _t
+        words=(t runners watch --tool '') CURRENT=5; _t
     ''')
     assert result.returncode == 0, result.stderr
     lines = result.stdout.splitlines()
     assert lines[0] == 'values:start,list,ls,status,watch,inspect,logs,artifacts,cancel,cleanup'
-    assert lines[1] == 'values:--github-repo,--create,-h,--help'
+    assert lines[1] == 'values:--tool,--repo,-h,--help'
     assert lines[2].startswith('values:')
+    assert lines[3] == 'values:--tool,-h,--help'
+    assert 'opencode' in lines[4]
 
 
 @pytest.mark.skipif(not shutil.which("zsh"), reason="zsh is required")
@@ -575,7 +579,7 @@ def test_canonical_workflow_completion_and_dispatch(tmp_path):
         "values:--tool,-h,--help", "values:--tool,--replacement,-h,--help",
         "values:--tool,--repo,--all,--json,-h,--help", "values:api",
         "values:show,edit", "values:start,list,ls,status,watch,inspect,logs,artifacts,cancel,cleanup",
-        "values:--github-repo,--create,-h,--help",
+        "values:--tool,--repo,-h,--help",
         "bin:<workflow><list><--repo><api><--json>",
     ]
 

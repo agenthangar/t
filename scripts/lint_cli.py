@@ -36,7 +36,7 @@ ISSUE_VERBS = {"list", "status", "start", "open"}
 # accepted verbs so extending one requires an intentional contract review.
 LEGACY_GROUP_VERBS = {
     "session": {"open", "list", "close", "restart", "push", "pop", "resume", "history", "cd",
-                "move", "read", "view-plan", "search", "goal", "recovery"},
+                "move", "read", "view-plan", "search", "goal", "recovery", "watch"},
     "repo": {"list", "cd", "locate", "create", "clone", "add"},
     "cursor": {"list", "resume", "send"},
     "hosts": {"list", "show", "add", "edit", "remove", "default", "reset", "run"},
@@ -316,6 +316,7 @@ def check(parser, command_groups, instructions):
                   ["edit", "quick"], ["list", "--all", "--json"], ["instructions", "show"],
                   ["instructions", "edit", "quick"], ["instructions", "show", "--repo", "api"],
                   ["runners", "list", "--json"], ["runners", "edit", "--repo", "api"],
+                  ["runners", "setup", "--tool", "opencode", "--repo", "api"],
                   ["runners", "setup", "--github-repo", "owner/control", "--create"],
                   ["runs", "start", "--target", "linux", "--", "python3", "-m", "pytest"],
                   ["runs", "list", "--json"], ["runs", "status", "ID", "--json"],

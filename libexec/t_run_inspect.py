@@ -105,10 +105,31 @@ def inspect_run(job_id, target=None, state_dir=None):
     snapshot = receipt.get('snapshot') or {}
     result = dict(id=job_id, available=True, status=receipt.get('status', 'unknown'),
                   exit_code=receipt.get('exit_code'),
-                  timings=_numbers(receipt.get('timings'), ('total', 'snapshot')),
+                  timings=_numbers(receipt.get('timings'), ('total', 'snapshot', 'placement')),
                   target_count=len(targets),
                   snapshot={k: snapshot[k] for k in ('id', 'source_head', 'archive_sha256') if k in snapshot},
                   targets=[])
+    if receipt.get('error'):
+        result['error'] = clean(receipt['error'])[:1000]
+    placement = receipt.get('placement')
+    if isinstance(placement, dict):
+        route = result['placement'] = {k: clean(placement[k])[:120] for k in ('state', 'selected', 'reason') if k in placement}
+        route['order'] = [clean(n)[:64] for n in placement.get('order', [])[:16]]
+        route.update(_numbers(placement, ('weight', 'pending_slots', 'overflow_seconds')))
+        samples = placement.get('capacity')
+        if isinstance(samples, dict):
+            for name in route['order']:
+                sample = samples.get(name)
+                if isinstance(sample, dict):
+                    budget = _numbers(sample, ('observed_at', 'slots', 'used', 'held', 'weight'))
+                    budget.update({k: sample[k] for k in ('available', 'normal', 'eligible') if type(sample.get(k)) is bool})
+                    budget.update({k: sample[k] for k in ('ram', 'cores')
+                                   if type(sample.get(k)) in (float, int) and abs(sample[k]) < 2**60})
+                    route.setdefault('capacity', {})[name] = budget
+        cloud = placement.get('cloud')
+        if isinstance(cloud, dict):
+            route['cloud'] = {k: clean(cloud[k])[:32] for k in ('state', 'region') if k in cloud}
+            route['cloud'].update(_numbers(cloud, ('observed_at',)))
     for name in names:
         if not runners['NAME'].fullmatch(name):
             raise ValueError('invalid target name in local receipt')
@@ -121,6 +142,13 @@ def inspect_run(job_id, target=None, state_dir=None):
                     response_content_omitted=False, scan_limited=False, evidence=[], recognized=False,
                     retrieval=f't runners runs logs {job_id} --target {name}')
         item.update(_metrics(record, details))
+        if record.get('provider') in ('ssh', 'ec2', 'local', 'github'):
+            item['provider'] = record['provider']
+        if record.get('provider') == 'ec2':
+            item.update({k: clean(record[k])[:32] for k in ('region', 'size') if k in record})
+            item.update(_numbers(record, ('idle',)))
+        if type(record.get('cleaned')) is bool:
+            item['cleaned'] = record['cleaned']
         if record.get('error'):
             item['error'] = clean(record['error'])[:1000]
         path = directory / name / 'output.log'
@@ -370,6 +398,14 @@ def render(result, width=80, style=None):
         lines[0] += ' · ' + _paint(style, 'c', f'total {total:.1f}s', True)
     if not result['available']:
         return '\n'.join(lines + [f"Run       {result['id']}", 'Evidence unavailable: ' + result['error'], 'No outcome inferred.'])
+    if result.get('placement'):
+        placement = result['placement']
+        parts = [' → '.join(placement['order']), placement.get('state'), placement.get('selected'), placement.get('reason')]
+        if 'placement' in result['timings']:
+            parts.append(f"{result['timings']['placement']:.2f}s")
+        lines.append('Route     ' + ' · '.join(p for p in parts if p))
+    if result.get('error'):
+        lines.append(_paint(style, 'w', result['error']))
     for item in result['targets']:
         lines.append(f"Target    {item['name']} · {_status(style, item['status'])} · exit {item['exit_code'] if item['exit_code'] is not None else 'unavailable'}")
         lines.extend(_performance(item, result, width, style))
