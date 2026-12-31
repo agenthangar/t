@@ -251,6 +251,7 @@ def test_session_watch_mixed_waits_keep_worker_and_other_identity(t_mod):
     (('python3 -m pytest tests/test_session_with_a_very_long_name.py', None), ('session', 'bbbbbbbb')),
     (('pytest tests/test_session_state_at_startup.py', 'pytest tests/test_session_state_on_resume.py'),
      ('at_sta', 'on_res')),
+    (('pytest tests/test_session_details.py', 'pytest tests/test_session_discovery.py'), ('details', 'discov')),
     (('python3 scripts/smoke.py', 'python3 scripts/lint_cli.py'), ('Smoke', 'CLI lint')),
     (('scripts/check_design.sh 0.44.1', 'scripts/check_design.sh 0.74.5'), ('0.44.1', '0.74.5')),
 ])
@@ -278,11 +279,42 @@ def test_session_watch_parallel_starts_before_receipts(t_mod, commands, subjects
         text = screen(view, width, 20)
         assert any(all(subject in line for subject in subjects) and line.endswith('00:07')
                    for line in text.splitlines())
+        if subjects[0] == '0.44.1':
+            headline = next(line for line in text.splitlines() if 'for 00:07' in line)
+            assert any('fzf '+version in headline for version in subjects)
     view.key('enter', 37)
     detail = screen(view, 97, 37)
     assert '00:07 · Concurrent waits' in detail and 'Runner · ' in detail
     if subjects[0] == '0.44.1':
         assert 'fzf 0.44.1' in detail and 'fzf 0.74.5' in detail
+
+
+def test_session_watch_same_suite_starts_keep_count_and_worker_source(t_mod):
+    item = watch['row']('s', 'demo-1', '', 'Review')
+    with sqlite3.connect(':memory:') as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,time_busy,time_idle,parent_id,title);
+            INSERT INTO session_v2 VALUES('s','/work',1000,NULL,NULL,'Review');
+            INSERT INTO session_v2 VALUES('child','/work',2000,NULL,'s','Review capacity handling in the runner queue');
+            CREATE TABLE session_message(session_id,type,time_created,seq,data);
+            CREATE TABLE session_part(session_id,type,time_created,data);
+        """)
+        for start, files in [(2000, 'test_a.py test_b.py'), (3000, 'test_c.py test_d.py')]:
+            cmd = 't runners runs start --json --next-step PRIVATE -- pytest '+files
+            tool = dict(name='shell', time=dict(ran=start), state=dict(status='running', input=dict(command=cmd)))
+            db.execute("INSERT INTO session_part VALUES('child','tool',?,?)", (start, json.dumps(tool)))
+        state, seconds, totals, *_ = watch['timing'](db, 's', '/work', 10, turn=item)
+    item.update(state=state, seconds=seconds, totals=totals)
+    assert totals == {'Dependencies': 8000, 'Unattributed': 1000}
+    view = dashboard['View']('session', vars(t_mod), False)
+    view.update([item], time.time())
+    snapshot = dashboard['View']('session', vars(t_mod), False, snapshot=True)
+    for text in (screen(view, 80, 24), '\n'.join(snapshot.body(item, 72))):
+        assert any('Review capacity handling in the runner queue' in line and 'for 00:07' in line
+                   for line in text.splitlines())
+        assert any('Selected tests ×2' in line and '00:07' in line for line in text.splitlines())
+        assert '00:01' in text and 'PRIVATE' not in text and 'test_a.py' not in text
+    assert 'Tests ×2' in screen(view, 29, 20)
 
 
 @pytest.mark.parametrize('other_host', ['studio', 'mini'])

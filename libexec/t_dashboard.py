@@ -1,5 +1,4 @@
 """Shared terminal dashboard. Collection never owns the keyboard or the screen."""
-from os.path import commonprefix
 from pathlib import Path
 import queue
 import re
@@ -115,6 +114,9 @@ def short_suite(suite):
 
 def wait_parts(label):
     """Return a concise subject and the observed short reference, if present."""
+    if label.startswith('Runner · ') and ' ×' in label:
+        suite, count = label.split(' ×', 1)
+        return wait_parts(suite)[0]+' ×'+count, ''
     parts = label.split(' · ')
     if len(parts) == 3 and re.fullmatch(r'PR #\d+ checks', parts[0]) and re.fullmatch('[0-9a-f]{7}', parts[2]):
         return parts[0].removesuffix(' checks'), parts[2]
@@ -996,9 +998,16 @@ class View:
             more = f' +{len(labels)-1} more'
             return self.clip(labels[0], space-len(more))+more
         if not any(refs) and sum(map(self.width, labels)) > budget:
-            shared = commonprefix(labels)
-            if shared not in labels and self.width(shared) >= 4:
-                labels = ['…'+name[len(shared):] for name in labels]
+            # Keep whole words when dropping a shared filename prefix:
+            # session_details and session_discovery → …details and …discovery.
+            cut = 0
+            for i, chars in enumerate(zip(*labels), 1):
+                if len(set(chars)) != 1:
+                    break
+                if chars[0] in '_ -':
+                    cut = i
+            if cut >= 4 and all(len(name) > cut for name in labels):
+                labels = ['…'+name[cut:] for name in labels]
         for count, index in enumerate(sorted(range(len(labels)), key=lambda i: self.width(labels[i]))):
             labels[index] = self.clip(labels[index], budget//(len(labels)-count))
             budget -= self.width(labels[index])
@@ -1066,16 +1075,18 @@ class View:
             yield self.paint('warning', 'Last known session details')
         if r.get('action'):
             action = r['action']
-            if r.get('source') and w >= 43:
-                action += ' · '+r['source']
+            source = ' · '+r['source'] if r.get('source') and w >= 43 else ''
+            elapsed = 'for '+clock(r['action_seconds'])
+            space = w-len(elapsed)-1
             if w < 36:
                 action = action.replace('Generating reply', 'Generating').replace('Waiting for first token · reply', 'First token')
-            if r['state'].startswith('waiting: ') and self.width(action)+11 > w:
+            if r['state'].startswith('waiting: ') and self.width(action+source) > space:
                 name, identifier = wait_parts(action.removeprefix('Waiting for '))
                 action = 'Waiting · '+(name+' '+identifier).rstrip()
-                if self.width(action)+11 > w and identifier:
-                    action = 'Wait · '+(name if name.startswith('PR #') else identifier)
-            yield self.pair(action, 'for '+clock(r['action_seconds']), w,
+                if self.width(action) > space:
+                    subject = name if name.startswith('PR #') else identifier or name
+                    action = ('Wait · ' if self.width(subject)+7 <= space else 'Wait ')+subject
+            yield self.pair(action+source, elapsed, w,
                             'inference' if r['state'] == 'inference' else tone(r['state']))
         elif r['state'].startswith('waiting: '):
             yield self.paint('warning', self.clip(wait_reason(r['state']), w))

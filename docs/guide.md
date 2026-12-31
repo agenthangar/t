@@ -2142,7 +2142,8 @@ PR checks, worker result, capacity or user input that blocked work. The detail
 meters group these intervals by **Result wait**, **Capacity wait** and
 **User input**. Starting or watching a runner job in the foreground can block
 the session. Before a run ID is available, the watch uses the recognized suite
-and, for design checks, the fzf version. A matching queue observation identifies
+and, for design checks, the fzf version. A count such as **Selected tests ×2**
+means two simultaneous starts share that label. A matching queue observation identifies
 the part spent waiting for capacity. **Queued on** shows when it was observed.
 The action timer covers the uninterrupted wait for the job, including time between
 queue updates. The watch retains measured queue intervals when the job

@@ -422,7 +422,11 @@ def partition(start, end, spans, waits=None):
             if waits is not None and label in causes and causes[label]:
                 # Simultaneous waits get one shared interval, never the full
                 # elapsed time on each job.
-                waits[' + '.join(sorted(causes[label]))] += stamp - last
+                # Before receipts arrive, multiple starts can have the same
+                # safe suite name. Count the calls without inventing job IDs.
+                names = (f'{name} ×{n}' if n > 1 and name.startswith('Runner · ') else name
+                         for name, n in sorted(causes[label].items()))
+                waits[' + '.join(names)] += stamp - last
         active[kind] += delta
         if key:
             reasons = causes.setdefault(kind, Counter())
