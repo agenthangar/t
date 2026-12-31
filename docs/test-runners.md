@@ -32,6 +32,35 @@ This is a simulation. It does not read settings, load models or submit tests.
 The shared SSH queue described below exists today. Automatic placement across
 hosts, offline orchestration and managed EC2 startup are proposals.
 
+<details>
+<summary>View the proposed architecture here</summary>
+
+```mermaid
+flowchart TD
+    Lead[Selected lead] -->|Scope and constraints| Router[Local routing policy]
+    Router -->|Reserve model memory first| Author[Author]
+    Author -->|Immutable snapshot| Queue[Shared test queue]
+    Queue --> Studio{Eligible Studio capacity?}
+    Studio -->|Yes| S[Studio SSH gate]
+    Studio -->|No| Mini{Eligible Mini capacity?}
+    Mini -->|Yes| M[Mini SSH gate]
+    Mini -->|No| Cloud{Cloud permitted and test still pending?}
+    Cloud -->|No| Wait[Wait or expire]
+    Cloud -->|Yes| EC2[One EC2 worker · idle stop]
+    S --> Evidence[Verified receipts]
+    M --> Evidence
+    EC2 --> Evidence
+    Evidence --> Review[Fresh reviewer from another model family]
+    Review -->|Findings| Lead
+    Router -->|Offline| Local[Laptop only · author, tests and review in sequence]
+```
+
+The diagram shows automatic placement for an online test. Explicit targets,
+platform requirements and repository permissions take precedence. Offline
+work stays on the laptop, including the lead and review.
+
+</details>
+
 ## Configure
 
 Use **t config → Test runners → Use a registered host for all workflows** to verify an SSH host and stage it as the default across enabled tool catalogues and repository overrides. Review and save the changes. Advanced settings stay available per workflow.
