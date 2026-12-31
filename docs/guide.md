@@ -2043,6 +2043,8 @@ sign-in. See [OpenCode setup](https://opencode.ai/docs/) and
 Run `t models watch` for configured inference hosts, `t runners watch` for
 test capacity and receipts, or `t session watch` for local agent activity.
 Use ↑/↓ or j/k to select, Enter for details, Esc to return and q to close.
+Resize the terminal to see more of a long name or task. The table and open
+details adjust automatically and keep your selection.
 Redirect output for one plain-text snapshot. These views never start a job,
 load a model or provision a host.
 
@@ -2140,7 +2142,13 @@ contributor use the same model, the differing provider or effort takes priority.
 Redirect `t session watch` to include all contributors, named waits and
 related runs in one snapshot, with up to three recent activities. Models can run
 concurrently, so their times need not add up to the turn's inference
-time. **Tools** breaks down calls by type. **Waits** names the runner job,
+time. A live reply shows whether it is waiting for the first token, thinking,
+or writing when OpenCode records that state. It shows any reported output and
+reasoning token counts for that reply, separately from the last completed reply
+in the turn and the completed totals. When the provider reports counts only at
+completion, the live count is unavailable. Verified launch names remain visible;
+a title copied from a prompt is suppressed. **Tools** breaks down calls by type.
+**Waits** names the runner job,
 PR checks, worker result, capacity or user input that blocked work. The detail
 meters group these intervals by **Result wait**, **Capacity wait** and
 **User input**. Starting or watching a runner job in the foreground can block

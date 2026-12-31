@@ -60,6 +60,105 @@ def test_session_watch_never_uses_prompt_as_title(t_mod, capsys, monkeypatch, tm
     assert watch['session_title'](item) == 'Review pipeline'
 
 
+def test_session_watch_keeps_verified_launch_title(t_mod, monkeypatch, tmp_path):
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path))
+    monkeypatch.setenv('XDG_DATA_HOME', str(tmp_path))
+    monkeypatch.setenv('T_SESSION_SOURCE', 'local')
+    sid = '11111111-2222-4333-8444-555555555555'
+    title = 'Review capacity'
+    cwd = str(tmp_path)
+    native = dict(info=dict(id='s', location=dict(directory=cwd)))
+    path = watch['managed']['path_for']('opencode', sid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(dict(sid=sid, cwd=cwd, native=native)))
+    context = dict(recs=[dict(sid=sid, agent='opencode', cwd=cwd, ct=title, n_prompts=1,
+                              prompts=[dict(text=title+'. PRIVATE launch brief')])],
+                   live={sid: dict(cwd=cwd, slot='demo-1', state='attached')}, idle=[],
+                   now=4, cache_root=None, this_sid=None, freshness={})
+    api = dict(vars(t_mod), _mcp_context=lambda *_: context)
+    cfg = SimpleNamespace(repos={}, repo_of_dir=lambda _: (None, None))
+    (tmp_path / 'opencode').mkdir()
+    with sqlite3.connect(tmp_path / 'opencode/opencode.db') as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,time_busy,time_idle,title);
+            CREATE TABLE session_message(session_id,type,time_created,seq,data);
+            CREATE TABLE session_part(session_id,type,time_created,data);
+            INSERT INTO session_message VALUES('s','assistant',2000,1,'{"time":{"completed":3000}}');
+        """)
+        db.execute("INSERT INTO session_v2 VALUES('s',?,1000,4000,?)", (cwd, title))
+        db.execute("INSERT INTO session_message VALUES('s','user',1000,0,?)",
+                   (json.dumps(dict(text=title+'. PRIVATE launch brief')),))
+    args = SimpleNamespace(dashboard='session')
+    rows, _ = dashboard['snapshot'](cfg, args, api, {})
+    assert rows[0]['work'] == 'Untitled session'
+    names = t_mod._mcp_controls()['titles']()
+    names.mkdir()
+    (names / (sid+'.json')).write_text(json.dumps(dict(agent='opencode', cwd=cwd, title=title)))
+    rows, _ = dashboard['snapshot'](cfg, args, api, {})
+    assert rows[0]['work'] == title and 'PRIVATE' not in str(rows)
+
+
+def test_session_watch_live_reply_phase_and_measured_usage(t_mod):
+    with sqlite3.connect(':memory:') as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,time_busy,time_idle,title);
+            INSERT INTO session_v2 VALUES('s','/work',1000,NULL,'New session');
+            CREATE TABLE session_message(id,session_id,type,time_created,seq,data);
+            CREATE TABLE session_part(message_id,session_id,type,time_created,data);
+            INSERT INTO session_message VALUES('last','s','assistant',1000,1,
+                '{"model":{"id":"gpt-6.3-astra","providerID":"openai"},"time":{"completed":2000},"tokens":{"output":3820,"reasoning":412}}');
+            INSERT INTO session_message VALUES('live','s','assistant',3000,2,
+                '{"model":{"id":"gpt-6.3-astra","providerID":"openai"},"time":{}}');
+            INSERT INTO session_part VALUES('last','s','tool',2100,
+                '{"name":"read","state":{"status":"completed"},"time":{"ran":2000,"completed":2500}}');
+            INSERT INTO session_part VALUES('last','s','reasoning',1500,'{"text":"PRIVATE earlier reasoning"}');
+        """)
+        def project():
+            item = watch['row']('s', 'demo-1', '', 'Untitled session')
+            state, seconds, totals, _, events, _ = watch['timing'](
+                db, 's', '/work', 9, turn=item, discovery_title='Check deployment')
+            item.update(state=state, seconds=seconds, totals=totals, events=events)
+            assert item['work'] == 'Check deployment' and 'PRIVATE' not in str(item)
+            return item
+
+        row = project()
+        assert row['action'] == 'Waiting for first token · reply #2'
+        assert row['reply_tokens'] == (None, None)
+        assert row['last_reply_tokens'] == (3820, 412)
+        db.execute("""UPDATE session_message SET data=json_set(data,'$.time.firstToken',4000) WHERE id='live'""")
+        db.execute("""INSERT INTO session_part VALUES('live','s','reasoning',4000,'{"text":"PRIVATE live reasoning"}')""")
+        row = project()
+        assert row['action'] == 'Thinking · reply #2' and row['action_seconds'] == 5
+        db.execute("""UPDATE session_part SET data=json_set(data,'$.time.completed',5000) WHERE message_id='live'""")
+        assert project()['action'] == 'Generating reply #2'
+        db.execute("""INSERT INTO session_part VALUES('live','s','text',6000,'{"text":"PRIVATE reply"}')""")
+        db.execute("""UPDATE session_message SET data=json_set(data,'$.tokens.output',132,
+                      '$.tokens.reasoning',32) WHERE id='live'""")
+        row = project()
+    assert row['action'] == 'Writing reply #2' and row['action_seconds'] == 3
+    assert row['reply_tokens'] == (132, 32)
+    view = dashboard['View']('session', vars(t_mod), False)
+    view.update([row], time.time())
+    wide = screen(view, 184, 59).splitlines()
+    assert any('Writing reply #2' in line and line.endswith('for 00:03') for line in wide)
+    assert any('Live reply · 132 out · 32 reasoning' in line for line in wide)
+    assert any('1 completed reply' in line and '3.8k out' in line for line in wide)
+    tools = next(i for i, line in enumerate(wide) if 'TOOLS ·' in line)
+    assert not wide[tools-1].strip()
+    normal = screen(view, 80, 24).splitlines()
+    tools = next(i for i, line in enumerate(normal) if 'TOOLS ·' in line)
+    assert not normal[tools-1].strip()
+    assert any('132 out' in line and 'Last reply · 3.8k out' in line for line in normal)
+    compact_view = screen(view, 44, 20)
+    assert 'Writing reply #2' in compact_view and 'WAITS THIS TURN' in compact_view
+    view.key('enter', 37)
+    assert 'Last completed reply · 3,820 out · 412 reasoning' in screen(view, 80, 37)
+    plain = dashboard['View']('session', vars(t_mod), False, snapshot=True)
+    text = '\n'.join(plain.body(row, 72))
+    assert 'Live reply · 132 out · 32 reasoning' in text
+    assert 'Last completed reply · 3,820 out · 412 reasoning' in text and 'PRIVATE' not in text
+
+
 def test_discovery_health_and_selection_survive_failed_refresh(t_mod, capsys):
     ctx = dict(freshness=dict(unavailable=True))
     api = dict(vars(t_mod), _mcp_context=lambda *_: ctx, _tool_list=lambda *_: dict(sessions=[]))
@@ -1272,6 +1371,33 @@ def test_keyboard_and_resize(t_mod, width, height):
         assert len(lines) <= height and all(v.width(line) < width for line in lines)
         assert v.index == 1
     assert not v.key('q', height)
+
+
+@pytest.mark.parametrize('family,last_column', [('models', 'MODEL VRAM'), ('runners', 'QUEUE'), ('session', 'TURN')])
+def test_watch_expands_with_wide_terminal(t_mod, family, last_column):
+    view = dashboard['View'](family, vars(t_mod), False)
+    work = 'Review ' * 19 + 'deployment'
+    rows = [watch['row'](i, f'demo-{i}', 'idle', work, 12) for i in (1, 2)]
+    rows[1].update(model='Muse 128K', vram='—', available='66.7 GiB available · normal', queued=0)
+    view.update(rows, time.time())
+    view.key('down', 24)
+    for width, height in [(80, 24), (132, 59), (184, 59), (140, 59), (80, 24)]:
+        lines = screen(view, width, height).splitlines()
+        assert len(lines) == height and 'q Close' in lines[-1]
+        assert view.width(lines[0].rstrip()) == width-1
+        header = next(line for line in lines if line.endswith(last_column))
+        selected = next(line for line in lines if line.startswith('› demo-2'))
+        assert view.width(header) == view.width(selected.rstrip()) == width-1
+        if family == 'models':
+            capacity = next(line for line in lines if 'HOST CAPACITY' in line)
+            assert capacity.endswith('normal') and view.width(capacity) == width-1
+    view.key('enter', 24)
+    for width in (80, 184, 132):
+        lines = screen(view, width, 24).splitlines()
+        assert 'demo-2' in lines[0] and 'Esc Back' in lines[-1]
+        assert any(work in line for line in lines) == (width == 184)
+    view.key('esc', 24)
+    assert '› demo-2' in screen(view, 184, 59)
 
 
 def test_selection_follows_identity(t_mod):

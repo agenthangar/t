@@ -7,8 +7,9 @@ This is the repository's terminal design system, indexed by [DESIGN.md](../DESIG
 Operational watches (`t models watch`, `t runners watch`, `t session watch`)
 use `_RailUI` chrome and input with a single table above the selected item.
 Use the shared `inference` and `memory` roles for context and memory meters;
-retain units and labels without color. Keep focus by identity, including after
-resize. Enter toggles the scrollable detail view, Esc returns and q exits.
+retain units and labels without color. On resize, use the full terminal width
+except for the two-cell focus gutter and one cell to prevent wrapping. Keep
+focus by identity. Enter toggles the scrollable detail view, Esc returns and q exits.
 Separate current host capacity from last-work metrics. Reply context belongs
 to a named session and model; when idle, show it only under details. Timelines
 name the session and observable actions, never prompts, raw command lines or
@@ -31,6 +32,11 @@ receipt identifiers, with **Run** distinct from end-to-end **Total**.
 Session details explain which models contributed, what tools ran and which
 jobs, workers or decisions blocked the turn. Count overlapping time once;
 show missing readings as a dash, never as measured zero.
+Separate inference and tools by one blank row when height permits. Show
+thinking, writing or first-token waits only when supported by current reply
+metadata. Separate live token counts from completed reply counts. Do not
+display reasoning text. Preserve explicit launch titles and suppress prompt
+copies in unverified titles.
 
 Show the action, current value, and only the context needed to choose. Omit
 extraneous prose, implementation details, policy reminders, and repeated caveats

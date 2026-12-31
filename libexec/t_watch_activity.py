@@ -576,7 +576,25 @@ def model_label(provider, model, variant):
     return ' · '.join(filter(None, (name or 'Unknown model', effort, host)))
 
 
-def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, prompts=()):
+def reply_phase(db, owner, message, started, first, end):
+    """Identify the current stream from part metadata, without fetching its contents."""
+    if message is not None and 'message_id' in {r[1] for r in db.execute('PRAGMA table_info(session_part)')}:
+        part = db.execute("""SELECT type, time_created, json_extract(data,'$.time.completed')
+            FROM session_part WHERE session_id=? AND message_id=? AND time_created BETWEEN ? AND ?
+            ORDER BY time_created DESC,
+                     coalesce(json_extract(data,'$.time.completed'),time_created) DESC LIMIT 1""",
+            (owner, message, started, end)).fetchone()
+        if part and part[2] is None and part[0] in ('reasoning', 'text'):
+            return ('Thinking' if part[0] == 'reasoning' else 'Writing reply'), part[1]
+    return ('Generating reply' if first else 'Waiting for first token · reply'), first or started
+
+
+def reply_counts(output, reasoning):
+    return tuple(n if type(n) is int and n >= 0 else None for n in (output, reasoning))
+
+
+def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, prompts=(),
+           launch_title='', discovery_title=''):
     columns = {r[1] for r in db.execute('PRAGMA table_info(session_v2)')}
     title = 'title' if 'title' in columns else 'NULL'
     current = db.execute(f'SELECT time_busy,time_idle,{title} FROM session_v2 WHERE id=? AND directory=?',
@@ -587,8 +605,10 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, pro
     if turn is None:
         turn = {}
     db.create_function('prompt_copy', 2, inference['prompt_copy'])
-    title_text = inference['native_title'](db, sid, name, prompts)
-    if name:
+    title_text = launch_title or inference['native_title'](db, sid, name, prompts)
+    if not title_text and discovery_title != name:
+        title_text = inference['native_title'](db, sid, discovery_title, prompts)
+    if title_text or name or discovery_title:
         turn['work'] = title_text or 'Untitled session'
     if not start:
         return
@@ -619,11 +639,14 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, pro
         params += (*workers, end, start, end, start)
     spans, events, outputs = [], [], []
     ongoing, models, counts, waits, runs, shells = {}, {}, Counter(), Counter(), {}, Counter()
-    for owner, a, first, streamed, done, provider, model, variant, inp, output in db.execute(f"""
+    message_id = 'id' if 'id' in {r[1] for r in db.execute('PRAGMA table_info(session_message)')} else 'NULL'
+    active_reply, last_replies = None, {}
+    for owner, a, first, streamed, done, provider, model, variant, inp, output, reasoning, message in db.execute(f"""
         SELECT session_id,time_created,json_extract(data,'$.time.firstToken'),json_extract(data,'$.time.streamed'),
                json_extract(data,'$.time.completed'),json_extract(data,'$.model.providerID'),
                json_extract(data,'$.model.id'),json_extract(data,'$.model.variant'),
-               json_extract(data,'$.tokens.input'),json_extract(data,'$.tokens.output') FROM session_message
+               json_extract(data,'$.tokens.input'),json_extract(data,'$.tokens.output'),
+               json_extract(data,'$.tokens.reasoning'),{message_id} FROM session_message
         WHERE type='assistant' AND ({window})
         ORDER BY time_created,seq""", params):
         role, task, busy, since = participants[owner]
@@ -639,15 +662,22 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, pro
             group['replies'] += 1
             for k, n in [('input', inp), ('output', output)]:
                 group[k] = group[k]+n if group[k] is not None and type(n) is int and n >= 0 else None
+            last_replies[key] = reply_counts(output, reasoning)
         if streamed or done or running:
             span = (a, streamed or done or end, 'Inference')
             spans.append(span)
             group['intervals'].append(span)
         if running and live:
-            op = 'Generating reply' if first else 'Waiting for first token · reply'
-            if a >= start:
-                op += f" #{group['replies']+1}"
-            ongoing['Inference'] = ('inference', op, max(first or a, start), group['name'], owner)
+            active_reply = (key, a, first, message, output, reasoning, group['replies']+1)
+    if active_reply:
+        key, a, first, message, output, reasoning, reply = active_reply
+        owner = key[0]
+        op, since = reply_phase(db, owner, message, a, first, end)
+        if a >= start:
+            op += f' · reply #{reply}' if op == 'Thinking' else f' #{reply}'
+        ongoing['Inference'] = ('inference', op, max(since, start), models[key]['name'], owner)
+        turn['reply_tokens'] = reply_counts(output, reasoning)
+        turn['last_reply_tokens'] = last_replies.get(key)
     for group in models.values():
         intervals = group.pop('intervals')
         group['ms'] = partition(start, end, intervals).get('Inference')
@@ -789,13 +819,21 @@ def observer_label(record):
 
 
 def sessions(cfg, api, ctx, cache):
+    launch_titles = {}
+    if 'live' in ctx:
+        ctx = dict(ctx)
+        if 'named_records' not in cache:
+            cache['named_records'] = api['_mcp_controls']()['named_records']
+        cache['named_records'](ctx, live_only=True)
+        launch_titles = {rec['sid']: clean(rec['ct']) for rec in ctx['recs'] if rec.get('launch_title')}
     rows = api['_tool_list'](cfg, ctx, {})['sessions']
     runner = api['_runners']()
     data = Path(os.environ.get('XDG_DATA_HOME') or Path.home()/'.local/share')
     path = data / 'opencode/opencode.db'
     for s in sorted(rows, key=lambda r: (not r.get('this_session'), -(r.get('activity_epoch') or 0))):
         sid = s.get('sid')
-        item = row(sid or s['slot'], s['slot'], s['state'], session_title(s))
+        launch_title = launch_titles.get(sid, '')
+        item = row(sid or s['slot'], s['slot'], s['state'], launch_title or session_title(s))
         item['session_label'] = clean(s['slot'])
         item['retained'] = bool(s.get('index_retained'))
         item['work_status'] = s.get('work_status')
@@ -813,7 +851,8 @@ def sessions(cfg, api, ctx, cache):
                     prompts = [p.get('text') if isinstance(p, dict) else p
                                for field in ('first_prompts', 'last_prompts') for p in s.get(field) or ()]
                     sample = timing(db, native_id(s), s['cwd'], time.time(), runner,
-                                    cache.setdefault('queue_history', {}), turn=item, prompts=prompts)
+                                    cache.setdefault('queue_history', {}), turn=item, prompts=prompts,
+                                    launch_title=launch_title, discovery_title=s.get('title'))
             except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, IndexError):
                 pass
         if sample:

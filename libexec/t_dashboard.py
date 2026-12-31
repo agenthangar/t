@@ -880,7 +880,36 @@ class View:
         extra = f' +{len(routes)-1} more'
         return self.clip(models[0].removeprefix('Claude '), space-len(extra))+extra
 
-    def contributors(self, r, w, *, short=False):
+    def reply_usage(self, r, w, *, detail=False):
+        if 'reply_tokens' not in r:
+            return
+        fmt = activity['number'] if detail or self.snapshot else compact
+        output, reasoning = r['reply_tokens']
+        if output is None and reasoning is None:
+            live = 'Live reply · tokens not reported' if w >= 32 else 'Live tokens not reported'
+        else:
+            live = ('Live reply · ' if w >= 38 else 'Live · ')+fmt(output)+' out'
+            if reasoning is not None:
+                live += ' · '+fmt(reasoning)+' reasoning'
+        last = ''
+        if r.get('last_reply_tokens'):
+            output, reasoning = r['last_reply_tokens']
+            if output is not None or reasoning is not None:
+                label = 'Last completed reply' if detail or self.snapshot or w >= 90 else 'Last reply'
+                last = label+' · '+fmt(output)+' out'
+                if reasoning is not None:
+                    last += ' · '+fmt(reasoning)+' reasoning'
+        if detail or self.snapshot:
+            yield from self.wrapped(live, w)
+            if last:
+                yield from self.wrapped(last, w)
+        else:
+            combined = live+'    '+last
+            if last and self.width(combined) <= w:
+                live = combined
+            yield self.paint('hint', self.clip(live, w))
+
+    def contributors(self, r, w, *, short=False, spaced=False):
         detail = self.detail or self.snapshot
         groups = r.get('contributors') or []
         if groups:
@@ -910,7 +939,7 @@ class View:
                 fmt = activity['number'] if detail else compact
                 inputs, outputs = fmt(g['input']), fmt(g['output'])
                 count = g['replies']
-                usage = (f"{count} {'reply' if count == 1 else 'replies'} · {inputs} in · {outputs} out"
+                usage = (f"{count} completed {'reply' if count == 1 else 'replies'} · {inputs} in · {outputs} out"
                          if count else 'No completed reply')
                 role = g['role']+(f" #{numbers[g['owner']]}" if g['role'] == 'Worker' else '')
                 if detail:
@@ -938,6 +967,8 @@ class View:
             if detail and sum(g['ms'] or 0 for g in groups) > r['totals'].get('Inference', 0):
                 yield from self.wrapped('Model times overlap. Turn time counts each interval once.', w)
         if r.get('counts'):
+            if groups and spaced:
+                yield ''
             yield self.pair(f"TOOLS · {sum(r['counts'].values())} calls", clock(r['totals'].get('Tools', 0)/1000),
                             w, 'heading')
             tools = tool_counts(r['counts'])
@@ -1079,7 +1110,8 @@ class View:
             elapsed = 'for '+clock(r['action_seconds'])
             space = w-len(elapsed)-1
             if w < 36:
-                action = action.replace('Generating reply', 'Generating').replace('Waiting for first token · reply', 'First token')
+                action = action.replace('Generating reply', 'Generating').replace('Writing reply', 'Writing')
+                action = action.replace('Waiting for first token · reply', 'First token').replace('Thinking · reply', 'Thinking')
             if r['state'].startswith('waiting: ') and self.width(action+source) > space:
                 name, identifier = wait_parts(action.removeprefix('Waiting for '))
                 action = 'Waiting · '+(name+' '+identifier).rstrip()
@@ -1088,6 +1120,8 @@ class View:
                     action = ('Wait · ' if self.width(subject)+7 <= space else 'Wait ')+subject
             yield self.pair(action+source, elapsed, w,
                             'inference' if r['state'] == 'inference' else tone(r['state']))
+            if r['state'] == 'inference' and room >= 12:
+                yield from self.reply_usage(r, w)
         elif r['state'].startswith('waiting: '):
             yield self.paint('warning', self.clip(wait_reason(r['state']), w))
         elif r['state'].startswith(('Reading ', 'Running ', 'Comparing ', 'Checking ', 'Searching ', 'Editing ')):
@@ -1117,9 +1151,9 @@ class View:
                 yield self.clip(r['previous_action'], w)
             return
         if r.get('contributors') or r.get('counts'):
-            if room >= 19:
+            if room >= 15:
                 yield ''
-            yield from self.contributors(r, w, short=room < 19)
+            yield from self.contributors(r, w, short=room < 19, spaced=room >= 15)
         elif room >= 10+len(r['facts']) or not totals:
             for name, value in r['facts']:
                 yield self.paint('hint', self.clip(clean(value if name == 'Agent' else name+' · '+value), w))
@@ -1173,6 +1207,8 @@ class View:
             elif state.startswith('waiting: '):
                 state = wait_reason(state)
             yield from self.wrapped(state, w)
+            if r['state'] == 'inference':
+                yield from self.reply_usage(r, w, detail=True)
             if r.get('queue_observation'):
                 yield from self.wrapped(r['queue_observation'], w)
             if r.get('totals'):
@@ -1185,7 +1221,7 @@ class View:
                 yield from self.wrapped('Last tool · '+r['previous_action'], w)
             if r.get('counts') or r.get('contributors'):
                 yield ''
-                yield from self.contributors(r, w)
+                yield from self.contributors(r, w, spaced=room >= 19)
                 yield ''
                 yield from self.wait_lines(r, w)
                 if r.get('runs'):
@@ -1231,7 +1267,8 @@ class View:
 
     def render(self, ui):
         size = ui.terminal_size()
-        w, h = min(120, size.columns-3), size.lines
+        # Leave two cells for the focus marker and the last cell clear of autowrap.
+        w, h = size.columns-3, size.lines
         if w < 26 or h < 6:
             return [self.clip('q close · enlarge terminal', w+2)]
         title = TITLES[self.family]
