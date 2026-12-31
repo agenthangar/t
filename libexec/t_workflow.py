@@ -581,7 +581,7 @@ def validate_runner_path(path):
 
 
 def validate_runners(value):
-    if not isinstance(value, dict) or set(value) != set(RUNNER_DEFAULT):
+    if not isinstance(value, dict) or set(value) - {'placement'} != set(RUNNER_DEFAULT):
         raise ValueError('runners requires default_targets, timeout_seconds, queue_timeout_seconds, artifacts and targets')
     for field, maximum in (('timeout_seconds', 21600), ('queue_timeout_seconds', 3600)):
         if type(value[field]) is not int or not 1 <= value[field] <= maximum:
@@ -598,12 +598,16 @@ def validate_runners(value):
         provider = target.get('provider')
         required = {'provider', 'os', 'arch', 'capabilities'}
         required |= {'repository', 'label'} if provider == 'github' else {'host'} if provider == 'ssh' else set()
+        if provider == 'ec2':
+            required |= {'region', 'account', 'role', 'profile', 'pool', 'config', 'size', 'idle'}
         optional = {'weight', 'cache_scope', 'source_cache_scope'} if provider == 'ssh' else set()
-        if provider not in ('github', 'ssh') or set(target) - optional != required:
-            raise ValueError('runner target requires provider github or ssh and its connection fields')
+        if provider not in ('github', 'ssh', 'ec2') or set(target) - optional != required:
+            raise ValueError('runner target requires a supported provider and its connection fields')
         if target['os'] not in ('linux', 'macos') or target['arch'] not in ('x64', 'arm64'):
             raise ValueError('runner OS/architecture must be linux or macos and x64 or arm64; Windows is not yet supported')
-        if provider == 'github':
+        if provider == 'ec2':
+            runpy.run_path(str(Path(__file__).with_name('t_runner_ec2.py')))['validate'](target)
+        elif provider == 'github':
             repository = target['repository']
             if not isinstance(repository, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*', repository):
                 raise ValueError('GitHub runner repository must be OWNER/REPO')
@@ -628,6 +632,14 @@ def validate_runners(value):
     names = value['default_targets']
     if not isinstance(names, list) or any(not isinstance(name, str) or name not in targets for name in names) or len(set(names)) != len(names):
         raise ValueError('runner default_targets must name unique configured targets')
+    if 'placement' in value:
+        order = value['placement']
+        if (not isinstance(order, list) or len(order) != 3
+                or any(not isinstance(n, str) or n not in targets for n in order)
+                or names != order[:1] or len(set(order)) != 3 or targets[order[2]]['provider'] != 'ec2'
+                or any(targets[n]['provider'] != 'ssh' or targets[n]['os'] != 'macos' for n in order[:2])
+                or targets[order[0]]['host'] == targets[order[1]]['host']):
+            raise ValueError('placement requires two distinct Mac SSH targets, then EC2, with the first Mac as default')
     paths = value['artifacts']
     if not isinstance(paths, list) or len(paths) > 32:
         raise ValueError('runner artifacts must be a list with at most 32 paths')
@@ -2045,6 +2057,17 @@ def runners(document, repository=None, name=None):
     return copy.deepcopy(policy.get('runners', RUNNER_DEFAULT))
 
 
+def set_runners(document, value, repository=None, name=None):
+    validate_runners(value)
+    if 'placement' in value and not repository:
+        raise ValueError('Cloud overflow requires an explicit repository scope (--repo ALIAS).')
+    if repository and document['repositories'].get(repository, {}).get('excluded'):
+        raise ValueError('The workflow is excluded for this repository.')
+    policy = scoped(document, repository, name) or resolved(document, repository)
+    policy['runners'] = value
+    return update(document, policy, repository, name)
+
+
 def use_runner_host(document, host, target):
     """Stage one default across enabled definitions without changing assignments."""
     after, changes = document, []
@@ -2066,6 +2089,7 @@ def use_runner_host(document, host, target):
                     key = next('ssh-' + str(i) for i in range(1, len(targets) + 2) if 'ssh-' + str(i) not in targets)
                 targets[key] = dict(target)
             previous = ', '.join(section['default_targets']) or 'local'
+            section.pop('placement', None)
             section['default_targets'] = [key]
             changes.append(f"{tool.title()} / {name}: {previous} → {key}")
         after = with_tool_document(after, tool, scoped)
@@ -2074,6 +2098,8 @@ def use_runner_host(document, host, target):
 
 def runners_summary(policy):
     value = policy.get('runners', RUNNER_DEFAULT)
+    if value.get('placement'):
+        return f"{len(value['targets'])} targets · " + ' → '.join(value['placement'])
     return (f"{len(value['targets'])} targets · defaults: " + ', '.join(value['default_targets'])
             if value['default_targets'] else 'Local snapshot runner')
 
@@ -2098,9 +2124,7 @@ def edit_runners(document, repository=None, name=None):
         validate_runners(value)
         if value == shown:
             return 0, document
-        policy = scoped(document, repository, name) or resolved(document, repository)
-        policy['runners'] = value
-        return 0, update(document, policy, repository, name)
+        return 0, set_runners(document, value, repository, name)
 
 
 def edit_instruction_text(shown):
@@ -2241,7 +2265,10 @@ def _stage_text(policy, tool='codex', design_source=None):
     if pr_ci:
         parts.append('Test runners: Not used for PR CI. Saved runner settings are retained for local test timing; they do not authorize a run now.')
     else:
-        parts.append('Test execution target: ' + (', '.join(policy.get('runners', {}).get('default_targets', [])) or 'local snapshot runner') + '. Adding remote targets does not select them. Execution location does not change test timing or authorize additional tests. Explicit target failures never fall back to local. ')
+        runners = policy.get('runners', {})
+        selection = ('ordered placement ' + ' → '.join(runners['placement']) + ' (omit --target for automatic placement)'
+                     if runners.get('placement') else ', '.join(runners.get('default_targets', [])) or 'local snapshot runner')
+        parts.append('Test execution target: ' + selection + '. Adding remote targets does not select them. Execution location does not change test timing or authorize additional tests. Explicit target failures never fall back to local. ')
         parts.append(('Test runners are configured. ' if policy.get('runners', {}).get('targets') else 'Local snapshot tests are available. ') + f'Use `t runners list --tool {tool}` '
                      '(with `--repo ALIAS` for repository settings) to inspect targets. '
                      f'Use `t runners runs start --tool {tool} -- COMMAND ...` to test one immutable snapshot '

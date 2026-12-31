@@ -572,6 +572,15 @@ Remote foreground workers use single-quoted outer commands.
 
 ## Command types
 
+`t runners setup [NAME] [--repo ALIAS] [--tool TOOL]` is a terminal-only
+RailUI wizard. Choose a registered SSH destination, an existing EC2 instance
+over SSH, or regional on-demand EC2. Use separate `y` confirmations for the
+operator profile, capacity and removal. Return saves reviewed runner settings;
+Esc goes back, Ctrl-C discards pending edits. Completed AWS operations persist.
+Registration, list and readiness checks never boot a worker. Ordered overflow
+is opt-in per repository; explicit targets still select the requested hosts.
+The legacy explicit broker setup form remains a direct compatibility action.
+
 `t eval` is the evaluation hub. `t eval config` manages persistent named
 configurations using the shared rail editor and review/save. `t eval runs start`
 uses the shared fzf configuration picker; Enter starts immediately. Missing detail

@@ -11,7 +11,9 @@ import runpy
 import shlex
 import shutil
 import subprocess
+import sys
 import tarfile
+import time
 from types import SimpleNamespace
 import uuid
 
@@ -275,6 +277,8 @@ def test_ssh_failed_start_does_not_wait_for_command_deadline(runners, tmp_path, 
         calls.append(command)
         if command.startswith('uname'):
             return 'Linux\nx86_64\n'
+        if 'tail -c 1024' in command:
+            return 'x' * 2048 + '\nImportError: helper missing\n'
         if command.startswith('test -f'):
             return failure
         return ''
@@ -291,6 +295,77 @@ def test_ssh_failed_start_does_not_wait_for_command_deadline(runners, tmp_path, 
     assert t['status'] == expected and t['exit_code'] == 1
     assert bool(t.get('cleaned')) == (expected == 'error')
     assert any(c.startswith('nohup') for c in calls) == (failure != 'upload')
+    if failure == 'startup-failed':
+        assert t['error'].endswith('ImportError: helper missing') and len(t['error']) < 1100
+
+
+def test_cancel_between_upload_and_final_ssh_claim(runners, tmp_path, monkeypatch):
+    r = runners
+    commands = []
+    read = r._read
+
+    def read_spec(path, *args):
+        if path.name == 'worker.json':
+            r.cancel(path.parent.name)
+        return read(path, *args)
+
+    def ssh(host, command, **kw):
+        commands.append(command)
+        if command.startswith('nohup'):
+            pytest.fail('cancel won before dispatch')
+        return 'Linux\nx86_64\n' if command.startswith('uname') else ''
+
+    monkeypatch.setattr(r, '_helper', lambda: SimpleNamespace(create_snapshot=fake_snapshot))
+    monkeypatch.setattr(r, '_upload', lambda *args: None)
+    monkeypatch.setattr(r, '_read', read_spec)
+    monkeypatch.setattr(r, '_ssh', ssh)
+    target = r.start(tmp_path, config(), ['true'])['targets']['worker']
+    assert target['status'] == 'cancelled' and target['cleaned'] and not target.get('dispatched')
+    assert not any(' cancel ' in command for command in commands)
+
+
+def test_cross_process_cancel_forwards_claim_even_if_controller_stops(runners, tmp_path, monkeypatch):
+    r = runners
+    value, directory, target = receipt(r, tmp_path, status='uploading')
+    r._write(directory / 'worker.json', dict(command=['true'], artifacts=[]))
+    save = r._save
+    cancelling = None
+
+    def pause_claim(value, directory):
+        nonlocal cancelling
+        if target.get('dispatched'):
+            # Cancel in a separate process after the final check but before
+            # the durable dispatch claim. It must not act on "uploading".
+            code = ("import sys; sys.path.insert(0, sys.argv[1]); import t_runners as r; "
+                    "r._ssh = lambda host, command, **kw: print(command); r.cancel(sys.argv[2])")
+            cancelling = subprocess.Popen([sys.executable, '-B', '-c', code, str(ROOT / 'libexec'), value['id']],
+                                          stdout=subprocess.PIPE, text=True,
+                                          env={k: v for k, v in os.environ.items() if not k.startswith('COV_CORE_')})
+            deadline = time.monotonic() + 5
+            while not (directory / 'cancel.requested').exists():
+                assert time.monotonic() < deadline
+                time.sleep(.01)
+        save(value, directory)
+
+    def ssh(host, command, **kw):
+        if command.startswith('nohup'):
+            raise InterruptedError('controller stopped before polling')
+        return 'Linux\nx86_64\n' if command.startswith('uname') else ''
+
+    monkeypatch.setattr(r, '_upload', lambda *args: None)
+    monkeypatch.setattr(r, '_ssh', ssh)
+    monkeypatch.setattr(r, '_save', pause_claim)
+    try:
+        with r._receipt_lease(directory) as owned, pytest.raises(InterruptedError, match='before polling'):
+            assert owned
+            r._ssh_target(value, 'worker', target, directory, 3)
+        forwarded, _ = cancelling.communicate(timeout=5)
+        assert cancelling.returncode == 0 and ' cancel ' in forwarded and target['token'] in forwarded
+        assert r.status(value['id'])['targets']['worker']['dispatched']
+    finally:
+        if cancelling and cancelling.poll() is None:
+            cancelling.kill()
+            cancelling.wait(timeout=3)
 
 
 def test_cleanup_skips_live_upload_but_removes_abandoned_source(runners, tmp_path, monkeypatch):
@@ -401,6 +476,65 @@ def test_interrupted_evidence_download_is_recoverable(runners, tmp_path, monkeyp
     disconnect = False
     assert r.cleanup(value['id'])['status'] == 'succeeded'
     assert len(removed) == 1 and r.logs(value['id'])['worker'] == 'complete'
+
+
+@pytest.mark.parametrize('interrupt', ['log', 'receipt'])
+def test_recovery_publishes_complete_evidence_then_receipt_before_cleanup(runners, tmp_path, monkeypatch, interrupt):
+    r = runners
+    value, directory, target = receipt(r, tmp_path, status='running')
+    target['dispatched'] = True
+    r._save(value, directory)
+    removed = []
+    probes = []
+
+    def ssh(host, command, **kw):
+        if command.startswith('rm -rf'):
+            assert r.status(value['id'])['status'] == 'succeeded'
+            removed.append(command)
+            return ''
+        probes.append(command)
+        return 'result.json\noutput.log\n'
+
+    def download(argv, **kw):
+        path = Path(argv[-1])
+        if path.name == 'result.json':
+            r._write(path, command_result(target, 'succeeded', 0))
+        else:
+            path.write_text('complete')
+
+    replace = os.replace
+
+    def stop_before_publish(src, dst):
+        if Path(dst) == (directory / 'worker/output.log' if interrupt == 'log' else directory / 'receipt.json'):
+            raise InterruptedError('interrupted publication')
+        replace(src, dst)
+
+    monkeypatch.setattr(r, '_ssh', ssh)
+    monkeypatch.setattr(r, '_run', download)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'replace', stop_before_publish)
+        with pytest.raises(InterruptedError, match='publication'):
+            r.cleanup(value['id'])
+    assert not removed and r.status(value['id'])['status'] == 'running'
+    assert (directory / 'worker/result.json').exists() == (interrupt == 'receipt')
+    assert r.cleanup(value['id'])['status'] == 'succeeded'
+    assert len(probes) == (1 if interrupt == 'receipt' else 2)
+    assert len(removed) == 1 and r.logs(value['id'])['worker'] == 'complete'
+
+
+def test_recovery_does_not_clean_from_unrelated_local_result(runners, tmp_path, monkeypatch):
+    r = runners
+    value, directory, target = receipt(r, tmp_path, status='running')
+    result = command_result(target, 'succeeded', 0)
+    r._write(directory / 'worker/result.json', dict(result, snapshot_id=str(uuid.uuid4())))
+
+    def unavailable(host, command, **kw):
+        assert not command.startswith('rm -rf')
+        raise r.RunnerError('still running')
+
+    monkeypatch.setattr(r, '_ssh', unavailable)
+    pending = r.cleanup(value['id'])['targets']['worker']
+    assert pending['status'] == 'running' and pending['cleanup_error'] == 'still running'
 
 
 def test_ssh_progress_requires_matching_identity_and_capacity(runners, tmp_path, monkeypatch):

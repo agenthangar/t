@@ -1168,7 +1168,7 @@ _t() {
     elif [[ $action == runs ]]; then
       _values 'flag' --tool --repo --target --os --capability --include --artifact --timeout --queue-timeout --next-step --json --output -h --help
     elif [[ $action == setup ]]; then
-      _values 'flag' --github-repo --create -h --help
+      _values 'flag' --tool --repo -h --help
     else
       _values 'flag' --tool --repo --json -h --help
     fi

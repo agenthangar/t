@@ -105,10 +105,16 @@ def inspect_run(job_id, target=None, state_dir=None):
     snapshot = receipt.get('snapshot') or {}
     result = dict(id=job_id, available=True, status=receipt.get('status', 'unknown'),
                   exit_code=receipt.get('exit_code'),
-                  timings=_numbers(receipt.get('timings'), ('total', 'snapshot')),
+                  timings=_numbers(receipt.get('timings'), ('total', 'snapshot', 'placement')),
                   target_count=len(targets),
                   snapshot={k: snapshot[k] for k in ('id', 'source_head', 'archive_sha256') if k in snapshot},
                   targets=[])
+    if receipt.get('error'):
+        result['error'] = clean(receipt['error'])[:1000]
+    placement = receipt.get('placement')
+    if isinstance(placement, dict):
+        result['placement'] = {k: clean(placement[k])[:120] for k in ('state', 'selected', 'reason') if k in placement}
+        result['placement']['order'] = [clean(n)[:64] for n in placement.get('order', [])[:16]]
     for name in names:
         if not runners['NAME'].fullmatch(name):
             raise ValueError('invalid target name in local receipt')
@@ -370,6 +376,14 @@ def render(result, width=80, style=None):
         lines[0] += ' · ' + _paint(style, 'c', f'total {total:.1f}s', True)
     if not result['available']:
         return '\n'.join(lines + [f"Run       {result['id']}", 'Evidence unavailable: ' + result['error'], 'No outcome inferred.'])
+    if result.get('placement'):
+        placement = result['placement']
+        parts = [' → '.join(placement['order']), placement.get('state'), placement.get('selected'), placement.get('reason')]
+        if 'placement' in result['timings']:
+            parts.append(f"{result['timings']['placement']:.2f}s")
+        lines.append('Route     ' + ' · '.join(p for p in parts if p))
+    if result.get('error'):
+        lines.append(_paint(style, 'w', result['error']))
     for item in result['targets']:
         lines.append(f"Target    {item['name']} · {_status(style, item['status'])} · exit {item['exit_code'] if item['exit_code'] is not None else 'unavailable'}")
         lines.extend(_performance(item, result, width, style))

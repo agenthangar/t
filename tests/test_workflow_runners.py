@@ -198,6 +198,7 @@ def test_runner_cli_contract(t_mod):
     parser = t_mod.build_parser()
     forms = [('runners list', []), ('runners list', ['--repo', 'api', '--json']),
              ('runners list', ['standard']), ('runners edit', []),
+             ('runners setup', []), ('runners setup', ['--tool', 'opencode', '--repo', 'api']),
              ('runners setup', ['--github-repo', 'owner/private-control', '--create']),
              ('runs start', ['--target', 'linux', '--json', '--', 'python3', '-m', 'pytest']),
              ('runs list', ['--json']), ('runs status', ['11111111-1111-4111-8111-111111111111', '--json']),

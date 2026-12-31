@@ -47,6 +47,24 @@ def test_changed_code_merge_and_failed_smoke_invalidate_evidence():
             local.check_evidence(candidate, current)
 
 
+def test_placement_requires_the_reviewed_route_and_one_verified_destination():
+    receipt, current = evidence()
+    order = ['first', 'second', 'cloud']
+    receipt.update(command=['python3', 'scripts/smoke.py'],
+                   placement=dict(order=order, state='assigned', selected='second'))
+    expected = {name: dict(type='ssh', host=name) for name in order}
+    result = receipt['targets'].pop('local')
+    receipt['targets']['second'] = dict(result, type='ssh', host='second')
+    local.check_evidence(receipt, current, expected, order)
+    with pytest.raises(ValueError, match='stale smoke'):
+        local.check_evidence(receipt, current, expected, order[::-1])
+    with pytest.raises(ValueError, match='stale smoke'):
+        local.check_evidence(receipt, current, expected)
+    receipt['targets']['second']['host'] = 'substituted'
+    with pytest.raises(ValueError, match='stale smoke'):
+        local.check_evidence(receipt, current, expected, order)
+
+
 def test_push_gate_rejects_other_commits_dirty_work_and_failed_receipts(tmp_path, monkeypatch):
     receipt, current = evidence()
     path = tmp_path / 'receipt.json'

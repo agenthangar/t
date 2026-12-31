@@ -6024,16 +6024,27 @@
     },
     "runners setup": {
       "patterns": [
+        "wizard",
+        "review",
         "action"
       ],
-      "renderer": "plain",
-      "scope": "global or named workflow; explicit --repo registered alias; setup explicit private broker",
-      "confirmation": "none",
+      "renderer": "mixed",
+      "scope": "selected tool and global, named or explicit repository workflow",
+      "confirmation": "review",
       "tests": [
-        "tests/test_workflow_runners.py::test_runner_cli_contract"
+        "tests/test_workflow_runners.py::test_runner_cli_contract",
+        "tests/test_runner_ec2.py::test_setup_reviews_region_and_separates_access_from_save"
       ],
       "modes": {
         "default": {
+          "argv": ["runners", "setup"],
+          "terminal": true,
+          "patterns": ["wizard", "review"],
+          "read_only": false,
+          "tests": ["tests/test_runner_ec2.py::test_setup_reviews_region_and_separates_access_from_save"],
+          "layout": "rail"
+        },
+        "private_broker": {
           "argv": [
             "runners",
             "setup",
@@ -6047,10 +6058,11 @@
           "tests": [
             "tests/test_workflow_runners.py::test_runner_cli_contract"
           ],
-          "layout": "inherit"
+          "layout": "plain"
         }
       },
-      "layout": "plain"
+      "notes": "SSH or regional EC2. AWS access, template and capacity removal require separate confirmations. Saving settings cannot boot a worker. The legacy explicit broker route remains direct.",
+      "layout": "mixed"
     },
     "runners runs start": {
       "patterns": [
