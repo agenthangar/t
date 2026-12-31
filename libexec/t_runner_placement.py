@@ -15,6 +15,7 @@ import time
 CAPACITY = Path(__file__).with_name('t_runner_capacity.py')
 policy = runpy.run_path(str(CAPACITY))
 PROBE = CAPACITY.read_text() + '\nprint(json.dumps(probe()))'
+MAC_ALLOCATION_BUDGET = 25 * 60 + 15  # Boot and setup, plus the dispatch margin.
 
 
 def test_command(argv, files=None, *, mac=False):
@@ -105,17 +106,18 @@ def waiting(db, jobs, now):
         elif host:
             held.setdefault(host, {})[snapshot] = weight
         else:
-            pending.append((job, lane, cloud, weight))
+            pending.append((job, lane, cloud, weight, deadline))
     return pending, held
 
 
 def claim_mac(db, directory, macs, primary, ssh, deadline, receipt, *, from_pool=None):
+    """Return the claimed target, or whether FIFO alone prevented a local claim."""
     observations = receipt['placement'].setdefault('capacity', {})
     for name, target in macs:
         host = target['host']
         started = time.monotonic()
         if time.time() >= deadline or (directory / 'cancel.requested').exists():
-            return
+            return None, False
         try:
             raw = ssh(host, shlex.join(['python3', '-c', PROBE]), timeout=min(5, max(1, deadline - time.time())))
             sample = json.loads(raw)
@@ -133,18 +135,19 @@ def claim_mac(db, directory, macs, primary, ssh, deadline, receipt, *, from_pool
             _, held = waiting(db, directory.parent, time.time())
             # An EC2-eligible job may pass a local waiter for the cloud only.
             # Recheck under the claim lock, including during EC2 startup.
-            row = db.execute("SELECT me.host FROM tickets me WHERE me.job=? AND NOT EXISTS ("
-                             "SELECT 1 FROM tickets older WHERE older.lane=me.lane "
-                             "AND older.rowid<me.rowid AND older.host='')", (directory.name,)).fetchone()
-            if row != (from_pool or '',) or time.time() >= deadline:
-                return
+            row = db.execute("SELECT me.host, EXISTS (SELECT 1 FROM tickets older "
+                             "WHERE older.lane=me.lane AND older.rowid<me.rowid AND older.host='') "
+                             "FROM tickets me WHERE me.job=?", (directory.name,)).fetchone()
+            if not row or row[0] != (from_pool or '') or time.time() >= deadline:
+                return None, False
             # Once the host reports this exact snapshot's locked ticket, it
             # is part of the sample. Only subtract not-yet-visible claims.
             reserved = sum(w for snap, w in held.get(host, {}).items() if snap not in claimed)
             if time.monotonic() - started > 5:
                 observations[name] = dict(observed_at=time.time(), available=False)
                 continue
-            eligible = policy['fits'](sample, reserved, weight, name == primary)
+            fits = policy['fits'](sample, reserved, weight, name == primary)
+            eligible = fits and not row[1]
             # Retain only the budget used for this decision, never host aliases,
             # model identities or other jobs' claim IDs.
             observations[name] = dict(observed_at=time.time(), available=True, eligible=eligible,
@@ -153,7 +156,10 @@ def claim_mac(db, directory, macs, primary, ssh, deadline, receipt, *, from_pool
             if eligible:
                 db.execute('UPDATE tickets SET host=?,weight=? WHERE job=?', (host, weight, directory.name))
                 target['placement_role'] = 'primary' if name == primary else 'secondary'
-                return name
+                return name, False
+            if fits:
+                return None, True
+    return None, False
 
 
 def verify_input(receipt, directory):
@@ -229,8 +235,19 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
         ec2 = None
         return True
 
+    def has_turn(pending, now):
+        if next((j for j, group, *_ in pending if group == lane), None) == job:
+            return True
+        if not (mac_pool and ec2):
+            return False
+        # A local-only waiter can't hold the pool. A short-deadline waiter
+        # can still use it, but can't hold up a job that can buy a host.
+        users = [(j, end) for j, group, c, _, end in pending if group == lane and c == pool]
+        buyer = next((j for j, end in users if end - now >= MAC_ALLOCATION_BUDGET), None)
+        return job == buyer or bool(users and users[0][0] == job)
+
     def pending_slots(pending):
-        return min(4, sum(w for j, group, c, w in pending if group == lane and (c == pool or j == job)))
+        return min(4, sum(w for _, group, c, w, _ in pending if group == lane and c == pool))
 
     def request(remote, checked, *, verified=False):
         event = dict(action='test', reason=reason, run=job, snapshot=receipt['snapshot']['id'],
@@ -287,12 +304,10 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                 return None
             with transaction(db):
                 pending, _ = waiting(db, directory.parent, time.time())
-                first = next((j for j, group, _, _ in pending if group == lane), None)
-                first_cloud = next((j for j, group, c, _ in pending if group == lane and c == pool), None)
-            if first != job and not (mac_pool and ec2 and first_cloud == job):
+            if not has_turn(pending, time.time()):
                 time.sleep(.25)
                 continue
-            chosen = claim_mac(db, directory, macs, order[0], ssh, deadline, receipt)
+            chosen, _ = claim_mac(db, directory, macs, order[0], ssh, deadline, receipt)
             if chosen:
                 placement['reason'] = 'first eligible Mac with headroom'
                 return chosen
@@ -332,14 +347,12 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                     age = int(time.monotonic() - overflow)
                     cold = remote['state'] in ('absent', 'stopped', 'allocated')
                     slots = pending_slots(pending)
-                    if mac_pool and remote['state'] == 'absent' and deadline - time.time() < 1515:
+                    buying = mac_pool and remote['state'] == 'absent'
+                    if buying and deadline - time.time() < MAC_ALLOCATION_BUDGET:
                         message = 'EC2 Mac needs 25m remaining for boot and setup; use --queue-timeout 1800.'
                         if not macs:
                             raise ValueError(message)
                         placement['reason'] = message
-                        # Keep checking for a warm worker, but yield the right
-                        # to buy one to a waiter with enough time left.
-                        db.execute("UPDATE tickets SET cloud='' WHERE job=? AND cloud<>''", (job,))
                         fcntl.flock(boot, fcntl.LOCK_UN)
                         time.sleep(min(3, max(0, deadline - time.time())))
                         continue
@@ -361,10 +374,16 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                         retry_after = time.monotonic() + 5
                         continue
                     if cold and macs:
-                        chosen = claim_mac(db, directory, macs, order[0], ssh, deadline, receipt)
+                        chosen, blocked = claim_mac(db, directory, macs, order[0], ssh, deadline, receipt)
                         if chosen:
                             placement['reason'] = 'Mac available before EC2 start'
                             return chosen
+                        if buying and blocked:
+                            # Waiting for an earlier local ticket is not by
+                            # itself consent to a 24-hour host commitment.
+                            placement['reason'] = 'waiting for earlier Mac job'
+                            retry_after = time.monotonic() + 3
+                            continue
                     verify_input(receipt, directory)
                     if authorize:
                         authorize()
@@ -375,7 +394,7 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                         with transaction(db):
                             pending, _ = waiting(db, directory.parent, time.time())
                             slots = pending_slots(pending)
-                            if not any(j == job for j, *_ in pending):
+                            if not has_turn(pending, time.time()):
                                 continue
                             if cold and overflow_route and age < 30 and (mac_pool or slots < 4):
                                 continue
@@ -390,11 +409,10 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                             checked = int(time.time())
                             if checked >= int(deadline):
                                 break
-                            if mac_pool and remote['state'] == 'absent' and int(deadline) - checked < 1515:
+                            if buying and int(deadline) - checked < MAC_ALLOCATION_BUDGET:
                                 with transaction(db):
                                     db.execute('UPDATE tickets SET host=? WHERE job=?', ('', job))
                                 continue
-                            buying = mac_pool and remote['state'] == 'absent'
                             if mac_pool and not buying:
                                 launch = (remote['dedicatedHost'], remote.get('retry', False))
                             remote = request(remote, checked)
@@ -428,7 +446,7 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                     if unavailable(remote, booting=True):
                         break
                     if mac_pool and macs:
-                        chosen = claim_mac(db, directory, macs, order[0], ssh, deadline, receipt, from_pool=pool)
+                        chosen, _ = claim_mac(db, directory, macs, order[0], ssh, deadline, receipt, from_pool=pool)
                         if chosen:
                             placement['reason'] = 'Mac available during EC2 startup'
                             return chosen
@@ -475,7 +493,7 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                         if authorize:
                             authorize()
                         if macs:
-                            chosen = claim_mac(db, directory, macs, order[0], ssh, deadline, receipt, from_pool=pool)
+                            chosen, _ = claim_mac(db, directory, macs, order[0], ssh, deadline, receipt, from_pool=pool)
                             if chosen:
                                 placement['reason'] = 'Mac available before EC2 upload'
                                 return chosen

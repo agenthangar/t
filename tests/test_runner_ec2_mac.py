@@ -919,6 +919,56 @@ def test_local_waiter_yields_the_paid_host_to_the_next_job(tmp_path, monkeypatch
     assert cloud.changes == ['allocate', 'launch']
 
 
+@pytest.mark.parametrize('spare_slots', [0, 2])
+def test_mac_queue_separates_local_priority_reuse_and_purchase(tmp_path, monkeypatch, spare_slots):
+    cloud = MacCloud(monkeypatch)
+    p = module('placement')
+    local, short, buyer = [job(tmp_path) for _ in range(3)]
+    local[0]['command'] = ['python3', 'scripts/smoke.py', '--macos', 'discovery']
+    started, finished = [], []
+
+    def invoke(_, event):
+        if event['action'] == 'test' and not event['dedicatedHost']:
+            if event['run'] == local[0]['id']:
+                return dict(state='refused', code='InsufficientHostCapacity')
+            assert event['run'] == buyer[0]['id']
+            assert not spare_slots or cloud.now >= 200, 'FIFO alone must not trigger a purchase'
+        return cloud.handler(event, None)
+
+    def ssh(host, *args, **kwargs):
+        slots = spare_slots if host == 'mini' and cloud.now < 200 else 0
+        if len(finished) == 2:
+            slots = 4
+        return json.dumps(dict(normal=True, ram=80, cores=10, slots=slots))
+
+    def reserve(receipt, folder, timeout):
+        started.append(receipt)
+        receipt.update(targets={k: v for k, v in routes()['targets'].items() if k != 'ec2'}, queue_timeout=timeout)
+        with (folder / 'controller.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            chosen = p['reserve'](receipt, folder, list(receipt['targets']), ssh,
+                                  dict(invoke=invoke, verify_operator=lambda _: DEVICE, probe_login=lambda *_: None),
+                                  lambda *_: None, p['estimate'](receipt['command'], receipt['targets']))
+            finished.append(receipt)
+            return chosen
+
+    def sleep(delay):
+        cloud.now += delay
+        # Keep the older controllers and their FIFO tickets live. The short
+        # job sees an empty pool before the only eligible buyer arrives.
+        if len(started) == 1 and local[0]['placement'].get('reason', '').startswith('EC2 Mac '):
+            assert reserve(*short, 1400) == 'mac'
+        elif len(started) == 2 and short[0]['placement'].get('reason', '').startswith('EC2 Mac '):
+            assert reserve(*buyer, 1800) == 'mac'
+
+    monkeypatch.setitem(p['reserve'].__globals__, 'time', SimpleNamespace(
+        time=lambda: cloud.now, monotonic=lambda: cloud.now, sleep=sleep))
+    assert reserve(*local, 1800) == 'studio'
+    assert finished == [buyer[0], short[0], local[0]]
+    assert buyer[0]['targets']['mac']['instance'] == short[0]['targets']['mac']['instance'] == INSTANCE
+    assert cloud.changes == ['allocate', 'launch']
+
+
 def test_unclaimed_boot_survives_ssm_dropout(monkeypatch):
     cloud = MacCloud(monkeypatch)
     cloud.call('test')
