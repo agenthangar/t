@@ -206,6 +206,29 @@ def test_context_boundary_does_not_wait_for_writer_or_ack_inflight_revision(sync
     assert 'sessions' not in sync.status()
 
 
+def test_parallel_actions_only_block_for_changed_or_unknown_context(sync, tmp_path):
+    from conftest import load_script
+
+    hooks = load_script(ROOT / 'libexec/t_workflow_hook.py', 'parallel_workflow_hooks')
+    w = sync.workflow()
+    doc = saved(sync)
+    sync.boundary_context('codex', str(tmp_path), 'active', boundary='turn')
+    event = dict(session_id='active', cwd=str(tmp_path), tool_name='Bash', tool_input={'command': 'pwd'})
+    before = sync.status()
+    with sync.locked():
+        assert hooks.handle('codex', 'PreToolUse', event) == {}
+        unknown = hooks.handle('codex', 'PreToolUse', dict(event, session_id='other'))
+        assert unknown['hookSpecificOutput']['permissionDecision'] == 'deny'
+        doc['workflows']['standard']['instructions'] = 'updated during contention'
+        path = w['config_path']()
+        w['publish']([(path, w['snapshot'](path), w['encode'](doc))])
+        changed = hooks.handle('codex', 'PreToolUse', event)['hookSpecificOutput']
+        assert changed['permissionDecision'] == 'deny'
+        assert 'updated during contention' in changed['additionalContext']
+    assert sync.status() == before
+    assert 'updated during contention' in sync.boundary_context('codex', str(tmp_path), 'active', boundary='action')
+
+
 def test_unchanged_boundary_skips_render_and_journal_write_but_external_edit_refreshes(sync, monkeypatch, tmp_path):
     w = sync.workflow()
     doc = saved(sync)
