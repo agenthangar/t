@@ -558,8 +558,9 @@ def shell_category(command):
 
 def model_label(provider, model, variant):
     name = model_name(model.rsplit('/', 1)[-1])
-    host = {'claude-agent': 'Claude Agent', 'openai': 'OpenAI', 'openrouter': 'OpenRouter',
-            'studio': 'Studio', 'm5-max': 'M5 Max'}.get(provider, clean(provider))
+    host = {'claude-agent': 'Claude Agent', 'anthropic': 'Anthropic', 'google': 'Google',
+            'openai': 'OpenAI', 'openrouter': 'OpenRouter', 'studio': 'Studio',
+            'm5-max': 'M5 Max'}.get(provider, clean(provider))
     effort = {'xhigh': 'XHigh'}.get(variant, clean(variant).capitalize())
     return ' · '.join(filter(None, (name or 'Unknown model', effort, host)))
 

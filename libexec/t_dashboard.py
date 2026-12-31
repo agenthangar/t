@@ -103,6 +103,8 @@ def measured_clock(ms):
 def wait_parts(label):
     """Return a concise subject and the observed short reference, if present."""
     parts = label.split(' · ')
+    if len(parts) == 3 and re.fullmatch(r'PR #\d+ checks', parts[0]) and re.fullmatch('[0-9a-f]{7}', parts[2]):
+        return parts[0].removesuffix(' checks'), parts[2]
     # Capacity receipts can append a slot count after the job ID.
     if parts[0] == 'Runner capacity':
         parts = parts[:3]
@@ -114,6 +116,11 @@ def wait_parts(label):
              'Pre-push smoke suite': 'Smoke', 'Python, shell and CLI checks': 'CLI checks',
              'Design adherence': parts[1] if parts[1].startswith('fzf ') else 'Design'}.get(parts[0], parts[0])
     return title, parts[-1]
+
+
+def model_route(name):
+    model, *settings = name.split(' · ')
+    return ' · '.join([model, *settings[-1:]])
 
 
 class View:
@@ -802,25 +809,33 @@ class View:
         yield from body
         yield from self.runner_recent(r, w, room-len(body))
 
-    def contributor_label(self, role, name, space):
+    def contributor_label(self, role, name, space, *, contrast=None):
         prefix = role+' · ' if role else ''
         if self.width(prefix+name) <= space:
             return prefix+name
-        # Keep the version and provider together when the full label won't fit.
         model, *settings = name.split(' · ')
         model = model.removeprefix('Claude ')
-        for suffix in (settings, settings[-1:]):
-            label = prefix+' · '.join([model, *suffix])
-            if self.width(label) <= space:
-                return label
+        short_role = role.removeprefix('Worker ')
+        short_prefix = short_role+' · ' if short_role else ''
+        full = ' · '.join([model, *settings])
+        # If the same contributor used two efforts on one route, the effort
+        # distinguishes the rows. Otherwise preserve the provider first.
+        choices = [prefix+full]
+        if len(settings) > 1:
+            if contrast == 'effort':
+                choices += [prefix+model+' · '+settings[0]+'…',
+                            ' '.join(filter(None, (short_role, model, settings[0])))+'…',
+                            model+' '+settings[0]+'…']
+            else:
+                choices += [prefix+model+' … '+settings[-1], short_prefix+model+' … '+settings[-1]]
+        elif short_prefix != prefix:
+            choices.append(short_prefix+full)
+        if contrast == 'provider' and settings:
+            # The owner and model match; make room for the differing provider.
+            choices.append(self.clip(model+' … '+settings[-1], space))
         brief = model+('…' if settings else '')
-        if role.startswith('Worker #'):
-            number = role.removeprefix('Worker ')+' · '
-            if settings and self.width(number+model+' · '+settings[-1]) <= space:
-                return number+model+' · '+settings[-1]
-            if self.width(prefix+brief) > space:
-                return number+brief
-        return prefix+brief
+        choices.append(prefix+brief)
+        return next((label for label in choices if self.width(label) <= space), short_prefix+brief)
 
     def inference_summary(self, groups, space):
         names = list(dict.fromkeys(g['name'] for g in groups))
@@ -830,11 +845,15 @@ class View:
         if len(names) == 1:
             return self.contributor_label('', names[0], space)
         # Drop repeated effort settings before sacrificing a distinct route or model.
-        parts = [name.split(' · ') for name in names]
-        routes = list(dict.fromkeys(' · '.join([model, *settings[-1:]]) for model, *settings in parts))
+        routes = list(dict.fromkeys(map(model_route, names)))
         if len(routes) == 1:
+            parts = [name.split(' · ') for name in names]
+            if all(len(part) == 3 for part in parts):
+                efforts = ' + '.join(part[1] for part in parts)
+                combined = ' · '.join((parts[0][0], efforts, parts[0][2]))
+                return self.contributor_label('', combined, space, contrast='effort')
             return self.contributor_label('', routes[0], space)
-        models = list(dict.fromkeys(part[0] for part in parts))
+        models = list(dict.fromkeys(name.partition(' · ')[0] for name in names))
         for labels in (routes, models):
             if len(labels) == 1:
                 continue
@@ -866,6 +885,11 @@ class View:
                              key=lambda g: (g['owner'] != r.get('inference_owner') or g['owner'] == first['owner'],
                                             g['name'] == first['name'], g['role'] != 'Worker'))
                 visible = [first, second]
+            contrast = None
+            if not detail and len(visible) == 2 and visible[0]['owner'] == visible[1]['owner']:
+                left, right = (g['name'] for g in visible)
+                if left.partition(' · ')[0] == right.partition(' · ')[0]:
+                    contrast = 'effort' if model_route(left) == model_route(right) else 'provider'
             for g in visible:
                 fmt = activity['number'] if detail else compact
                 inputs, outputs = fmt(g['input']), fmt(g['output'])
@@ -883,7 +907,7 @@ class View:
                 else:
                     elapsed = measured_clock(g['ms'])
                     label = self.contributor_label('' if w < 44 and len(groups) == 1 else role,
-                                                   g['name'], w-len(elapsed)-1)
+                                                   g['name'], w-len(elapsed)-1, contrast=contrast)
                     if short and w >= 48:
                         available = w-self.width(label)-11
                         if self.width(usage) <= available:
@@ -916,24 +940,41 @@ class View:
         if self.width(label) <= space:
             return label
         jobs = [wait_parts(job) for job in label.split(' + ')]
-        for suffix in ('', ' capacity'):
-            short = ' + '.join(name.removesuffix(suffix)+' '+ref if ref else name for name, ref in jobs)
-            if self.width(short) <= space:
-                return short
+        short = ' + '.join((name+' '+ref).rstrip() for name, ref in jobs)
+        if self.width(short) <= space:
+            return short
         if len(jobs) == 1:
             name, ref = jobs[0]
             return self.clip(name, space-len(ref)-1)+' '+ref if ref else name
-        # Different suites identify themselves. Repeated names need the run IDs.
-        names = [name for name, _ in jobs]
-        named = ' + '.join(names)
-        if len(set(names)) == len(names):
+        names, refs = zip(*jobs)
+        if all(refs) and all(name.endswith(' capacity') for name in names):
+            # Share the queue label, not the identities of simultaneous jobs.
+            pair = ' + '.join(refs)
+            hosts = [name.removesuffix(' capacity') for name in names]
+            if len(set(hosts)) == 1:
+                located = hosts[0]+' queue · '+pair
+            else:
+                located = 'Queue '+'+'.join(host+' '+ref for host, ref in zip(hosts, refs))
+            for queued in (located, 'Queue '+pair, 'Queue '+'+'.join(refs), 'Q: '+'+'.join(refs)):
+                if self.width(queued) <= space:
+                    return queued
+        # Distinct suite names are informative. Generic subjects need IDs,
+        # including when the same worker waits on two successive runner jobs.
+        generic = {'Worker', 'Runner'}
+        if generic.intersection(names):
+            mixed = ' + '.join(ref if name in generic else (name+' '+ref).rstrip() for name, ref in jobs)
+            if self.width(mixed) <= space:
+                return mixed
+        elif len(set(names)) == len(names):
+            named = ' + '.join(names)
             if self.width(named) <= space:
                 return named
             if all(name.startswith('fzf ') for name in names):
                 versions = 'fzf '+' + '.join(name[4:] for name in names)
                 if self.width(versions) <= space:
                     return versions
-        return ' + '.join(ref or name for name, ref in jobs)
+        return ' + '.join(name if name.startswith('PR #') and names.count(name) == 1 else ref or name
+                          for name, ref in jobs)
 
     def wait_lines(self, r, w):
         detail = self.detail or self.snapshot

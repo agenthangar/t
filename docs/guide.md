@@ -2132,7 +2132,9 @@ Max · Claude Agent**. An alias such as **Opus** stays unversioned. The provider
 identifies the route, not the billing method. The count uses distinct displayed
 model names, including any recorded build date or context suffix. Changing just
 the provider or effort adds a contributor row without increasing the model
-count. Redirect `t session watch` to include all contributors, named waits and
+count. Compact rows use `…` for omitted settings. When two rows for one
+contributor use the same model, the differing provider or effort takes priority.
+Redirect `t session watch` to include all contributors, named waits and
 related runs in one snapshot, with up to three recent activities. Models can run
 concurrently, so their times need not add up to the turn's inference
 time. **Tools** breaks down calls by type. **Waits** names the runner job,

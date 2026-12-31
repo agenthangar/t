@@ -195,9 +195,57 @@ def test_short_session_shows_distinct_models_before_repeated_efforts(t_mod):
     assert watch['model_name']('claude-opus-4-5-20251101') == 'Claude Opus 4.5 20251101'
 
 
-def test_session_watch_parallel_capacity_keeps_both_queued_runs(t_mod):
+def test_session_watch_distinguishes_efforts_on_one_route(t_mod):
+    item = watch['row']('s', 'demo-1', 'idle', 'Review', 6)
+    item.update(totals={'Inference': 6000}, contributors=[])
+    for effort in ('high', 'max'):
+        item['contributors'].append(dict(role='Lead', owner='s', task='', ms=3000, input=10, output=8, replies=1,
+                                         name=watch['model_label']('claude-agent', 'claude-opus-5-6', effort)))
+    view = dashboard['View']('session', vars(t_mod), False)
+    view.update([item], time.time())
+    for width in (80, 44, 40, 32, 29):
+        text = screen(view, width, 20)
+        for effort in ('High', 'Max'):
+            line = next(line for line in text.splitlines() if effort in line)
+            assert 'Opus 5.6' in line and line.endswith('00:03')
+            assert 'Claude Agent' in line or '…' in line
+    summary = screen(view, 80, 12)
+    assert 'High' in summary and 'Max' in summary
+    view.key('enter', 37)
+    detail = ' '.join(screen(view, 32, 37).split())
+    for effort in ('High', 'Max'):
+        assert f'Claude Opus 5.6 · {effort} · Claude Agent' in detail
+    view.key('esc', 37)
+    item['contributors'][0]['name'] = watch['model_label']('openrouter', 'anthropic/claude-opus-5.6', 'max')
+    for width in (44, 32, 29):
+        text = screen(view, width, 20)
+        assert 'OpenRout' in text and 'Claude A' in text
+
+
+def test_session_watch_mixed_waits_keep_worker_and_other_identity(t_mod):
+    item = watch['row']('s', 'demo-1', 'idle', 'Review', 7)
+    worker = ' + Worker result · bbbbbbbb'
+    item.update(totals={'Dependencies': 7000}, counts=Counter(shell=3, wait_task=1),
+                waits=Counter({'PR #32 checks · org/long-project-name-for-checks · aaaaaaa'+worker: 4000,
+                               'Pre-push smoke suite · Studio · 11111111'+worker: 2000,
+                               'Pre-push smoke suite · Studio · 22222222'+worker: 1000}))
+    view = dashboard['View']('session', vars(t_mod), False)
+    view.update([item], time.time())
+    for width in (80, 44, 40, 32, 29):
+        text = screen(view, width, 20)
+        for other, elapsed in [('PR #32', '00:04'), ('11111111', '00:02'), ('22222222', '00:01')]:
+            assert any(other in line and 'bbbbbbbb' in line and line.endswith(elapsed) for line in text.splitlines())
+    view.key('enter', 37)
+    assert 'PR #32 checks · org/long-project-name-for-checks · aaaaaaa' in screen(view, 97, 37)
+
+
+@pytest.mark.parametrize('other_host', ['studio', 'mini'])
+def test_session_watch_parallel_capacity_keeps_both_queued_runs(t_mod, other_host):
     target = dict(status='queued', observed_at=8, scheduler=dict(wait_seconds=7, weight=2))
-    runner = dict(_job_dir=Path, _summary=lambda path: dict(id=path.parent.name, targets=dict(studio=target)))
+    def receipt(path):
+        job = path.parent.name
+        return dict(id=job, targets={'studio' if job.startswith('1') else other_host: target})
+    runner = dict(_job_dir=Path, _summary=receipt)
     item = watch['row']('s', 'demo-1', '', 'Run checks')
     with sqlite3.connect(':memory:') as db:
         db.executescript("""
@@ -217,13 +265,15 @@ def test_session_watch_parallel_capacity_keeps_both_queued_runs(t_mod):
     view.update([item], time.time())
     for width, height in [(97, 37), (80, 24), (44, 20), (32, 20), (32, 12)]:
         text = screen(view, width, height)
-        assert any('11111111' in line and '22222222' in line and '00:07' in line
-                   and (width < 44 or 'Studio' in line) for line in text.splitlines())
+        line = next(line for line in text.splitlines() if '11111111' in line and '22222222' in line)
+        assert '00:07' in line and ('capacity' in line or 'queue' in line.lower() or 'Q: ' in line)
+        if width >= 44:
+            assert 'Studio' in line and other_host.title() in line
     view.key('enter', 37)
     detail = screen(view, 97, 37)
     assert '00:07 · Concurrent waits' in detail
-    for ref in ('11111111', '22222222'):
-        assert f'Runner capacity · Studio · {ref} · 2 slots' in detail
+    for host, ref in [('Studio', '11111111'), (other_host.title(), '22222222')]:
+        assert f'Runner capacity · {host} · {ref} · 2 slots' in detail
 
 
 @pytest.mark.parametrize('first,second,expected', [
@@ -252,6 +302,8 @@ def test_concurrent_work_not_waiting():
     ('nano-128k', 'studio', 'Nano 128K', 'Studio'),
     ('claude-opus-5-6', 'claude-agent', 'Claude Opus 5.6', 'Claude Agent'),
     ('anthropic/claude-opus-5.6', 'openrouter', 'Claude Opus 5.6', 'OpenRouter'),
+    ('claude-opus-5-6', 'anthropic', 'Claude Opus 5.6', 'Anthropic'),
+    ('gemini-4-neon', 'google', 'Gemini 4 Neon', 'Google'),
     ('opus', 'claude-agent', 'Opus', 'Claude Agent'),
     ('local-3-4', 'lab-host', 'Local 3 4', 'lab-host'),
 ])
@@ -297,7 +349,8 @@ def test_turn_breakdown_links_model_tool_and_exclusive_wait(t_mod, worker, host,
         for size in [(80, 24), (44, 20), (32, 12), (120, 12)]:
             assert '00:18' in screen(v, *size)
         compact = 'Worker #1 · '+model_name.removeprefix('Claude ')
-        assert compact+' · '+route in screen(v, 44, 20)
+        worker_line = next(line for line in screen(v, 44, 20).splitlines() if '#1 · ' in line)
+        assert compact in worker_line and route in worker_line and ('Max' in worker_line or '…' in worker_line)
         assert compact.removeprefix('Worker ') in screen(v, 32, 20)
         v.detail = True
         assert 'Review capacity' in screen(v, 97, 37)
