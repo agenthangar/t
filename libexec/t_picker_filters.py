@@ -1,6 +1,7 @@
 """Render and filter a private picker snapshot without session actions."""
 from datetime import datetime
 from contextlib import nullcontext
+from functools import lru_cache
 import fcntl
 import time
 import json
@@ -371,15 +372,16 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
                   hide_merged, sort_enabled, show_legend, status, compact, short,
                   filters_expanded=False, hidden_info=False, attached_results=False, unified=None):
     style = lambda text, role='action': paint(text, role) if color else text
-    controls = resume_controls(mask, filters, width, sort, enabled, color,
-                               hide_merged, sort_enabled, compact, filters_expanded)
-    legend = ([style('LEGEND', 'heading')] + resume_legend(width, short, color,
-              attached=attached_results)) if show_legend else []
-    actions = resume_action_rows(width, compact, color, attached_results)
     views = os.environ.get('T_PICKER_VIEWS')
-    preview_open = views and (Path(views) / 'pan-details').exists()
     session_commands = []
-    if unified is not None:
+    if unified is None:
+        controls = resume_controls(mask, filters, width, sort, enabled, color,
+                                   hide_merged, sort_enabled, compact, filters_expanded)
+        legend = ([style('LEGEND', 'heading')] + resume_legend(width, short, color,
+                  attached=attached_results)) if show_legend else []
+        actions = resume_action_rows(width, compact, color, attached_results)
+        preview_open = views and (Path(views) / 'pan-details').exists()
+    else:
         focused, query, direction = unified[:3]
         marked = unified[3] if len(unified) > 3 else 0
         condensed = compact or int(os.environ.get('T_PICKER_HEADER_HEIGHT') or '24') <= 24
@@ -389,7 +391,6 @@ def resume_header(mask, filters, hidden, columns, width, sort, enabled, color,
         legend = [style('LEGEND', 'heading')] + resume_legend(width, False, color, attached=attached_results, unified=True)
         enter = ('open' if focused[6] != '-' else 'resume') if focused else None
         pr_preview = os.environ.get('T_PICKER_PAN') == '1'
-        views = os.environ.get('T_PICKER_VIEWS')
         preview_open = pr_preview and views and (Path(views) / unified_picker.PR_PREVIEW).exists()
         actions = unified_picker.action_rows(pack, width, compact, color, enter, query, direction,
                                             marked=marked, prs=pr_preview and len(unified_picker.pull_requests(focused)) > 1)
@@ -573,7 +574,7 @@ def pick_value(directory, name, records, current):
 def write_changed(path, text):
     try:
         if path.read_text() == text:
-            return
+            return False
     except FileNotFoundError:
         pass
     if path.name in ('current', 'current-header', 'last-closed-row', 'search-restore', 'open-focus', 'preview-row'):
@@ -581,8 +582,9 @@ def write_changed(path, text):
         with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as staged:
             staged.write(text)
         os.replace(staged.name, path)
-        return
-    path.write_text(text)
+    else:
+        path.write_text(text)
+    return True
 
 
 def period_rows(directory, snapshot, initial, action):
@@ -599,27 +601,34 @@ def period_rows(directory, snapshot, initial, action):
     return [row for row in snapshot if unified_picker.within_period(row, cutoff)]
 
 
-def focus_header(directory, facet, width):
-    """Update focused actions from the last complete frame without filtering rows."""
+@lru_cache(maxsize=1)
+def _focus_context(path, generation):
+    """Decode the row index once per projection in the resident relay."""
+    return json.loads(path.read_text())
+
+
+def focus_header(directory, facet, width, *, query=None):
+    """Return whether shortcuts changed, or None for a superseded frame."""
     try:
-        context = json.loads((directory / 'open-header-context').read_text())
+        path = directory / 'open-header-context'
+        context = _focus_context(path, path.stat().st_mtime_ns)
         if context['size'] != [width, os.environ.get('T_PICKER_HEADER_HEIGHT', '')]:
-            return False
+            return None
         key = json.dumps(unified_picker.identity(facet))
         direction, position = context['rows'][key]
         args = context['args']
         query_file = directory / 'pan-query'
-        query = query_file.read_text() if query_file.exists() else ''
+        if query is None:
+            query = query_file.read_text() if query_file.exists() else ''
         if args[-1][1] != query:
-            return False
-        args[-1][:4] = [facet.split('\t'), query, direction, len(unified_picker.marked_keys(directory))]
-        value = header(*args)
+            return None
+        focused = [facet.split('\t'), query, direction, len(unified_picker.marked_keys(directory))]
+        value = header(*args[:-1], focused + args[-1][4:])
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
-        return False
+        return None
     write_changed(directory / 'open-focus', key)
     write_changed(directory / 'open-position', str(position))
-    write_changed(directory / 'current-header', value)
-    return True
+    return write_changed(directory / 'current-header', value)
 
 
 def render(directory, profile, action, width, columns='', facet=None, identity=()):
@@ -666,7 +675,7 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
     if os.environ.get('T_PICKER_PAN') == '1' and (directory / 'pan-size').exists():
         height, width = map(int, (directory / 'pan-size').read_text().split())
         os.environ['T_PICKER_HEADER_HEIGHT'] = str(height)
-    if unified and action == 'focus' and facet and focus_header(directory, facet, width):
+    if unified and action == 'focus' and facet and focus_header(directory, facet, width) is not None:
         return
     if unified and action in ('mark', 'unmark'):
         if facet:

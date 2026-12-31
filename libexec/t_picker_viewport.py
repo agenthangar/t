@@ -22,6 +22,7 @@ import threading
 from t_session_details import display_width
 
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+VERTICAL_KEYS = (b'\x1b[A', b'\x1b[B', b'\x1bOA', b'\x1bOB')
 HORIZONTAL_KEYS = {b'\x1b[C': 'expand', b'\x1b[D': 'collapse', b'\x1bOC': 'expand', b'\x1bOD': 'collapse',
                    b'\x1b[1;3C': 'right', b'\x1b[1;3D': 'left', b'\x1bf': 'right', b'\x1bb': 'left'}
 
@@ -184,7 +185,7 @@ class Mouse:
                 events.append((-1 if code in (64, 66) else 1)
                               if code in (64, 65, 66, 67) and table(x, y) else raw)
                 continue
-            if self.pending in HORIZONTAL_KEYS:
+            if self.pending in HORIZONTAL_KEYS or self.pending in VERTICAL_KEYS:
                 events.append(self.pending); self.pending = b''; continue
             if self.pending in (b'\x1b', b'\x1b[', b'\x1b[2', b'\x1b[20', b'\x1b[200', b'\x1b[201') or any(
                     key.startswith(self.pending) for key in HORIZONTAL_KEYS):
@@ -493,7 +494,7 @@ def model_relay(command):  # pragma: no cover - isolated real-PTY lifecycle matr
 def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tests
     """Give fzf its own controlling tty, keeping row stdin and result stdout intact."""
     from t_picker_close import Picker, identity
-    from t_picker_filters import render, write_changed
+    from t_picker_filters import focus_header, render, write_changed
     if os.environ.get('T_MODEL_LIBRARY'):
         return model_relay(command)
     unified = os.environ.get('T_PICKER_UNIFIED') == '1'
@@ -505,6 +506,7 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
     master, slave = os.openpty()
     directory = Path(os.environ['T_PICKER_VIEWS'])
     search_restore = directory / 'search-restore'
+    publishing = directory / 'observed' / 'base'
     def geometry():
         size = os.get_terminal_size(terminal)
         return size.lines, size.columns
@@ -560,11 +562,39 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
             count = os.write(fd, data)
             data = data[count:]
     last_paint = None
+    shortcuts_pending = False
     def paint(data):
-        nonlocal last_paint
+        nonlocal last_paint, shortcuts_pending
         write_all(terminal, data)
         if unified:
             last_paint = time.monotonic()
+            shortcuts_pending = True
+
+    def refresh_shortcuts():
+        # Read only fzf's current item, after forwarding its paint. A burst of
+        # movement can skip intermediate headers, never intermediate keypresses.
+        # Don't wait behind a reload or publish a row from an older projection.
+        context = directory / 'open-header-context'
+        try:
+            generation = context.stat().st_mtime_ns
+            os.environ['FZF_PORT'] = (directory / 'pan-port').read_text().strip()
+            picker = Picker(1)
+            picker.deadline = time.monotonic() + .025
+            state = picker.request()
+            if state['reading'] or not state.get('current'):
+                return
+            with (directory / 'render.lock').open('a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if generation != context.stat().st_mtime_ns or publishing.exists():
+                    return
+                changed = focus_header(directory, state['current']['text'],
+                                       int(os.environ['T_PICKER_HEADER_WIDTH']), query=state['query'])
+            if changed:
+                picker.request('transform-header(cat "$T_PICKER_CURRENT_HEADER")')
+        except (OSError, ValueError, KeyError):
+            # A busy or disappearing picker may not answer. Its next paint
+            # will supply a fresh focus; never move the cursor from here.
+            pass
 
     def lost_marks():
         # A late native search result can clear the visible selection *after*
@@ -637,7 +667,7 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                     and [plain(item['text']) for item in state['matches']] == expected):
                 # The observer restores focus after publishing. Queue navigation
                 # and mark changes until that position has been applied.
-                if unified and (directory / 'observed' / 'base').exists():
+                if unified and publishing.exists():
                     time.sleep(.005)
                     continue
                 restoring = unified and search_restore.exists()
@@ -677,7 +707,7 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                         if 1 <= target <= len(expected):
                             wait_for_focus(picker, state['query'], expected, target)
                         continue
-                if unified and state['query'] and 0 <= state['position'] < len(state['matches']):
+                if unified and 0 <= state['position'] < len(state['matches']):
                     # A reload can reuse a row number without a focus callback.
                     # Anchor the next edit to the actual highlighted session.
                     row = state['matches'][state['position']]['text']
@@ -718,9 +748,11 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
         picker.request('transform-header(cat "$T_PICKER_CURRENT_HEADER")+' + preview_action)
         preview_visible = show
     def update(direction=0, operation='current'):
-        nonlocal finishing, previous_query
+        nonlocal finishing, previous_query, last_input_kind
         if not (directory / 'pan-port').exists():
             return
+        # Expansion, resize and search can enqueue a final pos() in fzf.
+        last_input_kind = 'edit'
         stopped = threading.Event()
         reader = threading.Thread(target=drain, args=(stopped,))
         reader.start()
@@ -881,6 +913,7 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
         if os.environ.get('T_PICKER_NEW_SESSION') == '1':
             exit_keys += (b'\x0e',)
         last_mark_reload = None
+        last_input_kind = None
         last_input = time.monotonic()
         child_size = (original_height, original_width)
         while process.poll() is None:
@@ -912,7 +945,12 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                         update()
                     repaint_pending = False
             readers = [master] if finishing else [terminal, master]
-            ready, writable, _ = select.select(readers, [master] if to_child else [], [], .04)
+            shortcuts = (shortcuts_pending and not finishing and not pasted
+                         and not pending_close.exists() and not publishing.exists())
+            ready, writable, _ = select.select(readers, [master] if to_child else [], [], .008 if shortcuts else .04)
+            if shortcuts and not ready and not writable:
+                shortcuts_pending = False
+                refresh_shortcuts()
             if writable:
                 written = os.write(master, to_child)
                 del to_child[:written]
@@ -957,11 +995,20 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                         if unified and not pasted and event == b'\x0b' and os.environ.get('T_PICKER_KILL_CALLBACK'):
                             if (directory / 'current').stat().st_size:
                                 if not barrier(): break
+                                last_input_kind = 'edit'
                                 pending_close.touch()
                                 to_child.extend(event)
                             continue
                         if pending_close.exists():
                             to_child.extend(event)
+                            continue
+                        if unified and not pasted and event in VERTICAL_KEYS:
+                            # A search, filter or observer can still be replacing
+                            # the list. Settle it once, then let fzf handle repeats.
+                            if last_input_kind == 'edit' or publishing.exists() or search_restore.exists():
+                                if not barrier(): break
+                            to_child.extend(event)
+                            last_input_kind = 'arrow'
                             continue
                         if unified and not pasted and event in (b'\x16', b'\x1f'):
                             update(operation='details' if event == b'\x1f' else 'pull-requests')
@@ -973,10 +1020,13 @@ def relay(command):  # pragma: no cover - isolated real-PTY lifecycle matrix tes
                             else:
                                 update(operation=operation)
                             continue
+                        # Anchor even a printable search to the actual last
+                        # highlight if typing overtook the shortcut repaint.
                         if (not pasted and event and not event.startswith((b'\x1b[<', b'\x1b[M'))
                                 and event not in (b'\x03', b'\x1a')
-                                and any(c < 32 or c == 127 for c in event)):
+                                and (last_input_kind == 'arrow' or any(c < 32 or c == 127 for c in event))):
                             if not barrier(): break
+                        last_input_kind = 'edit'
                         if unified and not pasted and event == b'\x02' and os.environ.get('T_PICKER_RESUME_LAST') == '1':
                             to_child.extend(event)
                             if not barrier(check_rows=False): break
