@@ -13994,7 +13994,7 @@
       "confirmation": "none", "tests": ["tests/test_dashboard.py::test_watch_commands", "tests/test_dashboard.py::test_turn_breakdown_links_model_tool_and_exclusive_wait", "tests/test_dashboard.py::test_session_wait_meters_explain_named_waits"],
       "modes": {
         "default": {"argv": ["session","watch"], "patterns": ["detail"], "read_only": true, "terminal": true, "tests": ["tests/test_dashboard.py::test_watch_commands"], "layout": "inherit"},
-        "redirected": {"argv": ["session","watch"], "patterns": ["detail"], "read_only": true, "terminal": false, "tests": ["tests/test_dashboard.py::test_watch_commands"], "layout": "plain"}
+        "redirected": {"argv": ["session","watch"], "patterns": ["detail"], "read_only": true, "terminal": false, "tests": ["tests/test_dashboard.py::test_watch_commands", "tests/test_dashboard.py::test_session_watch_distinguishes_routes_and_concurrent_waits"], "layout": "plain"}
       }, "layout": "mixed"
     },
     "runners watch": {

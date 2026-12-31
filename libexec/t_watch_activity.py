@@ -196,7 +196,7 @@ def admitted_model(previous, rows):
 
 def model_name(value):
     # Claude Code uses dashes for the version, sometimes followed by a build date.
-    value = re.sub(r'^(claude-(?:opus|sonnet|haiku|fable)-\d+)-(\d{1,2})(?=-|$)', r'\1.\2', clean(value))
+    value = re.sub(r'^(claude-(?:opus|sonnet|haiku|fable)-\d+)-(\d{1,2})(?=-|\[|$)', r'\1.\2', clean(value))
     name = ' '.join(part.upper() if part[:1].isdigit() else part.capitalize()
                     for part in value.split('-'))
     return name.replace('Gpt ', 'GPT-')

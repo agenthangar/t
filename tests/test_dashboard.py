@@ -1,3 +1,4 @@
+from collections import Counter
 from pathlib import Path
 import os
 import plistlib
@@ -122,17 +123,50 @@ def test_session_wait_meters_explain_named_waits(t_mod, tmp_path, monkeypatch, c
     view = dashboard['View']('session', api, False)
     view.update(dashboard['snapshot'](None, args, api, {})[0], time.time())
     view.key('enter', 37)
-    for width in (80, 32):
+    for width in (80, 32, 29):
         detail = screen(view, width, 37)
         assert 'Wait 00:09' in detail and 'Worker result · aaaaaaaa' in ' '.join(detail.split())
         for name, elapsed in [('Result wait', '00:03'), ('Capacity wait', '00:02'), ('User input', '00:04')]:
-            assert any(line.strip().startswith(name) and line.endswith(elapsed) for line in detail.splitlines())
+            assert any(line.strip().startswith(name+' ') and line.endswith(elapsed) for line in detail.splitlines())
     with sqlite3.connect(tmp_path / 'opencode/opencode.db') as db:
         db.execute('UPDATE session_v2 SET time_idle=NULL')
         db.execute("""UPDATE session_part SET data='{"name":"question","time":{"ran":8000},"state":{"status":"running"}}'
                       WHERE time_created=8000""")
     assert dashboard['run'](None, args, api) == 0
     assert 'demo-1 · User input' in capsys.readouterr().out
+
+
+def test_session_watch_distinguishes_routes_and_concurrent_waits(t_mod, monkeypatch, capsys):
+    item = watch['row']('s', 'demo-1', 'idle', 'Verify packaging', 30)
+    item.update(totals={'Inference': 22000, 'Dependencies': 8000}, contributors=[],
+                waits=Counter({'Worker result · 1234abcd + Worker result · 8765dcba': 5000,
+                               'Worker result · 11111111': 1000, 'Worker result · 22222222': 1000,
+                               'Worker result · 33333333': 1000}))
+    for role, provider, model, ms in [('Lead', 'openrouter', 'anthropic/claude-opus-5.6', 10000),
+                                     ('Worker', 'claude-agent', 'claude-opus-5-6', 12000)]:
+        item['contributors'].append(dict(role=role, owner='PRIVATE '+role, task='PRIVATE task',
+                                         name=watch['model_label'](provider, model, 'max'),
+                                         input=100, output=8, replies=1, ms=ms))
+    view = dashboard['View']('session', vars(t_mod), False)
+    view.update([item], time.time())
+    assert 'INFERENCE · 1 model' in screen(view)
+    for width, height in [(120, 12), (44, 20), (40, 20), (32, 12), (32, 20)]:
+        text = screen(view, width, height)
+        if width >= 40:
+            assert 'Claude Agent' in text and 'OpenRouter' in text
+        elif height == 12:
+            assert 'Opus 5.6 +1 more' in text
+        else:
+            assert 'Worker #1 · Opus 5.6…' in text
+        assert any('1234abcd' in line and '8765dcba' in line and '00:05' in line for line in text.splitlines())
+    item['contributors'].append(dict(item['contributors'][1], owner='PRIVATE 2',
+                                     name=watch['model_label']('claude-agent', 'claude-opus-5-6[1m]', 'high')))
+    monkeypatch.setitem(dashboard['run'].__globals__, 'snapshot', lambda *_: ([item], None))
+    assert dashboard['run'](None, SimpleNamespace(dashboard='session'), vars(t_mod)) == 0
+    plain = capsys.readouterr().out
+    assert 'Claude Opus 5.6[1M] · High · Claude Agent' in plain
+    assert 'Worker #2' in plain and '33333333' in plain and 'Concurrent waits' in plain
+    assert 'more in details' not in plain and 'PRIVATE' not in plain
 
 
 def test_concurrent_work_not_waiting():
@@ -192,7 +226,7 @@ def test_turn_breakdown_links_model_tool_and_exclusive_wait(t_mod, worker, host,
             assert '00:18' in screen(v, *size)
         compact = 'Worker #1 · '+model_name.removeprefix('Claude ')
         assert compact+' · '+route in screen(v, 44, 20)
-        assert compact in screen(v, 32, 20)
+        assert compact.removeprefix('Worker ') in screen(v, 32, 20)
         v.detail = True
         assert 'Review capacity' in screen(v, 97, 37)
         assert label in ' '.join(screen(v, 32, 37).split())
