@@ -422,6 +422,21 @@ def picker(t_mod):
             _t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
             : > "$HOME/selected"
             ''')
+                if separate_window:
+                    prefix += r'''
+            _dev_session_rows() { :; }
+            _t_resume_history_candidates() {
+              local slot opened=$(wc -l < "$HOME/selected")
+              for slot in $((opened + 1)) $((opened + 2)); do
+                printf '%s\tapi\t%s\tsaved-%s\t%s/tree-%s\tNov 27 12:00\tTask %s\tlocal\tcodex\n' \
+                  "$((EPOCHSECONDS - slot))" "$slot" "$slot" "$HOME" "$slot" "$slot"
+              done
+            }
+            _t_resume_history_launch() {
+              printf 'dev-api-%s\t%s\t$%s:%%%s\n' "$6" "$7" "$6" "$6"
+            }
+            _dev_open_window() { print -r -- "WINDOW $*" >> "$HOME/selected"; }
+            '''
                 if profile in ('public-unified-facets', 'public-unified-pr-details'):
                     env['T_PICKER_FACET_FIXTURE' if profile.endswith('-facets') else 'T_PICKER_PR_DETAILS_FIXTURE'] = '1'
                     prefix += r'''
@@ -2379,6 +2394,25 @@ def test_public_open_first_filter_updates_header_and_preserves_live_details(pick
     frame = wait('Ctrl-T Attached', focused='Fix token refresh')
     assert 'Repository: api' in frame
     assert finish('Escape', status=130) == []
+
+
+@pytest.mark.fzf_compat
+@pytest.mark.parametrize('width,height', [(120, 36), (80, 23)])
+def test_open_repeats_batches_with_fresh_unmarked_results(picker, width, height):
+    start, wait, keys, finish = picker
+    start(profile='public-unified-open', mode='resume', width=width, height=height, separate_window=True)
+    for first in (1, 3):
+        wait('open api>', focused=f'Task {first}', absent=('1 marked', '2 marked'))
+        keys('Tab')
+        wait('1 marked', focused=f'Task {first + 1}')
+        keys('Tab')
+        wait('2 marked')
+        keys('Enter')
+    wait('open api>', focused='Task 5', absent=('1 marked', '2 marked'))
+    windows = finish('Escape')
+    assert len(windows) == 4
+    for slot, command in enumerate(windows, start=1):
+        assert command.startswith('WINDOW ') and f'_t_history_attach api-{slot} saved-{slot} ' in command
 
 
 @pytest.mark.fzf_compat

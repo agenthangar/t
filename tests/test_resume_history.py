@@ -185,6 +185,40 @@ def test_unified_saved_picks_use_separate_windows_with_exact_receipts(zsh, count
     assert ('Attach with:' in result.stdout) == fail_first
 
 
+def test_numbered_open_saved_fallback_opens_every_pick_in_a_new_window(zsh, tmp_path):
+    (zsh.home / 'code/api').mkdir(parents=True)
+    fzf = tmp_path / 'stubbin/fzf'
+    fzf.write_text('#!/bin/sh\nexit 1\n')
+    fzf.chmod(0o755)
+    setup = shell_candidates([history_row('one'), history_row('two'), history_row('other', slot='4')]) + '''
+      REMOTE_HOSTS[mini]=mini.invalid
+      _dev_remote_resolve() { return 3; }
+      _dev_rows_all() { :; }
+      _t_fzf_filtered() {
+        [[ $_T_OPEN_SAVED_ONLY == 1 && $2 != *other* ]] || return 48
+        print -u2 PICKER
+        [[ ! -f $HOME/picked ]] || return 130
+        touch "$HOME/picked"
+        print -r -- "$1"
+      }
+      _t_resume_history_launch() { [[ $2 == one ]] && _t_sample_receipt 98 || _t_sample_receipt 99; }
+      _t_resume_history_registered() { return 0; }
+      _t_history_attach() { print -u2 'unexpected inline attach'; return 47; }
+      _dev_open_tab() { print -u2 'unexpected tab'; return 47; }
+      _dev_open_window() { print -r -- "WINDOW $*"; }
+    '''
+    result = zsh(setup + 't open api 3', _tty=True)
+    assert result.returncode == 0, result.stdout
+    lines = result.stdout.splitlines()
+    assert lines.count('PICKER') == 2 and 'unexpected' not in result.stdout
+    windows = [line for line in lines if line.startswith('WINDOW ')]
+    assert len(windows) == 2
+    assert any('_t_history_attach api-98 one /sample/api-98 codex' in line for line in windows)
+    assert any('_t_history_attach api-99 two /sample/api-99 codex' in line for line in windows)
+    events = [line.split()[0] for line in lines if line.startswith(('PICKER', 'WINDOW '))]
+    assert events == ['PICKER', 'WINDOW', 'WINDOW', 'PICKER']
+
+
 @pytest.mark.parametrize('failure_at,code', [('a', 1), ('b', 1), ('b', 130)])
 def test_parallel_batch_failure_reports_attempts_and_keeps_ready_hints(zsh, failure_at, code):
     setup = shell_candidates([history_row('a'), history_row('b'), history_row('c', agent='claude')]) + f'''

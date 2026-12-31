@@ -3042,7 +3042,7 @@ _t_dev() {
         local -x T_REMOTE_QUERY_LOCAL=${T_REMOTE_QUERY_LOCAL:-0}
         [[ -z $local_only ]] || T_REMOTE_QUERY_LOCAL=1
         _T_OPEN_FAILED_REPO=
-        _T_UNIFIED_REQUEST=1 _t_resume "$repo" "$slot" --cli
+        _T_UNIFIED_REQUEST=1 _t_open_picker_loop _t_resume "$repo" "$slot" --cli
         return $?
       elif (( saved_rc != 3 )); then
         _T_OPEN_FAILED_REPO=
@@ -3073,7 +3073,7 @@ _t_dev() {
               ${T_MCP_DETACHED:-0} != 1 && -t 0 && -t 1 && -t 2 ]] &&
            _dev_worktree_enabled "$repo" && command -v fzf >/dev/null 2>&1; then
           resolve_rc=0
-          _T_OPEN_SAVED_ONLY=1 _t_resume "$repo" "$slot" --cli || resolve_rc=$?
+          _T_OPEN_SAVED_ONLY=1 _t_open_picker_loop _t_resume "$repo" "$slot" --cli || resolve_rc=$?
           # Resume already handled selection and recovery. A failed or canceled
           # selection must never fall through to the open repair or fresh launch.
           _T_OPEN_FAILED_REPO=
