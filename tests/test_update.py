@@ -30,6 +30,42 @@ def discovery_retirements(t_mod, monkeypatch):
     return calls
 
 
+def test_runtime_report_quiet_session_skips_and_preserved_edits(t_mod, capsys):
+    rows = [dict(component=component, status='deferred', reason_code=code,
+                 server='/tmp/tmux-test', target=str(i), reason='skipped', next_action='attach normally')
+            for component, code in [('terminalhooks', 'unverified-owner'), ('terminalhooks', 'pinned-source'),
+                                    ('terminalobserver', 'waiting-for-attachment')]
+            for i in range(4)]
+    t_mod._t_runtime_report({'results': rows})
+    assert capsys.readouterr() == ('', '')
+
+    edited = dict(component='cacheclient', status='deferred', target=t_mod.HOME + '/work/slot',
+                  reason='cache helper has local edits', next_action='review the cache helper and retry t update')
+    t_mod._t_runtime_report({'results': [*rows, edited, edited]})
+    assert capsys.readouterr() == ('', 't update: kept local edits to ~/work/slot/libexec/t_session_cache.py\n')
+
+
+def test_runtime_report_keeps_actionable_problems_among_skips(t_mod, capsys):
+    hook = dict(component='terminalhooks', session='dev-test-1', status='deferred',
+                reason_code='unverified-owner', reason='owner not ready')
+    t_mod._t_runtime_report({'results': [
+        hook,
+        dict(hook, reason_code='user-hook-conflict', reason='custom hook', next_action='move it'),
+        dict(hook, status='failed', reason='refresh failed', next_action='retry t update'),
+        dict(component='terminalobserver', status='deferred', reason_code='pending-detach',
+             reason='saved event', next_action='attach from a new terminal'),
+        dict(component='recoverywatcher', status='restart-required', reason='legacy watcher'),
+        dict(component='cacheclient', status='deferred', target='/work/other', reason='unrecognized cache client'),
+    ]})
+    out, err = capsys.readouterr()
+    assert not out and 'owner not ready' not in err
+    assert 'dev-test-1 terminalhooks: custom hook; move it' in err
+    assert 'dev-test-1 terminalhooks: refresh failed; retry t update' in err
+    assert 'saved event; attach from a new terminal' in err
+    assert 'restart-required recoverywatcher' in err and 'legacy watcher' in err
+    assert '/work/other cacheclient: unrecognized cache client' in err
+
+
 @pytest.mark.parametrize('tty,environment,dim', [
     (True, {}, True), (False, {}, False), (True, {'NO_COLOR': ''}, False),
     (True, {'TERM': 'dumb'}, False), (True, {'CLICOLOR': '0'}, False),
