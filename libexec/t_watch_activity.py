@@ -555,6 +555,7 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, pro
     start, idle, name = current
     if turn is None:
         turn = {}
+    db.create_function('prompt_copy', 2, inference['prompt_copy'])
     title_text = inference['native_title'](db, sid, name, prompts)
     if name:
         turn['work'] = title_text or 'Untitled session'
@@ -783,6 +784,7 @@ def run_title(job):
             db.set_progress_handler(lambda: time.monotonic() > until, 1000)
             at = job['created_at']*1000
             db.create_function('runner_wait', 3, runner_wait)
+            db.create_function('prompt_copy', 2, inference['prompt_copy'])
             rows = db.execute("""SELECT id,title FROM session_v2 WHERE id IN (
                 SELECT session_id FROM session_part WHERE session_id IN (
                     SELECT id FROM session_v2 WHERE directory=?)
@@ -913,6 +915,7 @@ def job_evidence(runner, job, cache):
             or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', job.host)):
         return '', ''
     directory = runner['state_path']() / 'jobs' / job.id
+
     # The controller can replace the receipt or prune its retained output
     # without changing the target's completion timestamp.
     def revision(path):

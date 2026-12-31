@@ -170,10 +170,10 @@ def native_title(db, sid, name, prompts=()):
     title = clean(name)
     if not title or title == 'New session' or any(prompt_copy(title, p) for p in prompts):
         return ''
-    first = db.execute("""SELECT substr(json_extract(data,'$.text'),1,1024)
+    first = db.execute("""SELECT prompt_copy(?, substr(json_extract(data,'$.text'),1,1024))
                           FROM session_message WHERE session_id=? AND type='user'
-                          ORDER BY seq LIMIT 3""", (sid,))
-    return '' if any(prompt_copy(title, row[0]) for row in first) else title
+                          ORDER BY seq LIMIT 3""", (title, sid))
+    return '' if any(row[0] for row in first) else title
 
 
 def source_name(value):
@@ -283,6 +283,7 @@ def tasks(path, providers, now):
         until = time.monotonic() + .25
         db.set_progress_handler(lambda: time.monotonic() > until, 1000)
         db.row_factory = sqlite3.Row
+        db.create_function('prompt_copy', 2, prompt_copy)
         operation = activity_query(db, 'p.')
         columns = {r[1] for r in db.execute('PRAGMA table_info(session_v2)')}
         parent = 'parent_id' if 'parent_id' in columns else 'NULL'

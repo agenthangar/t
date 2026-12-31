@@ -211,7 +211,7 @@ class View:
             if w >= 34:
                 fields.append(('QUEUE', 5))
         else:
-            fields = [('SESSION', min(14, w//4)), ('TASK', 0), ('STATE', 13 if w >= 46 else 9)]
+            fields = [('SESSION', min(14, w//4)), ('TASK', 0), ('STATE', 13 if w >= 46 else 10)]
             if w >= 37:
                 fields.append(('TURN', 7))
         flexible = w-sum(n for _, n in fields)
@@ -621,6 +621,8 @@ class View:
                 yield self.pair(stage+j.label, 'Total '+clock(self.as_of()-j.created), w, 'bold')
                 yield self.paint('hint', self.clip(f'{j.id[:8]} · {j.state.capitalize()}', w))
             else:
+                if j.scope and self.width(label)+self.width(j.scope)+17 <= w:
+                    label += ' · '+j.scope
                 yield self.pair(label, 'Total '+clock(self.as_of()-j.created), w, 'bold')
         yield ''
         if room < 9 and r.get('recent'):
@@ -688,7 +690,10 @@ class View:
                 result = ' · '.join(filter(None, (j.state.replace('_', ' ').capitalize(), result)))
             times = clock(j.execute) + (' · '+clock(j.total) if wide else '')
             if height == 1:
-                yield mark + self.pair(j.id[:8]+' · '+j.label, times, w-2)
+                line = j.id[:8]+' · '+j.label
+                if result and self.width(line+' · '+result)+len(times)+4 <= w:
+                    line += ' · '+result
+                yield mark + self.pair(line, times, w-2)
                 continue
             primary = j.label
             if not wide:
@@ -752,10 +757,11 @@ class View:
             visible = groups
             if len(groups) > 2 and not detail:
                 ordered = sorted(groups, key=lambda g: (g['owner'] != r.get('inference_owner'),
-                                                         g['name'] != r.get('source'), -(g['ms'] or 0)))
+                                                        g['name'] != r.get('source'), -(g['ms'] or 0)))
                 first = next((g for g in ordered if g['role'] == 'Lead'), ordered[0])
-                second = next((g for g in ordered if g['role'] == 'Worker' and g is not first),
-                              next(g for g in ordered if g is not first))
+                second = min((g for g in ordered if g is not first),
+                             key=lambda g: (g['owner'] != r.get('inference_owner') or g['owner'] == first['owner'],
+                                            g['name'] == first['name'], g['role'] != 'Worker'))
                 visible = [first, second]
             for g in visible:
                 fmt = activity['number'] if detail else compact
@@ -798,7 +804,10 @@ class View:
                 yield self.paint('bold', self.clip(tools, w))
             if (detail or not short) and r.get('shells'):
                 groups = ' · '.join(f'{n} {key}' for key, n in r['shells'].most_common())
-                yield self.paint('hint', self.clip('Shell: '+groups, w))
+                if detail:
+                    yield from self.wrapped('Shell: '+groups, w)
+                else:
+                    yield self.paint('hint', self.clip('Shell: '+groups, w))
 
     def wait_lines(self, r, w, *, detail=False):
         heading = 'WAITS LAST TURN' if r['state'] == 'idle' else 'WAITS THIS TURN'

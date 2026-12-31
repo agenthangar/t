@@ -2083,8 +2083,10 @@ session on the named model. Without a matching session, **Server in** and
 context window. Enter shows its input, cache and output token counts. It is
 not a progress estimate. **Last reply** is the output speed for that reply;
 **Model rate** is a change in the server's output counter between samples.
-Decode calls are server activity, not tokens. A provider and model match is
-an observation, not proof of ownership.
+Decode calls are server activity, not tokens. **Inferred match** means one
+recent session matches the provider, profile and request activity. **Possible
+match** shows a candidate's last operation separately from the server's
+counters. Neither proves that the session owns the request.
 
 **Recent activity** covers the selected Mac, including work on other profiles.
 Each row names a session, its task and the latest observed action. The overview
@@ -2115,7 +2117,8 @@ produce multiple cases. Job status comes from the receipt, even if an earlier
 batch passed. Counts are omitted for missing, truncated or oversized logs.
 A checkout name alone does not identify a session. A session title requires
 a matching run ID in that session's runner submission result.
-After 45 seconds without an update, an outstanding job
+**Updated** is the receipt timestamp. **Finished** requires a recorded
+completion time. After 45 seconds without an update, an outstanding job
 shows its last reported state and age until the job's time budget expires.
 An unobserved host may still be running.
 
