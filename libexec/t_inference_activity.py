@@ -81,7 +81,9 @@ if sys.argv[1] == 'runner':
         try:
             with path.open('rb') as stream:
                 try:
-                    fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    # Queued tickets hold exclusive locks; running supervisors
+                    # share theirs with the command guard. Both are live.
+                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     if stream.read(1):
                         used += int(path.stem.split('-')[1])

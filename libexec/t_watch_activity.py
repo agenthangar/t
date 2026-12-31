@@ -657,6 +657,25 @@ def receipts(runner, cache):
     return sorted(jobs, key=lambda e: -e.observed)
 
 
+def runner_focus(item, job, now):
+    """Keep the job headline, times and scheduler facts on the same receipt."""
+    active = job in item['jobs']
+    stage = RUNNER_WAITS.get(job.state, job.state.replace('_', ' ').capitalize())
+    work = ('' if active else 'Last report: ') + f"{job.id[:8]} · {stage} · {job.label}"
+    facts = []
+    if active:
+        facts.append(('Job age', duration(now-job.created)))
+    q = job.scheduler
+    if job.state != 'upload_wait' and q.get('wait_seconds') is not None:
+        facts.append(('Queue wait', duration(q['wait_seconds'])))
+    if q.get('weight'):
+        position = f" · #{q['position']}" if q.get('position') else ''
+        facts.append(('Scheduler', f"Weight {q['weight']}{position}"))
+    if job.execute is not None:
+        facts.append(('Execution', duration(job.execute)))
+    return dict(item, work=work, job_facts=facts)
+
+
 def runners(cfg, args, api, cache):
     runner, workflow = api['_runners'](), api['_workflow']()
     repo = api['_runner_scope'](cfg, api['_infer_repo'](cfg))
@@ -703,24 +722,17 @@ def runners(cfg, args, api, cache):
         elif unconfirmed:
             status = 'unconfirmed'
         focus = (active or unconfirmed or recent or [None])[0]
-        work = 'No recent jobs'
-        if focus:
-            stage = RUNNER_WAITS.get(focus.state, focus.state.replace('_', ' ').capitalize())
-            work = ('' if active else 'Last report: ') + f"{focus.id[:8]} · {stage} · {focus.label}"
         title = {'studio': 'Studio', 'mini': 'Mini', 'ec2': 'EC2', 'local': 'Local'}.get(name, name)
         if not spec and name in configured:
             alias = next((k for k, v in cfg.hosts.items() if origin == ('ssh', v)), None)
             title = f'{name} · {alias}' if alias else f"{name} · prior {previous.index((name, origin))+1}"
-        item = row((name, origin), title, status, work)
-        if active:
-            item['facts'].append(('Job age', duration(now-focus.created)))
-        if focus and focus.state != 'upload_wait' and focus.scheduler.get('wait_seconds') is not None:
-            item['facts'].append(('Queue wait', duration(focus.scheduler['wait_seconds'])))
+        item = row((name, origin), title, status, 'No recent jobs')
         if origin[0] == 'placement':
-            item['placement_job'] = focus.id
+            item['placement_job'] = focus
         else:
             item['facts'].append(('Host state', status.capitalize()))
-        item.update(sample=sample, jobs=active, unconfirmed=unconfirmed,
+        # A pinned receipt may finish outside the five most recent results.
+        item.update(sample=sample, jobs=active, unconfirmed=unconfirmed, receipts=recent,
                     queued=sample.get('queued', reported_queue or None),
                     recent=[j for j in recent if j.state in runner['TERMINAL']][:5])
         if sample:
@@ -729,12 +741,6 @@ def runners(cfg, args, api, cache):
             resources(item, sample)
         elif spec:
             item['facts'].append(('Capacity', 'No current sample'))
-        if focus and focus.scheduler.get('weight'):
-            q = focus.scheduler
-            position = f" · #{q['position']}" if q.get('position') else ''
-            item['facts'].append(('Scheduler', f"Weight {q['weight']}{position}"))
-        if focus and focus.execute is not None:
-            item['facts'].append(('Execution', duration(focus.execute)))
         for job in active + unconfirmed + item['recent']:
             state = job.state.replace('_', ' ')
             if job in unconfirmed:
@@ -747,4 +753,4 @@ def runners(cfg, args, api, cache):
             if state not in runner['TERMINAL'] and now-job.observed > 45:
                 state = 'last seen ' + state
             item['events'].append((job.observed, f'{job.id[:8]} · {job.label} · {state}'))
-        yield item
+        yield runner_focus(item, focus, now) if focus else item

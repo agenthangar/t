@@ -300,6 +300,30 @@ def test_runner_receipts_match_destination_and_keep_host_queue(t_mod, monkeypatc
     assert '1 matching' in str(current['facts'])
 
 
+def test_probe_counts_active_weight_and_waiters_but_not_abandoned_tickets(tmp_path, monkeypatch):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.syspath_prepend(str(ROOT))
+    admission = runpy.run_path(str(ROOT / 't_runner_host.py'))['Admission']
+    root = tmp_path / '.local/share/t/runners'
+    running = admission(root, 4, 3, tmp_path, 'a', 'a'*36)
+    waiting = admission(root, 4, 2, tmp_path, 'b', 'b'*36)
+    try:
+        assert running.scan()['used'] == 3
+        assert waiting.scan()['position'] == 1
+        abandoned = running.queue / '00000000000000000003-1.ticket'
+        abandoned.write_bytes(b'1')
+        sample = activity['memory'](None, 'runner')
+        assert (sample['used'], sample['capacity'], sample['queued']) == (3, 4, 1)
+        assert abandoned.exists() and waiting.ticket.stat().st_size == 0
+        running.close()
+        assert waiting.scan()['position'] == 0
+        sample = activity['memory'](None, 'runner')
+        assert (sample['used'], sample['queued']) == (2, 0)
+    finally:
+        running.close()
+        waiting.close()
+
+
 @pytest.mark.parametrize('automatic', [True, False])
 def test_snapshot_before_placement_is_distinct_from_fanout(tmp_path, monkeypatch, automatic):
     runner = runpy.run_path(str(ROOT / 't_runners.py'))
@@ -372,6 +396,39 @@ def test_placement_is_one_wait_then_one_assigned_pool(t_mod, monkeypatch, tmp_pa
     job['targets']['ec2'].update(config='former')
     rows = refresh()
     assert not rows[2]['jobs'] and 'prior' in rows[-1]['name']
+
+
+def test_open_placement_details_follow_original_run_among_newer_jobs(t_mod, monkeypatch):
+    now = time.time()
+    runner = runpy.run_path(str(ROOT / 't_runners.py'))
+    workflow = dict(load=lambda: ({},), tool_document=lambda *_: {},
+                    runners=lambda *_: dict(targets={}, default_targets=[]))
+    api = dict(vars(t_mod), _workflow=lambda: workflow, _runners=lambda: runner,
+               _runner_scope=lambda *_: None, _infer_repo=lambda *_: None, _runner_tool=lambda *_: 'opencode')
+    view = dashboard['View']('runners', api, False)
+    original = watch['Job']('Unassigned', 'original', 'checks', 'placement_wait', now-80, now-3,
+                            dict(weight=2), None, now+300, ('placement', None))
+    other = original._replace(id='newerjob', created=now-10, observed=now, scheduler=dict(weight=1))
+    def refresh(*jobs):
+        monkeypatch.setitem(watch['runners'].__globals__, 'receipts', lambda *_: jobs)
+        view.update(list(watch['runners'](None, None, api, {})), now)
+        return screen(view)
+    refresh(original)
+    view.key('enter', 24)
+    text = refresh(other, original)
+    assert 'original · Waiting for runner' in text and 'Weight 2' in text
+    assigned = original._replace(host='studio', state='running', route=('ssh', 'host-a'))
+    text = refresh(other, assigned)
+    assert view.detail and 'Studio' in text and 'original · Running' in text
+    busy = other._replace(host='studio', state='running', route=assigned.route)
+    text = refresh(busy, assigned)
+    assert 'original · Running' in text and 'Weight 2' in text
+    finished = [busy._replace(id=f'done-{i}', state='succeeded') for i in range(6)]
+    text = refresh(busy, *finished, assigned._replace(state='succeeded', execute=23))
+    assert 'original · Succeeded' in text and '23s' in text and 'Job age' not in text
+    view.key('esc', 24)
+    view.key('enter', 24)
+    assert 'newerjob · Running' in screen(view)
 
 
 def test_runner_upload_and_unknown_receipts_are_not_running(t_mod, tmp_path):

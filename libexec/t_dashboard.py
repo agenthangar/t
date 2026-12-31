@@ -88,6 +88,7 @@ class View:
         self.source = None
         self.table_start = 0
         self.session_numbers = {}
+        self.follow_job = None
 
     def update(self, rows, at, source=None):
         self.failed = rows is None
@@ -97,12 +98,16 @@ class View:
         first = not self.rows
         key = self.rows[self.index]['key'] if self.rows else None
         if self.family == 'runners' and not first:
-            pending = self.rows[self.index].get('placement_job')
+            pending = self.follow_job or self.rows[self.index].get('placement_job')
             if pending and (self.detail or not any(r['key'] == key for r in rows)):
-                # Follow the open job even if other jobs still await placement.
+                # A later submission can become the first job on either row.
+                # Refresh the open receipt by ID, including after assignment.
                 for r in rows:
-                    if any(j.id == pending for group in ('jobs', 'unconfirmed', 'recent') for j in r.get(group, ())):
+                    match = next((j for j in r.get('receipts', ()) if j.id == pending.id), None)
+                    if match:
                         key = r['key']
+                        if self.detail:
+                            self.follow_job = match
                         break
         if self.family == 'models' and not first:
             order = {r['key']: i for i, r in enumerate(self.rows)}
@@ -126,13 +131,14 @@ class View:
                 self.index = i
                 return
         self.index = min(self.index, max(0, len(rows)-1))
-        self.detail, self.scroll = False, 0
+        self.detail, self.scroll, self.follow_job = False, 0, None
 
     def key(self, key, height):
         if key in ('q', 'abort') or key == 'esc' and not self.detail:
             return False
         if key in ('enter', 'esc') and self.rows:
             self.detail, self.scroll = not self.detail, 0
+            self.follow_job = self.rows[self.index].get('placement_job') if self.detail else None
         step = max(1, height//2)
         delta = {'up': -1, 'k': -1, 'down': 1, 'j': 1, 'pageup': -step, 'pagedown': step}.get(key, 0)
         if self.detail:
@@ -580,6 +586,8 @@ class View:
             yield self.paint('heading', self.clip(subject+' · '+clean(r['state']).capitalize(), w))
             if r.get('task'):
                 yield self.paint('hint', 'Current work' if r['task']['active'] else 'Last work')
+        if self.family == 'runners' and self.follow_job:
+            r = activity['runner_focus'](r, self.follow_job, self.at)
         for line in self.wrapped(r['work'], w):
             yield self.paint('bold', line)
         if self.family == 'session':
@@ -589,7 +597,7 @@ class View:
             yield self.paint(tone(r['state']), self.clip(clean(state), w))
             if r.get('totals'):
                 yield self.pair('Turn '+clock(r['seconds']), 'Wait '+clock(wait_total(r['totals'])), w, 'bold')
-        for name, value in r['facts']:
+        for name, value in r.get('job_facts', []) + r['facts']:
             if self.width(clean(value)) > w-13:
                 yield self.paint('hint', name)
                 yield from self.wrapped(value, w)
