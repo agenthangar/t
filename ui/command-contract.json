@@ -13960,6 +13960,45 @@
       "layout": "mixed",
       "remote_policy": "single"
     },
+    "models watch": {
+      "patterns": ["detail"], "renderer": "mixed", "scope": "local model activity and configured hosts",
+      "confirmation": "none", "tests": ["tests/test_dashboard.py::test_watch_commands"],
+      "modes": {
+        "default": {"argv": ["models","watch"], "patterns": ["detail"], "read_only": true, "terminal": true, "tests": ["tests/test_dashboard.py::test_watch_commands"], "layout": "inherit"},
+        "redirected": {"argv": ["models","watch"], "patterns": ["detail"], "read_only": true, "terminal": false, "tests": ["tests/test_dashboard.py::test_watch_commands"], "layout": "plain"}
+      }, "layout": "mixed"
+    },
+    "session watch": {
+      "patterns": ["detail"], "renderer": "mixed", "scope": "local live sessions across repositories",
+      "confirmation": "none", "tests": ["tests/test_dashboard.py::test_watch_commands"],
+      "modes": {
+        "default": {"argv": ["session","watch"], "patterns": ["detail"], "read_only": true, "terminal": true, "tests": ["tests/test_dashboard.py::test_watch_commands"], "layout": "inherit"},
+        "redirected": {"argv": ["session","watch"], "patterns": ["detail"], "read_only": true, "terminal": false, "tests": ["tests/test_dashboard.py::test_watch_commands"], "layout": "plain"}
+      }, "layout": "mixed"
+    },
+    "runners watch": {
+      "patterns": ["detail"], "renderer": "mixed", "scope": "current checkout or global targets and local receipts",
+      "confirmation": "none", "tests": ["tests/test_dashboard.py::test_watch_commands"],
+      "modes": {
+        "default": {"argv": ["runners","watch"], "patterns": ["detail"], "read_only": true, "terminal": true, "tests": ["tests/test_dashboard.py::test_watch_commands"], "layout": "inherit"},
+        "redirected": {"argv": ["runners","watch"], "patterns": ["detail"], "read_only": true, "terminal": false, "tests": ["tests/test_dashboard.py::test_watch_commands"], "layout": "plain"}
+      }, "layout": "mixed"
+    },
+    "remote models watch": {
+      "patterns": ["action"], "renderer": "mixed", "scope": "launching machine only", "confirmation": "external",
+      "remote_policy": "unsupported", "tests": ["tests/test_remote_prefix.py::test_registry_policy_and_parser"],
+      "modes": {"default": {"argv": ["remote","models","watch"], "patterns": ["action"], "read_only": false, "tests": ["tests/test_remote_prefix.py::test_registry_policy_and_parser"], "layout": "inherit"}}, "layout": "mixed"
+    },
+    "remote session watch": {
+      "patterns": ["action"], "renderer": "mixed", "scope": "launching machine only", "confirmation": "external",
+      "remote_policy": "unsupported", "tests": ["tests/test_remote_prefix.py::test_registry_policy_and_parser"],
+      "modes": {"default": {"argv": ["remote","session","watch"], "patterns": ["action"], "read_only": false, "tests": ["tests/test_remote_prefix.py::test_registry_policy_and_parser"], "layout": "inherit"}}, "layout": "mixed"
+    },
+    "remote runners watch": {
+      "patterns": ["action"], "renderer": "mixed", "scope": "launching machine only", "confirmation": "external",
+      "remote_policy": "unsupported", "tests": ["tests/test_remote_prefix.py::test_registry_policy_and_parser"],
+      "modes": {"default": {"argv": ["remote","runners","watch"], "patterns": ["action"], "read_only": false, "tests": ["tests/test_remote_prefix.py::test_registry_policy_and_parser"], "layout": "inherit"}}, "layout": "mixed"
+    },
     "models ls": {
       "patterns": [
         "list",

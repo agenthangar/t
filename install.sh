@@ -96,6 +96,7 @@ valid_source() {
         libexec/t_local_worker.py libexec/t_local_setup.py libexec/t_local_models.py libexec/t_local_inference.py libexec/t_offline.py libexec/mlx-models.json libexec/local-models.json libexec/t_mcp_setup.py libexec/t_mcp_policy.py \
         libexec/t_openevals.py libexec/t_channel.py libexec/t_transcript_io.py \
         libexec/t_models.py libexec/t_model_library.py libexec/t_session_inference.py libexec/t_core.py libexec/t_bridge.py libexec/t_picker_unified.py \
+        libexec/t_dashboard.py libexec/t_inference_activity.py libexec/t_watch_activity.py \
         libexec/t_runners.py libexec/t_runner_job.py libexec/t_runner_host.py libexec/t_run_inspect.py libexec/t_watch.py share/runners/broker.yml share/runners/sweeper.yml \
         libexec/t_runner_setup.py libexec/t_runner_ec2.py libexec/t_runner_placement.py libexec/t_runner_capacity.py share/runners/ec2-dispatch.py share/runners/ec2-bootstrap.sh \
         libexec/t_share.py libexec/t_share_sessions.py \

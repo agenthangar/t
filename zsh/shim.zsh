@@ -1178,16 +1178,16 @@ _t() {
     return
   fi
   case $group in
-    models) actions=(ls usage) ;;
+    models) actions=(ls usage watch) ;;
     mcp) actions=(list ls status install uninstall) ;;
     remote) actions=(open move resume kill) ;;
-    session) actions=(open list ls close restart push pop resume cd move read view-plan search goal recovery) ;;
+    session) actions=(open list ls watch close restart push pop resume cd move read view-plan search goal recovery) ;;
     repo) actions=(list ls cd locate create clone add) ;;
     cursor) actions=(list ls resume send) ;;
     agentcore) actions=(invoke stop) ;;
     hosts) actions=(list ls show add edit remove default reset run) ;;
     workflow) actions=(context list ls open delete add use exclude inherit edit instructions) ;;
-    runners) actions=(list ls edit setup runs) ;;
+    runners) actions=(list ls watch edit setup runs) ;;
     config) actions=(open show edit setup onboard local models) ;;
     profile) actions=(init edit show apply) ;;
     policy) actions=(check show apply) ;;
@@ -1502,6 +1502,10 @@ _t() {
       else _files -/; fi ;;
     policy/check|policy/apply)
       _values 'flag' --defaults -h --help ;;
+    models/watch|session/watch) _values 'flag' -h --help ;;
+    runners/watch)
+      if [[ ${words[CURRENT-1]} == --tool ]]; then _values 'tool' claude codex cursor opencode aider ori
+      else _values 'flag' --tool -h --help; fi ;;
     models/ls|models/usage)
       if [[ ${words[CURRENT-1]} == --days ]]; then _values 'days' 7 30 90
       elif [[ ${words[CURRENT-1]} == --provider ]]; then _message 'provider name'

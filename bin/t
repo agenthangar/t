@@ -11029,6 +11029,8 @@ def _command_readonly(argv, *, terminal=None):
             terminal = sys.stdin.isatty() and sys.stdout.isatty()
         return not terminal
     verb, tail = words[0], words[1:]
+    if verb in ('session', 'runners', 'models') and tail[:1] == ['watch']:
+        return True
     if verb in ("version", "--version"):
         return True
     if verb == 'agent' and tail[:1] == ['background']:
@@ -15512,7 +15514,7 @@ def cmd_eval(cfg, args):
 # definitions for both public commands and compatibility aliases.
 COMMAND_GROUPS = {
     "idea": {v: ("idea", v) for v in ("list", "show", "start", "resume", "publish")},
-    "models": {v: ("models", v) for v in ("ls", "usage")},
+    "models": {v: ("models", v) for v in ("ls", "usage", "watch")},
     "eval": {
         "config": {v: ("eval", "config", v) for v in ("list", "show", "edit")},
         "benchmarks": {"list": ("eval", "benchmarks", "list")},
@@ -15524,6 +15526,7 @@ COMMAND_GROUPS = {
     "issue": {"list": ("issue", "list"), "status": ("issue", "status"),
               "start": ("issue", "start"), "open": ("issue", "open")},
     "session": {
+        "watch": ("session", "watch"),
         "recovery": {verb: ('session', 'recovery', verb) for verb in ('pause', 'resume', 'status')},
         "open": ("open",), "list": ("ls",), "close": ("kill",),
         "restart": ("restart",), "push": ("push",), "pop": ("pop",),
@@ -15557,7 +15560,7 @@ COMMAND_GROUPS = {
                  **{verb: ("config", "workflow", verb) for verb in ("open", "delete", "add", "use", "exclude", "inherit")},
                  "instructions": {verb: ("config", "workflow", "instructions", verb) for verb in ("show", "edit")},
                  },
-    "runners": {**{verb: ("runners", verb) for verb in ("list", "edit", "setup")},
+    "runners": {**{verb: ("runners", verb) for verb in ("list", "edit", "setup", "watch")},
                 "runs": {verb: ("runners", "runs", verb) for verb in ("start", "list", "status", "watch", "inspect", "logs", "artifacts", "cancel", "cleanup")}},
     "profile": {"init": ("instructions", "--init"),
                 "edit": ("instructions", "--edit"),
@@ -15841,7 +15844,7 @@ def _wrap_help(body):
 
 def _group_help(group):
     if group == 'models':
-        return _wrap_help("USAGE\n  t models [verb] [MODEL] [--provider PROVIDER] [--json]\n\nCOMMANDS\n  Open the machine-wide model library by running t models in a terminal.\n  ls     List installed local models; --all includes the catalogue\n  usage  Browse recorded usage; Enter opens details\n\nSCOPE\n  This machine; no repository argument or inference.\n  ls checks local files; --all labels Installed, Observed and Catalogue.\n  Usage supports --days 7|30|90 (default 30).\n  Redirected output and --json never prompt.\n\nEXAMPLES\n  t models ls\n  t models usage\n  t models usage gpt-6-astra --days 7 --json\n\nLEARN MORE\n  t help models <verb>\n")
+        return _wrap_help("USAGE\n  t models [verb] [MODEL] [--provider PROVIDER] [--json]\n  t models watch\n\nCOMMANDS\n  Open the machine-wide model library by running t models in a terminal.\n  ls     List installed local models; --all includes the catalogue\n  usage  Browse recorded usage; Enter opens details\n  watch  Follow current inference on configured hosts\n\nSCOPE\n  This machine; no repository argument or inference.\n  ls checks local files; --all labels Installed, Observed and Catalogue.\n  Usage supports --days 7|30|90 (default 30).\n  Redirected output and --json never prompt.\n\nEXAMPLES\n  t models ls\n  t models watch\n  t models usage gpt-6-astra --days 7 --json\n\nLEARN MORE\n  t help models <verb>\n")
     if group == 'agent background':
         return _wrap_help("""USAGE
   t agent background status [TARGET]
@@ -15975,10 +15978,12 @@ LEARN MORE
     if group in ("runners", "workflow runners", "config workflow runners"):
         return _wrap_help("""USAGE
   t runners <verb> [NAME | --repo ALIAS]
+  t runners watch [--tool TOOL]
   t runners runs <verb> [options]
 
 COMMANDS
   list   Show runners and workflows (--json)
+  watch  Follow jobs and capacity for this checkout or global defaults
   setup  Add an SSH or EC2 runner
   edit   Edit settings as JSON
   runs   Test this checkout or view results
@@ -15989,6 +15994,7 @@ SCOPE
   --tool TOOL   Override the default tool
 
 EXAMPLES
+  t runners watch
   t runners runs start -- python3 -m pytest
 
 LEARN MORE
@@ -16220,6 +16226,7 @@ def _command_description(group, action):
                   "start": "Continue or start work on issues", "open": "Open issues in your browser"},
         "agentcore": {"invoke": "Submit JSON or continue a runtime session", "stop": "Stop a runtime session"},
         "session": {"open": "Open or reattach a session", "list": "List live sessions",
+                    "watch": "Follow local sessions, work and waits",
                     "close": "Close a session", "restart": "Restart a stuck agent",
                     "push": "Background this session", "pop": "Return a session to this terminal",
                     "resume": "Revive a saved conversation", "history": "Browse all conversations for a slot", "cd": "Enter a slot worktree",
@@ -16403,6 +16410,14 @@ def build_parser():
                     'Ctrl-F clears filters and Ctrl-X restores defaults.',
         epilog='EXAMPLES\n  t models\n  t config models list --json')
     model_actions = models.add_subparsers(dest='models_action')
+    def add_watch(parent, family, description):
+        leaf = parent.add_parser('watch', help=description,
+            description=description + '. Read-only. No repository argument or picker. '
+                        'Use arrows to select, Enter for details and q to close. Redirect for a single snapshot.',
+            epilog='EXAMPLES\n  t ' + family + ' watch')
+        leaf.set_defaults(dashboard=family)
+        return leaf
+    add_watch(model_actions, 'models', 'Watch local inference and configured assignment hosts')
     for action in ('ls', 'usage'):
         leaf = model_actions.add_parser(action,
             help='list installed local models' if action == 'ls' else 'browse recorded model usage',
@@ -17636,6 +17651,8 @@ EXAMPLES
 
     runners = sub.add_parser("runners", help="configure SSH and on-demand EC2 test runners")
     runner_sub = runners.add_subparsers(dest="runner_action")
+    add_watch(runner_sub, 'runners', 'Watch jobs and capacity for this checkout or global defaults').add_argument(
+        '--tool', dest='workflow_tool', choices=WORKFLOW_TOOLS, help='workflow tool; defaults to repository or account tool')
     for verb in ("list", "edit", "setup"):
         leaf = runner_sub.add_parser(verb, help={"list": "list configured test targets", "edit": "edit runner JSON in VISUAL/EDITOR",
             "setup": "guide SSH and regional EC2 setup"}[verb],
@@ -18077,6 +18094,8 @@ PERIODIC CHECKS
     for scope in ('system', 'session'):
         family = system if scope == 'system' else sub.add_parser(scope, hidden=True, help='session resources')
         resources = system_sub if scope == 'system' else family.add_subparsers(dest='resource', required=True)
+        if scope == 'session':
+            add_watch(resources, scope, 'Watch live sessions across local repositories and inspect measured waits')
         rp = resources.add_parser('recovery', help='automatic recovery status and session eligibility')
         rp.set_defaults(scope=scope)
         actions = rp.add_subparsers(dest='action', required=True)
@@ -18891,6 +18910,8 @@ def _main(argv):
     if argv and argv[0] == "todo":
         return cmd_todo(Config(), argparse.Namespace(rest=argv[1:]))
     args = parser.parse_args(argv)
+    if getattr(args, 'dashboard', None):
+        return runpy.run_path(str(Path(_t_source_root()) / 'libexec/t_dashboard.py'))['run'](Config(), args, globals())
     if args.verb == 'doctor':
         if args.json and not args.debug:
             parser.error('t doctor --json requires --debug')

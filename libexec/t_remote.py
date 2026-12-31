@@ -14,6 +14,8 @@ import sys
 PROTOCOL = 1
 SHORTCUTS = {'open': 'open', 'resume': 'resume', 'move': 'move', 'kill': 'close'}
 UNSUPPORTED = {
+    **{family + ' watch': 'run locally to inspect this machine and configured hosts'
+       for family in ('models', 'runners', 'session')},
     'session cd': 'changes the calling shell; open a remote shell with t hosts run HOST',
     'repo cd': 'changes the calling shell; open a remote shell with t hosts run HOST',
     'session push': 'requires the current agent shell',

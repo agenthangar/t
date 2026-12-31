@@ -52,7 +52,20 @@ def status_lines(view):
                      ' · ' + benchmarks.get(row['model'], 'Benchmark unavailable'))
     if not view.get('models'):
         lines.append('No loaded models reported.')
+    if view.get('inference_hosts'):
+        lines.append('Assignment hosts · t models watch for details')
+        for row in helper('t_watch_activity')['model_rows'](view['inference_hosts']):
+            lines.append(clean(row['name']) + ' · ' + clean(row['state']) + ' · ' + clean(row['work']))
+            lines.extend('  ' + name + ' · ' + clean(value) for name, value in row['facts'])
     return lines
+
+
+def usage_view(cache):
+    view = manager()['status']()
+    if not (Path(os.environ.get('XDG_CONFIG_HOME') or Path.home()/'.config')/'t/assignments.json').is_file():
+        return view
+    hosts = helper('t_inference_activity')['snapshot'](cache)
+    return dict(view, inference_hosts=hosts) if hosts else view
 
 
 def request_lines(row):
@@ -402,8 +415,20 @@ def model_action_lines():
 
 def monitor_cli(ui, *, actions=False):
     focus = 0
+    cache, latest, pending = {}, [], None
+    def refresh():
+        try:
+            latest[:] = monitor_lines(usage_view(cache))
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            latest[:] = ['Activity unavailable · retrying']
     while True:
-        lines = model_action_lines() if actions else monitor_lines(manager()['status']())
+        if actions:
+            lines = model_action_lines()
+        else:
+            if pending is None or not pending.is_alive():
+                pending = threading.Thread(target=refresh, daemon=True)
+                pending.start()
+            lines = list(latest) or ['Reading model activity…']
         focus = min(focus, max(0, len(lines) - 1))
         display = [('  ' + ui.clip(text, ui.cols() - 4), i) for i, text in enumerate(lines)]
         title = 'Model actions' if actions else 'Local model usage'
@@ -653,7 +678,7 @@ def command(args, api):
             print(value['runtime'] + (' installed.' if value['changed'] else ' is already installed.'))
             return 0
         elif resource == 'runtime' and action == 'status':
-            value = m['status']()
+            value = usage_view({})
             lines = status_lines(value)
         elif resource == 'requests' and action in ('list', 'show'):
             value = m['status']().get('requests', [])
