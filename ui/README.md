@@ -100,7 +100,7 @@ backfill uses structured records on each upgraded host. Keep the query, filters,
 sort, focus and marks when work status changes. History without verified
 evidence keeps the unknown marker. In the shared picker, show `↻` or `✓`
 for verified unfinished or complete work, including after recovery in a new
-slot. Without evidence, use `?` for saved work and a blank for live work.
+slot. Without evidence, use `?` for both saved and live work.
 Keep `↗` separate: Ctrl-P includes a running preview even on a completed task.
 Every slot agent reports work against its verified pane owner. Opening or
 resuming an interactive session alone must not submit a prompt or mark a task
@@ -1351,11 +1351,11 @@ repositories and registered hosts. Name a repository to narrow the list.
 `--last` selects the latest verified close regardless of age. Explicit host,
 remote and foreground actions retain their existing routes.
 
-Earlier conversations group under a live session when their worktree
-identity matches. A linked Claude worker instead groups under its live or
-saved OpenCode lead on the same host, even after slot recovery. A matching
-SDK start and a unique parent launch are required. An independent continuation
-returns to ordinary history. Coalesce duplicate repository names only with
+Only top-level conversations are resumable. Omit subagents and provider-internal
+transcripts from counts, filters, search, selection and last-closed targets.
+An independent Claude turn establishes a separate conversation. Earlier
+conversations group under a live session when their worktree identity matches.
+Coalesce duplicate repository names only with
 fresh matching GitHub identity evidence. Groups start collapsed. Right expands,
 Left collapses, and typing searches full titles and reveals matching history.
 When the last verified close is in a collapsed group, ↶ appears beside its
@@ -1377,7 +1377,7 @@ Each shortcut changes only its own filter and wraps back to all values.
 Results must match every active filter. Ctrl-D cycles through Open, Draft,
 Conflict, Merged, Closed, Unknown, No PR and back to all. Any associated PR
 can match, including one represented by +N. Ctrl-P toggles In progress for
-sessions showing ↻, including verified previews. Ctrl-] filters to the unique
+sessions showing ↻ or a verified running preview (↗). Ctrl-] filters to the unique
 verified last close in the full scoped snapshot, even outside the current period.
 Alt-C and F5 are aliases. A tied or missing close leaves this filter empty.
 Ctrl-E cycles the saved history period through 1, 7, 30, 90 days and all history.
@@ -1484,10 +1484,10 @@ legend, Session actions, result shortcuts, and column headings. The first result
 headings immediately. Reclaim these blank rows first on short screens. The legend
 follows the table order: Status, PRs, Agent.
 Status uses ● for attached, ○ for unattached, ↶ for the last verified close, and ↻ for in progress.
-Show ? for unknown saved work or PR state and explain it on a separate legend line.
-Leave the work cell blank for a live session without a work report.
-Completed work uses an empty work cell. A verified preview counts as in
-progress. Saved rows use a subdued blue fill with a regular-weight Resume
+Show ? for unknown work or PR state and explain both in the legend.
+Use ✓ for verified completion. An active, failed or interrupted OpenCode
+request without a current work report shows ↻. A successful execution alone
+cannot establish completion. Saved rows use a subdued blue fill with a regular-weight Resume
 label. Tab marks action targets in a separate gutter.
 Background discovery fills missing PR links when a captured branch and commit
 match a PR head.

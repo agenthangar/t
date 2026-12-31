@@ -33,10 +33,11 @@ _TRANSCRIPT_IO = runpy.run_path(str(Path(__file__).with_name('t_transcript_io.py
 
 MANAGED = _LIFECYCLE['MANAGED']
 VERSION = 1
-PARSER_VERSION = 14
+PARSER_VERSION = 16
 _DISPLAY = runpy.run_path(str(Path(__file__).with_name('t_session_details.py')))
 _TRANSCRIPT_PRIORITY = runpy.run_path(str(Path(__file__).with_name('t_session_appearance.py')))['transcript_priority']
-_CACHE_REQUEST = runpy.run_path(str(Path(__file__).with_name('t_session_cache.py')))['request']
+_CACHE = runpy.run_path(str(Path(__file__).with_name('t_session_cache.py')))
+_CACHE_REQUEST = _CACHE['request']
 _RESUME_SOURCE = runpy.run_path(str(Path(__file__).with_name('t_resume_source.py')))
 display_width = _DISPLAY['display_width']
 clip_columns = _DISPLAY['clip_columns']
@@ -173,6 +174,13 @@ def validate(record):
     if 'worker_parent' in record and (record['agent'] != 'claude' or not isinstance(record['worker_parent'], str)
                                       or not MANAGED['SID'].fullmatch(record['worker_parent'])):
         raise HistoryError('invalid worker parent')
+    if 'subagent' in record and type(record['subagent']) is not bool:
+        raise HistoryError('invalid conversation origin')
+    turn = record.get('native_turn')
+    if turn is not None and (record['agent'] != 'opencode' or not isinstance(turn, dict)
+                             or set(turn) != {'state', 'at'} or turn['state'] not in ('unfinished', 'unknown')
+                             or type(turn['at']) not in (int, float) or not 0 < turn['at'] <= 253402300799):
+        raise HistoryError('invalid native turn')
     if not isinstance(record.get('updated', 0), (int, float)) or not math.isfinite(record.get('updated', 0)) or not 0 <= record.get('updated', 0) <= 253402300799:
         raise HistoryError('invalid history timestamp')
     if 'last_turn' in record:
@@ -252,14 +260,14 @@ def same_generation(row, association, path):
 class Store:
     @staticmethod
     def indexed_opencode_scans(**options):
-        """Reuse only PR evidence from a current, matching native scan."""
+        """Reuse only PR and turn evidence from a current, matching native scan."""
         state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
         prefix = str(state / 't/history/v1') + ':scan:' + str(MANAGED['root']() / 'opencode') + '/'
         scans = _CACHE_REQUEST('artifacts', {'prefix': prefix}, **options).get('values', {})
         result = {}
         for key, cached in scans.items():
             row = (cached or {}).get('record') or {}
-            if (row.get('agent') != 'opencode' or not (row.get('prs') or row.get('pr_numbers'))
+            if (row.get('agent') != 'opencode' or not (row.get('prs') or row.get('pr_numbers') or row.get('native_turn'))
                     or row.get('_scan', {}).get('parser') != PARSER_VERSION):
                 continue
             try:
@@ -289,7 +297,7 @@ class Store:
             return
         for (raw,) in rows:
             record = json.loads(raw)
-            if (record['repo'], record['agent'], record['sid']) in known or not record.get('title'):
+            if not top_level(record) or (record['repo'], record['agent'], record['sid']) in known or not record.get('title'):
                 continue
             associations = [a for a in record.get('associations', []) if a.get('host') == 'local']
             sources = [s for s in record.get('sources', []) if s.get('host') == 'local'
@@ -925,51 +933,13 @@ def claude_shell_result(row, call, source, statuses):
                  and isinstance(call.get('content'), list) and row.get('toolUseResult') == call['content']))
 
 
-def task_signature(prompt, at):
-    """Private scan metadata only. OpenCode and the Claude SDK use different child IDs."""
-    if isinstance(prompt, str) and prompt.strip() and 0 < at <= 253402300799:
-        return [hashlib.sha256(prompt.strip().encode()).hexdigest(), at]
-
-
-def opencode_task(block):
-    state = block.get('state')
-    if not isinstance(state, dict) or state.get('status') != 'completed':
-        return
-    args, meta, times = state.get('input'), state.get('metadata'), block.get('time')
-    if not all(isinstance(value, dict) for value in (args, meta, times)):
-        return
-    # A continuation isn't a launch. An omitted model can inherit the native
-    # Claude provider; an explicit model from a different provider cannot.
-    if (args.get('sessionID') or meta.get('status') != 'running'
-            or not MANAGED['NATIVE_ID'].fullmatch(str(meta.get('sessionID')))
-            or args.get('model') and not str(args['model']).startswith('claude-agent/')):
-        return
-    return task_signature(args.get('prompt'), timestamp(times.get('ran')))
-
-
-def claude_task(row, text):
-    prefix = 'You are a subagent spawned by another session.\n'
-    if (row.get('type') == 'user' and row.get('entrypoint') == 'opencode'
-            and row.get('promptSource') == row.get('turnOrigin') == 'sdk'
-            and row.get('isSidechain') is False and row.get('parentUuid', '') is None
-            and row.get('sessionId') and text.startswith(prefix)):
-        return task_signature(text[len(prefix):], timestamp(row.get('timestamp')))
-
-
 def transcript(path, agent, previous=None, *, metadata_only=False):
     if agent in MANAGED['AGENTS']:
-        tasks = []
-        def delegation(block):
-            if task := opencode_task(block):
-                tasks.append(task)
         try:
-            record = MANAGED['metadata'](path, agent, path.stem, shell_receipt=opencode_shell_receipt,
-                                         delegation=delegation)
+            record = MANAGED['metadata'](path, agent, path.stem, shell_receipt=opencode_shell_receipt, include_children=True)
         except (ValueError, OSError) as exc:
             raise HistoryError('invalid managed conversation snapshot') from exc
         record['_scan'] = dict(parser=PARSER_VERSION, inode=path.stat().st_ino)
-        if tasks:
-            record['_scan']['tasks'] = tasks
         return record
     path = _TRANSCRIPT_IO['resolve_transcript'](path)
     if path.suffix == '.zst':
@@ -983,8 +953,6 @@ def transcript(path, agent, previous=None, *, metadata_only=False):
     pending, polls, executions = state.get('pending', {}), state.get('polls', {}), state.get('executions', {})
     tools, cwd, branch, commit = state.get('tools', {}), state.get('cwd', ''), state.get('branch', ''), state.get('commit', '')
     offset = state.get('offset', 0)
-    worker = state.get('worker')
-    saw_prompt = 'worker' in state
     turn_active = False
     try:
         with _TRANSCRIPT_IO['open_transcript'](path, 'rb') as stream:
@@ -1017,6 +985,8 @@ def transcript(path, agent, previous=None, *, metadata_only=False):
                     elif event in ('task_complete', 'turn_aborted'):
                         turn_active = False
                 if row.get('type') == 'session_meta':
+                    if _TRANSCRIPT_IO['codex_subagent'](payload):
+                        record['subagent'] = True
                     incoming_sid = payload.get('id', '')
                     if record['sid'] and record['sid'] != incoming_sid:
                         raise HistoryError('transcript contains conflicting conversation identities')
@@ -1052,20 +1022,10 @@ def transcript(path, agent, previous=None, *, metadata_only=False):
                 content = message.get('content', [])
                 blocks = content if isinstance(content, list) else [{'text': content}]
                 text = ' '.join(str(b.get('text', '')) for b in blocks if isinstance(b, dict))
-                if (agent == 'claude' and role == 'user' and not any(row.get(key) for key in
-                        ('isMeta', 'isSidechain', 'isCompactSummary')) and text.strip()
-                        and not any(b.get('type') == 'tool_result' for b in blocks if isinstance(b, dict))
-                        and not re.match(r'<(?:command-name|local-command-stdout|local-command-stderr|local-command-caveat|system-reminder)(?:>|\s)', text.lstrip())):
-                    if not saw_prompt:
-                        worker = claude_task(row, text)
-                        saw_prompt = True
-                    elif worker:
-                        # SDK cancellations are recorded as untagged user messages.
-                        sdk = row.get('promptSource') == row.get('turnOrigin') == 'sdk'
-                        interrupted = not row.get('promptSource') and text == '[Request interrupted by user]'
-                        if row.get('entrypoint') != 'opencode' or not (sdk or interrupted):
-                            worker = None
-                    record['last_turn'] = _DISPLAY['_turn_timestamp'](row.get('timestamp'))
+                if agent == 'claude' and role == 'user':
+                    text = _TRANSCRIPT_IO['claude_prompt'](row, record) or ''
+                    if text:
+                        record['last_turn'] = _DISPLAY['_turn_timestamp'](row.get('timestamp'))
                 if role == 'user' and not record['title'] and text.strip() and not text.lstrip().startswith(('<', '# AGENTS.md instructions')):
                     record.update(title=clean(text)[:200], title_kind='prompt', title_updated=record['updated'])
                 if role == 'user' and text.strip() and not text.lstrip().startswith(('<', '# AGENTS.md instructions')):
@@ -1138,8 +1098,6 @@ def transcript(path, agent, previous=None, *, metadata_only=False):
         if not record['associations']:
             record['associations'].append(association)
     record['_scan'] = dict(offset=offset, inode=path.stat().st_ino, cwd=cwd, branch=branch, commit=commit, tools=tools, parser=PARSER_VERSION, pending=pending, polls=polls, executions=executions)
-    if saw_prompt:
-        record['_scan']['worker'] = worker
     return record
 
 
@@ -1200,6 +1158,8 @@ def _compressed_identity(path, signature, agent, sid, expected_size):
             return False
         with _TRANSCRIPT_IO['open_transcript'](path) as stream:
             first = json.loads(stream.readline())
+        if agent == 'codex' and _TRANSCRIPT_IO['codex_subagent'](first.get('payload') or {}):
+            return False
         actual = (first.get('payload') or {}).get('id') if agent == 'codex' else first.get('sessionId')
         return actual == sid
     except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
@@ -1208,6 +1168,8 @@ def _compressed_identity(path, signature, agent, sid, expected_size):
 
 def compressed_metadata(record, path=None):
     """Reuse indexed metadata after compression without decoding the full rollout."""
+    if record.get('agent') == 'claude' and 'subagent' not in record:
+        return None  # Legacy metadata can't establish an independent Claude turn.
     for source in record.get('sources', []):
         if source.get('host') != 'local':
             continue
@@ -1277,18 +1239,25 @@ def picker_columns(width, last_turn=True):
     return [('S', 1), ('#', 2), ('TURN', 5)]
 
 
+def top_level(row):
+    # Older collectors may have already attributed a worker to its parent.
+    return not (row.get('subagent') or row.get('worker_parent'))
+
+
 def resumable_record(row):
     """A close or managed report can precede the first native title."""
-    if not row.get('sources') or not row.get('associations'):
+    if not top_level(row) or not row.get('sources') or not row.get('associations'):
         return False
     return bool(row.get('title') or _SORT['closed_time'](row) != '-' or
-                row['agent'] in MANAGED['AGENTS'] and (row.get('work_report') or row.get('prs')))
+                row['agent'] in MANAGED['AGENTS'] and (_CACHE['work_evidence'](row) or row.get('prs')))
 
 
 def catalog_manifest_key(cfg, directory):
     codex = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
     claude = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')
-    return 'catalog-manifest-v2:' + json.dumps([PARSER_VERSION, str(directory), cfg.repos,
+    # A development projection must never suppress the installed collector's
+    # first pass over durable history after an upgrade.
+    return 'catalog-manifest-v2:' + json.dumps([PARSER_VERSION, str(Path(__file__).resolve()), str(directory), cfg.repos,
                                                cfg.worktree_root, str(codex), str(claude)], sort_keys=True)
 
 
@@ -1320,44 +1289,6 @@ def merge_repository_renames(rows, directory, **options):
     return _RESUME_SOURCE['merge_records'](normalized)
 
 
-def project_conversations(rows, directory, manifest, *, linked=False, **options):
-    """Join host-local SDK launches without changing durable history."""
-    rows = merge_repository_renames(rows, directory, **options)
-    launches, workers = {}, []
-    for row in rows:
-        if row['agent'] not in ('opencode', 'claude'):
-            continue
-        paths = {s['path'] for s in row.get('sources', []) if s['host'] == 'local'}
-        for path in paths:
-            entry = manifest.get('delegations', {}).get(path)
-            stamp = manifest.get('files', {}).get(path)
-            if not entry or entry[0] != row['sid'] or not stamp or stamp[3] != row['agent']:
-                continue
-            if linked and row['agent'] == 'claude':
-                # A later standalone turn can promote the SDK transcript. The
-                # lead's historical launch receipt, in contrast, survives
-                # subsequent turns and native snapshot rewrites under its UUID.
-                try:
-                    info = Path(path).stat()
-                except OSError:
-                    continue
-                if stamp[:3] != [info.st_ino, info.st_size, info.st_mtime_ns]:
-                    continue
-            if row['agent'] == 'opencode':
-                for digest, at in entry[1]:
-                    launches.setdefault((row['repo'], digest), []).append((at, row['sid']))
-            elif (not row.get('work_report') and len(paths) == 1
-                  and all(a.get('evidence') == 'transcript' for a in row.get('associations', []))):
-                workers.append((row, *entry[1]))
-    for row, digest, started in workers:
-        # A worker starts just after dispatch. Never guess from a common slot,
-        # a title, or the nearest of several possible parent conversations.
-        parents = {sid for at, sid in launches.get((row['repo'], digest), ()) if 0 <= started - at <= 60}
-        if len(parents) == 1:
-            row['worker_parent'] = parents.pop()
-    return rows
-
-
 def resume_candidate(row, alias, association, host):
     """Keep PR references and states separate from the conversation title."""
     updated = int(row.get('updated', 0))
@@ -1367,13 +1298,13 @@ def resume_candidate(row, alias, association, host):
     unique = set(states)
     state = next(iter(unique)) if len(unique) == 1 else 'MIXED' if unique else 'NONE'
     refs = ' '.join(f'{pr["repo"]}#{pr["number"]}:{status}' for pr, status in zip(prs, states))
-    parent = ['parent=' + row['worker_parent']] if row.get('worker_parent') else []
+    work = _CACHE['work_evidence'](row) or {}
     return '\t'.join(map(str, [updated, alias, association.get('slot') or '-', row['sid'],
                               association['workspace'], datetime.datetime.fromtimestamp(updated).strftime('%b %d %H:%M'),
                               clean(row.get('title') or '(untitled conversation)'), host, row['agent'], row.get('last_turn', '-'), row['repo'],
                               state, _SORT['closed_time'](row), refs or '-',
-                              row.get('work_report', {}).get('state', 'unknown'), _RESUME_SOURCE['title_kind'](row),
-                              association.get('host') or '-', *parent]))
+                              work.get('state', 'unknown'), _RESUME_SOURCE['title_kind'](row),
+                              association.get('host') or '-']))
 
 
 def compact_model(model, width):
@@ -1661,7 +1592,7 @@ class HistoryCommand:
                     with _TRANSCRIPT_IO['open_transcript'](path) as stream:
                         first = json.loads(stream.readline())
                     payload = first.get('payload', {})
-                    if payload.get('thread_source') == 'subagent' or isinstance(payload.get('source'), dict) and 'subagent' in payload['source']:
+                    if self.codex_worker(payload, path, known):
                         continue
                     raw_identity = slug((payload.get('git') or {}).get('repository_url', ''))
                     if not raw_identity:
@@ -1688,7 +1619,7 @@ class HistoryCommand:
             row['sources'] = [source for source in row.get('sources', []) if source.get('host') == 'local']
             row.pop('owners', None)
             row.pop('display', None)
-            if row['associations'] and row['sources']:
+            if top_level(row) and row['associations'] and row['sources']:
                 identity = self.canonical_identity(row['repo'])
                 row['repo'] = identity
                 repositories.setdefault(identity, dict(repo=identity, alias=identity, path=''))
@@ -1697,6 +1628,15 @@ class HistoryCommand:
         if self.diagnostics_enabled:
             payload['diagnostics'] = self.diagnostic_rows()
         return payload
+
+    def codex_worker(self, payload, path, known):
+        """Skip worker rollouts at their header, including any pre-upgrade history."""
+        if not _TRANSCRIPT_IO['codex_subagent'](payload):
+            return False
+        row = known.get(str(path).removesuffix('.zst'))
+        if row and row['agent'] == 'codex' and row['sid'] == payload.get('id') and top_level(row):
+            self.store.merge(dict(repo=row['repo'], agent='codex', sid=row['sid'], subagent=True))
+        return True
 
     def incremental_catalog(self):
         """One manifest walk per host, one parse/merge per changed transcript.
@@ -1751,8 +1691,8 @@ class HistoryCommand:
         self.catalog_changed_paths = {name for name in set(paths) | set(old.get('files', {}))
                                       if paths.get(name) != old.get('files', {}).get(name)}
         self.catalog_paths = set(paths)
-        delegations = {name: entry for name, entry in old.get('delegations', {}).items()
-                       if name not in self.catalog_changed_paths}
+        subagents = {name: sid for name, sid in old.get('subagents', {}).items()
+                     if name not in self.catalog_changed_paths}
         known = {source['path'].removesuffix('.zst'): record for record in self.store.records()
                  for source in record.get('sources', []) if source.get('host') == 'local'}
         for name, stamp in paths.items():
@@ -1767,7 +1707,9 @@ class HistoryCommand:
                 except (OSError, ValueError, TypeError, AttributeError):
                     # Half-written new headers are reconsidered next time.
                     continue
-                if payload.get('thread_source') == 'subagent' or isinstance(payload.get('source'), dict) and 'subagent' in payload['source']:
+                if self.codex_worker(payload, path, known):
+                    if isinstance(payload.get('id'), str):
+                        subagents[name] = payload['id']
                     continue
                 identity = slug((payload.get('git') or {}).get('repository_url', ''))
                 if identity:
@@ -1777,7 +1719,7 @@ class HistoryCommand:
                                      if association_matches(dict(workspace=payload.get('cwd', '')), self.cfg, alias) is not None), None)
             try:
                 value = (compressed_metadata(known.get(name.removesuffix('.zst'), {}), path)
-                         if path.suffix == '.zst' and agent == 'codex' else None) or self.store.scan(path, agent, metadata_only=True)
+                         if path.suffix == '.zst' else None) or self.store.scan(path, agent, metadata_only=True)
             except (HistoryError, OSError):
                 continue
             if not value.get('sid'):
@@ -1787,9 +1729,9 @@ class HistoryCommand:
                                  if any(association_matches(a, self.cfg, alias) is not None for a in value.get('associations', []))), None)
             if not identity:
                 continue
-            scan = value.pop('_scan', {})
-            if evidence := scan.get('worker') or scan.get('tasks'):
-                delegations[name] = [value['sid'], evidence]
+            value.pop('_scan', None)
+            if value.get('subagent'):
+                subagents[name] = value['sid']
             value.update(repo=identity, archived=archived)
             value['associations'] = [{**a, 'host': 'local', 'slot': a.get('slot') or recorded_slot(a['workspace'])}
                                      for a in value.get('associations', [])]
@@ -1840,8 +1782,7 @@ class HistoryCommand:
                               if source.get('host') == 'local' and source.get('path') in paths]
             row.pop('owners', None)
             row.pop('display', None)
-            row.pop('worker_parent', None)
-            if not row['sources'] or not row['associations']:
+            if not top_level(row) or not row['sources'] or not row['associations']:
                 continue
             source = max(row['sources'], key=lambda value: (value.get('updated', 0), value.get('size', 0)))
             if _TRANSCRIPT_PRIORITY(source['path'], row['sid'], row['agent']):
@@ -1849,10 +1790,10 @@ class HistoryCommand:
             else:
                 row.pop('priority', None)
             rows.append(row)
-        manifest = dict(files=paths, index=indexed, delegations=delegations)
+        manifest = dict(files=paths, index=indexed, subagents=subagents)
         if getattr(self, 'reconcile_repositories', False):
             self.refresh_rename_proofs(rows)
-        rows = project_conversations(rows, self.store.directory, manifest)
+        rows = merge_repository_renames(rows, self.store.directory)
         for row in rows:
             repositories.setdefault(row['repo'], dict(repo=row['repo'], alias=row['repo'], path=''))
         if self.catalog_changed_paths or not old:
@@ -1882,13 +1823,12 @@ class HistoryCommand:
         for row in rows:
             row = dict(row)
             validate(row)
-            if row['repo'] not in allowed:
+            if row['repo'] not in allowed or not top_level(row):
                 continue
             row['repo'] = allowed[row['repo']]
             row.pop('owners', None)
             row.pop('display', None)
             row.pop('work_in_progress', None)
-            row.pop('worker_parent', None)
             for field in ('associations', 'sources'):
                 if any(value.get('host') != 'local' for value in row.get(field, [])):
                     raise HistoryError('remote catalog contains imported evidence')
@@ -2091,7 +2031,7 @@ class HistoryCommand:
                         with _TRANSCRIPT_IO['open_transcript'](path) as stream:
                             first = json.loads(stream.readline())
                         payload = first.get('payload', {})
-                        if payload.get('thread_source') == 'subagent' or isinstance(payload.get('source'), dict) and 'subagent' in payload['source']:
+                        if self.codex_worker(payload, path, known):
                             continue
                         cwd = payload.get('cwd', '')
                         git = first.get('payload', {}).get('git') or {}
@@ -2195,7 +2135,7 @@ class HistoryCommand:
             cutoff = time.time() - 30 * 86400
             workspace = os.path.realpath(path)
             eligible = {(row['sid'], row['agent']) for row in records
-                        if row['repo'] == identity and row.get('title')
+                        if top_level(row) and row['repo'] == identity and row.get('title')
                         and row.get('updated', 0) >= cutoff and row.get('sources')
                         and any(a.get('host') == 'local' and a.get('slot') == slot
                                 and os.path.realpath(a['workspace']) == workspace
@@ -2253,7 +2193,7 @@ class HistoryCommand:
         identity = self.record_identity(alias) if alias in self.cfg.repos else alias
         rows = []
         for value in self.store.records():
-            if not self.same_repository(value['repo'], identity):
+            if not top_level(value) or not self.same_repository(value['repo'], identity):
                 continue
             row = dict(value)
             row['repo'] = identity
@@ -2464,6 +2404,8 @@ class HistoryCommand:
         return None
 
     def verify_source(self, value, row):
+        if not top_level(value) or not top_level(row):
+            raise HistoryError('subagents cannot be resumed separately; select the top-level conversation')
         if value['sid'] != row['sid'] or value.get('agent') != row['agent']:
             return False
         if value.get('recorded_repo') and not self.same_repository(value['recorded_repo'], row['repo']):
@@ -2979,6 +2921,8 @@ class HistoryCommand:
             raise HistoryError('Could not verify the selected writer. ' + clean(error)) from error
 
     def resume(self, alias, row, *, detached=False, prepare_only=False, return_owner=False, fresh=None):
+        if not top_level(row):
+            raise HistoryError('subagents cannot be resumed separately; select the top-level conversation')
         expected_close = os.environ.get('T_RESUME_LAST_CLOSED')
         picker_close = bool(expected_close and os.environ.get('T_RESUME_PICKER_CLOSE') == '1')
         if expected_close:
@@ -3431,7 +3375,8 @@ def publish_association(value):
         if saved and saved['sid'] != value['sid']:
             return
         if saved:
-            value.update({key: saved[key] for key in ('title', 'summary', 'summary_source', 'model', 'model_source', 'model_updated', 'summary_updated') if key in saved})
+            value.update({key: saved[key] for key in ('title', 'summary', 'summary_source', 'model', 'model_source',
+                          'model_updated', 'summary_updated', 'subagent', 'native_turn') if key in saved})
             if saved.get('prs') or saved.get('pr_numbers'):
                 value['prs'] = store.conversation_prs(value['repo'], value['agent'], value['sid'], saved)
         store.merge(value)

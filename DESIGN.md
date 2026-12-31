@@ -444,10 +444,9 @@ also change the period. Clear filters without changing the period. Keep result
 shortcuts below the sections. The Return label follows
 focus and shows Open or Resume. Esc closes PR details, clears a query, or
 cancels the picker in that order. Right expands earlier conversations below a
-live owner, and Left collapses them. Group linked Claude workers beneath their
-live or saved OpenCode conversation before considering worktree matches. Keep
-the worker's original slot, title, work state and resume target. Search expands
-the ancestors of matching rows, including a saved lead under a live owner.
+live owner, and Left collapses them. Only top-level conversations are resume
+targets. Exclude delegated workers and provider-internal transcripts before
+filtering, counting, searching or marking rows. Search reveals matching history.
 
 Show the active sort and mark its table heading with a direction arrow.
 The date column always shows Last turn. Indent nested conversation titles.
@@ -479,8 +478,11 @@ approximate the opacity by blending foreground and background colors. Keep a
 regular-weight Resume action. Right-align each row's action at the table edge
 and give the title its available space. Reserve space for Resume and the history
 count before shortening titles. Manual horizontal scrolling reveals the full
-title. Live rows show a work mark only for a known report. Keep `✓` for a
+title. Show `?` for unverified work on both live and saved rows. Keep `✓` for a
 verified completion in the same cell as `↻`, even after a slot change.
+Active, interrupted and failed OpenCode turns count as unfinished unless the
+agent has reported a status for that request. A successful turn alone cannot
+establish task completion.
 Ctrl-P includes running previews; keep `↗` in its own cell so it never
 overwrites the reported work state.
 Use the right overflow indicator only when that row has more content to pan to.

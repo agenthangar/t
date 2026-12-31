@@ -1284,6 +1284,23 @@ def test_zsh_agent_transcript_locator_ladder(zsh):
     assert zsh("_dev_agent_transcript claude -; echo rc=$?").stdout.strip() == "rc=1"
 
 
+def test_zsh_meta_batch_excludes_named_workers_even_without_history(zsh):
+    root = zsh.home / '.claude/projects/x'
+    root.mkdir(parents=True)
+    sdk, codex = root / 'sdk.jsonl', root / 'rollout-child.jsonl'
+    user = dict(type='user', message=dict(content='Same words'))
+    sdk.write_text(json.dumps(dict(user, entrypoint='opencode', promptSource='sdk', turnOrigin='sdk')) + '\n'
+                   + json.dumps(dict(type='custom-title', customTitle='Named worker')) + '\n')
+    codex.write_text(json.dumps(dict(type='session_meta', payload=dict(thread_source='subagent'))) + '\n'
+                     + json.dumps(dict(type='response_item', payload=dict(type='message', role='user',
+                                      content=[dict(type='input_text', text='Worker prompt')]))) + '\n')
+    result = zsh(f'_transcript_meta_batch {sdk} {codex}')
+    assert result.stdout.splitlines() == [f'{sdk}\t\t', f'{codex}\t\t']
+    with sdk.open('a') as stream:
+        stream.write(json.dumps(user) + '\n')
+    assert zsh(f'_transcript_title {sdk}').stdout.strip() == 'Named worker'
+
+
 def test_zsh_meta_batch_titles_a_codex_rollout(zsh):
     wt = f"{zsh.home}/code/.worktrees/api/3"
     paths = _codex_home(zsh, [(SID, wt, "t", 100, 0, None)])

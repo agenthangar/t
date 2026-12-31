@@ -898,7 +898,7 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
                 os.environ.get('T_PICKER_COLOR') == '1', viewport,
                 manual_pan=(directory / 'pan-manual').exists(), closed_parent=closed_parent)
             focus_row, branch, count, opened = projected[position - 1] if projected else ((), '', 0, False)
-            direction = unified_picker.disclosure_action(branch, count, opened)
+            direction = 'collapse' if branch or (count and opened) else 'expand' if count else ''
             unified_context = (focus_row, query, direction, len(unified_picker.marked_keys(directory)), period,
                                closed_row.split('\t', 6)[5] if closed_row else '')
             (directory / 'open-position').write_text(str(position))
@@ -1017,7 +1017,7 @@ def _render(directory, profile, action, width, columns, facet, identity, unified
                 pending.unlink(missing_ok=True)
         write_changed(directory / 'last-closed-row', closed_row)
         rows = {json.dumps(unified_picker.row_key(fields)): [
-                unified_picker.disclosure_action(branch, count, opened), position]
+                'collapse' if branch or (count and opened) else 'expand' if count else '', position]
                 for position, (fields, branch, count, opened) in enumerate(projected, 1)}
         write_changed(directory / 'open-header-context', json.dumps(dict(
             size=[width, os.environ.get('T_PICKER_HEADER_HEIGHT', '')], args=header_args, rows=rows)))
@@ -1296,10 +1296,8 @@ def mark_resume(source, records=None, *, unified=False, latest=..., columns=''):
             presence = {'attached': '●', 'detached': '○'}.get(unified_picker.session_state(fields), ' ')
         else:
             presence = '●' if len(fields) >= 10 and fields[6] != '-' else ' '
-        # Ctrl-P includes running previews, but only a report can set the work cell.
+        # Work evidence is independent of attachment and running previews.
         work = WORK_STATUS[record.get('work', 'unknown')][0]
-        if unified and fields[6] != '-' and work == '?':
-            work = ' '
         marks = (presence, '↶' if key == latest else ' ', work, '↗' if record.get('preview') else ' ')
         prefix = ' '.join(resume_mark(mark) if color and mark != ' ' else mark for mark in marks)
         display = fields[-1]

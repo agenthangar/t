@@ -85,7 +85,7 @@ def claim(path):
         yield lock.fileno()
 
 
-def validate_native(native, native_id=None):
+def validate_native(native, native_id=None, *, include_children=False):
     info = native.get('info') if isinstance(native, dict) else None
     if (not isinstance(info, dict) or not isinstance(info.get('id'), str)
             or not NATIVE_ID.fullmatch(info['id']) or native_id and info['id'] != native_id
@@ -95,6 +95,8 @@ def validate_native(native, native_id=None):
             or not isinstance(native.get('messages'), list)
             or not all(isinstance(m, dict) for m in native['messages'])):
         raise ValueError('OpenCode returned a different or invalid conversation')
+    if info.get('parentID') and not include_children:
+        raise ValueError('Resume the top-level OpenCode conversation instead of its subagent')
     return native
 
 
@@ -102,7 +104,7 @@ def decode(data, agent, sid=None, workspace=None):
     return validate(json.loads(data), agent, sid, workspace)
 
 
-def validate(row, agent, sid=None, workspace=None):
+def validate(row, agent, sid=None, workspace=None, *, include_children=False):
     if (not isinstance(row, dict) or row.get('version') != 1 or row.get('agent') != agent
             or not isinstance(row.get('sid'), str) or not SID.fullmatch(row['sid'])
             or sid is not None and row['sid'] != sid or not isinstance(row.get('cwd'), str)
@@ -110,7 +112,7 @@ def validate(row, agent, sid=None, workspace=None):
             or workspace and row['cwd'] != str(workspace)):
         raise ValueError('managed conversation identity changed')
     if agent == 'opencode':
-        native = validate_native(row.get('native'))
+        native = validate_native(row.get('native'), include_children=include_children)
         if native['info']['location']['directory'] != row['cwd']:
             raise ValueError('OpenCode session belongs to another workspace')
     elif agent == 'ori':
@@ -122,10 +124,10 @@ def validate(row, agent, sid=None, workspace=None):
     return row
 
 
-def read(path, agent, sid=None):
+def read(path, agent, sid=None, *, include_children=False):
     if path.parent.is_symlink() or not safe_file(path):
         raise ValueError('missing or unsafe managed conversation')
-    return decode(path.read_bytes(), agent, sid)
+    return validate(json.loads(path.read_bytes()), agent, sid, include_children=include_children)
 
 
 def clean(text):
@@ -181,23 +183,67 @@ def opencode_shell(block):
         return state
 
 
-def metadata(path, agent, sid=None, *, shell_receipt=None, delegation=None):
-    row = read(path, agent, sid)
+def opencode_turn(native):
+    """A native execution can prove unfinished work, never task completion."""
+    info = native['info']
+    times = info.get('time') if isinstance(info.get('time'), dict) else {}
+    now = time.time() * 1000
+
+    def stamp(value):
+        return value if type(value) in (int, float) and 0 < value <= now else 0
+
+    busy, idle = stamp(times.get('busy')), stamp(times.get('idle'))
+    end = None
+    for message in reversed(native['messages']):
+        if message.get('type') == 'idle' and end is None:
+            end = message
+        if message.get('type') != 'user' or not isinstance(message.get('text'), str):
+            continue
+        start = message.get('time')
+        start = stamp(start.get('created') if isinstance(start, dict) else start)
+        if not start:
+            return
+        # A location switch on recovery isn't a new request. Conversely,
+        # info.outcome can still describe the previous turn while busy.
+        # Even an incomplete export with a verified newer user message
+        # invalidates a previous turn's report.
+        state = 'unknown'
+        if end is None and busy > idle and start > idle:
+            state = 'unfinished'
+        elif end is not None:
+            finished = end.get('time')
+            outcome = end.get('outcome')
+            if (isinstance(finished, dict) and start <= idle and busy <= idle
+                    and stamp(finished.get('created')) == idle and outcome == info.get('outcome')
+                    and outcome in ('failed', 'interrupted')):
+                state = 'unfinished'
+        # A verified work report within this request takes precedence, even
+        # when the client records the execution outcome a moment later.
+        return dict(at=start / 1000, state=state)
+
+
+def metadata(path, agent, sid=None, *, shell_receipt=None, include_children=False):
+    row = read(path, agent, sid, include_children=include_children)
     title, model, last, _ = fields(row)
     at = path.stat().st_mtime
     record = dict(agent=agent, sid=row['sid'], title=title, title_kind='name' if agent == 'opencode' and title else 'prompt',
                   summary=title, summary_source='transcript', model=model, model_source='transcript',
                   interface='cli', updated=at, last_turn=last, prs=[], mentions=[],
                   associations=[dict(workspace=row['cwd'], branch='', commit='', evidence='transcript', observed=at)])
-    if agent == 'opencode' and (shell_receipt or delegation):
+    if agent == 'opencode':
+        # The history scan must also invalidate old rows that predate parentID
+        # filtering. Launch, export and transfer still reject these sessions.
+        if row['native']['info'].get('parentID'):
+            record['subagent'] = True
+            return record
+        record['native_turn'] = opencode_turn(row['native'])
+    if agent == 'opencode' and shell_receipt:
         for message in row['native']['messages']:
             if message.get('type') != 'assistant' or not isinstance(message.get('content'), list):
                 continue
             for block in message['content']:
-                if shell_receipt and (state := opencode_shell(block)):
+                if state := opencode_shell(block):
                     shell_receipt(record, row['cwd'], state['input'], state.get('content'))
-                if delegation and isinstance(block, dict) and block.get('type') == 'tool' and block.get('name') == 'subagent':
-                    delegation(block)
     return record
 
 

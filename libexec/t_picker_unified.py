@@ -58,17 +58,14 @@ def pr_summary(fields, fallback, width, first_only=False):
     return ' '.join(used) + (f' +{remaining}' if remaining else '')
 
 
-def session_host(fields):
-    host = fields[8] if fields[6] == '-' else fields[6].removeprefix('app:').removeprefix('fg:')
-    return 'local' if host in ('-', 'here', '') else host
-
-
 def _table_layout(records, prs, include_host, viewport=None, held_widths=None, previous_pr=0):
     """Size flexible tracks to this frame, keeping the fixed tracks in terminal cells."""
     cells = []
     for fields, pr in zip(records, prs):
+        host = fields[8] if fields[6] == '-' else fields[6].removeprefix('app:').removeprefix('fg:')
+        host = 'local' if host in ('-', 'here', '') else host
         glyph, _ = RESUME_AGENTS.get(fields[9], ('?', 'action'))
-        cells.append([pr, fields[0], fields[1], glyph, session_host(fields), fields[4]])
+        cells.append([pr, fields[0], fields[1], glyph, host, fields[4]])
     if held_widths:
         widths = held_widths
         pr_limit = widths[0]
@@ -143,7 +140,7 @@ def next_period(current, initial):
 def within_period(row, cutoff):
     fields = row.split('\t', 20)
     # Rows without a private recency field already passed the launcher's cutoff.
-    return (len(fields) < 21 or fields[6] != '-' or fields[19].startswith(('pr-states=', 'parent=')) or
+    return (len(fields) < 21 or fields[6] != '-' or fields[19].startswith('pr-states=') or
             (fields[19].isdigit() and int(fields[19]) >= cutoff))
 
 
@@ -223,55 +220,26 @@ def worktree(fields):
     return repo, slot, 'local' if host in ('-', 'here', 'local') else host, path.rstrip('/')
 
 
-def history_parents(items):
-    """Exact delegation takes precedence over incidental worktree reuse."""
-    owners, leads = {}, {}
+def project_history(rows, matches, directory, query, action='current', focused=(), last_closed=None):
+    """Retain a matching child's live parent and preserve standalone histories."""
+    items = {identity(row): row.split('\t') for row in rows}
+    owners = {}
     for key, fields in items.items():
         if fields[6] != '-' and (tree := worktree(fields)) is not None:
             owners.setdefault(tree, []).append(key)
-        if fields[9] == 'opencode' and fields[2] != '-':
-            leads.setdefault((fields[0], session_host(fields), fields[2]), []).append(key)
     parents = {}
     for key, fields in items.items():
-        if fields[6] != '-':
-            continue
-        if fields[9] == 'claude' and len(fields) >= 21 and fields[-2].startswith('parent='):
-            matches = leads.get((fields[0], session_host(fields), fields[-2].removeprefix('parent=')), ())
-        else:
-            matches = owners.get(worktree(fields), ())
-        if len(matches) == 1:
-            parents[key] = matches[0]
-    return parents
-
-
-def disclosure_action(branch, count, opened):
-    if count:
-        return 'collapse' if opened else 'expand'
-    return 'collapse' if branch else ''
-
-
-def project_history(rows, matches, directory, query, action='current', focused=(), last_closed=None):
-    """A saved lead can itself be history under a live worktree owner."""
-    items = {identity(row): row.split('\t') for row in rows}
-    parents = history_parents(items)
+        if fields[6] == '-' and len(owners.get(worktree(fields), ())) == 1:
+            parents[key] = owners[worktree(fields)][0]
     found = set(map(identity, matches))
-    included = found.copy()
-    for key in found:
-        while key in parents:
-            key = parents[key]
-            included.add(key)
     children = {}
     for key in items:
-        if key in included and key in parents:
+        if key in found and key in parents:
             children.setdefault(parents[key], []).append(key)
 
     disclosure = directory / ('open-search-folds' if query else 'open-folds')
     folds = {tuple(key) for key in json.loads(disclosure.read_text())} if disclosure.exists() else set()
-
-    def is_open(key):
-        return bool(query) != (key in folds)
-
-    parent = focused if focused in children and (action == 'expand' or is_open(focused)) else parents.get(focused)
+    parent = parents.get(focused, focused)
     target = focused if focused in found else ()
     if action in ('expand', 'collapse') and parent in children:
         expanded = action == 'expand'
@@ -283,29 +251,22 @@ def project_history(rows, matches, directory, query, action='current', focused=(
         target = children[parent][0] if expanded else parent
 
     result = []
-
-    def append(key, branch='', indent='  '):
+    for key, fields in items.items():
+        if key in parents or (key not in found and key not in children):
+            continue
         descendants = children.get(key, ())
-        expanded = bool(descendants) and is_open(key)
-        result.append((items[key], branch, len(descendants), expanded))
+        expanded = bool(query) != (key in folds)
+        result.append((fields, '', len(descendants), expanded))
         if expanded:
-            for n, child in enumerate(descendants, 1):
-                last = n == len(descendants)
-                append(child, indent + ('└─ ' if last else '├─ '), indent + ('   ' if last else '│  '))
-
-    for key in items:
-        if key in included and key not in parents:
-            append(key)
+            result.extend((items[child], '  └─ ' if n == len(descendants) else '  ├─ ', 0, False)
+                          for n, child in enumerate(descendants, 1))
+        if query and not target and key not in found and descendants and expanded:
+            target = descendants[0]
     visible = {row_key(fields) for fields, _, _, _ in result}
-    if query and not target:
-        target = next((key for fields, *_ in result if (key := row_key(fields)) in found), ())
-    while target not in visible and target in parents:
-        target = parents[target]
-    closed_parent = last_closed if last_closed in found else None
-    while closed_parent not in visible and closed_parent in parents:
-        closed_parent = parents[closed_parent]
+    if target not in visible:
+        target = parents.get(target, target)
     focus = next((n for n, (fields, _, _, _) in enumerate(result, 1) if row_key(fields) == target), 1)
-    return result, focus, closed_parent if closed_parent != last_closed else None
+    return result, focus, parents.get(last_closed) if last_closed in found else None
 
 
 def sort_columns(rows, columns, sort):

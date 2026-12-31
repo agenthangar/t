@@ -302,8 +302,10 @@ Local titles, models and last turns update in the background.
 
 In the shared `t open` and `t resume` picker, `↻` means unfinished (including
 waiting for input) and `✓` means the agent reported completion. The report
-follows the conversation if it resumes in a different slot. With no report,
-saved conversations show `?` and live sessions leave the work cell blank.
+follows the conversation if it resumes in a different slot. OpenCode also
+shows `↻` for an active, interrupted or failed turn unless the agent reported
+a status for that request. A successful reply alone doesn't mean the task
+is done. Live and saved sessions both show `?` when work is unverified.
 **Ctrl-P** shows unfinished tasks and verified running previews (`↗`). A
 preview has its own mark and can stay visible after the task is complete.
 A follow-up can put the task back in progress. **Ctrl-]** shows the single
@@ -311,13 +313,10 @@ verified last close (`↶`), even when the conversation has no title. Reopening
 it invalidates that close. **Ctrl-D** filters associated PRs. A PR link pasted
 into chat is not an association.
 
-OpenCode can launch Claude workers that save separate transcripts. In `t resume`
-or `t open`, press **Right** on the live or saved OpenCode conversation to see
-its workers. **Left** collapses them. Searching for a worker title reveals it
-under the lead, even if the lead moved to another slot. For example, if the
-lead moved from `api-7` to `api-1`, expand `api-1` to see the worker in `api-7`.
-**Return** resumes the selected conversation. A worker finishing never marks
-the lead complete. An ambiguous match stays in ordinary history.
+Only top-level conversations are resumable. Subagents and internal copies
+saved by OpenCode's Claude provider don't appear in the picker or its search
+results. **Right** on a live session still reveals earlier independent
+conversations in the same worktree. **Left** collapses them.
 
 After a GitHub transfer or rename, the picker shows one row for the same
 conversation when both repository names have fresh, matching GitHub IDs and

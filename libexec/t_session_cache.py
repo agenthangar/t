@@ -878,11 +878,23 @@ def mcp_page(context, payload):
     return page
 
 
+def work_evidence(row):
+    """Keep native turn evidence separate from durable, owner-verified reports."""
+    report = row.get('work_report')
+    turn = row.get('native_turn')
+    if (row.get('agent') == 'opencode' and isinstance(turn, dict)
+            and turn.get('state') in ('unfinished', 'unknown')
+            and type(turn.get('at')) in (int, float)
+            and (report or {}).get('at', 0) < turn['at'] <= time.time()):
+        return turn
+    return report
+
+
 def project_work(value, catalog):
     """Join reports to the returned page or live owners, never by reusable slot."""
     aliases = {r['repo']: r['alias'] for r in catalog.get('repositories', [])}
-    reports = {(aliases.get(r['repo'], r['repo']), r['agent'], r['sid']): r['work_report']['state']
-               for r in catalog.get('conversations', []) if r.get('work_report')}
+    reports = {(aliases.get(r['repo'], r['repo']), r['agent'], r['sid']): report['state']
+               for r in catalog.get('conversations', []) if (report := work_evidence(r))}
     if 'mcp' in value:
         for rec in (value['mcp'] or {}).get('recs', []):
             row = rec.get('_cached_row')
@@ -1483,8 +1495,8 @@ def record_key(row):
 
 
 def work_reports(value):
-    return {record_key(row): row['work_report'] for row in value.get('catalog', {}).get('conversations', [])
-            if row.get('work_report')}
+    return {record_key(row): report for row in value.get('catalog', {}).get('conversations', [])
+            if (report := work_evidence(row))}
 
 
 def _legacy_artifacts():

@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -217,96 +218,144 @@ def test_incremental_catalog_parses_only_changed_file(app, history, store, monke
     assert len(app.local_catalog()['conversations']) == 2
 
 
-def test_delegated_history_follows_exact_parent_and_rejects_ambiguous_launches(
-        app, history, store, adapter, monkeypatch):
+def test_only_top_level_conversations_are_resumable(app, history, store, adapter, monkeypatch):
     from test_managed_agents import SID, archive
     app.cache_discovery = True
     root = Path(app.cfg.worktree_root) / 'repo'
-    task = 'Check the report\nand its empty state.'
-    prompt = 'You are a subagent spawned by another session.\n' + task
-    ran = 1798235718779
-
-    def lead(sid, slot, offset=0, model='claude-agent/opus', status='completed', child_status='running'):
-        native = archive('opencode', str(root / f'repo-{slot}'))
-        native['sid'] = sid
-        native['native']['messages'].append(dict(type='assistant', content=[
-            dict(type='tool', name='subagent', time=dict(ran=ran + offset),
-                 state=dict(status=status, input=dict(prompt=task, model=model),
-                            metadata=dict(sessionID='ses_' + sid[:8], status=child_status)))]))
-        history.MANAGED['write'](history.MANAGED['path_for']('opencode', sid), json.dumps(native))
+    prompt = 'You are a subagent spawned by another session.\nCheck the report.'
 
     def worker(sid, **overrides):
         event = dict(type='user', sessionId=sid, entrypoint='opencode', promptSource='sdk',
-                     turnOrigin='sdk', isSidechain=False, parentUuid=None, timestamp=ran + 600,
+                     turnOrigin='sdk', isSidechain=False, parentUuid=None, timestamp=1798235719379,
                      cwd=str(root / 'repo-7'), message=dict(role='user', content=[dict(type='text', text=prompt)]))
         return transcript_file(Path.home() / '.claude/projects/repo' / f'{sid}.jsonl', [{**event, **overrides}])
 
-    lead(SID, 7)
-    other = 'abcdabcd-1111-4222-8333-abcdef123456'
-    lead(other, 4, model='openrouter/anthropic/claude')
     path = worker('worker')
-    worker('human', entrypoint='cli')
-    worker('other-time', timestamp=ran + 3600000)
-    worker('other-message', message=dict(role='user', content=prompt + ' Please.'))
-    worker('followup', parentUuid='previous')
-    continued = worker('continued')
-    with continued.open('a') as stream:
-        stream.write(json.dumps(dict(type='user', sessionId='continued', entrypoint='opencode',
-                                     message=dict(role='user', content='Continue on my own'))) + '\n')
-    worker('independent')
-    store.report_work('claude', 'independent', 'complete')
-    store.report_work('opencode', SID, 'unfinished')
+    worker('mirror', message=dict(role='user', content='Check the report.'))
+    worker('sidechain', entrypoint='cli', isSidechain=True)
+    worker('human', entrypoint='cli')  # Same exact text is not evidence.
+    store.report_work('claude', 'worker', 'complete')
+    rows = codex_rows(root / 'repo-7', sid='codex-worker')
+    rows[0]['payload']['source'] = {'subagent': {'thread_spawn': {'parent_thread_id': 'lead'}}}
+    rollout = transcript_file(Path(os.environ['CODEX_HOME']) / 'sessions/rollout-worker.jsonl', rows)
+    child_sid = 'abcdabcd-1111-4222-8333-abcdef123456'
+    child = archive('opencode', str(root / 'repo-7'))
+    child['sid'] = child_sid
+    child['native']['info']['parentID'] = 'ses_lead'
+    snapshot = history.MANAGED['path_for']('opencode', child_sid)
+    history.MANAGED['write'](snapshot, json.dumps(child))
+    for agent, sid, source in [('opencode', child_sid, snapshot), ('codex', 'codex-worker', rollout)]:
+        # Stale pre-upgrade records with titles and verified closes cannot
+        # become selectable by bypassing the next scan.
+        store.merge(dict(repo='org/repo', agent=agent, sid=sid, title='Worker',
+                         sources=[dict(path=str(source), host='local')],
+                         associations=[dict(host='local', workspace=str(root / 'repo-7'), slot='7',
+                                            evidence='close', observed=1700000001)]))
 
-    def links():
+    def choices():
         catalog = app.local_catalog()
-        assert all('_scan' not in r and 'tasks' not in r for r in catalog['conversations'])
         value = dict(catalog=catalog, resume=list(adapter._catalog_candidates(catalog, app, 'local')))
         candidates = adapter.candidates(dict(hosts=[dict(host='local', value=value)]), ['repo'])
-        rows = {f[3]: f for line in candidates if (f := line.split('\t'))}
-        assert rows['worker'][14] == 'unknown' and rows[SID][14] == 'unfinished' and rows['independent'][14] == 'complete'
-        assert rows['worker'][4] == str(root / 'repo-7')
-        return rows[SID][2], {sid: f[17] for sid, f in rows.items() if len(f) > 17}
+        return {f[3]: f[14] for line in candidates if (f := line.split('\t'))}
 
-    assert links() == ('7', {'worker': 'parent=' + SID})
-    lead(SID, 1)
+    assert choices() == {'human': 'unknown'}  # No parent archive required.
+    assert [r['sid'] for r in app.records('repo', '7')] == ['human']
+    saved = next(r for r in store.records() if r['sid'] == 'worker')
+    assert not history.resumable_record(saved)
+    with pytest.raises(history.HistoryError, match='top-level'):
+        app.resume('repo', saved)
+    # A stale selection still has to pass fresh transcript verification.
+    stale = dict(saved, title='Old provider title')
+    stale.pop('subagent')
+    with pytest.raises(history.HistoryError, match='top-level'):
+        app.source(stale)
+    with pytest.raises(history.HistoryError, match='top-level'):
+        app.verify_source(history.transcript(rollout, 'codex'), dict(sid='codex-worker', agent='codex'))
+    with pytest.raises(ValueError, match='top-level'):
+        history.MANAGED['read'](snapshot, 'opencode', child_sid)
+
+    lead = archive('opencode', str(root / 'repo-1'))
+    history.MANAGED['write'](history.MANAGED['path_for']('opencode', SID), json.dumps(lead))
     with path.open('a') as stream:
         stream.write(json.dumps(dict(type='user', sessionId='worker', entrypoint='opencode',
                                      message=dict(role='user', content='[Request interrupted by user]'))) + '\n')
-    assert links() == ('1', {'worker': 'parent=' + SID})
+    assert choices() == {'human': 'unknown', SID: 'unknown'}
     with monkeypatch.context() as patch:
         patch.setattr(store, 'scan', lambda *a, **kw: pytest.fail('rescanned an unchanged worker or lead'))
-        assert links() == ('1', {'worker': 'parent=' + SID})
-    lead(other, 4)
-    assert links() == ('1', {})
-    lead(other, 4, offset=-3600000)
-    assert links() == ('1', {'worker': 'parent=' + SID})
-    lead(SID, 1, status='error')
-    assert links() == ('1', {})
-    lead(SID, 1, child_status='error')
-    assert links() == ('1', {})
-    lead(SID, 1, model=None)
-    assert links() == ('1', {'worker': 'parent=' + SID})
-    # The linked checkout can project existing receipt evidence for an older
-    # collector, but a changed SDK transcript must invalidate that evidence.
+        assert choices() == {'human': 'unknown', SID: 'unknown'}
     legacy = app.local_catalog()
-    for row in legacy['conversations']:
-        row.pop('worker_parent', None)
+    legacy['conversations'].append(stale)
     def preview():
         catalog = copy.deepcopy(legacy)
-        value = dict(resume=list(adapter._catalog_candidates(catalog, app, 'local')))
+        value = dict(resume=list(adapter._catalog_candidates(catalog, app, 'local')),
+                     mcp=dict(recs=[dict(agent=r['agent'], sid=r['sid']) for r in catalog['conversations']]))
         adapter._include_indexed_sessions(app.cfg, value, catalog, {})
-        return [f[17] for line in value['resume'] if len(f := line.split('\t')) > 17]
-    lead(SID, 2)  # New managed snapshot, same historical launch.
-    assert preview() == ['parent=' + SID]
+        result = {line.split('\t')[3] for line in value['resume']}
+        assert {r['sid'] for r in value['mcp']['recs']} == result
+        return result
+    assert preview() == {'human', SID}
     with path.open('a') as stream:
         stream.write(json.dumps(dict(type='user', sessionId='worker', entrypoint='cli',
                                      message=dict(role='user', content='Continue on my own'))) + '\n')
-    assert preview() == []
-    assert links() == ('2', {})
+    assert preview() == {'human', 'worker', SID}
+    assert choices() == {'human': 'unknown', SID: 'unknown', 'worker': 'complete'}
+
+
+@pytest.mark.parametrize('outcome', ['failed', 'interrupted'])
+def test_recovered_opencode_work_is_bound_to_latest_user_turn(app, history, store, adapter, cache, outcome):
+    from test_managed_agents import SID, archive
+    app.cache_discovery = True
+    cwd = str(Path(app.cfg.worktree_root) / 'repo/repo-1')
+    path = history.MANAGED['path_for']('opencode', SID)
+    row = archive('opencode', cwd)
+    native = row['native']
+    start = 1700000000000
+    native['messages'][0]['time']['created'] = start
+    native['info'].update(outcome=outcome, time=dict(busy=start - 1, idle=start + 500))
+    end = dict(type='idle', outcome=outcome, time=dict(created=start + 500))
+    native['messages'].extend([end, dict(type='location-switched', time=dict(created=start + 800))])
+
+    def check(expected):
+        history.MANAGED['write'](path, json.dumps(row))
+        catalog = app.local_catalog()
+        line, = adapter._catalog_candidates(catalog, app, 'local')
+        assert line.split('\t')[14] == expected
+        record = dict(sid=SID, _cached_row=dict(agent='opencode', sid=SID, repo='repo'))
+        cache.project_work(dict(mcp=dict(recs=[record])), catalog)
+        assert record['_cached_row']['work_status'] == expected
+        live = dict(rows=f'{SID}\t{cwd}\trepo-1\tdetached\tactive\tTitle\topencode\n')
+        cache.project_work(live, catalog)
+        assert (live['work_reports'] or [[None, None, None, 'unknown']])[0][-1] == expected
+
+    check('unfinished')
+    assert not store.db.execute('select * from work_reports').fetchall()
+    native['info']['outcome'] = 'succeeded'  # Inconsistent snapshot.
+    check('unknown')
+    end['outcome'] = 'succeeded'
+    check('unknown')  # A successful execution is not a work report.
+    store.report_work('opencode', SID, 'complete')
+    check('complete')
+    later = int(time.time() * 1000) + 60000
+    native['messages'].append(dict(type='user', text='Follow-up', time=dict(created=later)))
+    native['info']['time']['busy'] = later - 1
+    check('complete')  # Future events are not evidence.
+    with store.db:
+        store.db.execute('update work_reports set at=?', ((start + 600) / 1000,))
+    native['messages'][-1]['time']['created'] = start + 1000
+    check('unknown')  # New user turn without a consistent busy or idle receipt.
+    native['info']['time']['busy'] = start + 999
+    check('unfinished')  # Currently executing; previous outcome still present.
+    native['info'].update(outcome=outcome, time=dict(busy=start + 999, idle=start + 2000))
+    native['messages'].append(dict(type='idle', outcome=outcome, time=dict(created=start + 2000)))
+    check('unfinished')
+    native['messages'][-1]['time']['created'] += 1
+    check('unknown')
+    native['messages'][-1]['time']['created'] -= 1
+    store.report_work('opencode', SID, 'complete')
+    check('complete')
 
 
 def test_picker_coalesces_only_proven_repository_renames(app, history, store, isolate_discovery_artifacts, monkeypatch):
-    import time
     app.cache_discovery = True
     workspace = app.cfg.repos['repo']
     path = transcript_file(Path(os.environ['CODEX_HOME']) / 'sessions/rollout-existing.jsonl',
@@ -409,11 +458,14 @@ def test_worktree_uses_exact_indexed_receipts_and_untitled_closes_with_v10_colle
     cwd = app.cfg.repos['repo']
     path = history.MANAGED['path_for']('opencode', SID)
     native = archive('opencode', cwd)
+    native['native']['messages'][0]['time']['created'] = 1700000000000
+    native['native']['info'].update(outcome='interrupted', time=dict(idle=1700000001000))
     native['native']['messages'].append(dict(type='assistant', content=[
         dict(type='tool', name='shell', state=dict(status='completed', metadata=dict(exit=0),
              input=dict(command=command), content=[dict(type='text', text=output)]))
         for command, output in [('gh pr create', 'https://github.com/org/repo/pull/25'),
                                 ('gh pr merge 26 --auto', '(no output, exit code 0)')]]))
+    native['native']['messages'].append(dict(type='idle', outcome='interrupted', time=dict(created=1700000001000)))
     history.MANAGED['write'](path, json.dumps(native))
     scan = store.scan(path, 'opencode', metadata_only=True)
     # A v10 background refresh writes both of its old scan keys. It cannot
@@ -439,7 +491,8 @@ def test_worktree_uses_exact_indexed_receipts_and_untitled_closes_with_v10_colle
     monkeypatch.setattr(history, 'transcript', lambda *a, **kw: pytest.fail('picker scanned a transcript'))
     view = adapter.discover(app.cfg, local=True, fields=['resume'])
     assert adapter.last_closed_candidate(view, ['repo']).split('\t')[3] == 'untitled'
-    assert list(adapter.candidates(view, ['repo']))[0].split('\t')[13] == 'org/repo#25:UNKNOWN org/repo#26:UNKNOWN'
+    assert list(adapter.candidates(view, ['repo']))[0].split('\t')[13:15] == [
+        'org/repo#25:UNKNOWN org/repo#26:UNKNOWN', 'unfinished']
     history.MANAGED['write'](path, json.dumps(archive('opencode', cwd)))
     view = adapter.discover(app.cfg, local=True, fields=['resume', 'catalog'])
     assert list(adapter.candidates(view, ['repo']))[0] == old

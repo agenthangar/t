@@ -185,37 +185,6 @@ def visible_sids(tmp_path):
     return {row.split('\t')[2] for row in (tmp_path / 'current').read_text().splitlines()}
 
 
-def test_saved_lead_owns_workers_beneath_reused_worktree(filters, tmp_path, dated_unified_snapshot):
-    picker = filters.unified_picker
-    owner = dated_unified_snapshot['live-api']
-    lead = dated_unified_snapshot['rotate'].split('\t')
-    lead[1], lead[3], lead[9] = '3', '/local/api/3', 'opencode'
-    lead = '\t'.join(lead)
-    worker = dated_unified_snapshot['trace'].split('\t')
-    worker[1], worker[3], worker[9], worker[15] = '9', '/local/api/9', 'claude', 'unknown'
-    worker = '\t'.join([*worker[:-1], 'parent=rotate', worker[-1]])
-    rows = [worker, lead, owner]
-
-    def view(action='current', focus=owner, query=''):
-        projected, position, _ = picker.project_history(
-            rows, [worker] if query else rows, tmp_path, query, action, picker.identity(focus))
-        return [f[2] for f, *_ in projected], projected[position - 1][0][2]
-
-    assert view() == (['live-api'], 'live-api')
-    assert view('expand') == (['live-api', 'rotate'], 'rotate')
-    assert view('expand', lead) == (['live-api', 'rotate', 'trace'], 'trace')
-    assert view('collapse', worker) == (['live-api', 'rotate'], 'rotate')
-    assert view('collapse', lead) == (['live-api'], 'live-api')
-    assert view('search', worker, 'Trace') == (['live-api', 'rotate', 'trace'], 'trace')
-    assert view('search', worker) == (['live-api'], 'live-api')
-    # When a facet excludes the lead, don't adopt a worker into another
-    # conversation merely because it occupies the worker's old checkout.
-    reused = owner.replace('/local/api/3', '/local/api/9').replace('\t3\t', '\t9\t')
-    remote = lead.replace('\tlocal\t', '\tmini\t')
-    rows = [worker, reused, remote]
-    assert view(focus=worker) == (['trace', 'live-api', 'rotate'], 'trace')
-
-
 @pytest.mark.parametrize('closed_ids', [('rotate',), ('rotate', 'navigation'), ()])
 def test_last_closed_filter_requires_a_unique_close_in_scope(filters, monkeypatch, tmp_path, closed_ids):
     rows = unified_snapshot(filters, monkeypatch, tmp_path)
@@ -295,7 +264,7 @@ def test_unified_work_and_preview_are_independent(filters, tmp_path, dated_unifi
     filters.render(tmp_path, 'resume', 'wip', 120)
     marks = {f[2]: f[-1][:8] for f in (line.split('\t') for line in (tmp_path / 'current').read_text().splitlines())}
     assert marks['empty'][4:] == '✓ ↗ '
-    assert marks['mini-api'] == '○     ↗ '
+    assert marks['mini-api'] == '○   ? ↗ '
     assert marks['live-web'] == '○   ↻ ↗ '
     assert marks['live-api'] == '●   ↻   '
     assert 'navigation' not in marks

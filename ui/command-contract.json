@@ -762,9 +762,9 @@
         "tests/test_session_lifecycle.py::test_public_managed_slot_exact_resume",
         "tests/test_session_lifecycle.py::test_slot_work_reporting",
         "tests/test_picker_filters.py::test_unified_work_and_preview_are_independent",
-        "tests/test_discovery_incremental.py::test_delegated_history_follows_exact_parent_and_rejects_ambiguous_launches",
+        "tests/test_discovery_incremental.py::test_only_top_level_conversations_are_resumable",
         "tests/test_discovery_incremental.py::test_picker_coalesces_only_proven_repository_renames",
-        "tests/test_picker_filters.py::test_saved_lead_owns_workers_beneath_reused_worktree",
+        "tests/test_discovery_incremental.py::test_recovered_opencode_work_is_bound_to_latest_user_turn",
         "tests/test_discovery_incremental.py::test_close_and_report_wake_open_picker_without_another_discover",
         "tests/test_opencode_inference.py::test_launch_overlay_is_ephemeral_scoped_and_preserves_native_defaults"
       ],
@@ -783,7 +783,7 @@
             "tests/test_picker_ui.py::test_cold_open_shows_live_slot_while_history_index_is_blocked",
             "tests/test_picker_ui.py::test_public_session_picker_defaults_and_actions",
             "tests/test_picker_ui.py::test_unified_picker_matches_approved_mockup",
-            "tests/test_picker_ui.py::test_public_resume_groups_workers_after_recovery",
+            "tests/test_picker_ui.py::test_public_resume_excludes_workers_after_recovery",
             "tests/test_open_picker.py::test_bare_open_inside_worktree_scopes_repository",
             "tests/test_open_picker.py::test_open_picker_does_not_run_callers_exit_hook_in_subshell",
             "tests/test_open_tab.py::test_multi_open_gives_every_selection_a_window_without_attaching_here",
@@ -836,7 +836,7 @@
             "tests/test_resume_last.py::test_picker_close_refuses_conflicting_source_evidence",
             "tests/test_resume_last.py::test_picker_close_ownership_probe_requires_related_peers_only"
           ],
-          "notes": "Open and resume share the terminal picker for live sessions and the last 30 days of history across registered hosts. A named repository narrows the scope. Linked Claude workers follow their live or saved OpenCode parent on the same host across slot changes. Other saved conversations group by exact live worktree. Duplicate repository names require fresh matching GitHub identity proofs to coalesce. Right and Left expand or collapse, and search reveals matches. Esc closes PR details, clears search or cancels. Return opens or resumes. Tab marks survive search, filters and collapsed history. Terminal.app and iTerm2 open each selection in a separate window. The Host row updates independently of row refresh. Ctrl-U refreshes. Session actions shows Ctrl-K Close session for the focused live owner, Ctrl-N New session and Ctrl-B Resume last closed with its exact target or None recorded. Ctrl-B checks the source and ownership of its displayed target even when unrelated hosts are offline. Ctrl-] filters to the unique latest verified close from the full scoped snapshot, even outside the history period. Alt-C and F5 are aliases. Ctrl-E Change sits below History period. Ctrl-F clears filters and preserves the period. Ctrl-X is an alias. Ctrl-T cycles session states, Ctrl-P toggles In progress, Ctrl-D cycles PR states across all associated PRs, and Ctrl-Y cycles sort choices. PR numbers precede their state glyphs. The hidden count is +N. Ctrl-V opens full references and states for multi-PR rows. Shift-Up and Shift-Down scroll.",
+          "notes": "Open and resume share the terminal picker for live sessions and the last 30 days of history across registered hosts. A named repository narrows the scope. Only top-level conversations are resumable. Saved conversations group by exact live worktree. Duplicate repository names require fresh matching GitHub identity proofs to coalesce. Right and Left expand or collapse, and search reveals matches. Esc closes PR details, clears search or cancels. Return opens or resumes. Tab marks survive search, filters and collapsed history. Terminal.app and iTerm2 open each selection in a separate window. The Host row updates independently of row refresh. Ctrl-U refreshes. Session actions shows Ctrl-K Close session for the focused live owner, Ctrl-N New session and Ctrl-B Resume last closed with its exact target or None recorded. Ctrl-B checks the source and ownership of its displayed target even when unrelated hosts are offline. Ctrl-] filters to the unique latest verified close from the full scoped snapshot, even outside the history period. Alt-C and F5 are aliases. Ctrl-E Change sits below History period. Ctrl-F clears filters and preserves the period. Ctrl-X is an alias. Ctrl-T cycles session states, Ctrl-P toggles In progress, Ctrl-D cycles PR states across all associated PRs, and Ctrl-Y cycles sort choices. Unknown work shows ? on live and saved rows. Active, interrupted and failed OpenCode turns count as unfinished unless superseded by a work report. PR numbers precede their state glyphs. The hidden count is +N. Ctrl-V opens full references and states for multi-PR rows. Shift-Up and Shift-Down scroll.",
           "layout": "inherit"
         },
         "explicit": {
@@ -1512,9 +1512,9 @@
         "tests/test_picker_ui.py::test_resume_table_wheel_pans_header_and_rows_preserving_focus_marks",
         "tests/test_session_lifecycle.py::test_slot_work_reporting",
         "tests/test_picker_filters.py::test_unified_work_and_preview_are_independent",
-        "tests/test_discovery_incremental.py::test_delegated_history_follows_exact_parent_and_rejects_ambiguous_launches",
+        "tests/test_discovery_incremental.py::test_only_top_level_conversations_are_resumable",
         "tests/test_discovery_incremental.py::test_picker_coalesces_only_proven_repository_renames",
-        "tests/test_picker_filters.py::test_saved_lead_owns_workers_beneath_reused_worktree",
+        "tests/test_discovery_incremental.py::test_recovered_opencode_work_is_bound_to_latest_user_turn",
         "tests/test_history_resume.py::test_native_shell_pr_receipts_reach_saved_picker",
         "tests/test_discovery_incremental.py::test_close_and_report_wake_open_picker_without_another_discover",
         "tests/test_session_lifecycle.py::test_public_managed_slot_exact_resume"
@@ -1533,7 +1533,7 @@
           "tests": [
             "tests/test_picker_ui.py::test_public_session_picker_defaults_and_actions",
             "tests/test_picker_ui.py::test_unified_picker_matches_approved_mockup",
-            "tests/test_picker_ui.py::test_public_resume_groups_workers_after_recovery",
+            "tests/test_picker_ui.py::test_public_resume_excludes_workers_after_recovery",
             "tests/test_resume_multiselect.py::test_resume_multi_opens_selected_live_slot_and_revives_dead_slot",
             "tests/test_picker_filters.py::test_every_filter_key_survives_long_values",
             "tests/test_picker_filters.py::test_resume_sorts_preserve_snapshot_filters_and_reset_defaults",
@@ -1563,7 +1563,7 @@
             "tests/test_resume_last.py::test_picker_close_refuses_conflicting_source_evidence",
             "tests/test_resume_last.py::test_picker_close_ownership_probe_requires_related_peers_only"
           ],
-          "notes": "Open and resume share the terminal picker for live sessions and the last 30 days of history across registered hosts. A named repository narrows the scope. Linked Claude workers follow their live or saved OpenCode parent on the same host across slot changes. Other saved conversations group by exact live worktree. Duplicate repository names require fresh matching GitHub identity proofs to coalesce. Right and Left expand or collapse, and search reveals matches. Esc closes PR details, clears search or cancels. Return opens or resumes. Tab marks survive search, filters and collapsed history. Terminal.app and iTerm2 open each selection in a separate window. The Host row updates independently of row refresh. Ctrl-U refreshes. Session actions shows Ctrl-K Close session for the focused live owner, Ctrl-N New session and Ctrl-B Resume last closed with its exact target or None recorded. Ctrl-B checks the source and ownership of its displayed target even when unrelated hosts are offline. Ctrl-] filters to the unique latest verified close from the full scoped snapshot, even outside the history period. Alt-C and F5 are aliases. Ctrl-E Change sits below History period. Ctrl-F clears filters and preserves the period. Ctrl-X is an alias. Ctrl-T cycles session states, Ctrl-P toggles In progress, Ctrl-D cycles PR states across all associated PRs, and Ctrl-Y cycles sort choices. PR numbers precede their state glyphs. The hidden count is +N. Ctrl-V opens full references and states for multi-PR rows. Shift-Up and Shift-Down scroll. Plain slot history and explicit destination modes retain their routes.",
+          "notes": "Open and resume share the terminal picker for live sessions and the last 30 days of history across registered hosts. A named repository narrows the scope. Only top-level conversations are resumable. Saved conversations group by exact live worktree. Duplicate repository names require fresh matching GitHub identity proofs to coalesce. Right and Left expand or collapse, and search reveals matches. Esc closes PR details, clears search or cancels. Return opens or resumes. Tab marks survive search, filters and collapsed history. Terminal.app and iTerm2 open each selection in a separate window. The Host row updates independently of row refresh. Ctrl-U refreshes. Session actions shows Ctrl-K Close session for the focused live owner, Ctrl-N New session and the exact Ctrl-B target across all scoped history. Ctrl-B checks the source and ownership of its displayed target even when unrelated hosts are offline. Ctrl-] filters to the unique latest verified close from the full scoped snapshot, even outside the history period. Alt-C and F5 are aliases. Ctrl-E Change sits below History period. Ctrl-F clears filters and preserves the period. Ctrl-X is an alias. Ctrl-T cycles session states, Ctrl-P toggles In progress, Ctrl-D cycles PR states across all associated PRs, and Ctrl-Y cycles sort choices. Unknown work shows ? on live and saved rows. Active, interrupted and failed OpenCode turns count as unfinished unless superseded by a work report. PR numbers precede their state glyphs. The hidden count is +N. Ctrl-V opens full references and states for multi-PR rows. Shift-Up and Shift-Down scroll. Plain slot history and explicit destination modes retain their routes.",
           "layout": "inherit"
         },
         "desktop_handoff": {

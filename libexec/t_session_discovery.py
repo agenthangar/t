@@ -137,14 +137,36 @@ def _include_indexed_sessions(cfg, value, catalog, options):
     manifest_key = history['catalog_manifest_key'](cfg, directory)
     manifest = history['_CACHE_REQUEST']('artifact', {'key': manifest_key}, **options).get('value') or {}
     original = {(r['repo'], r['agent'], r['sid']): r for r in catalog.get('conversations', [])}
-    records = history['project_conversations'](list(original.values()), directory, manifest, linked=True, **options)
+    def independent(row):
+        if not history['top_level'](row):
+            return False
+        # Older installed brokers do not classify SDK transcripts. Only use
+        # the linked index for the very same file generation and identity.
+        for source in row.get('sources', []):
+            name = source['path']
+            if source['host'] != 'local' or manifest.get('subagents', {}).get(name) != row['sid']:
+                continue
+            stamp = manifest.get('files', {}).get(name, [])
+            try:
+                info = Path(name).stat()
+            except OSError:
+                continue
+            if stamp[:4] == [info.st_ino, info.st_size, info.st_mtime_ns, row['agent']]:
+                return False
+        return True
+    excluded = {key for key, row in original.items() if not independent(row)}
+    if excluded and value.get('mcp'):
+        identities = {(agent, sid) for _, agent, sid in excluded}
+        value['mcp']['recs'] = [r for r in value['mcp'].get('recs', [])
+                                if (r.get('agent', 'claude'), r.get('sid')) not in identities]
+    records = history['merge_repository_renames']([r for k, r in original.items() if k not in excluded], directory, **options)
     catalog['conversations'] = records
     folded = original.keys() - {(r['repo'], r['agent'], r['sid']) for r in records}
     if folded:
         lines[:] = [line for line in lines if len(f := line.split('\t')) < 12 or (f[10], f[8], f[3]) not in folded]
     positions = {(f[10], f[8], f[3]): i for i, line in enumerate(lines) if len(f := line.split('\t')) >= 12}
     scans = history['Store'].indexed_opencode_scans(**options)
-    for record in records:
+    for position, record in enumerate(records):
         key = record['repo'], record['agent'], record['sid']
         index = positions.get(key)
         scan = None
@@ -152,9 +174,12 @@ def _include_indexed_sessions(cfg, value, catalog, options):
             for source in record.get('sources', []):
                 if source['host'] == 'local' and (scan := scans.get((record['sid'], source['path']))):
                     break
+            # The older broker can retain a now-stale field from a previous scan.
+            if scan or record.get('native_turn'):
+                record = records[position] = dict(record, native_turn=(scan or {}).get('native_turn'))
         if scan:
             record = dict(record, prs=history['Store'].scan_prs(record['repo'], scan, record.get('prs', [])))
-        elif not record.get('worker_parent') and original[key] is record and (index is not None or record.get('title')):
+        if 'resume' not in value or (original[key] is record and (index is not None or record.get('title'))):
             continue
         history['validate'](record)
         if not history['resumable_record'](record):
@@ -177,7 +202,7 @@ def _linked_work_metadata(cfg, view, payload, options, installed):
         return
     for entry in view.get('hosts', []):
         value = entry.get('value') or {}
-        history = entry['host'] == 'local' and 'resume' in value
+        history = entry['host'] == 'local' and ('resume' in value or 'catalog' in value)
         tools = 'mcp' in value or ('work_reports' in payload['fields'] and entry['host'] != 'local' and value.get('rows'))
         if not (history or tools):
             continue
@@ -191,7 +216,12 @@ def _linked_work_metadata(cfg, view, payload, options, installed):
             catalog = next(((h.get('value') or {}).get('catalog') for h in retained.get('hosts', [])
                             if all(h.get(k) == entry.get(k) for k in generation)), None)
         if catalog:
-            if history:
+            if history or (entry['host'] == 'local' and tools and any(
+                    r.get('sources') for r in catalog.get('conversations', []))):
+                # The linked projection belongs only to this response.
+                catalog = dict(catalog)
+                if 'catalog' in value:
+                    value['catalog'] = catalog
                 _include_indexed_sessions(cfg, value, catalog, options)
             if tools:
                 _CACHE['project_work'](value, catalog)
@@ -919,11 +949,14 @@ def candidates(view, aliases, slot=None):
     all_repos = not aliases or aliases == ['--all']
     hosts = view.get('hosts', [])
     reports = {}
+    excluded = set()
     for host in hosts:
         value = host.get('value') or {}
         for row in value.get('catalog', {}).get('conversations', []):
-            if report := row.get('work_report'):
-                key = (row['repo'], row['agent'], row['sid'])
+            key = (row['repo'], row['agent'], row['sid'])
+            if row.get('subagent') or row.get('worker_parent'):
+                excluded.add(key)
+            elif report := _CACHE['work_evidence'](row):
                 if report['at'] >= reports.get(key, {}).get('at', 0):
                     reports[key] = report
     for host in hosts:
@@ -938,11 +971,11 @@ def candidates(view, aliases, slot=None):
                       if row.get('priority') is True}
         for raw in value.get('resume', []):
             fields = raw.split('\t')
-            if not 12 <= len(fields) <= 18 or (not all_repos and fields[1] not in aliases and fields[10] not in aliases):
-                continue
-            if len(fields) == 18 and (fields[8] != 'claude' or not fields[17].startswith('parent=')):
+            if not 12 <= len(fields) <= 17 or (not all_repos and fields[1] not in aliases and fields[10] not in aliases):
                 continue
             key = (fields[10], fields[8], fields[3])
+            if key in excluded:
+                continue
             if slot is not None and fields[2] != slot:
                 if key not in associations:
                     continue
@@ -1047,8 +1080,8 @@ def collect(spec, api):
             timings['history_seconds'] = round(time.monotonic() - stage, 4)
             stage = time.monotonic()
             phase = 'display metadata'
-            # Earlier projections cached empty candidate lists for untitled closes.
-            cache_key = 'display-v7:' + _CACHE['_digest'](spec.get('context', {}))
+            # Previous projections could offer provider-internal transcripts.
+            cache_key = 'display-v8:' + _CACHE['_digest'](spec.get('context', {}))
             previous = request('artifact', {'key': cache_key}).get('value') or {}
             state = {}
             old_context = previous.get('mcp', {})
@@ -1209,7 +1242,7 @@ def collect(spec, api):
             kept = []
             for candidate in previous.get('resume', []):
                 f = candidate.split('\t')
-                if 12 <= len(f) <= 18 and _CACHE['record_key']({'repo': f[10], 'agent': f[8], 'sid': f[3]}) not in removed:
+                if 12 <= len(f) <= 17 and _CACHE['record_key']({'repo': f[10], 'agent': f[8], 'sid': f[3]}) not in removed:
                     kept.append(candidate)
             value['resume'] = kept + list(_catalog_candidates({**catalog, 'conversations': changed}, history, spec['target']))
         timings['import_seconds'] = round(time.monotonic() - stage, 4)
@@ -1251,6 +1284,8 @@ class SnapshotStore:
             if host['host'] == 'local':
                 self.identities.update({r['alias']: r['repo'] for r in (host.get('value') or {}).get('catalog', {}).get('repositories', [])})
             for raw in (host.get('value') or {}).get('catalog', {}).get('conversations', []):
+                if raw.get('subagent') or raw.get('worker_parent'):
+                    continue
                 row = json.loads(json.dumps(raw))
                 for field in ('sources', 'associations'):
                     row[field] = [{**v, 'host': host['host']} for v in row.get(field, [])]
@@ -1262,6 +1297,8 @@ class SnapshotStore:
                     row.update(_verified_title(row, old))
                     if old.get('work_report', {}).get('at', 0) > row.get('work_report', {}).get('at', 0):
                         row['work_report'] = old['work_report']
+                    if (old.get('native_turn') or {}).get('at', 0) > (row.get('native_turn') or {}).get('at', 0):
+                        row['native_turn'] = old['native_turn']
                     for field in ('sources', 'associations'):
                         row[field] += old.get(field, [])
                 merged[key] = row

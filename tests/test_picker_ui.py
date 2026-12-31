@@ -1920,7 +1920,7 @@ def test_unified_picker_matches_approved_mockup(picker):
     heading = next(line for line in lines if 'STATUS' in line)
     lines = lines[lines.index(heading) + 1:]
     assert next(line for line in lines if 'Measure upload latency' in line)[heading.index('STATUS')] == '○'
-    assert '?' not in next(line for line in lines if 'Measure upload latency' in line), frame
+    assert next(line for line in lines if 'Measure upload latency' in line)[heading.index('STATUS') + 4] == '?'
     assert '?' in next(line for line in lines if 'Restore keyboard navigation' in line), frame
     assert '?' not in next(line for line in lines if 'Polish empty states' in line), frame
     assert '↶' in next(line for line in lines if 'Polish empty states' in line), frame
@@ -2208,30 +2208,31 @@ def test_escape_then_filter_in_one_read_uses_the_cleared_search(picker):
 
 
 @pytest.mark.fzf_compat
-def test_public_resume_groups_workers_after_recovery(picker):
+def test_public_resume_excludes_workers_after_recovery(picker):
     start, wait, keys, finish = picker
     start(profile='public-unified-workers', mode='resume', width=126, height=36)
-    frame = wait('▸ 1 more', focused='Recover indexing', ordered=('Recover indexing', 'Independent task'),
-                 absent_rows=('Inspect rollback',))
+    frame = wait('2/2 (0)', focused='Recover indexing', ordered=('Recover indexing', 'Independent task'),
+                 absent_rows=('Inspect rollback', '1 more'))
     assert '↻' in next(line for line in frame.splitlines() if 'Recover indexing' in line)
+    assert '?' in next(line for line in frame.splitlines() if 'Independent task' in line)
     keys('C-p')
-    wait('Recover indexing', focused='Recover indexing', absent_rows=('Inspect rollback', 'Independent task', '1 more'))
+    wait('1/1 (0)', focused='Recover indexing', absent_rows=('Inspect rollback', 'Independent task', '1 more'))
     keys('C-p')
-    wait('▸ 1 more', focused='Recover indexing')
+    wait('2/2 (0)', focused='Recover indexing')
     keys('Right')
-    frame = wait('└─ Inspect rollback', focused='Inspect rollback')
-    assert '?' in next(line for line in frame.splitlines() if 'Inspect rollback' in line)
-    keys('Left')
-    wait('▸ 1 more', focused='Recover indexing', absent_rows=('Inspect rollback',))
-    keys('rollback')
-    wait('▾ 1 more', focused='Inspect rollback', ordered=('Recover indexing', 'Inspect rollback'))
+    keys('-l', 'rollback')
+    wait('open api> rollback', ordered=('0/0 (0)', 'No matching conversations'), absent=('Inspect rollback',))
+    keys('Escape')
+    wait('2/2 (0)', focused='Recover indexing')
+    keys('-l', 'independent')
+    wait('1/1 (0)', focused='Independent task')
     keys.resize(100, 32)
-    wait('Inspect rollback', focused='Inspect rollback', columns=100)
+    wait('Independent task', focused='Independent task', columns=100)
     keys('Tab')
     wait('open 1 marked')
     keys('Escape')
-    wait('▸ 1 more', focused='Recover indexing', absent_rows=('Inspect rollback',))
-    assert finish('Enter', status=99) == ['RESUME api worker']
+    wait('2/2 (1)', absent_rows=('Inspect rollback',))
+    assert finish('Enter', status=99) == ['RESUME api independent']
 
 
 @pytest.mark.fzf_compat

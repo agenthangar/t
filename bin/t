@@ -1400,7 +1400,7 @@ def _resume_picker_work_rows(directory, cache, view, aliases, slot):
     reports = {}
     for line in cache['candidates'](view, aliases, slot):
         fields = line.split('\t')
-        if len(fields) >= 15 and fields[14] in ('complete', 'unfinished'):
+        if len(fields) >= 15 and fields[14] in ('complete', 'unfinished', 'unknown'):
             reports[fields[1], fields[8], fields[3]] = fields[14]
     updated = {}
     for name in ('source', 'all', 'rows-0', 'rows-1'):
@@ -13898,7 +13898,7 @@ def cmd_restart(cfg, args):
 # cache writes are <key>.<pid>.tmp + os.replace, never a shared tmp name.
 
 _PR_RE = re.compile(r"github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)")
-_INDEX_V = 3
+_INDEX_V = 4
 _INDEX_HEAD, _INDEX_TAIL = 8, 72   # prompts kept per transcript: first 8 + last 72
 _INDEX_TEXT = 400                  # chars kept per prompt
 _INDEX_ASST = 300                  # chars kept of the last assistant message
@@ -13935,29 +13935,11 @@ def _iso_epoch(s):
         return None
 
 
-def _tx_user_text(rec):
-    """The text the user actually typed in a transcript record, else None.
-
-    The same filter every .zshrc scanner applies — `type == "user"`, content either a
-    string (a typed prompt) or a list of blocks whose `text` is joined (tool_result
-    blocks have no `text`, so they vanish), and nothing starting with `<` (the
-    injected <command-name>/<local-command-stdout>/<system-reminder> pseudo-prompts)
-    — plus two flags those scanners never checked: isMeta (an injected placeholder)
-    and isSidechain (a subagent turn)."""
-    if rec.get("type") != "user" or rec.get("isMeta") or rec.get("isSidechain"):
-        return None
-    msg = rec.get("message")
-    c = msg.get("content") if isinstance(msg, dict) else None
-    if isinstance(c, str):
-        txt = c
-    elif isinstance(c, list):
-        txt = " ".join(x.get("text", "") for x in c if isinstance(x, dict))
-    else:
-        return None
-    txt = " ".join(txt.split())
-    if not txt or txt.startswith("<"):
-        return None
-    return txt
+def _tx_user_text(rec, state=None):
+    """Apply the same ownership and injected-input rules as the resume picker."""
+    text = _index_transcript_io()['claude_prompt'](rec, state if state is not None else {})
+    if text and not text.lstrip().startswith('<'):
+        return " ".join(text.split())
 
 
 def _index_trim(prompts, head=_INDEX_HEAD, tail=_INDEX_TAIL):
@@ -13998,7 +13980,7 @@ def _tx_scan_line(st, raw):
         hits = _plan_re().findall(line)
         if hits:
             st["plan"] = hits[-1]
-    is_user = '"type":"user"' in line
+    is_user = '"user"' in line
     is_asst = '"type":"assistant"' in line and '"type":"text"' in line
     if not (is_user or is_asst or '"ai-title"' in line or '"custom-title"' in line
             or (st["sid"] is None and '"sessionId"' in line)):
@@ -14024,8 +14006,8 @@ def _tx_scan_line(st, raw):
         st["at"] = rec["aiTitle"]
     elif t == "custom-title" and rec.get("customTitle"):
         st["ct"] = rec["customTitle"]
-    elif t == "user":
-        txt = _tx_user_text(rec)
+    elif t == "user" or (t is None and is_user):
+        txt = _tx_user_text(rec, st)
         if txt:
             st["prompts"].append({"ts": ts, "text": txt[:_INDEX_TEXT]})
             st["n_prompts"] += 1
@@ -14117,7 +14099,9 @@ def _index_update(path, cache_dir):
     stamp = [info.st_ino, info.st_size, info.st_mtime_ns]
     cpath = os.path.join(cache_dir, _index_key(canonical))
     st = _index_load(cpath)
-    valid = (isinstance(st, dict) and st.get('v') == _INDEX_V
+    # Only the Claude index lacked origin metadata in v3. Keep indexed Codex
+    # rollouts reusable, especially after compression.
+    valid = (isinstance(st, dict) and (st.get('v') == _INDEX_V or st.get('v') == 3 and st.get('agent') == 'codex')
              and isinstance(st.get('off'), int) and st['off'] >= 0)
     if compressed and valid and st.get('compressed_stat') == stamp:
         return dict(st, path=path, mtime=info.st_mtime, size=st.get('source_size', st['off']))
@@ -14184,7 +14168,7 @@ def _index_all(projects_dir, cache_dir):
     for path in _index_paths([os.path.join(projects_dir, '*', '*.jsonl'),
                               os.path.join(projects_dir, '*', '*.jsonl.zst')]):
         rec = _index_update(path, cache_dir)
-        if rec is not None:
+        if rec is not None and not rec.get('subagent'):
             out.append(rec)
     return out
 
@@ -14203,9 +14187,7 @@ def _codex_scan_line(st, line):
             return
         if st.get('sid') and st['sid'] != payload['id']:
             st['invalid_identity'] = True
-        source = payload.get('source')
-        st['subagent'] = (payload.get('thread_source') == 'subagent'
-                          or isinstance(source, dict) and 'subagent' in source)
+        st['subagent'] = st.get('subagent', False) or _index_transcript_io()['codex_subagent'](payload)
         st.update(agent='codex', sid=payload.get('id'), cwd=payload.get('cwd'))
         git = payload.get('git')
         if isinstance(git, dict):
@@ -16601,9 +16583,8 @@ EXAMPLES
   Clearing filters or pausing sorting preserves the search.
   Headers use native Mac labels, or Ctrl and Alt elsewhere.
   A green dot identifies an open terminal. Blue rows resume a conversation.
-  Live sessions group earlier work in the same worktree. Claude workers
-  nest under their OpenCode conversation, even after it moves to another slot.
-  Search expands matches.
+  Only top-level conversations can be resumed. Earlier conversations in the
+  same worktree nest under a live session. Search expands matches.
   An explicit live slot opens directly. Narrow rows bring conversation titles into view.
   Right and Left expand and collapse history. Esc closes PR details,
   clears search or cancels the picker.
@@ -16969,7 +16950,8 @@ PICKER CONTROLS
   Return opens the focused live session or resumes a saved conversation.
   Tab marks rows. Right expands history, Left collapses it, and search expands
   matches. Esc closes PR details, clears search, then cancels. Wheel over the table to pan.
-  Expand a live or saved OpenCode conversation to see its linked Claude workers.
+  Only top-level conversations can be resumed. In progress includes interrupted
+  or failed OpenCode turns. A question mark means no verified work status.
   Ctrl-U refreshes host status. Session actions shows Ctrl-K for a live session,
   Ctrl-N for a new local session and the exact Ctrl-B target across all scoped history.
   Ctrl-B rechecks the displayed source and ownership before launch.

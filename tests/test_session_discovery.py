@@ -383,11 +383,10 @@ def test_remote_delta_retains_unchanged_closed_resume_rows(adapter, collector, m
     monkeypatch.setattr(adapter.subprocess, 'run', lambda *a, **k: SimpleNamespace(
         returncode=0, stdout=json.dumps(wire), stderr=''))
     result = adapter.collect({'target': 'mini', 'previous': previous}, collector)
-    assert result['resume'] == [candidate('keep')]
+    assert result['resume'] == ([] if fields_count == 18 else [candidate('keep')])
     assert result['_remote_generation'] == 'after'
     if fields_count == 18:
-        line, = adapter.candidates(dict(hosts=[dict(host='mini', value=result)]), ['--all'])
-        assert line.split('\t')[16:] == ['mini', 'parent=abcdabcd-1111-4222-8333-abcdef123456']
+        assert not list(adapter.candidates(dict(hosts=[dict(host='mini', value=previous)]), ['--all']))
 
 
 def live_detail_view(rows, *, terminal='tty-new', checked=None):
