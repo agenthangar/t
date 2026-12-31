@@ -182,7 +182,7 @@ def source_name(value):
             or name.lower() in ('auth.json', 'settings.local.json')):
         return ''
     if (re.fullmatch(r'[a-zA-Z0-9_][\w.-]{0,62}\.(?:py|sh|zsh|js|jsx|ts|tsx|rs|go|swift|md|css|html|json|toml|ya?ml)', name)
-            or name in ('Dockerfile', 'Makefile') or value.endswith('/bin/t')):
+            or name in ('Dockerfile', 'Makefile') or value == 'bin/t' or value.endswith('/bin/t')):
         return name
     return ''
 
@@ -448,6 +448,7 @@ def tasks(path, providers, now):
 
 
 def recent(providers, now):
+    """Return observed sessions and whether any source scan stopped early."""
     data = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share')
     state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
     folder = state / 't/assignments'
@@ -455,7 +456,7 @@ def recent(providers, now):
     if folder.is_dir() and not os.environ.get('T_ASSIGNMENT_ACTIVE'):
         files += sorted(folder.glob('*/data/opencode/opencode.db'),
                         key=lambda path: path.parent.parent.parent.stat().st_mtime, reverse=True)[:32]
-    rows = []
+    rows, partial = [], False
     for path in files:
         if path.is_file() and not path.is_symlink():
             observed = []
@@ -463,8 +464,8 @@ def recent(providers, now):
                 observed.extend(tasks(path, providers, now))
             except (sqlite3.Error, OSError, KeyError, ValueError, TypeError):
                 # Keep the active rows yielded before the bounded scan stopped.
-                for task in observed:
-                    task['partial_scan'] = True
+                # Missing rows can also change whether a match on another DB is unique.
+                partial = True
             if observed and path != files[0]:
                 status = path.parents[2] / 'status.json'
                 if status.is_file() and not status.is_symlink():
@@ -478,7 +479,7 @@ def recent(providers, now):
                     except (OSError, ValueError, KeyError, TypeError, AttributeError):
                         pass
             rows.extend(observed)
-    return sorted(rows, key=lambda row: (row['active'], row['updated']), reverse=True)
+    return sorted(rows, key=lambda row: (row['active'], row['updated']), reverse=True), partial
 
 
 def remote_probe(target, script, *args):
@@ -585,13 +586,14 @@ def snapshot(cache):
         if not specs:
             return []
         providers = json.loads((base / 'opencode/opencode.json').read_bytes())['providers']
-        rows = recent([spec['provider'] for _, spec in specs], time.time())
+        rows, partial_scan = recent([spec['provider'] for _, spec in specs], time.time())
     except (OSError, ValueError, KeyError, TypeError):
         return [dict(name='Local inference', error='Cannot read assignment profiles')]
     hosts = []
     for key, spec in specs:
         provider = spec['provider']
-        host = dict(name=clean(spec.get('label') or provider), provider=provider, models=[], tasks=[])
+        host = dict(name=clean(spec.get('label') or provider), provider=provider, models=[], tasks=[],
+                    partial_scan=partial_scan)
         hosts.append(host)
         try:
             config = providers[provider]
@@ -667,7 +669,7 @@ def snapshot(cache):
             if row['phase'] in ('generating', 'awaiting first token'):
                 matches = [item for item in host['models'] if item['id'] == row['model']]
                 unique = sum(t['model'] == row['model'] for t in live) == 1
-                if unique and matches and not row.get('partial_scan') and time.time() - row.get('updated', time.time()) < 120:
+                if unique and matches and not partial_scan and time.time() - row.get('updated', time.time()) < 120:
                     model = matches[0]
                     if model.get('running') == 1 and model.get('queued') == 0:
                         row['confirmed'] = True

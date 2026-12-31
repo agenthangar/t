@@ -13988,7 +13988,7 @@
       "patterns": ["detail"], "renderer": "mixed", "scope": "local model activity, measured VRAM and configured hosts",
       "confirmation": "none", "tests": ["tests/test_dashboard.py::test_watch_commands"],
       "modes": {
-        "default": {"argv": ["models","watch"], "patterns": ["detail"], "read_only": true, "terminal": true, "tests": ["tests/test_dashboard.py::test_watch_commands", "tests/test_dashboard.py::test_watch_expands_with_wide_terminal", "tests/test_dashboard.py::test_busy_model_explains_request_evidence_without_lending_usage", "tests/test_dashboard.py::test_model_rate_uses_server_generation_time_not_polling_time"], "layout": "inherit"},
+        "default": {"argv": ["models","watch"], "patterns": ["detail"], "read_only": true, "terminal": true, "tests": ["tests/test_dashboard.py::test_watch_commands", "tests/test_dashboard.py::test_watch_expands_with_wide_terminal", "tests/test_dashboard.py::test_busy_model_explains_request_evidence_without_lending_usage", "tests/test_dashboard.py::test_model_rate_uses_server_generation_time_not_polling_time", "tests/test_dashboard.py::test_watch_state_icons_are_aligned_without_color"], "layout": "inherit"},
         "redirected": {"argv": ["models","watch"], "patterns": ["detail"], "read_only": true, "terminal": false, "tests": ["tests/test_dashboard.py::test_watch_commands"], "layout": "plain"}
       }, "layout": "mixed"
     },
@@ -14006,7 +14006,8 @@
           "tests/test_dashboard.py::test_session_watch_keeps_verified_launch_title",
           "tests/test_dashboard.py::test_session_watch_live_reply_phase_and_measured_usage",
           "tests/test_dashboard.py::test_watch_session_pages_follow_selection_through_resize",
-          "tests/test_dashboard.py::test_session_activity_names_files_from_patch_metadata_without_diff"
+          "tests/test_dashboard.py::test_session_activity_names_files_from_patch_metadata_without_diff",
+          "tests/test_dashboard.py::test_watch_state_icons_are_aligned_without_color"
         ], "layout": "inherit"},
         "redirected": {"argv": ["session","watch"], "patterns": ["detail"], "read_only": true, "terminal": false, "tests": ["tests/test_dashboard.py::test_watch_commands", "tests/test_dashboard.py::test_session_watch_distinguishes_routes_and_concurrent_waits"], "layout": "plain"}
       }, "layout": "mixed"
@@ -14015,7 +14016,7 @@
       "patterns": ["detail"], "renderer": "mixed", "scope": "current checkout or global targets and local run results",
       "confirmation": "none", "tests": ["tests/test_dashboard.py::test_watch_commands"],
       "modes": {
-        "default": {"argv": ["runners","watch"], "patterns": ["detail"], "read_only": true, "terminal": true, "tests": ["tests/test_dashboard.py::test_watch_commands", "tests/test_dashboard.py::test_watch_expands_with_wide_terminal", "tests/test_dashboard.py::test_recent_runner_results_keep_receipt_metadata_together"], "layout": "inherit"},
+        "default": {"argv": ["runners","watch"], "patterns": ["detail"], "read_only": true, "terminal": true, "tests": ["tests/test_dashboard.py::test_watch_commands", "tests/test_dashboard.py::test_watch_expands_with_wide_terminal", "tests/test_dashboard.py::test_recent_runner_results_keep_receipt_metadata_together", "tests/test_dashboard.py::test_watch_state_icons_are_aligned_without_color", "tests/test_dashboard.py::test_queued_python_checks_keep_plan_with_receipt"], "layout": "inherit"},
         "redirected": {"argv": ["runners","watch"], "patterns": ["detail"], "read_only": true, "terminal": false, "tests": ["tests/test_dashboard.py::test_watch_commands"], "layout": "plain"}
       }, "layout": "mixed"
     },

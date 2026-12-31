@@ -80,6 +80,29 @@ def test_wrapper_identifies_pinned_design_leg():
     assert describe(['python3', '-c', source]) == ('Design adherence', 'fzf 0.44.1')
 
 
+def test_wrapper_identifies_planned_checks_from_literal_command_batch():
+    source = """
+import subprocess as sp, sys
+commands = [
+    [sys.executable, 'scripts/lint_cli.py'],
+    [sys.executable, 'scripts/lint_progress.py'],
+    [sys.executable, '-m', 'pytest', '-q', '/private/tests/test_example.py'],
+    ['pytest', 'test_example.py::test_case[PRIVATE]'],
+    [sys.executable, '-c', 'print("PRIVATE")'],
+]
+results = [sp.call(argv) for argv in commands]
+"""
+    assert describe(['python3', '-c', source]) == (
+        'CLI and pytest checks', 'Planned: CLI lint, Progress lint, pytest ×2, Inline Python')
+    for dynamic in (
+        source.replace("'pytest', 'test_example.py::test_case[PRIVATE]'", "'pytest', *selectors"),
+        source.replace('sp.call(argv)', 'sp.call(argv, shell=True)'),
+        source.replace('for argv in commands]', 'for argv in commands if run_tests]'),
+        source.replace('results = [sp.call(argv) for argv in commands]', 'print(commands)'),
+    ):
+        assert describe(['python3', '-c', dynamic]) == ('Python command', '')
+
+
 @pytest.mark.parametrize('source', [
     'print("subprocess.run([\'pytest\'])")',
     'import subprocess; subprocess.run(["echo", "scripts/lint_cli.py", "pytest"])',

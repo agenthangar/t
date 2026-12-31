@@ -16511,11 +16511,12 @@ def build_parser():
         epilog='EXAMPLES\n  t models\n  t config models list --json')
     model_actions = models.add_subparsers(dest='models_action')
     def add_watch(parent, family, description):
-        paging = ' Use Page Up/Down for more sessions.' if family == 'session' else ''
+        extra = {'session': ' Use Page Up/Down for more sessions.',
+                 'runners': ' Queued jobs show their planned checks when recognized.'}
         leaf = parent.add_parser('watch', help=description,
             description=description + '. Read-only. No repository argument or picker. '
-                        'Use arrows or j/k to select, Enter for details, Esc to return and q to close. '
-                        'Resize the terminal to reflow the view. Redirect for a single snapshot.' + paging,
+                        'Arrows or j/k select, Enter opens details, Esc returns, and q closes. '
+                        'Resize to reflow. Status icons have text labels. Redirect for a snapshot.' + extra.get(family, ''),
             epilog=f'EXAMPLES\n  t {family} watch\n  t {family} watch > snapshot.txt')
         leaf.set_defaults(dashboard=family)
         return leaf

@@ -15,6 +15,18 @@ EMPTY = {'models': 'No assignment hosts configured', 'runners': 'No runner obser
          'session': 'No live sessions'}
 WAITS = {'Dependencies': 'Worker or runner result', 'Resources': 'Runner capacity', 'Human': 'User input'}
 WAIT_METERS = {'Dependencies': 'Result wait', 'Resources': 'Capacity wait', 'Human': 'User input'}
+ACTIVE_ACTIONS = ('Reading ', 'Running ', 'Searching ', 'Editing ', 'Checking ', 'Comparing ', 'Observing ', 'Starting ')
+STATUS_MARKS = {
+    **dict.fromkeys(('ready', 'attached', 'foreground', 'external'), ('●', 'success')),
+    **dict.fromkeys(('idle', 'sleeping', 'unloaded', 'detached', 'stopped', 'dead'), ('○', 'action')),
+    **dict.fromkeys(('running', 'working', 'loading', 'unloading', 'uploading', 'preparing'), ('↻', 'warning')),
+    **dict.fromkeys(('succeeded', 'complete'), ('✓', 'success')),
+    **dict.fromkeys(('failed', 'timed out', 'blocked', 'unavailable', 'error'), ('✕', 'error')),
+    'waiting': ('◷', 'warning'), 'inference': ('↻', 'inference'), 'cancelled': ('✕', 'warning'),
+}
+SHORT_STATES = {'Last known': 'Stale', 'Metrics unknown': 'Unknown', 'Unobserved': 'Unknown',
+                'Unconfirmed': 'Unknown', 'No reading': 'No data', 'Unavailable': 'No data', 'Upload wait': 'Waiting',
+                'Preparing': 'Setup', 'Uploading': 'Upload', 'Unloading': 'Unload'}
 
 
 def snapshot(cfg, args, api, cache):
@@ -61,8 +73,7 @@ def compact(n):
 def tone(state):
     if 'unavailable' in state.lower() or 'failed' in state.lower() or state in ('No reading', 'blocked'):
         return 'error'
-    if state in ('running', 'ready', 'working', 'succeeded') or 'completed' in state.lower() or state.startswith(
-            ('Reading ', 'Running ', 'Searching ', 'Editing ', 'Checking ', 'Comparing ')):
+    if state in ('running', 'ready', 'working', 'succeeded') or 'completed' in state.lower() or state.startswith(ACTIVE_ACTIONS):
         return 'success'
     if state == 'inference':
         return 'inference'
@@ -81,7 +92,8 @@ def wait_total(totals):
 
 def tool_counts(counts):
     nouns = {'shell': ('shell', 'shell'), 'grep': ('search', 'searches'), 'glob': ('file search', 'file searches'),
-             'read': ('read', 'reads'), 'patch': ('edit', 'edits'), 'execute': ('execute', 'execute'),
+             'read': ('read', 'reads'), 'patch': ('edit', 'edits'), 'edit': ('edit', 'edits'),
+             'execute': ('execute', 'execute'),
              'wait_task': ('worker wait', 'worker waits'), 'question': ('question', 'questions'),
              'wait_for_capacity': ('capacity wait', 'capacity waits'), 'subagent': ('worker', 'workers')}
     return ' · '.join(f'{n} {nouns.get(key, (key, key))[n != 1]}' for key, n in counts.most_common())
@@ -107,9 +119,9 @@ def short_suite(suite):
         return suite.rpartition(' · ')[2].capitalize()
     return {'Pre-push smoke suite': 'Smoke', 'Design adherence': 'Design',
             'Recovery and session discovery': 'Recovery', 'Selected tests': 'Tests',
-            'Watch dashboards and packaging': 'Watches', 'Watch dashboards': 'Watches',
-            'Python, shell and CLI checks': 'Checks', 'Python compilation': 'Compile',
-            'Python command': 'Python', 'Progress lint': 'Lint'}.get(suite, suite)
+             'Watch dashboards and packaging': 'Watches', 'Watch dashboards': 'Watches',
+             'Python, shell and CLI checks': 'Checks', 'Python compilation': 'Compile',
+             'Python command': 'Python', 'Progress lint': 'Lint', 'CLI and pytest checks': 'CLI & pytest'}.get(suite, suite)
 
 
 def wait_parts(label):
@@ -230,6 +242,23 @@ class View:
     def paint(self, role, text):
         return self.colors[role] + text + self.colors['reset']
 
+    def status_mark(self, state):
+        if self.snapshot:
+            return ''
+        key = state.lower().split(':', 1)[0].replace('_', ' ')
+        if key in ('queued', 'upload wait', 'placement wait', 'ec2 wait') or key.startswith('waiting'):
+            key = 'waiting'
+        elif state.startswith(ACTIVE_ACTIONS):
+            key = 'working'
+        elif key == 'running' and self.family == 'models':
+            key = 'inference'
+        mark, role = STATUS_MARKS.get(key, ('?', 'warning'))
+        return self.paint(role, mark+' ')
+
+    def last_known(self, row):
+        return (row.get('retained') or self.failed or self.source == 'Unavailable'
+                or self.at is not None and time.time()-self.at > 12)
+
     def cell(self, text, width):
         value = self.clip(clean(text), width)
         return value + ' ' * (width-self.width(value))
@@ -245,19 +274,20 @@ class View:
     def table(self, w, count):
         # Widths are terminal cells; the flexible column absorbs all extra space.
         if self.family == 'models':
-            fields = [('HOST', min(15, w//4, max(10, w-67))), ('MODEL', 0), ('STATE', 13 if w >= 50 else 10)]
+            fields = [('HOST', min(15, w//4, max(10, w-67))), ('MODEL', 0),
+                      ('STATE', 18 if w >= 64 else 13 if w >= 50 else 11)]
             if w >= 60:
                 fields.append(('HOST GPU', 10))
             if w >= 42:
                 fields.append(('MODEL VRAM', 11))
         elif self.family == 'runners':
-            fields = [('HOST', 0), ('STATE', 13 if w >= 44 else 9), ('SLOTS', 7)]
+            fields = [('HOST', 0), ('STATE', 15 if w >= 56 else 13 if w >= 44 else 10), ('SLOTS', 7)]
             if w >= 44:
                 fields.append(('MEMORY', 12))
             if w >= 34:
                 fields.append(('QUEUE', 5))
         else:
-            fields = [('SESSION', min(14, w//4)), ('TASK', 0), ('STATE', 13 if w >= 46 else 10)]
+            fields = [('SESSION', min(14, w//4)), ('TASK', 0), ('STATE', 13 if w >= 46 else 12)]
             if w >= 37:
                 fields.append(('TURN', 7))
         flexible = w-sum(n for _, n in fields)
@@ -273,15 +303,14 @@ class View:
             if i >= 0:
                 r = self.rows[i]
                 sample = r.get('sample') or {}
-                state = r['state'].split(':')[0].capitalize()
-                if self.family == 'session':
-                    if r.get('retained'):
-                        state = 'Last known'
-                    elif r['state'] == 'inference':
-                        state = 'Inference'
-                    elif r['state'] == 'idle' and r.get('work_status') == 'complete':
-                        state = 'Complete'
-                    elif r.get('action') and not r['state'].startswith('waiting:'):
+                state_key = r['state']
+                state = state_key.split(':', 1)[0].capitalize()
+                if self.last_known(r):
+                    state = state_key = 'Last known'
+                elif self.family == 'session':
+                    if state_key in ('idle', 'attached', 'detached', 'foreground') and r.get('work_status') == 'complete':
+                        state = state_key = 'Complete'
+                    elif r.get('action') and state_key != 'inference' and not state_key.startswith('waiting:'):
                         state = r['action'].split()[0]
                 values = dict(HOST=r['name'], SESSION=r['name'], MODEL=r.get('model', '—'),
                               TASK=r['work'], STATE=state,
@@ -293,7 +322,9 @@ class View:
                 width = size or flexible
                 last = j == len(fields)-1
                 value = clean(key if i < 0 else values[key])
-                available = width-int(not last)
+                mark = self.status_mark(state_key) if i >= 0 and key == 'STATE' else ''
+                mark_width = 2 if mark else 0
+                available = width-int(not last)-mark_width
                 if i < 0 and key == 'SESSION' and available < 7:
                     value = 'SLOT'
                 if i >= 0 and key == 'MODEL' and r.get('identity'):
@@ -305,19 +336,24 @@ class View:
                             value = expanded
                 if key == 'SESSION':
                     value = self.slot(value, available)
+                if mark and self.width(value) > available:
+                    value = SHORT_STATES.get(value, value)
                 value = self.clip(value, available)
-                gap = ' ' * (width-self.width(value))
-                role = ('heading' if i < 0 or chosen and not j else 'success' if key == 'STATE' and state == 'Complete'
-                        else tone(r['state']) if key == 'STATE'
+                gap = ' ' * (width-mark_width-self.width(value))
+                role = ('heading' if i < 0 or chosen and not j else 'action' if key == 'STATE'
                         else 'inference' if key == 'HOST GPU' else 'memory' if key in ('MEMORY', 'MODEL VRAM')
                         else 'warning' if key == 'TURN' else 'bold' if chosen else 'action')
-                lead += self.paint(role, gap+value if last else value+gap)
+                lead += mark+self.paint(role, gap+value if last and key != 'STATE' else value+gap)
             yield lead
 
     def pair(self, left, right, w, role='action', accent='warning'):
         right = self.clip(clean(right), w//2)
         width = w-self.width(right)
         return self.paint(role, self.cell(self.clip(left, width-int(bool(right))), width)) + self.paint(accent, right)
+
+    def status_pair(self, state, left, right, w, role='action', accent='warning'):
+        mark = self.status_mark(state)
+        return mark+self.pair(left, right, w-(2 if mark else 0), role, accent)
 
     def meter(self, name, used, total, unit, role, w):
         if self.family == 'session':
@@ -357,7 +393,7 @@ class View:
             else:
                 yield self.pair(totals, speed, w, 'action', 'bold')
             return
-        width = min(w//3, (w-11)//2)
+        width = min(w//3, (w-max(11, self.width(label)))//2)
         labels = (scope+' in', scope+' out', label) if w >= 36 else ('In', 'Out', label)
         for role, fields in [('hint', labels), ('bold', cells)]:
             yield self.paint(role, ''.join(self.cell(t, n) for t, n in zip(fields, (width, width, w-2*width))))
@@ -487,7 +523,8 @@ class View:
             yield self.pair('CURRENT WORK', position, w, 'heading')
             yield self.paint('bold', self.clip(clean(r['work']), w))
             yield self.pair(r['model'], r.get('revision', ''), w, 'action', 'hint')
-            yield self.pair(r.get('reason') or r['state'].capitalize(), clock(r['seconds']), w, tone(r['state']))
+            state = 'stale' if self.last_known(r) else r['state']
+            yield self.status_pair(state, r.get('reason') or state.capitalize(), clock(r['seconds']), w)
             if r['state'] != 'stale' and not r.get('external'):
                 yield self.clip(f"{r['queued']} queued · manager {r['manager']}", w)
             return
@@ -515,8 +552,12 @@ class View:
         else:
             right = queue
             if w >= 41 and r.get('running'):
-                right = f"{r['running']} running · {queue}"
-            yield self.pair('CURRENT WORK', right, w, 'heading', 'warning' if r.get('queued') else 'hint')
+                right = ' · '.join(filter(None, (f"{r['running']} running", queue)))
+            if r.get('running') or r.get('queued'):
+                state = 'stale' if self.last_known(r) else 'inference' if r.get('running') else 'queued'
+                yield self.status_pair(state, 'CURRENT WORK', right, w, 'heading', 'warning' if r.get('queued') else 'hint')
+            else:
+                yield self.pair('CURRENT WORK', right, w, 'heading', 'hint')
         candidates = r.get('candidates', [])
         work = r['work']
         if candidates:
@@ -572,12 +613,14 @@ class View:
                     candidate = candidates[0]
                     tag = self.session_tag(candidate, w) if candidate.get('slot') else ''
                     meta = ' · '.join(filter(None, (tag, r.get('model'), 'No request ID match')))
+                    if r.get('partial_scan') and w >= 65:
+                        meta += ' · Scan incomplete'
                     if candidate.get('last_operation'):
                         stamp, op = candidate['last_operation']
                         stats = 'Candidate: '+op
                         turn = time.strftime('%H:%M:%S', time.localtime(stamp))
                 elif not candidates:
-                    stats = 'Only the model server reports activity'
+                    stats = 'Session scan incomplete' if r.get('partial_scan') else 'Only the model server reports activity'
                 else:
                     stats = 'No request linked to a single session'
             elif model.get('state') in ('loaded', 'sleeping') and not model.get('error'):
@@ -697,18 +740,20 @@ class View:
         if not active:
             yield self.paint('hint', 'No matching running jobs' if sample.get('used') else 'No confirmed active jobs')
         for j in visible:
+            mark = self.status_mark('stale' if self.last_known(r) else j.state)
+            space = w-(2 if mark else 0)
             stage = '' if stage_in_heading or j.state == 'running' else j.state.capitalize()+' · '
             total = 'Total '+clock(self.as_of()-j.created)
-            width = w-len(total)-len(stage)-1
+            width = space-len(total)-len(stage)-1
             if room >= 15 and w >= 50 and not compact_jobs:
-                yield self.pair(stage+self.runner_label(j, width), total, w, 'bold')
+                yield mark+self.pair(stage+self.runner_label(j, width), total, space, 'bold')
                 weight = j.scheduler.get('weight')
                 note = f'{j.id[:8]} · {j.state.capitalize()}'
                 if weight:
                     note += f' · {weight} slots'
                 yield self.paint('hint', self.clip(note + (' · '+j.scope if j.scope else ''), w))
             elif w < 48 and room >= 9 and not compact_jobs:
-                yield self.pair(stage+self.runner_label(j, width), total, w, 'bold')
+                yield mark+self.pair(stage+self.runner_label(j, width), total, space, 'bold')
                 yield self.paint('hint', self.clip(f'{j.id[:8]} · {j.state.capitalize()}', w))
             else:
                 if stage and width < 16:
@@ -717,9 +762,9 @@ class View:
                     width += len(stage)
                     stage = ''
                 label = stage+self.runner_label(j, width, with_id=True)
-                if j.scope and self.width(label)+self.width(j.scope)+17 <= w:
+                if j.scope and self.width(label)+self.width(j.scope)+17 <= space:
                     label += ' · '+j.scope
-                yield self.pair(label, total, w, 'bold')
+                yield mark+self.pair(label, total, space, 'bold')
         yield ''
         if room < 9 and r.get('recent'):
             pass  # Keep job identity and results ahead of the capacity meter.
@@ -740,19 +785,35 @@ class View:
         count = '1 receipt' if len(waiting) == 1 else f'{len(waiting)} receipts' if waiting else ''
         yield self.pair('WAITING', count, w, 'heading', 'hint')
         for j in waiting[:1 if short and older else 2]:
+            state = 'stale' if self.last_known(r) else j.state
+            weight = j.scheduler.get('weight')
             if j.state in activity['RUNNER_WAITS']:
                 stage = activity['RUNNER_WAITS'][j.state]
                 age = 'Job age '+clock(self.as_of()-j.created) if w >= 52 else ''
-                yield self.pair(f'{j.id[:8]} · {stage}', age, w, 'warning')
+                separator = ' · ' if w >= 31 else ' '
+                yield self.status_pair(state, j.id[:8]+separator+stage, age, w)
                 if show_notes:
-                    weight = j.scheduler.get('weight')
                     yield self.pair(j.label, f'Needs {weight} slots' if weight else '', w, 'action', 'hint')
+                    if j.scope:
+                        yield self.paint('hint', self.clip(j.scope, w))
                 continue
             wait = ('Queued ' if w >= 48 else '')+clock(j.scheduler.get('wait_seconds'))
-            yield self.pair(self.runner_label(j, w-len(wait)-1, with_id=True), wait, w)
-            if j.scheduler.get('position') and show_notes and w >= 48:
-                reason = f"Queue #{j.scheduler['position']} · needs {j.scheduler.get('weight', '—')} slots"
-                yield self.paint('hint', self.clip(reason, w))
+            mark = self.status_mark(state)
+            space = w-(2 if mark else 0)
+            label = self.runner_label(j, space-len(wait)-1, with_id=True)
+            if not show_notes and j.scope and self.width(label+' · '+j.scope)+len(wait)+1 <= space:
+                label += ' · '+j.scope
+            yield mark+self.pair(label, wait, space)
+            if show_notes:
+                position = j.scheduler.get('position')
+                reason = f'Queue #{position}' if position else ''
+                if weight:
+                    reason = f'{reason} · needs {weight} slots' if reason else f'Needs {weight} slots'
+                if j.scope and reason and self.width(j.scope)+len(reason)+2 <= w and len(reason) <= w//2:
+                    yield self.pair(j.scope, reason, w, 'action', 'hint')
+                else:
+                    for note in filter(None, (j.scope, reason)):
+                        yield self.paint('hint', self.clip(note, w))
         if not waiting:
             yield self.paint('hint', 'None' if sample.get('queued') == 0 else 'No queue details')
         if older:
@@ -763,7 +824,7 @@ class View:
             for j in older[:limit]:
                 last = j.state.replace('_', ' ')
                 age = activity['duration'](time.time()-j.observed)+' ago'
-                yield self.pair(f'{j.id[:8]} · {last}', age if short else 'Seen '+age, w, 'warning')
+                yield self.status_pair('stale', f'{j.id[:8]} · {last}', age if short else 'Seen '+age, w)
                 if show_notes:
                     yield self.paint('hint', self.clip(j.label, w))
         yield ''
@@ -789,9 +850,9 @@ class View:
                 yield ''
             ok = j.state == 'succeeded'
             role = 'success' if ok else 'warning' if j.state == 'cancelled' else 'error'
-            mark = self.paint(role, '✓ ' if ok else '× ')
+            mark = self.status_mark(j.state) or ('✓ ' if ok else '× ')
             title, result = r.get('evidence', {}).get(j.id, ('', ''))
-            if not ok:
+            if not ok or not result:
                 result = ' · '.join(filter(None, (j.state.replace('_', ' ').capitalize(), result)))
             times = clock(j.execute) + (' · '+clock(j.total) if wide else '')
             if height == 1:
@@ -818,8 +879,8 @@ class View:
                 delay.append('Queue <1s' if j.queue else 'No queue')
             if height == 3:
                 summary = ' · '.join(filter(None, (title, j.scope)))
-                if summary or not result:
-                    yield '  '+self.clip(summary or 'No test counts reported', w-2)
+                if summary:
+                    yield '  '+self.clip(summary, w-2)
                 delay.append(time.strftime('Finished %H:%M:%S' if j.finished else 'Updated %H:%M:%S',
                                            time.localtime(j.finished or j.observed)))
             elif wide and title:
@@ -943,7 +1004,10 @@ class View:
             elapsed = measured_clock(r['totals'].get('Inference'))
             count = len({g['name'].partition(' · ')[0] for g in groups})
             label = f"INFERENCE · {count} model"+('s' if count != 1 else '') if w >= 45 else 'INFERENCE'
-            yield self.pair(label, elapsed, w, 'heading')
+            if r['state'] == 'inference' and not self.last_known(r):
+                yield self.status_pair('inference', label, elapsed, w, 'heading')
+            else:
+                yield self.pair(label, elapsed, w, 'heading')
             numbers = self.session_numbers.setdefault(('workers', r['key']), {})
             for g in groups:
                 if g['role'] == 'Worker':
@@ -1004,8 +1068,9 @@ class View:
         if r.get('counts'):
             if groups and spaced:
                 yield ''
-            yield self.pair(f"TOOLS · {sum(r['counts'].values())} calls", clock(r['totals'].get('Tools', 0)/1000),
-                            w, 'heading')
+            count = sum(r['counts'].values())
+            yield self.pair(f"TOOLS · {count} " + ('call' if count == 1 else 'calls'),
+                            clock(r['totals'].get('Tools', 0)/1000), w, 'heading')
             tools = tool_counts(r['counts'])
             if detail:
                 yield from self.wrapped(tools, w)
@@ -1126,7 +1191,7 @@ class View:
         totals = r.get('totals', {})
         title = 'LAST TURN' if idle else 'CURRENT WORK'
         status = {'complete': '✓ Work complete', 'unfinished': 'Work unfinished'}.get(r.get('work_status'), '')
-        if r.get('retained') or self.failed or self.source in ('Unavailable', 'Stale'):
+        if self.last_known(r) or self.source == 'Stale':
             title, status = 'LAST KNOWN', ''
         if w >= 42:
             title += ' · '+r['name']
@@ -1162,7 +1227,7 @@ class View:
                 yield from self.reply_usage(r, w)
         elif r['state'].startswith('waiting: '):
             yield self.paint('warning', self.clip(wait_reason(r['state']), w))
-        elif r['state'].startswith(('Reading ', 'Running ', 'Comparing ', 'Checking ', 'Searching ', 'Editing ')):
+        elif r['state'].startswith(ACTIVE_ACTIONS):
             yield self.paint('success', self.clip(clean(r['state']), w))
         elif idle and r.get('ended'):
             yield self.pair(status if w < 54 and status else 'No active turn',
@@ -1265,12 +1330,15 @@ class View:
                 if r.get('runs'):
                     yield from self.related_runs(r['runs'], w)
                 yield ''
-        for name, value in r.get('job_facts', []) + r['facts']:
-            if self.width(clean(value)) > w-13:
-                yield self.paint('hint', name)
+        facts = r.get('job_facts', []) + r['facts']
+        label_width = max(13, min(w//2, max((self.width(name)+2 for name, _ in facts), default=13)))
+        for name, value in facts:
+            if self.width(name) >= label_width or self.width(clean(value)) > w-label_width:
+                for line in self.wrapped(name, w):
+                    yield self.paint('hint', line)
                 yield from self.wrapped(value, w)
             else:
-                yield self.paint('hint', self.cell(name, 13)) + self.paint('bold', self.clip(clean(value), w-13))
+                yield self.paint('hint', self.cell(name, label_width)) + self.paint('bold', clean(value))
         for meter in r['meters']:
             if self.family == 'models' and meter[0] == 'Context':
                 continue
@@ -1312,7 +1380,7 @@ class View:
         title = TITLES[self.family]
         model_table = self.family == 'models' and not self.detail
         count = min(len(self.rows), max(2, h//5))
-        pages = False
+        pages, compact_title = False, ''
         if model_table:
             count = 3 if h >= 16 else 2
             if len(self.rows) > count:
@@ -1324,6 +1392,7 @@ class View:
                 start = self.index//count*count
                 end = min(start+count, len(self.rows))
                 title += f' · {start+1}–{end} of {len(self.rows)}'
+                compact_title = f'Sessions {start+1}–{end}/{len(self.rows)}'
         if self.detail:
             selected = clean(self.rows[self.index]['name'])
             if self.family == 'models' and self.rows[self.index].get('model'):
@@ -1331,10 +1400,13 @@ class View:
             title = selected if w < 46 else title+' · '+selected
         age = time.time()-self.at if self.at else 0
         stale = self.failed or age > 12 or bool(self.source)
-        status = ('● Stale' if self.at else 'Unavailable') if stale else (
-            f'● Live {max(1, int(age))}s' if self.at else 'Reading…')
+        status = ('? Stale' if self.at else '✕ Unavailable') if stale else (
+            f'● Live {max(1, int(age))}s' if self.at else '↻ Reading…')
         if self.source:
-            status = '● Stale' if self.rows and self.source == 'Unavailable' else self.source
+            status = {'Refreshing': '↻ Refreshing', 'Stale': '? Stale',
+                      'Unavailable': '? Stale' if self.rows else '✕ Unavailable'}.get(self.source, status)
+        if compact_title and self.width(title+' '+status) > w:
+            title = compact_title if self.width(compact_title+' '+status) <= w else compact_title.removeprefix('Sessions ')
         head = ['  '+self.pair(title, status, w, 'heading', 'warning' if stale else 'success')]
         if h >= 16 and (not model_table or h >= 22):
             head.append('')
@@ -1343,7 +1415,9 @@ class View:
         keys = self.key_labels('↑↓ Scroll    Esc Back    q Close' if self.detail else f'↑↓ {noun}{paging}    Enter Details    q Close')
         if self.width(keys) > w:
             keys = ('↑↓ · Esc Back · q Close' if self.detail else
-                    '↑↓ PgUp/Dn ↩ q Close' if pages else '↑↓ · ↩ Details · q Close')
+                    '↑↓ · PgUp/PgDn · ↩ Details · q Close' if pages else '↑↓ · ↩ Details · q Close')
+        if pages and self.width(keys) > w:
+            keys = '↑↓ PgUp/Dn ↩ Details q Close' if w >= 28 else '↑↓ PgUp/Dn ↩ q Close'
         footer = ['  ' + self.paint('hint', keys)]
         if not self.rows:
             message = 'Retrying…' if self.failed else EMPTY[self.family] if self.at else 'Collecting activity…'

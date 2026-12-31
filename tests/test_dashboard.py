@@ -102,6 +102,26 @@ def test_session_watch_keeps_verified_launch_title(t_mod, monkeypatch, tmp_path)
     assert rows[0]['work'] == 'Review the rollout'
 
 
+def test_session_watch_prefers_claude_rename_over_verified_launch_title(t_mod, monkeypatch, tmp_path):
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path))
+    monkeypatch.setenv('T_SESSION_SOURCE', 'local')
+    sid = '11111111-2222-4333-8444-555555555555'
+    cwd = str(tmp_path)
+    names = t_mod._mcp_controls()['titles']()
+    names.mkdir(parents=True)
+    (names / (sid+'.json')).write_text(json.dumps(dict(agent='claude', cwd=cwd, title='Launch title')))
+    cached = dict(sid=sid, slot='demo-1', title='Renamed session', agent='claude', state='attached',
+                  first_prompts=['PRIVATE brief'])
+    ctx = dict(recs=[dict(sid=sid, _cached_row=cached)], live={sid: dict(cwd=cwd)}, idle=[], now=time.time(),
+               cache_root=None, this_sid=None, freshness={})
+    cfg = SimpleNamespace(repos={}, repo_of_dir=lambda _: (None, None))
+    item, = watch['sessions'](cfg, vars(t_mod), ctx, {})
+    assert item['work'] == 'Renamed session'
+    cached['title'] = 'PRIVATE brief'
+    item, = watch['sessions'](cfg, vars(t_mod), ctx, {})
+    assert item['work'] == 'Launch title'
+
+
 def test_session_watch_live_reply_phase_and_measured_usage(t_mod):
     with sqlite3.connect(':memory:') as db:
         db.executescript("""
@@ -1106,6 +1126,29 @@ def test_slow_receipts_and_compact_queue_retain_job_identity(t_mod, tmp_path):
     assert 'last seen running' in detail and 'test_fairness.py' in detail
 
 
+def test_queued_python_checks_keep_plan_with_receipt(t_mod):
+    now = time.time()
+    suite = 'CLI and pytest checks'
+    plan = 'Planned: CLI lint, Progress lint, pytest ×2, Inline Python'
+    job = watch['Job']('studio', 'f0000001', 'demo-7 · '+suite, 'queued', now-30, now,
+                       dict(position=1, weight=2, wait_seconds=21), None, now+300, ('ssh', 'host'), scope=plan)
+    item = watch['row']('studio', 'Studio', 'queued', '')
+    item.update(jobs=[job], queued=1)
+    view = dashboard['View']('runners', vars(t_mod), False)
+    view.update([item], now)
+    lines = screen(view, 120, 28).splitlines()
+    index = next(i for i, line in enumerate(lines) if job.id in line)
+    assert '◷ demo-7 · '+suite+' '+job.id in lines[index] and lines[index].endswith('Queued 00:21')
+    assert plan in lines[index+1] and 'Queue #1 · needs 2 slots' in lines[index+1]
+    assert 'CLI & pytest '+job.id in screen(view, 32, 12)
+    view.key('enter', 24)
+    detail = '\n'.join(view.body(watch['runner_focus'](item, job, now), 77))
+    assert suite in detail and plan in detail and 'Queue wait' in detail
+    plain = dashboard['View']('runners', vars(t_mod), False, snapshot=True)
+    text = '\n'.join(plain.body(item, 72))
+    assert suite in text and plan in text and '◷' not in text
+
+
 @pytest.mark.parametrize('width', [32, 120])
 def test_short_runner_keeps_suites_and_latest_result_when_a_receipt_goes_stale(t_mod, width):
     now = time.time()
@@ -1443,6 +1486,30 @@ def test_watch_expands_with_wide_terminal(t_mod, family, last_column):
     assert '› demo-2' in screen(view, 184, 59)
 
 
+@pytest.mark.parametrize('family,states', [
+    ('models', [('running', '↻ Running'), ('sleeping', '○ Sleeping'), ('ready', '● Ready')]),
+    ('runners', [('running', '↻ Running'), ('queued', '◷ Queued'), ('idle', '○ Idle')]),
+    ('session', [('inference', '↻ Inference'), ('waiting: resources', '◷ Waiting'), ('attached', '✓ Complete')]),
+])
+def test_watch_state_icons_are_aligned_without_color(t_mod, monkeypatch, family, states):
+    monkeypatch.setenv('NO_COLOR', '')
+    view = dashboard['View'](family, vars(t_mod), True)
+    rows = [watch['row'](i, f'demo-{i}', state, 'Check deployment') for i, (state, _) in enumerate(states)]
+    rows[-1]['work_status'] = 'complete'
+    view.update(rows, time.time())
+    for width in (32, 44, 80, 184):
+        text = screen(view, width, 24)
+        offsets = set()
+        for i, (_, label) in enumerate(states):
+            line = next(line for line in text.splitlines() if f'demo-{i} ' in line)
+            assert label in line, (width, line)
+            offsets.add(line.index(label))
+        assert len(offsets) == 1 and '\033' not in text
+    view.update(None, time.time())
+    retained = [line for line in screen(view).splitlines() if '? Last known' in line]
+    assert len(retained) == len(rows) and '↻ Running' not in '\n'.join(retained)
+
+
 def test_watch_session_pages_follow_selection_through_resize(t_mod):
     view = dashboard['View']('session', vars(t_mod), False)
     rows = [watch['row'](i, f'demo-{i}', 'idle', f'Review task {i}', 12) for i in range(1, 27)]
@@ -1450,6 +1517,7 @@ def test_watch_session_pages_follow_selection_through_resize(t_mod):
     wide = screen(view, 144, 80)
     assert '1–20 of 26' in wide and 'PgUp/PgDn' in wide
     assert 'demo-20 ' in wide and 'demo-21 ' not in wide
+    assert 'Sessions 1–1/26' in screen(view, 32, 12)
     view.key('pagedown', 80)
     assert '21–26 of 26' in screen(view, 144, 80) and '› demo-21 ' in screen(view, 144, 80)
     view.key('enter', 80)
@@ -1865,13 +1933,14 @@ def test_device_probe_reports_host_not_renderer_usage(gpu, expected, monkeypatch
 
 def test_model_rate_uses_server_generation_time_not_polling_time(monkeypatch):
     cache = {}
-    at = iter([10, 12, 14, 16, 18])
+    at = iter([10, 12, 14, 16, 18, 20])
     monkeypatch.setitem(activity['metrics'].__globals__, 'time', SimpleNamespace(monotonic=lambda: next(at)))
-    def sample(tokens, seconds, calls, running=1):
+    def sample(tokens, seconds, calls, running=1, reported_rate=0):
         return activity['metrics'](f'llamacpp:requests_processing {running}\nllamacpp:requests_deferred 0\n'
                                    f'llamacpp:tokens_predicted_total {tokens}\nllamacpp:n_decode_total {calls}\n'
-                                   f'llamacpp:tokens_predicted_seconds_total {seconds}',
-                                    'muse', cache)
+                                   f'llamacpp:tokens_predicted_seconds_total {seconds}\n'
+                                   f'llamacpp:predicted_tokens_seconds {reported_rate}',
+                                     'muse', cache)
     assert 'last_server_rate' not in sample(100, 5, 100)
     second = sample(100, 5, 110)
     assert second['decodes_per_second'] == 5 and 'last_server_rate' not in second
@@ -1879,6 +1948,20 @@ def test_model_rate_uses_server_generation_time_not_polling_time(monkeypatch):
     idle = sample(550, 20, 120, running=0)
     assert idle['last_server_rate'] == 30 and 'decodes_per_second' not in idle
     assert 'last_server_rate' not in sample(1, 1, 1)
+    cache.clear()
+    assert sample(550, 20, 120, running=0, reported_rate=27.5)['last_server_rate'] == 27.5
+
+
+def test_model_rate_label_and_units_survive_detail_and_resize(t_mod):
+    model = dict(id='muse-128k', state='loaded', last_server_rate=66.7)
+    item, = watch['model_rows']([dict(name='Studio', models=[model])])
+    view = dashboard['View']('models', vars(t_mod), False)
+    view.update([item], time.time())
+    assert 'Last server rate' in screen(view, 44, 24)
+    view.key('enter', 24)
+    for width in (80, 184):
+        line = next(line for line in screen(view, width, 24).splitlines() if 'Last server rate' in line)
+        assert line.split() == ['Last', 'server', 'rate', '66.7', 'tok/s', '·', 'completed', 'output']
 
 
 def test_model_watch_retains_partial_session_evidence(tmp_path, monkeypatch):
@@ -1890,8 +1973,49 @@ def test_model_watch_retains_partial_session_evidence(tmp_path, monkeypatch):
         yield dict(active=True, provider='studio', model='nano-128k', updated=8)
         raise sqlite3.OperationalError('interrupted')
     monkeypatch.setitem(activity['recent'].__globals__, 'tasks', tasks)
-    task, = activity['recent'](['studio'], 10)
-    assert task['active'] and task['partial_scan'] and task['model'] == 'nano-128k'
+    (task,), partial = activity['recent'](['studio'], 10)
+    assert task['active'] and partial and task['model'] == 'nano-128k'
+
+
+def test_model_watch_does_not_infer_request_owner_when_another_source_is_incomplete(tmp_path, monkeypatch):
+    for key in ('XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME'):
+        monkeypatch.setenv(key, str(tmp_path))
+    monkeypatch.setenv('T_RUNNERS_OFFLINE', '1')
+    monkeypatch.delenv('T_ASSIGNMENT_ACTIVE', raising=False)
+    (tmp_path/'opencode').mkdir()
+    (tmp_path/'t').mkdir()
+    (tmp_path/'t/assignments.json').write_text(json.dumps(dict(local=dict(provider='device', port=1234))))
+    settings = dict(baseURL='http://127.0.0.1:1234/v1', apiKey='{file:~/key}')
+    (tmp_path/'opencode/opencode.json').write_text(json.dumps(dict(
+        providers=dict(device=dict(settings=settings, models={'muse': {}})))))
+    main = tmp_path/'opencode/opencode.db'
+    main.touch()  # The first source fails before yielding any session.
+    assignment = tmp_path/'t/assignments/work/data/opencode/opencode.db'
+    assignment.parent.mkdir(parents=True)
+    stamp = int(time.time()*1000)
+    model = dict(providerID='device', id='muse')
+    with sqlite3.connect(assignment) as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,title,model,time_busy,time_idle,time_updated,time_archived,idle_outcome);
+            CREATE TABLE session_message(id,session_id,type,time_created,seq,data);
+            CREATE TABLE session_part(message_id,session_id,type,time_created,time_updated,data);
+        """)
+        db.execute("INSERT INTO session_v2 VALUES ('s','/work','Check results',?,?,NULL,?,NULL,NULL)",
+                   (json.dumps(model), stamp-2000, stamp))
+        db.execute("INSERT INTO session_message VALUES ('m','s','assistant',?,1,?)",
+                   (stamp-1000, json.dumps(dict(model=model, time=dict(firstToken=stamp-500)))))
+    router = SimpleNamespace(states=lambda: dict(muse=dict(state='loaded')),
+                             read=lambda _: b'llamacpp:requests_processing 1\nllamacpp:requests_deferred 0\n')
+    monkeypatch.setitem(activity['snapshot'].__globals__, 'Router', lambda *_: router)
+    monkeypatch.setitem(activity['snapshot'].__globals__, 'memory', lambda *_: {})
+    host, = activity['snapshot']({})
+    task, = host['tasks']
+    assert task['active'] and not task['confirmed'] and task['phase'] == 'activity unconfirmed'
+    item, = watch['model_rows']([host])
+    assert not item['task'] and item['candidates'] == [task]
+    assert 'Session scan incomplete. Request owner unconfirmed.' in item['details']
+    main.unlink()
+    assert activity['snapshot']({})[0]['tasks'][0]['confirmed']
 
 
 def test_activity_summaries_omit_sensitive_or_ambiguous_input():
@@ -1902,6 +2026,7 @@ def test_activity_summaries_omit_sensitive_or_ambiguous_input():
     assert summarize('read', 'completed', None, None, '/private/demo/lib/action.py') == 'Read action.py'
     assert summarize('shell', 'completed', 0, 'rg "do not show this" .', None) == 'Searched files'
     assert 'secret' not in summarize('read', 'completed', None, None, '/demo/secrets.md')
+    assert summarize('edit', 'completed', None, None, 'bin/t') == 'Edited t'
 
 
 def test_session_activity_names_files_from_patch_metadata_without_diff(t_mod):
@@ -1955,14 +2080,12 @@ def test_activity_offline_sleep_and_ambiguity(tmp_path, monkeypatch, local_only)
     monkeypatch.setitem(g, 'Router', lambda *_: router)
     monkeypatch.setitem(g, 'memory', lambda target: {} if target is None else pytest.fail())
     task = dict(provider='device', model='muse', active=True, phase='generating')
-    monkeypatch.setitem(g, 'recent', lambda *_: [task.copy(), task.copy()])
+    monkeypatch.setitem(g, 'recent', lambda *_: ([task.copy(), task.copy()], False))
     host, = activity['snapshot']({})
     assert calls == ['metrics?autoload=false&model=muse']
     assert all(t['phase'] == 'activity unconfirmed' for t in host['tasks'])
-    monkeypatch.setitem(g, 'recent', lambda *_: [task.copy()])
+    monkeypatch.setitem(g, 'recent', lambda *_: ([task.copy()], False))
     assert activity['snapshot']({})[0]['tasks'][0]['confirmed']
-    monkeypatch.setitem(g, 'recent', lambda *_: [dict(task, partial_scan=True)])
-    assert not activity['snapshot']({})[0]['tasks'][0]['confirmed']
 
 
 def test_remote_observations_use_login_shell_and_preserve_arguments(monkeypatch):
@@ -1996,7 +2119,7 @@ def test_closed_forward_reads_studio_without_loading_sleepers(tmp_path, monkeypa
     config = dict(settings=settings, models={'nano-128k': {}, 'muse-128k': {}})
     (tmp_path/'opencode/opencode.json').write_text(json.dumps(dict(providers=dict(studio=config))))
     monkeypatch.setitem(g, 'memory', lambda target: dict(total_gib=96, free_gib=66))
-    monkeypatch.setitem(g, 'recent', lambda *_: [])
+    monkeypatch.setitem(g, 'recent', lambda *_: ([], False))
     def closed():
         raise ConnectionRefusedError()
     monkeypatch.setitem(g, 'Router', lambda *_: SimpleNamespace(states=closed))

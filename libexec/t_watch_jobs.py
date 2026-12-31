@@ -1,5 +1,6 @@
 """Display-only runner facts. Neither an invocation nor a log establishes job status."""
 import ast
+from collections import Counter
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -109,6 +110,25 @@ def _calls(body):
             yield stmt.exc.args[0]
 
 
+def _command_batches(body):
+    """Recognize a literal argv list consumed by the next eager comprehension."""
+    for assignment, use in zip(body, body[1:]):
+        if (not isinstance(assignment, ast.Assign) or len(assignment.targets) != 1
+                or not isinstance(assignment.targets[0], ast.Name)
+                or not isinstance(assignment.value, (ast.List, ast.Tuple))
+                or not 0 < len(assignment.value.elts) <= 32
+                or not isinstance(use, (ast.Assign, ast.Expr)) or not isinstance(use.value, ast.ListComp)):
+            continue
+        expression = use.value
+        if len(expression.generators) != 1 or not isinstance(expression.elt, ast.Call):
+            continue
+        loop, call = expression.generators[0], expression.elt
+        if (not loop.ifs and not loop.is_async and isinstance(loop.iter, ast.Name)
+                and loop.iter.id == assignment.targets[0].id and isinstance(loop.target, ast.Name)
+                and len(call.args) == 1 and isinstance(call.args[0], ast.Name) and call.args[0].id == loop.target.id):
+            yield call, assignment.value.elts
+
+
 def _wrapper(source):
     """Read only imported calls and literal argv prefixes. Never evaluate the wrapper."""
     unknown = 'Python command', ''
@@ -128,6 +148,38 @@ def _wrapper(source):
             return modules.get(node.value.id, '') + '.' + node.attr
         return ''
 
+    def command(call, argv, *, literal=False):
+        if (symbol(call.func) not in ('subprocess.run', 'subprocess.call', 'subprocess.check_call')
+                or any(k.arg in (None, 'executable', 'shell') for k in call.keywords)
+                or not isinstance(argv, (ast.List, ast.Tuple))):
+            return None
+        prefix = []
+        arguments = argv.elts if literal else argv.elts[:5]
+        for arg in arguments:
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                prefix.append(arg.value)
+            elif not prefix and symbol(arg) == 'sys.executable':
+                prefix.append('python')
+            elif literal:
+                return None
+            else:
+                break
+        return _entry(prefix) if prefix else None
+
+    planned = Counter()
+    for call, commands in _command_batches(body):
+        entries = [command(call, argv, literal=True) for argv in commands]
+        if all(entry is not None for entry in entries):
+            planned.update(label for label, _ in entries)
+    known = planned.keys()-{'', 'Python command'}
+    if known:
+        label = ('CLI and pytest checks' if {'CLI lint', 'pytest'} <= known
+                 else 'Combined checks' if len(known) > 1 else next(iter(known)))
+        names = {'Python command': 'Inline Python', '': 'Other step'}
+        scope = ', '.join(names.get(name, name)+(f' ×{count}' if count > 1 else '')
+                          for name, count in planned.items())
+        return label, 'Planned: '+scope
+
     checks, versions = set(), set()
     for call in _calls(body):
         if symbol(call.func) == 'py_compile.compile':
@@ -140,20 +192,9 @@ def _wrapper(source):
                         and isinstance(args.elts[1], ast.Constant) and args.elts[1].value in ('0.44.1', '0.74.5')):
                     versions.add(args.elts[1].value)
             continue
-        if (symbol(call.func) not in ('subprocess.run', 'subprocess.call', 'subprocess.check_call')
-                or not call.args or not isinstance(call.args[0], (ast.List, ast.Tuple))
-                or any(k.arg in (None, 'executable', 'shell') for k in call.keywords)):
-            continue
-        prefix = []
-        for arg in call.args[0].elts[:5]:
-            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                prefix.append(arg.value)
-            elif not prefix and symbol(arg) == 'sys.executable':
-                prefix.append('python')
-            else:
-                break
-        if prefix:
-            label, args = _entry(prefix)
+        entry = command(call, call.args[0]) if call.args else None
+        if entry:
+            label, args = entry
             if label and label != 'Python command':
                 checks.add(label)
                 if label == 'Design adherence' and args in (['0.44.1'], ['0.74.5']):

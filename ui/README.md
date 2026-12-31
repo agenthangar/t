@@ -7,8 +7,12 @@ This is the repository's terminal design system, indexed by [DESIGN.md](../DESIG
 Operational watches (`t models watch`, `t runners watch`, `t session watch`)
 use `_RailUI` chrome and input with a single table above the selected item.
 Use the shared `inference` and `memory` roles for context and memory meters;
-retain units and labels without color. On resize, use the full terminal width
-except for the two-cell focus gutter and one cell to prevent wrapping. Keep
+retain units and labels without color. Align one status glyph next to its state
+label in each table. Use ↻ for active work (purple for inference), ◷ for waiting,
+● for ready or attached, ○ for idle or sleeping, ✓ for verified completion,
+✕ for failures or cancelled work, and ? for unknown or stale observations.
+Keep state text and the focus gutter separate from the glyph. On resize, use the
+full width except for the two-cell focus gutter and one cell to prevent wrapping. Keep
 focus by identity. Enter toggles the scrollable detail view, Esc returns and q exits.
 Size session pages to leave room for current work. When more sessions are
 available, show the visible range and total with Page Up/Down in the key hints.
@@ -32,6 +36,9 @@ Keep the action and its duration together. Identify a possible session match
 as such, even when its slot is known. Show runner suite and outcome before
 receipt identifiers, with **Run** distinct from end-to-end **Total**.
 Group each recent runner result with its metadata; omit an empty scope row.
+Keep queued job names and plans next to their receipt and scheduler facts.
+Label recognized inline Python check batches **Planned**; the receipt supplies
+queue and execution state. Never show Python source or raw command arguments.
 Label completed server output rate and decode activity separately. In activity
 summaries, use safe basenames from structured edit metadata when available.
 Session details explain which models contributed, what tools ran and which
@@ -40,8 +47,8 @@ show missing readings as a dash, never as measured zero.
 Separate inference and tools by one blank row when height permits. Show
 thinking, writing or first-token waits only when supported by current reply
 metadata. Separate live token counts from completed reply counts. Do not
-display reasoning text. Preserve explicit launch titles and suppress prompt
-copies in unverified titles.
+display reasoning text. Prefer the safe current native title; use a verified
+launch title as fallback. Suppress prompt copies in unverified titles.
 
 Show the action, current value, and only the context needed to choose. Omit
 extraneous prose, implementation details, policy reminders, and repeated caveats

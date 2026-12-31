@@ -2046,6 +2046,8 @@ Use ↑/↓ or j/k to select, Enter for details, Esc to return and q to close.
 Resize the terminal to see more of a long name or task. The table and open
 details adjust automatically and keep your selection. When the session table
 shows a range, use Page Up/Down to see the next or previous page.
+Status icons sit beside their labels: ↻ active, ◷ waiting, ● ready or attached,
+○ idle or sleeping, ✓ complete, ✕ failed or cancelled, and ? unknown or stale.
 Redirect output for one plain-text snapshot. These views never start a job,
 load a model or provision a host.
 
@@ -2094,7 +2096,8 @@ second while an output measurement is pending. Decode calls are server
 activity, not tokens. **Inferred match** means one observed session matches
 the provider, profile and request activity. **Possible match** shows a
 candidate's operation separately from the server's counters. Neither proves
-that the session owns the request.
+that the session owns the request. An incomplete session scan can only supply
+possible matches.
 
 **Recent activity** covers the selected Mac, including work on other profiles.
 Each row names a session, its task and the latest observed action. The overview
@@ -2119,6 +2122,8 @@ to upload** precedes the host queue. Unknown and stale receipts are marked
 distinguish jobs with the same test name across checkouts. Receipts from a
 previous destination stay separate when a target name is reused. **Run** is
 measured execution time. **Total** includes setup, placement and queue time.
+Recognized Python wrappers show their **Planned** checks, such as CLI lint and
+two pytest runs. The runner receipt shows whether the job is waiting or running.
 Enter separates **Job age** from the measured **Queue wait** and host state.
 **Recent activity** identifies recognized suites and test scope. At narrow
 widths the suite name and short ID take priority; Enter shows the checkout

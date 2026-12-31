@@ -328,6 +328,9 @@ def model_rows(hosts, seen=None):
         item['vram'], item['buffers'] = allocation(model)
         if active and not task:
             item['candidates'] = active
+        if (running or waiting) and not task and host.get('partial_scan'):
+            item['partial_scan'] = True
+            item['details'].append('Session scan incomplete. Request owner unconfirmed.')
         if host.get('connection'):
             item['facts'].append(('Connection', host['connection']))
         if host.get('diagnostic'):
@@ -603,11 +606,11 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, pro
     if turn is None:
         turn = {}
     db.create_function('prompt_copy', 2, inference['prompt_copy'])
-    title_text = inference['native_title'](db, sid, name, prompts) or launch_title
+    title_text = inference['native_title'](db, sid, name, prompts)
     if not title_text and discovery_title != name:
         title_text = inference['native_title'](db, sid, discovery_title, prompts)
-    if title_text or name or discovery_title:
-        turn['work'] = title_text or 'Untitled session'
+    if title_text or name or discovery_title or launch_title:
+        turn['work'] = title_text or launch_title or 'Untitled session'
     if not start:
         return
     live = start > (idle or 0)
@@ -817,9 +820,15 @@ def observer_label(record):
 
 
 def sessions(cfg, api, ctx, cache):
-    launch_titles = {}
+    launch_titles, native_titles = {}, {}
     if 'live' in ctx:
         ctx = dict(ctx)
+        # The launch-name overlay can replace a later transcript title,
+        # including a Claude /rename carried by the compact discovery row.
+        for rec in ctx['recs']:
+            if rec.get('sid') and not rec.get('_no_transcript'):
+                cached = rec.get('_cached_row') or {}
+                native_titles[rec['sid']] = cached.get('title') or rec.get('ct') or rec.get('at')
         if 'named_records' not in cache:
             cache['named_records'] = api['_mcp_controls']()['named_records']
         cache['named_records'](ctx, live_only=True)
@@ -831,7 +840,10 @@ def sessions(cfg, api, ctx, cache):
     for s in sorted(rows, key=lambda r: (not r.get('this_session'), -(r.get('activity_epoch') or 0))):
         sid = s.get('sid')
         launch_title = launch_titles.get(sid, '')
-        item = row(sid or s['slot'], s['slot'], s['state'], launch_title or session_title(s))
+        discovery_title = native_titles.get(sid) if launch_title else s.get('title')
+        title = session_title(dict(s, title=discovery_title))
+        item = row(sid or s['slot'], s['slot'], s['state'],
+                   launch_title if launch_title and title == 'Untitled session' else title)
         item['session_label'] = clean(s['slot'])
         item['retained'] = bool(s.get('index_retained'))
         item['work_status'] = s.get('work_status')
@@ -850,7 +862,7 @@ def sessions(cfg, api, ctx, cache):
                                for field in ('first_prompts', 'last_prompts') for p in s.get(field) or ()]
                     sample = timing(db, native_id(s), s['cwd'], time.time(), runner,
                                     cache.setdefault('queue_history', {}), turn=item, prompts=prompts,
-                                    launch_title=launch_title, discovery_title=s.get('title'))
+                                    launch_title=launch_title, discovery_title=discovery_title)
             except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, IndexError):
                 pass
         if sample:
