@@ -1,0 +1,775 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>t · Model selection &amp; test routing · Architecture proposal</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:,">
+<style>
+:root{
+  --ink:#182d32;--muted:#51676c;--soft:#e0e7e4;--paper:#f7f9f6;--white:#fff;
+  --green:#087259;--mint:#dbf4e8;--lime:#c0f48b;--blue:#3056b2;--sky:#eaf0ff;
+  --amber:#944a08;--sand:#fff1d6;--line:#cdd9d4;--dim:#6b7d81;--nav:66px;
+  --mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+}
+*{box-sizing:border-box}
+html{scroll-padding-top:calc(var(--nav) + 16px);scroll-behavior:smooth}
+body{margin:0;font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--ink);background:var(--paper);-webkit-font-smoothing:antialiased}
+a{color:var(--green);text-underline-offset:3px}
+h1,h2,h3,p{margin:0}
+h1,h2,h3{line-height:1.14;letter-spacing:-.035em;font-weight:650;text-wrap:balance}
+h1{font-size:clamp(32px,3.25vw,48px)}
+h2{font-size:clamp(26px,2.4vw,35px)}
+h3{font-size:19px}
+button,select,input{font:inherit;color:inherit;accent-color:var(--green)}
+button,select,summary{cursor:pointer}
+:focus-visible{outline:3px solid #3579ef;outline-offset:4px}
+code,.mono{font: .9em/1.45 var(--mono);overflow-wrap:anywhere}
+code{color:#204d52;background:#edf2f1;padding:2px 5px;border-radius:4px}
+.wrap{width:min(1240px,calc(100% - 80px));margin:auto}
+.kicker,.tag,.label,.step{font:650 11px/1.4 var(--mono);letter-spacing:.08em;text-transform:uppercase}
+.kicker{color:var(--green);margin-bottom:10px}
+.tag{font-size:10px;letter-spacing:.055em;border-radius:5px;padding:4px 7px;background:#edf1ef;color:var(--muted);white-space:nowrap;display:inline-flex;align-items:center;gap:6px}
+.ok,.tag[data-state="run"]{color:var(--green);background:var(--mint)}
+.new,.tag[data-state="new"]{color:var(--blue);background:var(--sky)}
+.warn,.tag[data-state="wait"]{color:var(--amber);background:var(--sand)}
+.icon{width:22px;height:22px;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;fill:none;flex:none;vertical-align:middle}
+header{position:sticky;top:0;z-index:10;background:rgba(247,249,246,.97);border-bottom:1px solid var(--soft)}
+header .wrap,.brand,nav,.line,.title-line,.scenario-row,.legend,.statusline,.rowlabel{display:flex;align-items:center}
+header .wrap{height:var(--nav);justify-content:space-between;gap:22px}
+.brand{gap:11px;font-weight:700;font-size:16px;letter-spacing:-.03em;text-decoration:none;color:var(--ink)}
+.mark{display:grid;place-items:center;width:33px;height:33px;border-radius:9px;background:var(--ink);color:var(--lime)}
+nav{gap:26px;font-size:13px;font-weight:550}
+nav a{color:var(--muted);text-decoration:none;border-bottom:2px solid transparent;padding:6px 0}
+nav a:hover,nav a[aria-current="location"]{color:var(--green);border-bottom-color:currentColor}
+.edition{font:11px var(--mono);color:var(--muted)}
+.intro{padding:25px 0 20px;display:flex;justify-content:space-between;align-items:flex-end;gap:24px}
+.intro p,.heading p{color:var(--muted);font-size:16px;max-width:795px;margin-top:10px}
+.intro aside{max-width:248px;font-size:13px;color:var(--muted);line-height:1.5;border-left:2px solid var(--line);padding-left:15px}
+.intro aside b{color:var(--ink)}
+.surface{border:1px solid var(--line);border-radius:17px;background:var(--white);overflow:hidden}
+.scenario-row{flex-wrap:wrap;gap:6px;padding:12px 16px;border-bottom:1px solid var(--soft)}
+.scenario-row .label{margin:0 10px 0 2px;color:var(--muted)}
+.scenario-row button,.scenario-row select,.subtle{font-weight:550;font-size:13px;padding:8px 12px;background:#fff;border-radius:7px;border:1px solid transparent}
+.scenario-row select{border:1px solid var(--line);max-width:198px;margin-left:auto}
+.scenario-row button:hover,.subtle:hover{background:#edf3ef}
+.scenario-row button[aria-pressed=true],.scenario-row select.chosen{color:#fff;background:var(--ink)}
+.handoff{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:stretch;gap:36px;margin:0;padding:17px clamp(20px,2.25vw,36px);list-style:none;background:#fff;border-bottom:1px solid var(--soft)}
+.handoff li{position:relative;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;min-width:0;gap:3px;line-height:1.38;overflow-wrap:anywhere}
+.handoff li:not(:last-child):after{content:"⟶";position:absolute;right:-26px;top:calc(50% - 14px);color:#68948a;font-size:20px}
+.handoff span{color:var(--green);font:650 10.5px/1.4 var(--mono);letter-spacing:.07em;text-transform:uppercase}
+.handoff b{font-size:17px;font-weight:650;letter-spacing:-.025em}
+.handoff small{color:var(--muted);font-size:13px}
+.handoff [data-tone=wait] span{color:var(--amber)}
+.handoff [data-tone=new] span{color:var(--blue)}
+.chooser{margin-bottom:20px}
+.chooser .fields{padding:17px 22px;background:#f3f7f5;grid-template-columns:1.22fr 1fr 1fr 1fr;gap:16px;border-bottom:1px solid var(--soft)}
+.chooser .field{font-weight:600}
+.chooser select{font-weight:400}
+.chooser .handoff{grid-template-columns:repeat(3,minmax(0,1fr));padding-block:23px}
+.chooser .handoff small{font:12px/1.5 var(--mono)}
+.chooser .result{grid-template-columns:1fr 2.4fr}
+.chooser .line{padding:12px 22px;font-size:13px;align-items:baseline;gap:10px}
+.chooser .line a{font-weight:600}
+.state-note{display:flex;align-items:baseline;gap:12px;padding:14px 4px 0;font-size:13px;line-height:1.48;color:var(--muted)}
+.state-note strong{color:var(--ink)}
+.hop{margin-bottom:18px}
+.hop .handoff{padding-block:22px}
+.hop .line{background:#f6f9f6;padding:14px 22px;font-size:14px}
+.hop a{font-weight:600}
+.map{position:relative;isolation:isolate;display:grid;grid-template-columns: minmax(0, .93fr) minmax(0,1.02fr) minmax(0,1.36fr);gap:clamp(33px,5.2vw,83px);padding:22px clamp(20px,2.25vw,36px) 23px;background:radial-gradient(#ccd9d38c .8px,transparent .95px) 0 0/15px 15px,#f5f8f6}
+#links{position:absolute;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none}
+.col{position:relative;display:flex;flex-direction:column;gap:12px;justify-content:center;min-width:0;padding-top:24px}
+.col>.step{position:absolute;top:0;color:var(--muted);font-size:11px}
+.step b{color:var(--green);margin-right:5px}
+.node{border-radius:12px;border:1px solid var(--line);padding:17px;background:white;box-shadow:0 2px 3px #15362d05;overflow-wrap:anywhere;min-width:0}
+.node p,.body-small{color:var(--muted);font-size:13px;line-height:1.55}
+.node h3{font-size:18px;line-height:1.2;margin:6px 0}
+.node .label{color:var(--muted);font-size:10.5px}
+.title-line,.line{justify-content:space-between;gap:8px}
+.title-line .icon{width:20px;height:20px;color:var(--green)}
+.request code{font-size:11.5px;padding:0;background:transparent;color:#244875;display:block;margin:4px 0 6px}
+.hub{background:#142e32;color:white;border-color:#142e32;box-shadow:0 7px 20px #113b3024;padding:20px}
+.hub .label,.hub .icon{color:var(--lime)}
+.hub h3{margin:10px 0 4px;font-size:23px}
+.hub p{color:#c7d8d9}
+.calc{margin:14px 0 12px;padding:11px 0 13px;border-block:1px solid #365055}
+.big{display:flex;gap:12px;align-items:center;line-height:1.1;font-size:14px;font-weight:550;letter-spacing:-.01em;color:#e4efea}
+.big b{font:600 47px/1 var(--mono);color:var(--lime);letter-spacing:-.065em}
+.formula{font:11px/1.55 var(--mono);margin-top:10px;color:#d4e5e2}
+.hub ol{list-style:none;margin:0;padding:0;font-size:12.5px;line-height:1.42}
+.hub li{padding:4px 0;display:flex;gap:10px}
+.hub li:before{content:attr(data-i);font:11px/1.65 var(--mono);color:#9fc3bb}
+.dest{gap:9px}
+.host{display:grid;grid-template-columns:36px minmax(0,1fr);column-gap:12px;align-items:start;padding:13px 15px;box-shadow:none}
+.host h3{font-size:16px;letter-spacing:-.02em;margin:0}
+.host p{font-size:12.5px;margin-top:4px;line-height:1.4}
+.host[data-state="run"]{border-color:#70b39d;background:#fcfffc;box-shadow:0 2px 6px #155c4810}
+.host[data-state="new"]{border-color:#91a9ee}
+.host[data-state="wait"]{border-color:#dfb571}
+.host .symbol{background:#eef3f0;color:#657873;border-radius:9px;width:36px;height:36px;display:grid;place-items:center}
+.host[data-state="run"] .symbol{color:var(--green);background:var(--mint)}
+.host[data-state="wait"] .symbol{color:var(--amber);background:var(--sand)}
+.host[data-state="new"] .symbol{color:var(--blue);background:var(--sky)}
+.slots{display:flex;gap:4px;margin:8px 0 1px}
+.slots i{height:5px;flex:1;border-radius:2px;background:#e3eae6}
+.slots .used{background:#647881}
+.slots .alloc{background:#119878}
+.slots .held{background:repeating-linear-gradient(-45deg,#bdc9c4 0 2px,#eef1ef 2px 4px)}
+.slots .boot{background:#e29a39}
+.legend{gap:16px;flex-wrap:wrap;font-size:11.5px;color:var(--muted);padding:9px 24px;border-top:1px solid var(--soft)}
+.legend span{display:flex;gap:6px;align-items:center}
+.dot{width:13px;height:6px;border-radius:2px;display:inline-block}
+.legend em{font-style:normal;margin-left:auto}
+.result{border-top:1px solid var(--soft);display:grid;grid-template-columns:minmax(160px,.83fr) 2fr;gap:24px;padding:18px 25px;background:#fbfdfb}
+.result h3{margin-top:4px;font-size:18px}
+.result p{color:#395257;font-size:14px;align-self:center}
+.result p strong{color:var(--ink)}
+.controls{border-top:1px solid var(--soft)}
+summary{font-weight:600;font-size:14px;padding:16px 24px;list-style:none;display:flex;justify-content:space-between;align-items:center;gap:14px}
+summary::-webkit-details-marker{display:none}
+summary:after{content:"+";font:20px/1 var(--mono);color:var(--green)}
+details[open]>summary:after{content:"−"}
+summary:hover{background:#f4f8f5}
+.controls summary span{display:inline-flex;align-items:center;gap:10px}
+.controls summary .icon{height:18px;width:18px}
+.controls small{font-weight:400;font-size:12px;color:var(--muted)}
+.fields{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:20px 25px;padding:2px 24px 22px}
+.field{min-width:0;font-size:13px;display:flex;flex-direction:column;gap:7px}
+.field output{font-family:var(--mono);color:var(--green);font-size:12px;font-weight:600}
+.field input,.field select{width:100%;min-width:0;margin:0}
+.field select{font-size:13px;padding:8px 7px;border:1px solid #ccd8d2;border-radius:6px;background:#fff}
+input:disabled,select:disabled{opacity:.5}
+.field input[type=range]{height:32px}
+.subtle{border:1px solid var(--line)}
+.note{color:var(--muted);font-size:13px}
+.fields+.line{padding:0 24px 20px}
+.section{padding-top:58px}
+.heading{margin-bottom:22px}
+.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:15px}
+.card{border:1px solid var(--soft);border-radius:13px;background:#fff;padding:22px;min-width:0}
+.card h3{margin:12px 0}
+.card p,.card li,.content p{font-size:14px;color:#425b60}
+.card strong,.content strong{color:var(--ink)}
+.card ul,.content ul{margin:12px 0 0;padding:0;list-style:none}
+.card li,.content li{margin-top:12px;padding-left:14px;position:relative}
+.card li:before,.content li:before{content:"";display:block;position:absolute;top:.65em;left:0;width:5px;height:5px;border-radius:50%;background:#75a396}
+.card+.card li:before{background:#92ace6}
+.card:last-child li:before{background:#dfad65}
+.strip{padding:16px 20px;background:#eef4ef;border-radius:10px;margin-top:14px;color:#334e4d;font-size:14px;border:1px solid #dce8dd}
+.split{display:grid;grid-template-columns:1.05fr 1fr;gap:16px}
+.equation{background:#142e32;color:#ecf4ef;padding:23px 24px;border-radius:13px}
+.equation h3{font-size:20px}
+.equation p{color:#c1d9d3;font-size:14px;margin-top:11px}
+.math{background:#1f4042;border-radius:8px;padding:15px 18px;margin-top:18px;overflow-wrap:anywhere;font:13px/1.72 var(--mono);color:#e7f8f2}
+.math b{color:var(--lime)}
+.equation .label{color:var(--lime)}
+.equation a{color:#c2f690}
+.table-scroll{overflow-x:auto;min-width:0}
+table{border-collapse:collapse;width:100%;text-align:left;font-size:14px;background:white;color:#3f555a}
+th,td{padding:13px 17px;border-bottom:1px solid var(--soft);vertical-align:top}
+tr:last-child td{border-bottom:none}
+td:first-child,th{color:var(--ink);font-weight:600}
+th{text-transform:uppercase;color:var(--muted);background:#f0f4f1;letter-spacing:.075em;font-size:11px}
+td strong{color:var(--ink)}
+.small-table td{font-size:13.5px;padding:12px 16px}
+.small-table td:first-child{white-space:nowrap}
+.decision-list{margin-top:15px}
+.decision-list details+details{border-top:1px solid var(--soft)}
+.decision-list summary{font-size:15px}
+.decision-list summary b{margin-right:10px;color:var(--green);font:600 12px var(--mono)}
+.content{padding:0 24px 21px;max-width:980px}
+.content p+p{margin-top:9px}
+.pillrow{display:flex;gap:6px;flex-wrap:wrap;margin:15px 0}
+.pillrow span{color:#244b51;font-size:13px;display:inline-flex;align-items:center;gap:6px;font-weight:550}
+.pillrow span:not(:last-child):after{content:"→";color:#85a397;padding:0 5px}
+.cloud-grid{display:grid;grid-template-columns:1.36fr 1fr;gap:15px}
+.specs{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:19px 0 20px;border-block:1px solid var(--soft);padding:18px 0}
+.specs b{display:block;font-size:24px;letter-spacing:-.04em}
+.specs span{font-size:12px;color:#536969}
+.bill{background:#172d34;color:white;border-color:transparent}
+.bill h3{margin-top:0}
+.bill p{color:#c0d3d7;font-size:13px}
+.bill .field{margin-top:18px}
+.bill output{color:var(--lime)}
+.bill input{accent-color:var(--lime)}
+.bill strong{color:white}
+.bill .total{font-size:43px;color:var(--lime);letter-spacing:-.06em;font-weight:600;line-height:1.35;font-variant-numeric:tabular-nums}
+.bill .line{padding:7px 0;gap:12px;font-size:13px}
+.bill .subtotal{border-block:1px solid #3d5057;margin:12px 0;font-size:13px;padding:5px 0}
+.bottom{margin:50px auto 0;padding:24px 0 38px;border-top:1px solid var(--line);display:flex;align-items:baseline;justify-content:space-between;gap:16px;flex-wrap:wrap;color:var(--muted);font-size:12px}
+.bottom a{margin-right:14px;display:inline-block}
+@media(max-width:1080px){
+ .wrap{width:calc(100% - 44px)}.map{gap:37px;padding-inline:18px;grid-template-columns:1fr 1.07fr 1.33fr}
+ .intro aside,.edition{display:none}.hub,.request{padding:15px}.host{padding:12px;grid-template-columns:1fr}.host .symbol{display:none}.line,.title-line{flex-wrap:wrap}
+ .scenario-row button{padding-inline:9px}.scenario-row select{margin-left:0}.card{padding:17px}
+ .fields{gap:14px}.legend em{margin-left:0}
+}
+@media(max-width:850px){
+ :root{--nav:56px}nav{gap:16px;font-size:12px}.brand{font-size:14px}.wrap{width:calc(100% - 32px)}
+ .map{grid-template-columns:minmax(0,1fr);gap:26px;padding:16px}.col{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch;padding-top:22px;position:relative}
+ .col>.step{left:0}.hubcol{display:block}.hub{display:grid;grid-template-columns:1fr 1fr;gap:10px 24px;align-items:center}
+ .hub ol{grid-column:1/-1;display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px 14px;border-top:1px solid #426368;padding-top:9px}
+ .calc{margin:0;border:0;padding:0}.host{padding:15px}.cards{grid-template-columns:1fr}.split,.cloud-grid{grid-template-columns:1fr}.fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .result{grid-template-columns:1fr;gap:6px;padding:15px 18px}.scenario-row .label{display:none}
+ .intro{padding-top:24px}.section{padding-top:40px}.legend{padding:11px 18px;gap:6px 13px}
+ .controls small{display:none}.col:not(:last-child):after{content:"↓";position:absolute;bottom:-30px;left:calc(50% - 7px);font-size:20px;font-weight:600;line-height:30px;color:#518274}
+  #links{display:none}.intro p,.heading p{font-size:15px}.scenario-row{padding:12px}.scenario-row select{max-width:165px}
+  .handoff{gap:20px;padding:14px 16px}.handoff li:not(:last-child):after{content:"→";right:-18px}
+  .handoff b{font-size:15px}.handoff small{font-size:12px}.handoff span{font-size:10px}
+  .chooser .fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .chooser .result{grid-template-columns:1fr}
+}
+@media(max-width:620px){
+ :root{--nav:90px}header .wrap{gap:5px;flex-direction:column;align-items:start;justify-content:center}.mark{width:27px;height:27px}.brand .icon{width:18px}nav{width:100%;justify-content:space-between;gap:7px}
+ .wrap{width:calc(100% - 24px)}.intro{padding:22px 3px 15px}.intro h1{font-size:30px}.intro p{font-size:14px}
+ .scenario-row{gap:5px}.scenario-row button,.scenario-row select{font-size:12.5px;padding:7px 8px;border-color:var(--soft)}
+ .map{gap:26px;padding:14px 12px}.col{grid-template-columns:minmax(0,1fr);gap:8px}.col.hubcol{padding-top:22px}.hub{display:block}
+ .hub ol{display:block}.calc{padding:10px 0;margin-top:10px;border-top:1px solid #426368}
+ .host{display:grid;grid-template-columns:32px minmax(0,1fr);padding:12px;gap:10px}.host .symbol{display:grid;width:32px;height:32px}.host h3{font-size:15px}
+ summary,.fields,.content{padding-left:16px;padding-right:16px}.fields+.line{padding:0 16px 16px}
+ .legend{font-size:11px}.legend em{display:block;width:100%}.field{font-size:12px}.field output{font-size:11px}
+ th,td,.small-table td{font-size:13px;padding:12px}.table-scroll.full table{min-width:630px}.small-table td:first-child{white-space:normal}
+  .section{padding-top:36px}.equation{padding:17px}.math{padding:11px;font-size:12px}.specs b{font-size:20px}.specs span{font-size:11px}.strip{padding:14px}
+  .handoff,.chooser .handoff{grid-template-columns:1fr;gap:14px;padding:16px 13px}
+  .handoff li{padding-left:22px;display:grid;grid-template-columns:1fr;gap:0}
+  .handoff li:before{content:"";position:absolute;left:1px;top:3px;width:8px;height:8px;border:2px solid #348d75;background:#fff;border-radius:50%}
+  .handoff li:not(:last-child):after{content:"";top:15px;left:6px;bottom:-17px;width:2px;background:#b4d2c6}
+  .chooser .fields{padding:14px;gap:12px}.chooser .line,.hop .line{padding:13px}
+  .state-note{flex-direction:column;gap:6px}
+  .chooser .field select{font-size:12px;padding-inline:5px}
+  nav{font-size:11px}.intro h1{font-size:28px}
+}
+@media(max-width:425px){.chooser .fields{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+@media print{
+ body{font-size:11pt;background:#fff;print-color-adjust:exact;-webkit-print-color-adjust:exact}.wrap{width:100%}header{position:static}.scenario-row,.controls,nav,.subtle{display:none}
+ .section{padding-top:25px}.node,.card,tr,.equation,.map,details{break-inside:avoid}.table-scroll{overflow:visible}.table-scroll.full table{min-width:0}.card{padding:15px}
+}
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+ <symbol id="fork" viewBox="0 0 24 24"><circle cx="5" cy="12" r="2.4"/><circle cx="19" cy="5" r="2.4"/><circle cx="19" cy="19" r="2.4"/><path d="M7.5 12H9c4 0 2-7 6-7h1.5M8 12h1c4 0 2 7 6 7h1.5"/></symbol>
+ <symbol id="cpu" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 5V2m6 3V2m-6 20v-3m6 3v-3M5 9H2m3 6H2m20-6h-3m3 6h-3"/></symbol>
+ <symbol id="cloud-icon" viewBox="0 0 24 24"><path d="M6 19a5 5 0 0 1-.54-9.97A7 7 0 0 1 19 10.5 4.3 4.3 0 0 1 18.4 19Z"/><path d="M12 15v-6m-3 3 3-3 3 3"/></symbol>
+ <symbol id="box" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="4"/><path d="M6 14h4m7 0h.2"/></symbol>
+ <symbol id="laptop" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="13" rx="2"/><path d="M4 17 2 20h20l-2-3M10 17h4"/></symbol>
+ <symbol id="test" viewBox="0 0 24 24"><path d="m3 6 2 2 4-5m-6 14 2 2 4-5M12 6h9m-9 11h9"/></symbol>
+ <symbol id="options" viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/></symbol>
+</svg>
+<header><div class="wrap">
+ <a href="#map" class="brand"><span class="mark"><svg class="icon" aria-hidden="true"><use href="#fork"/></svg></span>Routing blueprint</a>
+ <nav aria-label="Sections"><a href="#map" aria-current="location">Architecture</a><a href="#queue">Queue</a><a href="#policy">Models</a><a href="#stack">Build vs. reuse</a><a href="#ec2">EC2</a></nav>
+ <span class="edition">t &nbsp; / &nbsp; DESIGN PROPOSAL</span>
+</div></header>
+<main class="wrap">
+<section id="map" aria-labelledby="headline">
+ <div class="intro">
+  <div><div class="kicker">01 / Interactive proposal</div><h1 id="headline">Model selection &amp; test routing</h1><p>Reserve memory for models first. Route tests to <b>Studio → Mini → EC2</b>. <a href="#policy">Try a model choice ↓</a></p></div>
+  <aside><b>Simulation only.</b> Change the scenario or the numbers below. No machines are contacted or started.</aside>
+ </div>
+ <div class="surface">
+  <div class="scenario-row" id="scenarios" role="group" aria-label="Simulated workload">
+   <span class="label">Simulate</span>
+   <button type="button" data-case="normal" aria-pressed="true">Everyday work</button>
+   <button type="button" data-case="dual" aria-pressed="false">Both models</button>
+   <button type="button" data-case="large" aria-pressed="false">Large refactor</button>
+   <button type="button" data-case="idle" aria-pressed="false">No tests</button>
+   <button type="button" data-case="burst" aria-pressed="false">Test burst</button>
+   <button type="button" data-case="offline" aria-pressed="false">Offline · M5 Max</button>
+   <select id="extra" aria-label="More routing scenarios">
+    <option value="" disabled selected>More scenarios…</option>
+    <option value="muse">Muse writes the code</option>
+    <option value="long">610K investigation</option>
+    <option value="cancel">Cancelled before boot</option>
+    <option value="down">Cloud unavailable</option>
+    <option value="overflow">Studio unreachable</option>
+    <option value="power">MacBook draining</option>
+    <option value="mac">macOS only</option>
+    <option value="linux">Linux only</option>
+    <option value="pin">Explicit Studio pin</option>
+    <option value="low">Offline · low RAM</option>
+   </select>
+  </div>
+  <ol class="handoff" id="pipeline" aria-label="Model responsibilities for this scenario" aria-live="polite"></ol>
+  <div class="map" id="canvas">
+   <svg id="links" aria-hidden="true"></svg>
+   <div class="col">
+    <div class="step"><b>1</b> Jobs from all sessions</div>
+    <article id="lead" class="node request">
+     <div class="title-line"><span class="label">OpenCode · model request</span><svg class="icon" aria-hidden="true"><use href="#cpu"/></svg></div>
+     <h3 id="work">Implementation</h3><code id="leadName">Astra Fast · Max</code>
+     <p id="brief">175K total tokens. Nano implements; a fresh Muse session checks the finished diff.</p>
+    </article>
+    <article id="tickets" class="node request">
+     <div class="title-line"><span class="label">t · shared test queue</span><svg class="icon" aria-hidden="true"><use href="#test"/></svg></div>
+     <h3 id="batch">2 ordinary jobs</h3><code id="ticketInfo">2 slots each · 4s oldest</code>
+     <p id="platform">Portable tests. Each job has its own immutable source snapshot.</p>
+    </article>
+   </div>
+   <div class="col hubcol">
+    <div class="step"><b>2</b> Choose &amp; reserve</div>
+    <article id="router" class="node hub">
+     <div><div class="title-line"><span class="label">Build · local policy in t</span><svg class="icon" aria-hidden="true"><use href="#fork"/></svg></div>
+      <h3>Capacity router</h3><p id="hubText">Reserve model memory before admitting test jobs.</p></div>
+     <div class="calc">
+      <div class="big"><b id="N">2</b><span id="nCaption">new Studio jobs<br>can start now</span></div>
+      <div class="formula" id="bound">N = min(2 slots, 2 RAM, 4 CPU)</div>
+     </div>
+     <ol><li data-i="01">Check pins, privacy &amp; OS</li><li data-i="02">Subtract committed resources</li><li data-i="03">Reserve one host per job</li><li data-i="04">Recheck at the host’s FIFO gate</li></ol>
+    </article>
+   </div>
+   <div class="col dest">
+    <div class="step"><b>3</b> Destinations</div>
+    <article class="node host" id="studio" data-state="run">
+     <div class="symbol"><svg class="icon" aria-hidden="true"><use href="#cpu"/></svg></div>
+     <div><div class="title-line"><h3>1 · Mac Studio</h3><span class="tag" id="studioTag"></span></div><p id="studioText"></p><div class="slots" id="studioSlots"></div></div>
+    </article>
+    <article class="node host" id="mini">
+     <div class="symbol"><svg class="icon" aria-hidden="true"><use href="#box"/></svg></div>
+     <div><div class="title-line"><h3>2 · Mac mini</h3><span class="tag" id="miniTag"></span></div><p id="miniText"></p><div class="slots" id="miniSlots"></div></div>
+    </article>
+    <article class="node host" id="aws">
+     <div class="symbol"><svg class="icon" aria-hidden="true"><use href="#cloud-icon"/></svg></div>
+     <div><div class="title-line"><h3>3 · AWS EC2</h3><span class="tag" id="awsTag"></span></div><p id="awsText"></p><div class="slots" id="awsSlots"></div></div>
+    </article>
+    <article class="node host" id="max">
+     <div class="symbol"><svg class="icon" aria-hidden="true"><use href="#laptop"/></svg></div>
+     <div><div class="title-line"><h3>MacBook Pro</h3><span class="tag" id="maxTag"></span></div><p id="maxText"></p></div>
+    </article>
+   </div>
+  </div>
+  <div class="legend"><span><i class="dot" style="background:#119878"></i>New slots</span><span><i class="dot" style="background:#647881"></i>In use</span><span><i class="dot" style="background:#e29a39"></i>Pending startup</span><span><i class="dot" style="background:repeating-linear-gradient(-45deg,#bdc9c4 0 2px,#eef1ef 2px 4px)"></i>Unavailable</span><em>Illustrative inputs · no live dispatch</em></div>
+  <div class="result" role="status" aria-live="polite" aria-atomic="true"><div><div class="label" style="color:var(--green)">Decision</div><h3 id="outcome"></h3></div><p id="explain"></p></div>
+  <details class="controls" id="controls"><summary><span><svg class="icon" aria-hidden="true"><use href="#options"/></svg>Adjust the queue &amp; host inputs <small>· Try changing RAM or job weight</small></span></summary>
+   <div class="fields">
+    <label class="field"><span class="rowlabel line">Jobs waiting <output id="jobsVal" for="jobs"></output></span><input id="jobs" type="range" min="0" max="12" value="2"></label>
+    <label class="field"><span class="rowlabel line">Oldest wait <output id="ageVal" for="age"></output></span><input id="age" type="range" min="0" max="120" value="4"></label>
+    <label class="field">Test workload<select id="kind"><option value="normal">Ordinary · 2 slots</option><option value="light">Lint · 1 slot</option><option value="heavy">Smoke · full pool</option></select></label>
+    <label class="field">Job eligibility<select id="os"><option value="any">Portable</option><option value="mac">macOS arm64 only</option><option value="linux">Linux x64 only</option><option value="pin">Pinned to Studio</option></select></label>
+    <label class="field"><span class="rowlabel line">Studio RAM¹ <output id="ramVal" for="ram"></output></span><input id="ram" type="range" min="0" max="96" step=".5" value="26"></label>
+    <label class="field"><span class="rowlabel line">Idle CPU cores¹ <output id="coresVal" for="cores"></output></span><input id="cores" type="range" min="0" max="24" value="12"></label>
+    <label class="field"><span class="rowlabel line">Studio slots used <output id="usedVal" for="used"></output></span><input id="used" type="range" min="0" max="4" value="0"></label>
+    <label class="field">Cloud state<select id="cloud"><option value="cold">Stopped · may start</option><option value="warm">Running · 8 slots free</option><option value="blocked">Unavailable / disallowed</option></select></label>
+    <label class="field">Mini capacity<select id="miniState"><option value="ready">Ready · spare capacity</option><option value="busy">Full · four slots used</option><option value="off">Unavailable</option></select></label>
+   </div>
+   <div class="line"><p class="note">¹ After model reservations and current work, before the safety margin. This is a single batch of jobs with equal weight.</p><button type="button" class="subtle" id="reset">Reset inputs</button></div>
+  </details>
+ </div>
+ <div class="state-note"><span class="tag ok">In t today</span><span><strong>Per-host SSH queues and snapshot receipts.</strong> The automatic router, offline orchestration and managed EC2 lifecycle are proposed. Machines, provider IDs and budgets in this example are illustrative. <a href="#stack">See components</a> · <a href="#ec2">AWS design</a></span></div>
+ <noscript><p class="strip">Enable JavaScript to switch examples. The rules, ownership and setup details below are readable without JavaScript.</p></noscript>
+</section>
+<section id="queue" class="section">
+ <div class="heading"><div class="kicker">02 / Scheduling</div><h2>How many runners fit?</h2><p>A runner is a test job, not an inference session. The Studio keeps priority for local models. Its remaining CPU, memory and shared slots determine how many jobs can start.</p></div>
+ <div class="split">
+  <div class="equation">
+   <div class="label">Proposed admission rule · Studio</div>
+   <div class="math"><b>N</b> = max(0, min(<br>
+    &nbsp; floor(free slots / job weight),<br>
+    &nbsp; floor((free GiB − 15) / job GiB),<br>
+    &nbsp; floor((idle cores − 4) / job cores)<br>
+    ))</div>
+   <p>Measure free + inactive + speculative pages and idle core equivalents. Subtract reservations not yet reflected in the sample, including pending model loads. Never subtract a resident model twice.</p>
+   <p>Use zero when data is over 5 seconds old, pressure is abnormal, swap is growing rapidly, temperature is serious or critical, or an earlier host ticket is waiting. Recheck under the host’s admission lock.</p>
+  </div>
+  <div class="surface table-scroll small-table">
+   <table><thead><tr><th>Test job</th><th>Slots in #740</th><th>Proposed RAM / CPU</th></tr></thead>
+   <tbody>
+    <tr><td>Known lint</td><td>1</td><td>2 GiB / 1 core</td></tr>
+    <tr><td>Ordinary</td><td>2</td><td>4 GiB / 2 cores</td></tr>
+    <tr><td>Smoke or design</td><td>Entire host pool</td><td>8 GiB / 4 cores</td></tr>
+   </tbody></table>
+   <div style="padding:17px"><h3>Four slots ≠ four jobs</h3><p class="body-small" style="margin-top:9px">Studio and Mini each use the four-slot default. That allows four linters, two ordinary jobs, or one smoke run before resource checks. A head-of-line smoke run waits for the full pool. Later jobs cannot jump it.</p>
+   <p class="body-small" style="margin-top:9px">Example: Nano loaded, 26 GiB available, 12 cores idle, four slots free → min(2, 2, 4) = <b>2 ordinary jobs</b>. At 7.5 GiB available, the same host admits <b>zero</b>.</p></div>
+  </div>
+ </div>
+ <div class="surface decision-list">
+  <details open><summary><span><b>01</b> One cross-session queue, one final gate per host</span></summary><div class="content">
+   <p><strong>Existing:</strong> <code>t_runner_host.Admission</code> creates weighted FIFO tickets after upload. It uses kernel locks under the SSH account. Closing a controller doesn’t free the slots for a still-running command.</p>
+   <p><strong>Build:</strong> a controller queue shared by every local worktree and OpenCode session, with SQLite transactions for reservations. It stores a job ID, snapshot ID, permitted targets, weight, resource estimate, submit time, deadline and dispatch state. Share the existing host gate across controllers. Add the resource check there as well, so simultaneous callers cannot oversubscribe the host.</p>
+   <p>Use one immutable input per job, oldest eligible first. Keep incompatible work in its own eligibility lane. Unclaimed reservations expire after 60 seconds; renew every 15 seconds while preparing. A dispatched job is governed by its host ticket and receipt, never by a controller lease timeout.</p>
+  </div></details>
+  <details open><summary><span><b>02</b> Studio → Mini → EC2, with a demand check before every start</span></summary><div class="content">
+   <p><strong>First, exhaust eligible Mac capacity.</strong> Fit tests around Studio inference, then fill eligible Mini capacity. Mini has 16 GiB; keep 6 GiB available. Start with one ordinary job, two linters or one full-pool smoke job when resources allow. This order applies even when EC2 is already warm.</p>
+   <p><strong>Only then check EC2.</strong> Send remaining cloud-approved jobs to a warm worker. If stopped, consider starting it when the oldest eligible overflow job has waited 30 seconds or pending overflow reaches four slot units. A ready Linux-only job skips the wait. Under a single start lock, recheck both Macs, permissions, cancellation, deadline and the immutable input. Require at least one unclaimed, runnable cloud test before issuing StartInstances. No speculative boots for inference, forecasts, scheduled timers, empty queues or blocked tests.</p>
+   <p><strong>macOS arm64:</strong> skip EC2. If no eligible runner remains, wait; the interactive laptop is reserved for offline tests or an explicit local request. Native UI tests still require separate authorization. Check the queue again after boot and release any unused capacity.</p>
+   <p>Example queue budget: 300 seconds; command budget: 900 seconds. A failed cloud boot can fall back only with time left and an eligible host. An explicit target remains pinned. A multi-target request is deliberate fan-out, never fallback.</p>
+  </div></details>
+  <details><summary><span><b>03</b> Failures, cancellation and evidence</span></summary><div class="content">
+   <p><strong>Before dispatch:</strong> move only an unclaimed job to another compatible host. <strong>After dispatch:</strong> a test failure is final. Lost contact means unknown; reconcile the existing job and its receipt before retrying. Cancel the ticket on the original host. Do not replay a write, a test or a tool call blindly.</p>
+   <p>Record selected host, reason, queue duration, snapshot, source revision, command, exit status and cleanup. Use <code>t runners runs inspect ID</code> for evidence. Keep the existing exact-target pre-push check until the ordered policy and receipt verifier are changed together. Offline or alternate-host evidence cannot silently satisfy a required Studio check.</p>
+  </div></details>
+  <details><summary><span><b>04</b> What changes in the code</span></summary><div class="content">
+   <p>Keep <code>default_targets</code> as explicit fan-out. Add an opt-in ordered pool to the workflow resolver. Pass the job requirements into a picker before dispatch in <code>libexec/t_runners.py</code>. Recheck the chosen budget inside <code>libexec/t_runner_host.py</code>. Preserve <code>t_runner_job.py</code> snapshot validation, deadlines and cancellation.</p>
+   <p>Update <code>scripts/local_smoke.py</code> alongside the selector. Record the resolved target and policy revision for exact verification. The OpenCode plugin submits jobs through this shared path, rather than writing a private second SSH scheduler. Keep model names, thresholds, AWS identity and allowed repositories in user settings.</p>
+  </div></details>
+ </div>
+</section>
+<section id="policy" class="section">
+ <div class="heading"><div class="kicker">03 / Model selection simulator</div><h2>Who writes the change? Who reviews it?</h2><p>Try a task and its total token budget, including tools and output. Budget the independent review separately. The selected lead owns scope, acceptance and any rework.</p></div>
+ <div class="surface chooser">
+  <div class="fields">
+   <label class="field">Work to assign<select id="assignment"><option value="code">Coding, fixes &amp; automation</option><option value="side">Parallel task · Nano busy</option><option value="refactor">Large coordinated refactor</option><option value="research">Long investigation</option></select></label>
+   <label class="field">Author budget<select id="authorBudget"></select></label>
+   <label class="field">Review budget<select id="reviewBudget"></select></label>
+   <label class="field">Allowed route<select id="mode"><option value="normal">Online · Studio first</option><option value="private">Local models only</option><option value="away">Studio unreachable</option><option value="offline">Offline · M5 Max</option><option value="low">Offline · 62 GiB free</option></select></label>
+  </div>
+  <div aria-live="polite" aria-atomic="true">
+   <ol class="handoff" id="selection" aria-label="Proposed assignment and review"></ol>
+   <div class="result"><div><div class="label" style="color:var(--green)">Why this route</div><h3 id="routeLabel"></h3></div><p id="routeReason"></p></div>
+  </div>
+  <div class="line"><span class="note">Independent example · assumes healthy hosts, available profiles and permitted delegation. A real assignment checks live capacity and pins first.</span><button class="subtle" id="resetModels">Reset</button></div>
+ </div>
+ <div class="strip" style="margin-bottom:16px"><b>Example local variants:</b> Mistral 5 Nano <code>UD-Q4_K_XL</code> · Max for primary work. Muse Glimmer 1.5 <code>UD-Q5_K_XL</code> · XHigh for a second perspective. Bind the variant to the assignment and keep it through the tool loop. Use the provider IDs and variants from your own catalog.</div>
+ <div class="surface table-scroll full"><table>
+  <thead><tr><th style="width:23%">Responsibility</th><th style="width:34%">First choice</th><th>Decision rule</th></tr></thead>
+  <tbody>
+   <tr><td>Architecture &amp; acceptance</td><td>Selected lead<br><code>openai/gpt-6.3-astra-fast#max</code> for a new online lead</td><td>The lead owns scope, interfaces, required tests and the final decision. A selected lead stays selected. The router does not replace it mid-session.</td></tr>
+   <tr><td>Routine implementation, debugging, tests &amp; automation</td><td><code>studio/nano-256k#max</code></td><td>Use 128K for smaller work when suitable; reuse a fitting warm profile. Pick the smallest fitting larger window: 512K → 768K → 1M. Include instructions, history, tool results, compaction buffer and output space.</td></tr>
+   <tr><td>Independent parallel work</td><td><code>studio/muse-128k#xhigh</code></td><td>Only pair with Nano 128K or 256K. Respect file ownership. Do not slow a latency-critical Nano job: use eligible M5 Max capacity or queue the second task.</td></tr>
+   <tr><td>Large refactor</td><td><code>openai/gpt-6.2-sol#max</code></td><td>Use for a coordinated multi-repository change, a shared API migration across packages or a stateful data migration. Only if hosted work is permitted. Otherwise the local lead breaks it into independently testable parts or reports the constraint.</td></tr>
+   <tr><td>Independent review</td><td>Nano author → Muse XHigh<br>Muse author → Nano Max<br>Sol author → Opus 5.6 Max</td><td>Fresh read-only context: requirements, baseline, candidate, diff and test evidence. Exclude author reasoning and prior verdicts. Reject self-review. Re-review a changed candidate. If the review cannot fit, select an allowed qualified non-author or wait.</td></tr>
+   <tr><td>Correction &amp; escalation</td><td>Original author, then fresh reviewer</td><td>The lead checks findings against the actual change. For two unsuccessful correction rounds, return to the lead for replanning. Preserve repository release-review and approval gates.</td></tr>
+  </tbody>
+ </table></div>
+ <div class="strip"><b>Order of authority:</b> policy and privacy restrictions → explicit user pins → exact tool and context fit → capacity → role preference → warm profile → smallest sufficient context. A forbidden or unavailable pin stops the assignment. Automatic delegation requires the workflow and agent to allow it.</div>
+ <div class="split" style="margin-top:16px">
+  <article class="card"><span class="tag ok">Online · inference overflow</span><h3>When the M5 Max is eligible</h3>
+   <ul><li><strong>Workload:</strong> Studio is unavailable or busy, or another job would slow an urgent Studio request. One local model at a time, no competing inference.</li>
+   <li><strong>Memory:</strong> reserve 32 GiB. For a cold start require at least 86 GiB available for Nano or 56 GiB for Muse 128K. A resident model is counted once. Keep the MacBook responsive.</li>
+   <li><strong>Power:</strong> require AC, at least 49% charge and 60 seconds without net battery draw or a falling charge. Require nominal thermals, a battery sensor below 35°C and normal pressure. Unknown readings block overflow.</li>
+   <li><strong>During work:</strong> recheck every 2 seconds. Pause new dispatch on a warning; stop the affected local request on a power cutoff, thermal rise, memory warning or &gt;128 MiB swap growth. Reconcile before resuming.</li></ul>
+  </article>
+  <article class="card" id="offline"><span class="tag new">Offline · laptop only</span><h3>No Studio, cloud or hosted lead required</h3>
+   <ul><li><strong>Enter locally:</strong> explicit offline mode or loss of connectivity at launch selects an isolated OpenCode server on the M5 Max. Allow only the local provider for the lead, workers, summaries and titles. Block external tools, remote probes and network egress; allow the local model endpoint.</li>
+   <li><strong>On battery:</strong> permit foreground work at ≥30% with the same heat and memory checks. Pause at 25%. No AC requirement. Prefer Nano 32K / 64K / 128K Max when it fits, otherwise Muse 128K XHigh. Require separate qualification for larger profiles.</li>
+   <li><strong>Run sequentially:</strong> checkpoint, unload the author, load the other family for review, then return to the local lead. Free memory before local tests as needed. Use <code>--target local</code> with the absolute path to a prepared Python environment.</li>
+   <li><strong>Mid-job disconnect:</strong> checkpoint the last confirmed work; isolate a new local session. Mark unresolved remote operations unknown. Resume online only at a confirmed boundary. Local-only work stays local on reconnect.</li></ul>
+  </article>
+ </div>
+ <div class="surface decision-list"><details><summary><span><b>Estimates</b> How should a deployment choose these limits?</span></summary>
+  <div class="content"><p>The hardware, provider names, resource budgets, power limits and start threshold are example inputs, not defaults or performance guarantees. Two model profiles may fit simultaneously while leaving too little memory to start another test. Choose limits for the actual host and workload.</p>
+  <p>Use ordinary receipts for observed queue delay, CPU, peak RSS, failures and correction time. For identical command families, use the larger of the initial resource estimate and the last 20 successful runs’ 95th percentile once 10 samples exist. Do not count a missing measurement as zero. No new benchmark suite is required.</p></div>
+ </details></div>
+</section>
+<section id="stack" class="section">
+ <div class="heading"><div class="kicker">04 / Ownership</div><h2>What we reuse, build and provision</h2><p>The SSH scheduler already exists. The missing piece is deciding where a job belongs before a snapshot is uploaded, then protecting inference when it actually starts.</p></div>
+ <div class="cards">
+  <article class="card"><span class="tag ok">Existing · open source</span><h3>Runtime &amp; execution</h3>
+   <ul><li><a href="https://github.com/anomalyco/opencode">OpenCode V2</a> · MIT. Agent sessions, permissions, provider variants and server plugin hooks.</li>
+   <li><a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a> · MIT. GGUF inference, Metal, model loading, eviction and queue metrics.</li>
+   <li><a href="https://github.com/agenthangar/t/pull/740">t · PR #740</a> · MIT. Shared FIFO tickets per SSH account, weighted slots, upload pacing, timers, snapshot verification, cancellation and receipts.</li>
+   <li>OpenSSH for transport, Python for probes and SQLite (public domain) for local coordination.</li></ul>
+  </article>
+  <article class="card"><span class="tag new">Custom · proposed</span><h3>Scheduling &amp; policy</h3>
+   <ul><li><strong>Model admission.</strong> Check the local catalog and current memory, power, temperature, tool support, task fit and exact effort selection.</li>
+   <li><strong>OpenCode adapter.</strong> The lead requests a role. Bind only eligible workers to model variants. Keep the existing single-model <code>t-local</code> route intact.</li>
+   <li><strong>Shared dispatch.</strong> Add one pre-upload queue, resource reservations, the inference-aware host gate and an explanation per decision.</li>
+   <li><strong>Guided setup in t.</strong> Verify or provision AWS access, create a launch template without starting compute, and save the approved routing policy. <a href="#ec2">Follow the lifecycle</a>.</li>
+   <li><strong>Offline launcher.</strong> Reuse the network isolation approach in <code>scripts/offline_shell.py</code>. Prepare local dependencies before travel.</li></ul>
+  </article>
+  <article class="card"><span class="tag warn">External · infrastructure</span><h3>Weights &amp; services</h3>
+   <ul><li><a href="https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview">Mistral 5 Nano Preview</a> · UD-Q4_K_XL, 49.72 GiB. Mistral 5 Ecosystem Open-Weight License.</li>
+   <li><a href="https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B">Muse Glimmer 1.5</a> · UD-Q5_K_XL, 20.28 GiB text build. Model card lists Apache-2.0.</li>
+   <li>Apple Silicon, macOS and Metal supply the local hardware and platform. Hosted lead and specialist models are provider services.</li>
+   <li>AWS supplies EC2, EBS, IAM and Systems Manager. The proposed EC2 machine runs tests only.</li></ul>
+  </article>
+ </div>
+ <div class="strip"><b>Current behavior:</b> with no configured default, tests run locally. Setting multiple default targets asks for a run on each. Adding a second SSH host does not enable automatic failover. <a href="https://github.com/agenthangar/t/pull/740">PR #740</a> added shared SSH capacity, timings and transfer improvements.</div>
+</section>
+<section id="ec2" class="section">
+ <div class="heading"><div class="kicker">05 / Cloud overflow</div><h2>One EC2 worker, stopped between bursts</h2><p>Example: Oregon <code>us-west-2</code> · Linux x64 · On-Demand. Guided role setup in <code>t</code>, the launch template and automatic shutdown are proposed. This simulation never contacts AWS.</p></div>
+ <div class="surface hop">
+  <ol class="handoff" aria-label="EC2 setup and runtime">
+   <li data-tone="new"><span>1 · Verify access</span><b>Device → AWS role</b><small>A device identity signs a request. Roles Anywhere issues temporary credentials.</small></li>
+   <li data-tone="new"><span>2 · Proposed setup</span><b>t runners setup</b><small>Verify the role or create it. Review the launch template, network and idle timer. Zero boots.</small></li>
+   <li data-tone="new"><span>3 · Pending tests only</span><b>Queue → dispatcher</b><small>Recheck claims and cancellations under one start lock. Lambda starts one worker if needed.</small></li>
+   <li data-tone="new"><span>4 · Independent stop</span><b>EC2 → stopped</b><small>After 10 idle minutes, pause admissions and check again. Stop even if the laptop disconnects.</small></li>
+  </ol>
+  <div class="line"><span>Compare <a href="?case=idle#map">an empty queue</a>, <a href="?case=burst#map">a burst</a> and <a href="?case=cancel#map">cancellation before startup</a>.</span></div>
+ </div>
+ <div class="cloud-grid">
+  <article class="card">
+   <div class="title-line"><h3>m7i.4xlarge</h3><span class="tag new">Example</span></div>
+   <div class="specs"><div><b>16</b><span>vCPUs</span></div><div><b>64 GiB</b><span>Memory</span></div><div><b>64 GiB</b><span>Encrypted gp3 disk</span></div></div>
+   <p>Ubuntu 24.04 LTS, unprivileged test account, Python 3.12, zsh, git, tmux, fzf, ShellCheck and pinned project dependencies. Set the host’s capacity to eight slots: four ordinary jobs, eight linters or one full-pool smoke job. Keep source caching off.</p>
+   <div class="pillrow"><span>Stopped</span><span>Start once</span><span>Check readiness</span><span>Execute</span><span>Idle 10 min</span><span>Stop</span></div>
+   <p>One instance ID, one boot reservation. Only a pending, eligible test can request startup. Wait for EC2 health, SSM, SSH host identity and the test environment before uploading. Use OpenSSH over Session Manager with outbound HTTPS and no inbound security-group rules. Only cloud-approved repositories may send snapshots.</p>
+  </article>
+  <article class="card bill">
+   <h3>Estimated monthly cost</h3>
+   <p>Oregon · illustrative USD rates · December 2026 · one provisioned disk</p>
+   <label class="field"><span class="line">Running hours, including idle time <output id="hourVal" for="hours">20 h</output></span><input type="range" id="hours" min="0" max="730" value="20"></label>
+   <div class="total" id="total">$21.35</div>
+   <div class="subtotal">
+    <div class="line"><span>Compute · $0.8064 / h</span><strong id="compute">$16.13</strong></div>
+    <div class="line"><span>Auto-assigned IPv4 · $0.005 / h</span><strong id="ip">$0.10</strong></div>
+    <div class="line"><span>gp3 · $0.08 / GiB-month</span><strong>$5.12</strong></div>
+   </div>
+   <p>The disk remains billable when stopped. Each 10-minute idle window costs about $0.14. Excludes transfer, logs, taxes and optional services. No NAT gateway or static IP assumed.</p>
+  </article>
+ </div>
+ <div class="surface decision-list">
+  <details open><summary><span><b>Ready check</b> What must happen before enabling automatic routing?</span></summary>
+   <div class="content"><p><strong>1. Verify access.</strong> For example, AWS IAM Roles Anywhere can exchange a Keychain-backed device signature for temporary, one-hour credentials. The operator may request dispatch but cannot directly start EC2. Guided setup should detect and verify an existing role or offer to provision one, then show the capacity plan and costs separately.</p>
+   <p><strong>2. Protect the instance.</strong> Separate the deployment role from routine start, stop and session access. Scope operations to the tagged runner. Require IMDSv2, limit the instance role to management, restrict test-user metadata access and pin the SSH host key. Do not copy controller credentials or user configuration.</p>
+   <p><strong>3. Stop reliably.</strong> Use an instance-side idle timer independent of the laptop. Under the same gate, confirm no active jobs, queued tickets, transfers or pending reservations before draining. Recheck before shutdown. A new admission cancels that drain. Alert on a long-running instance and failed stops.</p>
+   <p><strong>4. Prove the handoff.</strong> Verify one isolated job, a queued cancellation, loss of controller contact and automatic stop. Confirm a failed test never starts a duplicate. Prepare the M5 Max offline environment and verify a network-isolated launch before enabling automatic mode. These are functional checks, not new model benchmarks.</p></div>
+  </details>
+ </div>
+</section>
+<footer class="bottom"><div><a href="https://github.com/agenthangar/t/blob/174017a4dfd8fab7d81791a50b774481b86ffe08/docs/test-runners.md">Runner contract</a><a href="https://opencode.ai/docs/models">Variants</a><a href="https://opencode.ai/docs/build/plugins/server">Plugin hooks</a><a href="https://aws.amazon.com/ec2/pricing/on-demand/">EC2 rates</a><a href="https://aws.amazon.com/ebs/pricing/">Disk</a><a href="https://aws.amazon.com/vpc/pricing/">IPv4</a><a href="https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-getting-started-enable-ssh-connections.html">SSM</a></div><a href="#map">Back to diagram ↑</a></footer>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const text=(id,v)=>{$(id).textContent=v};
+function diagram(id,steps){
+ const items=steps.map(([name,model,detail,tone])=>{
+  const li=document.createElement("li");
+  if(tone)li.dataset.tone=tone;
+  for(const [tag,value] of [["span",name],["b",model],["small",detail]]){
+   const el=document.createElement(tag);el.textContent=value;li.append(el);
+  }
+  return li;
+ });
+ $(id).replaceChildren(...items);
+}
+function pipeline(role){
+ const laptop=role==="local"||role==="compact",light=role==="compact"||role==="away",sol=role==="sol";
+ const lead=laptop?(light?"Muse 1.5 · XHigh":"Nano · Max"):"Astra 6.3 Fast · Max";
+ const stage1=["01 / Lead",lead,laptop?"M5 Max · isolated session":"OpenCode · scope & criteria"];
+ const stage4=["04 / Acceptance",lead,laptop?"Resume locally with evidence":"Reconcile findings & test receipts"];
+ let author=["02 / Implement","Mistral 5 Nano · Max","Studio · 256K · Q4"];
+ let review=["03 / Fresh review","Muse Glimmer 1.5 · XHigh","Studio · 128K · Q5"];
+ if(sol){
+  author=["02 / Implement","Sol 6.2 · Max","Hosted · coordinated change","new"];
+  review=["03 / Fresh review","Opus 5.6 · Max","Hosted · read-only review","new"];
+ }else if(role==="pair"){
+  author=["02 / Parallel work","Nano Max + Muse XHigh","Studio · 256K + 128K · disjoint tasks"];
+  review=["03 / Fresh reviews","Muse ↔ Nano","Each checks the other’s change"];
+ }else if(role==="big"){
+  author=["02 / Investigate","Mistral 5 Nano · Max","Studio · 768K · runs alone"];
+  review=["03 / Fresh review","Muse Glimmer 1.5 · XHigh","After unload · if evidence fits 128K"];
+ }else if(role==="drain"){
+  author=["02 / Assignment held","No eligible local host","Wait for resource checks","wait"];
+  review=["03 / Review pending","No candidate yet","Keep the assignment local","wait"];
+  stage4[1]="Waiting";stage4[2]="Recheck at the next boundary";stage4[3]="wait";
+ }else if(role==="local"){
+  author=["02 / Implement","Mistral 5 Nano · Max","M5 Max · 128K · checkpoint"];
+  review=["03 / Fresh review","Muse Glimmer 1.5 · XHigh","M5 Max · 128K · after Nano unloads"];
+ }else if(light||role==="muse"){
+  author=["02 / "+(light?"Local work":"Implement"),"Muse Glimmer 1.5 · XHigh",(light?"M5 Max":"Studio")+" · 128K · Q5"];
+  review=light?["03 / Review held","Nano · Max","Wait for enough free memory","wait"]:["03 / Fresh review","Mistral 5 Nano · Max","Studio · 128K · Q4"];
+  if(light){stage4[1]="Waiting for review";stage4[2]="No self-approval";stage4[3]="wait"}
+ }
+ diagram("pipeline",[stage1,author,review,stage4]);
+}
+const budgets=[24,48,90,125,175,320,510,610,900,1100];
+for(const id of ["authorBudget","reviewBudget"]){
+ for(const n of budgets)$(id).add(new Option(n+"K tokens",n));
+}
+function chooseModels(){
+ const assignment=$("assignment").value,mode=$("mode").value;
+ const a=+$("authorBudget").value,r=+$("reviewBudget").value;
+ const isolated=["offline","low"].includes(mode),laptop=isolated||mode==="away",low=mode==="low";
+ const remote=["normal","away"].includes(mode),host=laptop?"m5-max":"studio";
+ const machine=laptop?"M5 Max":"Studio",refactor=assignment==="refactor",side=assignment==="side";
+ const windowFor=n=>(laptop?[32,64,128]:[128,256,512,768,1024]).find(k=>k>=n);
+ const nano=(n)=>`${host}/nano-${windowFor(n)===1024?"1m":windowFor(n)+"k"}#max`,muse=host+"/muse-128k#xhigh";
+ const lead=remote?["01 / Selected lead","Astra 6.3 Fast · Max","openai/gpt-6.3-astra-fast#max"]:["01 / Local lead",low?"Muse 1.5 · XHigh":"Nano · Max",low?muse:nano(90)];
+ const empty=["03 / Fresh review","Await candidate","No self-review","wait"];
+ function show(author,review,label,reason){
+  diagram("selection",[lead,["02 / Assignment",...author],review]);
+  text("routeLabel",label);text("routeReason",reason);
+ }
+ if(refactor&&remote){
+  return show(["Sol 6.2 · Max","openai/gpt-6.2-sol#max","new"],["03 / Fresh review","Opus 5.6 · Max","openrouter/anthropic/claude-opus-5.6#max","new"],
+    "Hosted specialists preferred",`For this shared migration, verify the ${a}K author and ${r}K review budgets against each live provider limit before dispatch. If either fails, return to the lead. EC2 is for tests only.`);
+ }
+ if(refactor)return show(["Replan locally","Hosted route excluded","wait"],empty,"Split by testable interface","The local lead divides the migration into smaller tasks and checks that the combined result can receive independent review. No work is sent to Sol or Opus.");
+ if(side&&laptop)return show(["Wait for Nano","One resident model","wait"],empty,"Serialize on the laptop","Nano is still active in the example. Checkpoint it before starting Muse and reassess memory. No second model can run concurrently here.");
+ const useMuse=low||side,limit=useMuse?128:laptop?128:1024;
+ if(a>limit)return show(["Replan or wait",`${a}K exceeds ${limit===1024?"1M":limit+"K"}`,"wait"],empty,"No eligible profile fits",
+  side?"Only Muse 128K can run alongside the active Studio Nano in this example. Wait for Nano or scope a smaller task.":`The largest eligible ${useMuse?"Muse":"Nano"} profile here is ${limit===1024?"1M":limit+"K"}. Preserve required context. Never send an offline job elsewhere to make it fit.`);
+ const author=useMuse?["Muse 1.5 · XHigh",muse]:["Mistral 5 Nano · Max",nano(a)];
+ const reason=low?"62 GiB free fits Muse with the laptop reserve. Nano needs 86 GiB free to start cold.":side?"Assume an active 256K Nano and room for Muse on Studio. Keep file ownership separate.":`${a}K fits the ${windowFor(a)===1024?"1M":windowFor(a)+"K"} Nano profile on ${machine}. `+(a>256?"Run it alone.":laptop?"Only one model can be resident.":"Reserve its memory before admitting tests.");
+ const fits=useMuse?!low&&!!windowFor(r):r<=128;
+ if(!fits)return show(author,["03 / Fresh review","Wait for a reviewer",low?"Nano needs more RAM":`${r}K exceeds the other family’s limit`,"wait"],"Review cannot start",reason+" The author cannot approve its own work. Retain all necessary evidence and wait for a qualified, permitted reviewer.");
+ const review=useMuse?["03 / Fresh review","Mistral 5 Nano · Max",nano(r)]:["03 / Fresh review","Muse 1.5 · XHigh",muse];
+ return show(author,review,`${machine} · ${laptop?"sequential":"local inference"}`,reason+" "+(laptop||a>256||r>256?"Checkpoint and unload the author first. ":"")+`Use a new ${r}K review packet: requirements, diff and test evidence, without the author's reasoning.`+(isolated?" Run tests locally with the network blocked.":""));
+}
+function resetModels(){
+ $("assignment").value="code";$("mode").value="normal";$("authorBudget").value=175;$("reviewBudget").value=90;chooseModels();
+}
+for(const el of document.querySelectorAll(".chooser select"))el.addEventListener("change",chooseModels);
+$("resetModels").addEventListener("click",resetModels);resetModels();
+const profiles={
+ normal:{},idle:{ram:7.5,cores:7,jobs:0,age:0,model:"pair"},dual:{ram:7.5,cores:7,jobs:2,age:12,model:"pair"},
+ burst:{ram:23,cores:10,used:2,jobs:6,age:36},
+ down:{used:4,cloud:"blocked",jobs:3,age:45},
+ offline:{offline:true,model:"local",jobs:2,ram:0,cores:0},
+ large:{model:"sol",ram:55,cores:17,kind:"heavy",jobs:1},
+ muse:{model:"muse",ram:42,cores:14,jobs:1},
+ cancel:{used:4,miniState:"busy",jobs:0,age:0,cancelled:true},
+ long:{model:"big",ram:19,cores:11,jobs:3,age:19},
+ overflow:{model:"away",noStudio:true,jobs:1,age:36},
+ power:{model:"drain",noStudio:true,cloud:"blocked",jobs:2,age:45,badPower:true},
+ mac:{os:"mac",used:4,jobs:1,age:40},
+ linux:{os:"linux",jobs:3,age:2},
+ pin:{os:"pin",used:4,jobs:1,age:90},
+ low:{offline:true,model:"compact",jobs:1,ram:0,cores:0}
+};
+const inputs={jobs:2,age:4,kind:"normal",os:"any",ram:26,cores:12,used:0,cloud:"cold",miniState:"ready"};
+const workloads={
+ light:{label:"lint",w:1,gib:2,cpu:1},normal:{label:"ordinary",w:2,gib:4,cpu:2},heavy:{label:"smoke",w:4,gib:8,cpu:4}
+};
+const tasks={
+ nano:["Implementation","studio/nano-256k#max","175K total → 256K. The review uses a fresh 90K packet with the diff and test evidence.","Nano 256K · Max"],
+ muse:["Bounded implementation","studio/muse-128k#xhigh","A 72K task fits a warm Muse profile. Reserve a separate fresh Nano session for review.","Muse 128K · XHigh"],
+ pair:["Independent tasks","Studio · two resident models","Nano implements; Muse tackles a separate, bounded task. No overlapping edits.","Nano 256K Max + Muse 128K XHigh"],
+ big:["610K investigation","studio/nano-768k#max","Nano 768K is the smallest window that fits. It runs alone on the Studio.","Nano 768K · Max · exclusive"],
+ sol:["Shared API migration","openai/gpt-6.2-sol#max","Hosted work is permitted. No local model reservation is needed for this change.","No inference request"],
+ local:["Local implementation","Nano 128K · Max","90K total. 90 GiB available before loading. Review with Muse XHigh after unloading Nano.",""],
+ compact:["Local investigation","Muse 128K · XHigh","62 GiB available. Muse fits; Nano needs 86 GiB for a cold start. Wait for a qualified independent review.",""],
+ away:["Bounded implementation","Astra Fast · Max","72K total. Studio is unreachable. The laptop has 62 GiB free, stable AC and normal thermals.",""],
+ drain:["Local work waiting","Astra Fast · Max","Studio is offline. Battery charge fell on AC. No eligible local inference host; hold the assignment.",""]
+};
+let example="normal";
+const count=(n,label="job")=>n+" "+label+(n===1?"":"s");
+function setExample(name){
+ if(!Object.hasOwn(profiles,name))name="normal";
+ example=name;
+ const s={...inputs,...profiles[name]};
+ for(const k of Object.keys(inputs)){
+  $(k).value=s[k];$(k).disabled=!!((s.offline&&["cloud","miniState"].includes(k))||((s.noStudio||s.offline)&&["ram","cores","used"].includes(k)));
+ }
+ let primary=false;
+ for (const b of document.querySelectorAll("[data-case]")){
+  const hit=b.dataset.case===name;b.setAttribute("aria-pressed",String(hit));primary=primary||hit;
+ }
+ $("extra").value=primary?"":name;$("extra").classList.toggle("chosen",!primary);
+ pipeline(s.model||"nano");
+ try{const url=new URL(location.href);url.searchParams.set("case",name);history.replaceState(null,"",url)}catch{}
+ render();
+}
+function host(id,state,tag,desc,capacity=0,inUse=0,added=0,open=0){
+ $(id).dataset.state=state; $(id+"Tag").dataset.state=state;
+ text(id+"Tag",tag);text(id+"Text",desc);
+ if(!capacity)return;
+ const strip=$(id+"Slots");strip.replaceChildren();
+ strip.setAttribute("role","img");strip.setAttribute("aria-label",`${inUse} used, ${added} assigned or pending, ${open} available, ${capacity} total slots`);
+ for(let k=0;k<capacity;k++){
+   const bar=document.createElement("i");
+   bar.className=k<inUse?"used":k<inUse+added?(state==="wait"?"boot":"alloc"):k<inUse+added+open?"":"held";
+   strip.append(bar);
+ }
+}
+function render(){
+ const p=profiles[example],offline=!!p.offline,missing=offline||p.noStudio,role=p.model||"nano";
+ const jobs=+$("jobs").value,age=+$("age").value,ram=+$("ram").value,cores=+$("cores").value,used=+$("used").value;
+ const kind=$("kind").value,os=$("os").value,cloud=$("cloud").value,j=workloads[kind];
+ const weight=j.w,ecWeight=kind==="heavy"?8:weight;
+ const [work,lead,brief,model]=tasks[role];
+ text("work",work);text("leadName",lead);text("brief",brief);
+ text("jobsVal",jobs);text("ageVal",age+" s");text("ramVal",ram+" GiB");text("coresVal",cores);text("usedVal",used+" / 4");
+ text("batch",jobs?count(jobs,j.label+" job"):p.cancelled?"Last test cancelled":"No runnable tests");text("ticketInfo",jobs?(kind==="heavy"?"Full host pool":weight+" slots each")+" · "+age+"s oldest":"Empty queue · no start request");
+ text("platform",({any:"Portable tests.",mac:"macOS arm64 only.",linux:"Linux x64 only.",pin:"Explicit Studio pin."})[os]+" One immutable snapshot per job.");
+ const bySlot=Math.floor((4-used)/weight),byRam=Math.max(0,Math.floor((ram-15)/j.gib)),byCpu=Math.max(0,Math.floor((cores-4)/j.cpu));
+ const N=missing||os==="linux"?0:Math.min(bySlot,byRam,byCpu);
+ const studio=Math.min(N,jobs);
+ let pending=jobs-studio,aws=0,boot=0,mini=0,max=0;
+ const miniState=$("miniState").value;
+ const miniOK=!offline&&os!=="linux"&&os!=="pin"&&miniState==="ready";
+ if(miniOK){mini=Math.min(pending,kind==="light"?2:1);pending-=mini}
+ if(offline&&os!=="pin"&&os!=="linux"&&pending){max=1;pending--}
+ const cloudOK=!offline&&os!=="pin"&&os!=="mac"&&cloud!=="blocked";
+ const wake=cloudOK&&pending>0&&cloud==="cold"&&(os==="linux"||age>=30||pending*weight>=4);
+ const cloudCapacity=Math.floor(8/ecWeight);
+ if(cloudOK&&cloud==="warm")aws=Math.min(pending,cloudCapacity);
+ if(wake)boot=Math.min(pending,cloudCapacity);
+ pending-=aws+boot;
+ const localModel=role==="local"?"Nano 128K Max":(role==="away"||role==="compact")?"Muse 128K XHigh":"";
+ const slotsText=missing?"Studio excluded":os==="linux"?"No Linux worker on Studio":`N = min(${bySlot} slots, ${byRam} RAM, ${byCpu} CPU)`;
+ text("N",N);text("bound",slotsText);
+ text("hubText",offline?"M5 Max only. Block external models, tools and runners.":os==="pin"?"An explicit target overrides automatic selection.":"Reserve model memory before admitting test jobs.");
+ host("studio",missing?"off":studio||model!=="No inference request"?"run":"off",
+  missing?(offline?"Excluded":"Offline"):studio?count(studio):"0 new jobs",
+  missing?(offline?"No LAN requests in offline mode.":"No host signal. Do not reserve capacity."):`${model} · ${ram} GiB available · ${cores} idle cores.`,4,missing?0:used,studio*weight,Math.max(0,N-studio)*weight);
+ const cloudTitle=offline?"Excluded":os==="pin"||os==="mac"?"Ineligible":cloud==="blocked"?"Unavailable":boot?"Starting":aws?count(aws):cloud==="warm"?"Warm":"Stopped";
+ const cloudDesc=offline?"No network access or cloud dispatch.":os==="mac"?"Linux cannot satisfy macOS tests.":os==="pin"?"The requested target is Studio.":cloud==="blocked"?"No cloud dispatch. Keep excess tests queued.":boot?`${count(boot)} waiting for one EC2 boot. No cloud command has started.`:aws?"Linux x64 · eight slots for overflow tests.":cloud==="warm"?"Stop after 10 idle minutes.":"m7i.4xlarge · 16 vCPU · 64 GiB · test overflow.";
+ host("aws",boot?"wait":aws?"run":"off",cloudTitle,cloudDesc,8,0,(boot+aws)*ecWeight,cloudOK&&cloud==="warm"?8-aws*ecWeight:0);
+ host("mini",mini?"run":"off",offline?"Excluded":mini?count(mini):os==="linux"||os==="pin"?"Ineligible":miniState==="busy"?"Full":miniState==="off"?"Offline":"Standby",
+  offline?"No SSH probes.":mini?"M4 · 16 GiB · taking tests before EC2.":"M4 · 16 GiB · macOS arm64 · tests only.",4,!offline&&miniState==="busy"?4:0,mini*weight,miniOK?Math.max(0,(kind==="heavy"?4:2)-mini*weight):0);
+ host("max",p.badPower?"wait":localModel||max?"run":"off",p.badPower?"Power hold":offline?"Local only":localModel?"Inference":max?"1 test":"Standby",
+  p.badPower?"Charge fell on AC. Background inference paused.":localModel?localModel+(max?" · 1 test reserved after inference.":" · one resident model."):"M5 Max · 128 GiB · inference overflow only.");
+ const running=studio+aws+mini+(offline?0:max);
+ const held=jobs-running;
+ text("outcome",`${running} start now · ${held} waiting`);
+ const why=[];
+ if(!jobs){
+   why.push(offline?"No tests are waiting. All work stays on the M5 Max.":cloud==="warm"?"No tests are waiting. Stop EC2 after 10 confirmed idle minutes.":p.cancelled?"Both Macs are full, but the last test was cancelled before the final demand check. Release its reservation. EC2 stays off.":"No runnable test exists. Inference and host load alone cannot start EC2.");
+ }else if(offline){
+   why.push("Only the MacBook is eligible. "+(max?"Run local tests one at a time after the model checkpoints and frees resources.":"The requested platform or pin is unavailable; retain the job for later."));
+ }else if(os==="pin"){
+   why.push("Studio is pinned. "+(pending?"Wait for that host; never substitute another runner.":"Only the requested host receives these tests."));
+ }else{
+   why.push(p.noStudio?"Studio is unreachable.":os==="linux"?"The Macs do not satisfy Linux x64.":`${4-used} free Studio slots, ${ram} GiB available and ${cores} idle cores allow ${count(N)}.`)
+   if(miniOK===false&&os!=="linux"&&jobs>studio)why.push(miniState==="busy"?"Mini has no free slots.":"Mini is unavailable.");
+   if(mini)why.push(`Mini takes ${count(mini)} before EC2.`);
+   if(wake)why.push((os==="linux"?"Linux requires EC2.":age>=30?"The oldest overflow job reached 30s.":"Overflow reached four slot units.")+" Recheck demand, then start EC2 once.");
+   else if(aws)why.push("Use the warm cloud worker immediately for overflow.");
+   else if(!held)why.push(cloud==="warm"?"No spillover. Start the EC2 idle timer.":"Everything fits on the Macs. No EC2 start.");
+   else if(cloudOK&&pending)why.push("Keep the short backlog queued. Start EC2 at 30s or four waiting slot units.");
+   if(p.badPower)why.push("MacBook power blocks local overflow.");
+   if(pending&&(!cloudOK||aws||boot))why.push(`${count(pending)} still queued.`);
+ }
+ text("explain",why.join(" "));
+ draw();
+}
+function draw(){
+ const svg=$("links"),box=$("canvas").getBoundingClientRect();
+ svg.replaceChildren();if(innerWidth<=850||box.width===0)return;
+ svg.setAttribute("viewBox",`0 0 ${box.width} ${box.height}`);
+ const loc=(id,right,fraction=.5)=>{const r=$(id).getBoundingClientRect();return [(right?r.right:r.left)-box.left,r.top-box.top+r.height*fraction]};
+ function path(from,to,state){
+  const [x,y]=from,[x2,y2]=to,dist=(x2-x)*.53;
+  const c=({run:"#179275",wait:"#c78027",off:"#adbfbb",new:"#577dd1"})[state]||"#567a78";
+  const ns="http://www.w3.org/2000/svg";
+  function make(d,fill,stroke,width){
+   const e=document.createElementNS(ns,"path");e.setAttribute("d",d);e.setAttribute("fill",fill);e.setAttribute("stroke",stroke);e.setAttribute("stroke-width",width);svg.append(e);return e;
+  }
+  const curve=make(`M${x} ${y} C${x+dist} ${y} ${x2-dist} ${y2} ${x2-5} ${y2}`,"none",c,state==="run"?2.1:1.65);
+  if(state==="off"||state==="wait")curve.setAttribute("stroke-dasharray",state==="off"?"4 4":"6 3");
+  make(`M${x2-7} ${y2-4} L${x2} ${y2} L${x2-7} ${y2+4} Z`,c,"none",0);
+ }
+ path(loc("lead",true),loc("router",false,.27),"input");
+ path(loc("tickets",true),loc("router",false,.73),"input");
+ ["studio","mini","aws","max"].forEach((id,i)=>path(loc("router",true,.14+.24*i),loc(id,false),$(id).dataset.state));
+}
+function cost(){
+ const hours=+$("hours").value,usd=n=>"$"+(Math.round((n+1e-8)*100)/100).toFixed(2);
+ text("hourVal",hours+" h");text("compute",usd(hours*.8064));text("ip",usd(hours*.005));text("total",usd(5.12+hours*.8114));
+}
+document.querySelectorAll("[data-case]").forEach(b=>b.addEventListener("click",()=>setExample(b.dataset.case)));
+$("extra").addEventListener("change",e=>setExample(e.target.value));
+$("reset").addEventListener("click",()=>setExample(example));
+Object.keys(inputs).forEach(k=>$(k).addEventListener("input",render));
+$("hours").addEventListener("input",cost);
+window.addEventListener("resize",draw);
+if(window.ResizeObserver)new ResizeObserver(draw).observe($("canvas"));
+const sections=[...document.querySelectorAll("main>section")],anchors=[...document.querySelectorAll("nav a")];
+function highlight(){
+ let current=sections.filter(s=>s.getBoundingClientRect().top<160).pop()||sections[0];
+ if(window.innerHeight+window.scrollY>=document.documentElement.scrollHeight-4)current=sections.at(-1);
+ anchors.forEach(a=>{if(a.hash==="#"+current.id)a.setAttribute("aria-current","location");else a.removeAttribute("aria-current")});
+}
+window.addEventListener("scroll",highlight,{passive:true});
+for(const a of document.querySelectorAll('a[href^="https:"]')){a.rel="noreferrer noopener";a.target="_blank"}
+setExample(new URLSearchParams(location.search).get("case")||"normal");cost();highlight();
+</script>
+</body>
+</html>

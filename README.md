@@ -76,6 +76,7 @@ Run `t config` to manage agents, repositories, and hosts.
 - [Use the model library and check usage](docs/model-usage.md)
 - [Run the model picker from a checkout](docs/guide.md#run-from-a-stable-checkout)
 - [Configure local models and recovery](docs/local-workers.md)
+- [Explore the model and test routing proposal](docs/test-runners.md#explore-the-routing-proposal)
 - [Evaluate coding workflows](docs/evaluations.md)
 - [Browse sessions from the macOS menu bar with rnnr](apps/rnnr/README.md)
 

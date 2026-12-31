@@ -20,6 +20,18 @@ resolves the configured default targets and records the shared essential-flow sm
 receipt checked by the pre-push hook. Rerun after integrating main or resolving
 conflicts. See [CI validation](ci.md); broad local regression runs are not required.
 
+## Explore the routing proposal
+
+Open the [interactive routing blueprint](routing-blueprint.html) in a browser
+from a checkout, or download the HTML file from GitHub and open it locally.
+The page works offline. Try **Both models** to see how inference affects test
+capacity, then **Test burst** and **No tests** to compare cloud decisions.
+Under **Models**, vary the author and independent review budgets separately.
+
+This is a simulation. It does not read settings, load models or submit tests.
+The shared SSH queue described below exists today. Automatic placement across
+hosts, offline orchestration and managed EC2 startup are proposals.
+
 ## Configure
 
 Use **t config → Test runners → Use a registered host for all workflows** to verify an SSH host and stage it as the default across enabled tool catalogues and repository overrides. Review and save the changes. Advanced settings stay available per workflow.
