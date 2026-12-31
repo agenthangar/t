@@ -300,6 +300,50 @@ def test_runner_receipts_match_destination_and_keep_host_queue(t_mod, monkeypatc
     assert '1 matching' in str(current['facts'])
 
 
+def test_placement_is_one_wait_then_one_assigned_pool(t_mod, monkeypatch, tmp_path):
+    runner = runpy.run_path(str(ROOT / 't_runners.py'))
+    runner['state_path'] = lambda: tmp_path
+    monkeypatch.setenv('T_RUNNERS_OFFLINE', '1')
+    cloud = dict(provider='ec2', account='test', region='region', pool='workers', config='current')
+    targets = dict(studio=dict(provider='ssh', host='first'), mini=dict(provider='ssh', host='second'), ec2=cloud)
+    policy = dict(targets=targets, placement=list(targets), default_targets=['studio'])
+    workflow = dict(load=lambda: ({},), tool_document=lambda *_: {}, runners=lambda *_: policy)
+    api = dict(vars(t_mod), _workflow=lambda: workflow, _runners=lambda: runner,
+               _runner_scope=lambda *_: None, _infer_repo=lambda *_: None, _runner_tool=lambda *_: 'opencode')
+    cfg = SimpleNamespace(hosts={'first': 'host-a', 'second': 'host-b'})
+    now, cache = time.time(), {}
+    path = tmp_path/'jobs'/'12345678'/'receipt.json'
+    path.parent.mkdir(parents=True)
+    options = {name: dict(spec, type='ssh', status='preparing', host=cfg.hosts.get(spec.get('host')))
+               for name, spec in targets.items()}
+    job = dict(id='12345678', created_at=now-45, updated_at=now, status='preparing', targets=options,
+               placement=dict(order=list(targets), state='waiting', weight=2))
+    view = dashboard['View']('runners', api, False)
+    def refresh():
+        temp = path.with_suffix('.tmp')
+        temp.write_text(json.dumps(job))
+        temp.replace(path)
+        rows = list(watch['runners'](cfg, None, api, cache))
+        view.update(rows, now)
+        assert sum(len(r['jobs']) for r in rows) == 1
+        return rows
+    rows = refresh()
+    assert not any(r['jobs'] for r in rows if r['name'] in ('Studio', 'Mini', 'EC2'))
+    assert 'Waiting for runner' in screen(view, 32, 12)
+    job['placement'].update(state='requesting', selected='ec2')
+    refresh()
+    assert 'Waiting for EC2' in screen(view)
+    view.key('enter', 24)
+    job['placement'].update(state='assigned')
+    job['targets'] = dict(ec2=dict(options['ec2'], host='tjob@temporary', status='running'))
+    rows = refresh()
+    assert [r['name'] for r in rows] == ['Studio', 'Mini', 'EC2']
+    assert view.detail and view.index == 2 and '12345678 · Running' in screen(view)
+    job['targets']['ec2'].update(config='former')
+    rows = refresh()
+    assert not rows[2]['jobs'] and 'prior' in rows[-1]['name']
+
+
 def test_runner_upload_and_unknown_receipts_are_not_running(t_mod, tmp_path):
     runner = runpy.run_path(str(ROOT / 't_runners.py'))
     runner['state_path'] = lambda: tmp_path

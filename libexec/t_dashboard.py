@@ -96,6 +96,14 @@ class View:
             return
         first = not self.rows
         key = self.rows[self.index]['key'] if self.rows else None
+        if self.family == 'runners' and not first:
+            pending = self.rows[self.index].get('placement_job')
+            if pending and (self.detail or not any(r['key'] == key for r in rows)):
+                # Follow the open job even if other jobs still await placement.
+                for r in rows:
+                    if any(j.id == pending for group in ('jobs', 'unconfirmed', 'recent') for j in r.get(group, ())):
+                        key = r['key']
+                        break
         if self.family == 'models' and not first:
             order = {r['key']: i for i, r in enumerate(self.rows)}
             incoming = {r['key'] for r in rows}
@@ -468,7 +476,7 @@ class View:
         jobs = r.get('jobs', [])
         active, waiting, older = [], [], list(r.get('unconfirmed', []))
         for job in jobs:
-            if job.state in ('queued', 'upload_wait'):
+            if job.state == 'queued' or job.state in activity['RUNNER_WAITS']:
                 waiting.append(job)
             elif job.state in ('running', 'uploading', 'preparing'):
                 active.append(job)
@@ -500,8 +508,9 @@ class View:
         count = '1 receipt' if len(waiting) == 1 else f'{len(waiting)} receipts' if waiting else ''
         yield self.pair('WAITING', count, w, 'heading', 'hint')
         for j in waiting[:1 if short and older else 2]:
-            if j.state == 'upload_wait':
-                yield self.paint('warning', self.clip(f'{j.id[:8]} · Waiting to upload', w))
+            if j.state in activity['RUNNER_WAITS']:
+                stage = activity['RUNNER_WAITS'][j.state]
+                yield self.paint('warning', self.clip(f'{j.id[:8]} · {stage}', w))
                 if not short:
                     yield self.paint('hint', self.clip(j.label, w))
                 continue

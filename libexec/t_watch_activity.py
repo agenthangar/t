@@ -573,8 +573,16 @@ class Job(NamedTuple):
     route: tuple
 
 
+RUNNER_WAITS = {'upload_wait': 'Waiting to upload', 'placement_wait': 'Waiting for runner',
+                'ec2_wait': 'Waiting for EC2'}
+
+
 def route(spec, hosts=None):
-    kind = spec.get('type') or spec.get('provider')
+    kind = spec.get('provider') or spec.get('type')
+    if kind == 'ec2':
+        # The SSH destination is temporary. Match the configured pool, even
+        # after a new instance replaces the previous one.
+        return kind, tuple(spec.get(k) for k in ('account', 'region', 'pool', 'config'))
     if kind == 'ssh':
         destination = spec.get('host')
         # Receipt hosts are resolved SSH destinations; workflow hosts are aliases.
@@ -582,6 +590,23 @@ def route(spec, hosts=None):
     if kind == 'github':
         return kind, spec.get('repository')
     return kind, None
+
+
+def receipt_targets(job, terminal):
+    """Before placement the candidates describe one job, not a fan-out."""
+    placement = job.get('placement') or {}
+    targets = job['targets']
+    if not placement:
+        # The initial snapshot precedes the first placement update. Managed
+        # EC2 is never part of an explicit multi-target fan-out.
+        if job.get('status') != 'preparing' or not any(t.get('provider') == 'ec2' for t in targets.values()):
+            return targets
+    elif placement.get('state') == 'assigned':
+        return targets
+    state = job.get('status')
+    if state not in terminal and state != 'unknown':
+        state = 'ec2_wait' if placement.get('state') in ('requesting', 'waiting for EC2') else 'placement_wait'
+    return {'Unassigned': dict(type='placement', status=state, scheduler={'weight': placement.get('weight')})}
 
 
 def receipts(runner, cache):
@@ -611,7 +636,7 @@ def receipts(runner, cache):
                     for name in detached:
                         job['targets'][name]['status'] = 'unknown'
             entries = []
-            for name, target in job['targets'].items():
+            for name, target in receipt_targets(job, runner['TERMINAL']).items():
                 result = target.get('result') or {}
                 label = Path(job.get('root') or 'checkout').name + ' · ' + job_label(job.get('command') or [])
                 deadline = job['created_at'] + job.get('timeout', 900) + job.get('queue_timeout', 300) + 120
@@ -637,7 +662,8 @@ def runners(cfg, args, api, cache):
     tool = api['_runner_tool'](cfg, args, repo)
     doc = workflow['tool_document'](workflow['load']()[0], tool)
     policy = workflow['runners'](doc, repo, None)
-    configured = {k: policy['targets'][k] for k in policy['default_targets'] if k in policy['targets']}
+    order = policy.get('placement') or policy['default_targets']
+    configured = {k: policy['targets'][k] for k in order if k in policy['targets']}
     configured.update(policy['targets'])
     targets = {(name, route(spec, cfg.hosts)): spec for name, spec in configured.items()}
     jobs = receipts(runner, cache)
@@ -665,10 +691,11 @@ def runners(cfg, args, api, cache):
                         sample = {}
                     cache['probe', host] = now, sample
                 sample = cache['probe', host][1]
+        reported_queue = sum(j.state in ('queued', 'placement_wait', 'ec2_wait') for j in active)
         status = 'idle' if sample else 'unobserved'
         if sample.get('used') or any(j.state == 'running' for j in active):
             status = 'running'
-        elif sample.get('queued') or any(j.state == 'queued' for j in active):
+        elif sample.get('queued') or reported_queue:
             status = 'queued'
         elif active:
             status = active[0].state.replace('_', ' ')
@@ -677,7 +704,7 @@ def runners(cfg, args, api, cache):
         focus = (active or unconfirmed or recent or [None])[0]
         work = 'No recent jobs'
         if focus:
-            stage = 'Waiting to upload' if focus.state == 'upload_wait' else focus.state.replace('_', ' ').capitalize()
+            stage = RUNNER_WAITS.get(focus.state, focus.state.replace('_', ' ').capitalize())
             work = ('' if active else 'Last report: ') + f"{focus.id[:8]} · {stage} · {focus.label}"
         title = {'studio': 'Studio', 'mini': 'Mini', 'ec2': 'EC2', 'local': 'Local'}.get(name, name)
         if not spec and name in configured:
@@ -688,8 +715,10 @@ def runners(cfg, args, api, cache):
             item['facts'].append(('Job age', duration(now-focus.created)))
         if focus and focus.state != 'upload_wait' and focus.scheduler.get('wait_seconds') is not None:
             item['facts'].append(('Queue wait', duration(focus.scheduler['wait_seconds'])))
-        item['facts'].append(('Host state', status.capitalize()))
-        reported_queue = sum(j.state == 'queued' for j in active)
+        if origin[0] == 'placement':
+            item['placement_job'] = focus.id
+        else:
+            item['facts'].append(('Host state', status.capitalize()))
         item.update(sample=sample, jobs=active, unconfirmed=unconfirmed,
                     queued=sample.get('queued', reported_queue or None),
                     recent=[j for j in recent if j.state in runner['TERMINAL']][:5])

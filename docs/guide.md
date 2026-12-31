@@ -2003,7 +2003,9 @@ lines, search terms or output. Available memory includes inactive and
 speculative pages.
 
 Runner slots are weighted. Queue counts come from the host when available;
-the listed jobs are those with matching receipts on this machine. **Waiting
+the listed jobs are those with matching receipts on this machine. During
+automatic placement, **Unassigned** shows each job once until a runner takes
+it. EC2 results follow the configured pool across instance changes. **Waiting
 to upload** precedes the host queue. Unknown and stale receipts are marked
 **Unconfirmed**. Short run IDs
 distinguish jobs with the same test name across checkouts. Receipts from a
