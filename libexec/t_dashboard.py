@@ -1,6 +1,7 @@
 """Shared terminal dashboard. Collection never owns the keyboard or the screen."""
 from pathlib import Path
 import queue
+import re
 import runpy
 import select
 import sys
@@ -13,6 +14,7 @@ TITLES = {'models': 'Local inference', 'runners': 'Test runners', 'session': 'Se
 EMPTY = {'models': 'No assignment hosts configured', 'runners': 'No runner observations',
          'session': 'No live sessions'}
 WAITS = {'Dependencies': 'Worker or runner result', 'Resources': 'Runner capacity', 'Human': 'User input'}
+WAIT_METERS = {'Dependencies': 'Result wait', 'Resources': 'Capacity wait', 'Human': 'User input'}
 
 
 def snapshot(cfg, args, api, cache):
@@ -98,20 +100,55 @@ def measured_clock(ms):
     return clock(ms/1000) if ms is not None else '—'
 
 
-def short_wait(label):
-    """Keep parallel checks and their identifiers distinguishable in one row."""
+def short_suite(suite):
+    if suite.startswith('test_'):
+        return suite.removeprefix('test_').removesuffix('.py')
+    if suite.startswith('Python wrapper · '):
+        return suite.rpartition(' · ')[2].capitalize()
+    return {'Pre-push smoke suite': 'Smoke', 'Design adherence': 'Design',
+            'Recovery and session discovery': 'Recovery', 'Selected tests': 'Tests',
+            'Watch dashboards and packaging': 'Watches', 'Watch dashboards': 'Watches',
+            'Python, shell and CLI checks': 'Checks', 'Python compilation': 'Compile',
+            'Python command': 'Python', 'Progress lint': 'Lint'}.get(suite, suite)
+
+
+def wait_parts(label):
+    """Return a concise subject and the observed short reference, if present."""
+    if label.startswith('Runner · ') and ' ×' in label:
+        suite, count = label.split(' ×', 1)
+        return wait_parts(suite)[0]+' ×'+count, ''
     parts = label.split(' · ')
-    if len(parts) >= 3 and len(parts[-1]) == 8:
-        title = {'Recovery and session discovery': 'Recovery + discovery',
-                 'Pre-push smoke suite': 'Smoke', 'Python, shell and CLI checks': 'CLI checks',
-                 'Design adherence': parts[1] if parts[1].startswith('fzf ') else 'Design'}.get(parts[0], parts[0])
-        return title+' '+parts[-1]
-    return label
+    if len(parts) == 3 and re.fullmatch(r'PR #\d+ checks', parts[0]) and re.fullmatch('[0-9a-f]{7}', parts[2]):
+        return parts[0].removesuffix(' checks'), parts[2]
+    if parts[0] == 'Runner' and len(parts) > 1:
+        # A live foreground start may not have a receipt ID yet.
+        parts, ref = parts[1:], ''
+    elif parts[0] == 'Runner capacity' and len(parts) >= 3:
+        # Capacity receipts can append a slot count after the job ID.
+        return parts[1]+' capacity', parts[2]
+    elif len(parts) > 1 and re.fullmatch('[0-9a-f]{8}', parts[-1]):
+        ref = parts.pop()
+    else:
+        return label, ''
+    if parts[0] == 'Design adherence' and len(parts) > 1 and parts[1].startswith('fzf '):
+        return parts[1], ref
+    if parts[0] == 'macOS smoke suite' and len(parts) > 1:
+        return 'macOS '+parts[1], ref
+    if parts[0] == 'Python wrapper' and len(parts) > 1:
+        return parts[1].capitalize(), ref
+    title = {'Worker result': 'Worker', 'Runner result': 'Runner', 'Python, shell and CLI checks': 'CLI checks'}
+    return title.get(parts[0], short_suite(parts[0])), ref
+
+
+def model_route(name):
+    model, *settings = name.split(' · ')
+    return ' · '.join([model, *settings[-1:]])
 
 
 class View:
-    def __init__(self, family, api, tty):
+    def __init__(self, family, api, tty, *, snapshot=False):
         self.family = family
+        self.snapshot = snapshot
         display = api['_session_display_helpers']()
         self.clip, self.width, self.wrap = display['clip_columns'], display['display_width'], display['wrap_columns']
         theme = api['_theme_helpers']()
@@ -276,8 +313,10 @@ class View:
         return self.paint(role, self.cell(self.clip(left, width-int(bool(right))), width)) + self.paint(accent, right)
 
     def meter(self, name, used, total, unit, role, w):
+        if self.family == 'session':
+            name = WAIT_METERS.get(name, name)
         ratio = min(1, max(0, used/total)) if total else 0
-        label = min(14 if unit == 's' else 15 if self.family == 'models' else 10, w//2)
+        label = 14 if unit == 's' else min(15 if self.family == 'models' else 10, w//2)
         value = clock(used) if unit == 's' else f'{ratio:4.0%}'
         amount = ''
         if w >= 43 and unit in ('GiB', 'tokens'):
@@ -605,15 +644,7 @@ class View:
         checkout, sep, suite = job.label.partition(' · ')
         if not sep:
             suite = checkout
-        short = {'Pre-push smoke suite': 'Smoke', 'Design adherence': 'Design',
-                 'Recovery and session discovery': 'Recovery', 'Selected tests': 'Tests',
-                 'Watch dashboards and packaging': 'Watches', 'Watch dashboards': 'Watches',
-                 'Python, shell and CLI checks': 'Checks', 'Python compilation': 'Compile',
-                 'Python command': 'Python', 'Progress lint': 'Lint'}.get(suite, suite)
-        if short.startswith('test_'):
-            short = short.removeprefix('test_').removesuffix('.py')
-        elif short.startswith('Python wrapper · '):
-            short = short.rpartition(' · ')[2].capitalize()
+        short = short_suite(suite)
         for label in (checkout+' · '+short, suite):
             if self.width(label) <= space:
                 return label+suffix
@@ -792,11 +823,69 @@ class View:
         yield from body
         yield from self.runner_recent(r, w, room-len(body))
 
-    def contributors(self, r, w, *, detail=False, short=False):
+    def contributor_label(self, role, name, space, *, contrast=None):
+        prefix = role+' · ' if role else ''
+        if self.width(prefix+name) <= space:
+            return prefix+name
+        model, *settings = name.split(' · ')
+        model = model.removeprefix('Claude ')
+        short_role = role.removeprefix('Worker ')
+        short_prefix = short_role+' · ' if short_role else ''
+        full = ' · '.join([model, *settings])
+        # If the same contributor used two efforts on one route, the effort
+        # distinguishes the rows. Otherwise preserve the provider first.
+        choices = [prefix+full]
+        if len(settings) > 1:
+            if contrast == 'effort':
+                compact = ' '.join(filter(None, (short_role, model, settings[0])))
+                choices += [compact+' · '+settings[-1], prefix+model+' · '+settings[0]+'…', compact+'…',
+                            model+' '+settings[0]+'…']
+            else:
+                choices += [prefix+model+' … '+settings[-1], short_prefix+model+' … '+settings[-1]]
+        elif short_prefix != prefix:
+            choices.append(short_prefix+full)
+        if contrast == 'provider' and settings:
+            # The owner and model match; make room for the differing provider.
+            choices.append(self.clip(model+' … '+settings[-1], space))
+        brief = model+('…' if settings else '')
+        choices.append(prefix+brief)
+        return next((label for label in choices if self.width(label) <= space), short_prefix+brief)
+
+    def inference_summary(self, groups, space):
+        names = list(dict.fromkeys(g['name'] for g in groups))
+        full = ' + '.join(names)
+        if self.width(full) <= space:
+            return full
+        if len(names) == 1:
+            return self.contributor_label('', names[0], space)
+        # Drop repeated effort settings before sacrificing a distinct route or model.
+        routes = list(dict.fromkeys(map(model_route, names)))
+        if len(routes) == 1:
+            parts = [name.split(' · ') for name in names]
+            if all(len(part) == 3 for part in parts):
+                efforts = ' + '.join(part[1] for part in parts)
+                combined = ' · '.join((parts[0][0], efforts, parts[0][2]))
+                return self.contributor_label('', combined, space, contrast='effort')
+            return self.contributor_label('', routes[0], space)
+        models = list(dict.fromkeys(name.partition(' · ')[0] for name in names))
+        brief_routes = [route.replace(' · ', ' … ', 1) if route not in names else route for route in routes]
+        brief_models = [model+('…' if model not in names else '') for model in models]
+        for labels in (brief_routes, brief_models):
+            if len(labels) == 1:
+                continue
+            for prefix in ('', 'Claude '):
+                brief = ' + '.join(label.removeprefix(prefix) for label in labels)
+                if self.width(brief) <= space:
+                    return brief
+        extra = f' +{len(routes)-1} more'
+        return self.clip(models[0].removeprefix('Claude '), space-len(extra))+extra
+
+    def contributors(self, r, w, *, short=False):
+        detail = self.detail or self.snapshot
         groups = r.get('contributors') or []
         if groups:
             elapsed = measured_clock(r['totals'].get('Inference'))
-            count = len({g['name'] for g in groups})
+            count = len({g['name'].partition(' · ')[0] for g in groups})
             label = f"INFERENCE · {count} model"+('s' if count != 1 else '') if w >= 45 else 'INFERENCE'
             yield self.pair(label, elapsed, w, 'heading')
             numbers = self.session_numbers.setdefault(('workers', r['key']), {})
@@ -812,6 +901,11 @@ class View:
                              key=lambda g: (g['owner'] != r.get('inference_owner') or g['owner'] == first['owner'],
                                             g['name'] == first['name'], g['role'] != 'Worker'))
                 visible = [first, second]
+            contrast = None
+            if not detail and len(visible) == 2 and visible[0]['owner'] == visible[1]['owner']:
+                left, right = (g['name'] for g in visible)
+                if left.partition(' · ')[0] == right.partition(' · ')[0]:
+                    contrast = 'effort' if model_route(left) == model_route(right) else 'provider'
             for g in visible:
                 fmt = activity['number'] if detail else compact
                 inputs, outputs = fmt(g['input']), fmt(g['output'])
@@ -819,24 +913,24 @@ class View:
                 usage = (f"{count} {'reply' if count == 1 else 'replies'} · {inputs} in · {outputs} out"
                          if count else 'No completed reply')
                 role = g['role']+(f" #{numbers[g['owner']]}" if g['role'] == 'Worker' else '')
-                label = role+' · '+g['name']
                 if detail:
-                    yield from self.wrapped(label, w)
-                    if g['task']:
+                    yield from self.wrapped(role+' · '+g['name'], w)
+                    if self.detail and g['task']:
                         yield from self.wrapped(g['task'], w)
                     yield from self.wrapped(f"{measured_clock(g['ms'])} · {usage}", w)
-                    if g['role'] == 'Worker':
+                    if self.detail and g['role'] == 'Worker':
                         yield from self.wrapped(g['owner'], w)
                 else:
-                    if w < 44 and len(groups) == 1:
-                        label = g['name']
+                    elapsed = measured_clock(g['ms'])
+                    label = self.contributor_label('' if w < 44 and len(groups) == 1 else role,
+                                                   g['name'], w-len(elapsed)-1, contrast=contrast)
                     if short and w >= 48:
                         available = w-self.width(label)-11
                         if self.width(usage) <= available:
                             label += ' · '+usage
                         elif available >= 10:
                             label += ' · '+usage.split(' · ')[0]
-                    yield self.pair(label, measured_clock(g['ms']), w, 'inference')
+                    yield self.pair(label, elapsed, w, 'inference')
                     if not short:
                         yield self.paint('hint', self.clip('  '+usage, w))
             if not detail and len(groups) > 2:
@@ -858,7 +952,69 @@ class View:
                 else:
                     yield self.paint('hint', self.clip('Shell: '+groups, w))
 
-    def wait_lines(self, r, w, *, detail=False):
+    def wait_label(self, label, space):
+        if self.width(label) <= space:
+            return label
+        jobs = [wait_parts(job) for job in label.split(' + ')]
+        short = ' + '.join((name+' '+ref).rstrip() for name, ref in jobs)
+        if self.width(short) <= space:
+            return short
+        if len(jobs) == 1:
+            name, ref = jobs[0]
+            return self.clip(name, space-len(ref)-1)+' '+ref if ref else name
+        names, refs = zip(*jobs)
+        if all(refs) and all(name.endswith(' capacity') for name in names):
+            # Share the queue label, not the identities of simultaneous jobs.
+            pair = ' + '.join(refs)
+            hosts = [name.removesuffix(' capacity') for name in names]
+            if len(set(hosts)) == 1:
+                located = hosts[0]+' queue · '+pair
+            else:
+                located = 'Queue '+'+'.join(host+' '+ref for host, ref in zip(hosts, refs))
+            for queued in (located, 'Queue '+pair, 'Queue '+'+'.join(refs), 'Q: '+'+'.join(refs)):
+                if self.width(queued) <= space:
+                    return queued
+        # Distinct suite names are informative. Generic subjects need IDs,
+        # including when the same worker waits on two successive runner jobs.
+        generic = {'Worker', 'Runner'}
+        if generic.intersection(names):
+            mixed = ' + '.join(ref if ref and name in generic else (name+' '+ref).rstrip() for name, ref in jobs)
+            if self.width(mixed) <= space:
+                return mixed
+        elif len(set(names)) == len(names):
+            named = ' + '.join(names)
+            if self.width(named) <= space:
+                return named
+            if all(name.startswith('fzf ') for name in names):
+                versions = 'fzf '+' + '.join(name[4:] for name in names)
+                if self.width(versions) <= space:
+                    return versions
+        labels = [name if name.startswith('PR #') and names.count(name) == 1 else ref or name
+                  for name, ref in jobs]
+        # A long suite without an ID must not push its companion off screen.
+        # Fit short references first, then share the remaining cells fairly.
+        budget = space-3*(len(labels)-1)
+        if budget < 4*len(labels):
+            more = f' +{len(labels)-1} more'
+            return self.clip(labels[0], space-len(more))+more
+        if not any(refs) and sum(map(self.width, labels)) > budget:
+            # Keep whole words when dropping a shared filename prefix:
+            # session_details and session_discovery → …details and …discovery.
+            cut = 0
+            for i, chars in enumerate(zip(*labels), 1):
+                if len(set(chars)) != 1:
+                    break
+                if chars[0] in '_ -':
+                    cut = i
+            if cut >= 4 and all(len(name) > cut for name in labels):
+                labels = ['…'+name[cut:] for name in labels]
+        for count, index in enumerate(sorted(range(len(labels)), key=lambda i: self.width(labels[i]))):
+            labels[index] = self.clip(labels[index], budget//(len(labels)-count))
+            budget -= self.width(labels[index])
+        return ' + '.join(labels)
+
+    def wait_lines(self, r, w):
+        detail = self.detail or self.snapshot
         heading = 'WAITS LAST TURN' if r['state'] == 'idle' else 'WAITS THIS TURN'
         totals = r.get('totals', {})
         total = wait_total(totals)
@@ -878,18 +1034,24 @@ class View:
                         for reason in jobs:
                             yield from self.wrapped(reason, w)
                 else:
-                    if self.width(label)+len(value)+2 > w:
-                        label = ' + '.join(map(short_wait, jobs))
-                        if len(jobs) > 1 and self.width(label)+len(value)+2 > w:
-                            names = [short_wait(job).removesuffix(' '+job.split(' · ')[-1]) for job in jobs]
-                            label = ' + '.join(names)
-                    yield self.pair(label, value, w)
+                    yield self.pair(self.wait_label(label, w-len(value)-1), value, w)
             if not detail and len(causes) > 3:
                 yield self.paint('hint', f'+{len(causes)-3} more in details')
         else:
             for key, label in WAITS.items():
                 if totals.get(key):
                     yield self.pair(label, clock(totals[key]/1000), w)
+
+    def related_runs(self, runs, w):
+        yield self.paint('heading', 'RELATED RUNS')
+        if not (self.detail or self.snapshot):
+            for run in runs[:2]:
+                yield self.clip(run_summary(run), w)
+            return
+        for run in runs:
+            yield from self.wrapped(run_summary(run), w)
+            if run.get('times'):
+                yield from self.wrapped(' · '.join(key+' '+clock(value) for key, value in run['times']), w)
 
     def session_body(self, r, w, room):
         idle = r['state'] == 'idle'
@@ -913,17 +1075,18 @@ class View:
             yield self.paint('warning', 'Last known session details')
         if r.get('action'):
             action = r['action']
-            if r.get('source') and w >= 43:
-                action += ' · '+r['source']
+            source = ' · '+r['source'] if r.get('source') and w >= 43 else ''
+            elapsed = 'for '+clock(r['action_seconds'])
+            space = w-len(elapsed)-1
             if w < 36:
                 action = action.replace('Generating reply', 'Generating').replace('Waiting for first token · reply', 'First token')
-            if r['state'].startswith('waiting: ') and self.width(action)+11 > w:
-                cause = action.removeprefix('Waiting for ')
-                action = 'Waiting · '+short_wait(cause)
-                identifier = cause.rpartition(' · ')[2]
-                if self.width(action)+11 > w and len(identifier) == 8:
-                    action = 'Wait · '+identifier
-            yield self.pair(action, 'for '+clock(r['action_seconds']), w,
+            if r['state'].startswith('waiting: ') and self.width(action+source) > space:
+                name, identifier = wait_parts(action.removeprefix('Waiting for '))
+                action = 'Waiting · '+(name+' '+identifier).rstrip()
+                if self.width(action) > space:
+                    subject = name if name.startswith('PR #') else identifier or name
+                    action = ('Wait · ' if self.width(subject)+7 <= space else 'Wait ')+subject
+            yield self.pair(action+source, elapsed, w,
                             'inference' if r['state'] == 'inference' else tone(r['state']))
         elif r['state'].startswith('waiting: '):
             yield self.paint('warning', self.clip(wait_reason(r['state']), w))
@@ -940,16 +1103,16 @@ class View:
             yield self.paint('hint', self.clip('Worker · '+r['worker_task'], w))
         if room < 9 and totals:
             if r.get('contributors'):
-                names = list(dict.fromkeys(g['name'].split(' · ')[0] for g in r['contributors']))
-                if self.width(' + '.join(names))+7 > w:
-                    names = [names[0], f'{len(names)-1} more'] if len(names) > 1 else names
-                yield self.pair(' + '.join(names), measured_clock(totals.get('Inference')), w, 'inference')
+                elapsed = measured_clock(totals.get('Inference'))
+                label = self.inference_summary(r['contributors'], w-len(elapsed)-1)
+                yield self.pair(label, elapsed, w, 'inference')
             if r.get('counts'):
                 yield self.pair(f"{sum(r['counts'].values())} tool calls", clock(totals.get('Tools', 0)/1000), w)
             yield self.pair('Waiting', clock(wait_total(totals)), w)
             if r.get('waits'):
                 label, ms = r['waits'].most_common(1)[0]
-                yield self.pair(short_wait(label), '<1s' if ms < 1000 else clock(ms/1000), w)
+                elapsed = '<1s' if ms < 1000 else clock(ms/1000)
+                yield self.pair(self.wait_label(label, w-len(elapsed)-1), elapsed, w)
             elif r.get('previous_action'):
                 yield self.clip(r['previous_action'], w)
             return
@@ -975,14 +1138,14 @@ class View:
         if r.get('events') and room >= 11:
             if room >= 18:
                 yield ''
-                yield self.paint('heading', 'RECENT ACTIVITY')
+                count = len(r['events'])
+                sample = f' · 3 of {count}' if self.snapshot and count > 3 else ''
+                yield self.paint('heading', 'RECENT ACTIVITY'+sample)
             for stamp, text in r['events'][:3 if room >= 18 else 1]:
                 yield self.paint('hint', time.strftime('%H:%M:%S  ', time.localtime(stamp))) + self.clip(clean(text), w-10)
         if r.get('runs') and room >= 20:
             yield ''
-            yield self.paint('heading', 'RELATED RUNS')
-            for run in r['runs'][:2]:
-                yield self.clip(run_summary(run), w)
+            yield from self.related_runs(r['runs'], w)
 
     def body(self, r, w, room=24):
         if not self.detail:
@@ -1022,15 +1185,11 @@ class View:
                 yield from self.wrapped('Last tool · '+r['previous_action'], w)
             if r.get('counts') or r.get('contributors'):
                 yield ''
-                yield from self.contributors(r, w, detail=True)
+                yield from self.contributors(r, w)
                 yield ''
-                yield from self.wait_lines(r, w, detail=True)
+                yield from self.wait_lines(r, w)
                 if r.get('runs'):
-                    yield self.paint('heading', 'RELATED RUNS')
-                    for run in r['runs']:
-                        yield from self.wrapped(run_summary(run), w)
-                        if run.get('times'):
-                            yield from self.wrapped(' · '.join(key+' '+clock(value) for key, value in run['times']), w)
+                    yield from self.related_runs(r['runs'], w)
                 yield ''
         for name, value in r.get('job_facts', []) + r['facts']:
             if self.width(clean(value)) > w-13:
@@ -1129,7 +1288,7 @@ class View:
 
 def run(cfg, args, api):
     terminal = sys.stdin.isatty() and sys.stdout.isatty()
-    view = View(args.dashboard, api, terminal)
+    view = View(args.dashboard, api, terminal, snapshot=not terminal)
     if not terminal:
         try:
             rows, source = snapshot(cfg, args, api, {})
@@ -1142,7 +1301,12 @@ def run(cfg, args, api):
         elif not rows:
             print(EMPTY[args.dashboard])
         for item in rows:
-            print(' · '.join(clean(item[k]) for k in ('name', 'model', 'state', 'memory') if k in item))
+            if args.dashboard == 'session' and item['state'].startswith('waiting: '):
+                # The next line of work identifies the specific job, worker or question.
+                cause = item['state'].removeprefix('waiting: ').capitalize()
+                print(clean(item['name'])+' · '+WAIT_METERS.get(cause, 'Waiting'))
+            else:
+                print(' · '.join(clean(item[k]) for k in ('name', 'model', 'state', 'memory') if k in item))
             for line in view.body(item, 72):
                 if line:
                     print('  '+line.rstrip())

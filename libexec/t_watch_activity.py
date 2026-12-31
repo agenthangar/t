@@ -195,8 +195,10 @@ def admitted_model(previous, rows):
 
 
 def model_name(value):
+    # Claude Code uses dashes for the version, sometimes followed by a build date.
+    value = re.sub(r'^(claude-(?:opus|sonnet|haiku|fable)-\d+)-(\d{1,2})(?=-|\[|$)', r'\1.\2', clean(value))
     name = ' '.join(part.upper() if part[:1].isdigit() else part.capitalize()
-                    for part in clean(value).split('-'))
+                    for part in value.split('-'))
     return name.replace('Gpt ', 'GPT-')
 
 
@@ -420,7 +422,11 @@ def partition(start, end, spans, waits=None):
             if waits is not None and label in causes and causes[label]:
                 # Simultaneous waits get one shared interval, never the full
                 # elapsed time on each job.
-                waits[' + '.join(sorted(causes[label]))] += stamp - last
+                # Before receipts arrive, multiple starts can have the same
+                # safe suite name. Count the calls without inventing job IDs.
+                names = (f'{name} ×{n}' if n > 1 and name.startswith('Runner · ') else name
+                         for name, n in sorted(causes[label].items()))
+                waits[' + '.join(names)] += stamp - last
         active[kind] += delta
         if key:
             reasons = causes.setdefault(kind, Counter())
@@ -459,6 +465,14 @@ def host_label(name):
     return {'studio': 'Studio', 'mini': 'Mini', 'ec2': 'EC2', 'local': 'Local'}.get(name, clean(name))
 
 
+def runner_suite(command):
+    """Use the same safe suite identity before and after the receipt arrives."""
+    suite, scope = jobs_ui['describe'](command)
+    if scope.startswith('fzf ') or (suite == 'macOS smoke suite' and scope):
+        return suite+' · '+scope
+    return suite
+
+
 def queue_span(runner, job_id, history, info, now):
     """Only a timestamped, single-target queue observation localizes a resource wait."""
     if not runner or not JOB_ID.fullmatch(job_id):
@@ -477,8 +491,7 @@ def queue_span(runner, job_id, history, info, now):
         info['host'] = host_label(name)
         info['state'] = clean(target.get('status'))
         if receipt.get('command'):
-            suite, scope = jobs_ui['describe'](receipt['command'])
-            info['suite'] = suite+' · '+scope if scope.startswith('fzf ') else suite
+            info['suite'] = runner_suite(receipt['command'])
         if target.get('status') in runner.get('TERMINAL', ()):
             result = target.get('result') or {}
             info['counts'] = jobs_ui['results'](runner['_job_dir'](job_id), name, result)
@@ -536,7 +549,7 @@ def runner_wait(command, background, result):
             return match[1]
         if '$(' in command or '`' in command:
             return
-        return 'Runner · ' + jobs_ui['describe'](args[split+1:])[0]
+        return 'Runner · ' + runner_suite(args[split+1:])
     if args[3] == 'watch':
         ref = inference['watch_reference'](args[4:])
         if JOB_ID.fullmatch(ref):
@@ -556,7 +569,9 @@ def shell_category(command):
 
 def model_label(provider, model, variant):
     name = model_name(model.rsplit('/', 1)[-1])
-    host = {'openai': 'OpenAI', 'openrouter': 'OpenRouter', 'studio': 'Studio', 'm5-max': 'M5 Max'}.get(provider, clean(provider))
+    host = {'claude-agent': 'Claude Agent', 'anthropic': 'Anthropic', 'google': 'Google',
+            'openai': 'OpenAI', 'openrouter': 'OpenRouter', 'studio': 'Studio',
+            'm5-max': 'M5 Max'}.get(provider, clean(provider))
     effort = {'xhigh': 'XHigh'}.get(variant, clean(variant).capitalize())
     return ' · '.join(filter(None, (name or 'Unknown model', effort, host)))
 

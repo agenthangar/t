@@ -13990,11 +13990,17 @@
       }, "layout": "mixed"
     },
     "session watch": {
-      "patterns": ["detail"], "renderer": "mixed", "scope": "local live sessions, contributors and waits across repositories",
-      "confirmation": "none", "tests": ["tests/test_dashboard.py::test_watch_commands"],
+      "patterns": ["detail"], "renderer": "mixed", "scope": "local live sessions, contributing models and providers, tools and waits across repositories",
+      "confirmation": "none", "tests": ["tests/test_dashboard.py::test_watch_commands", "tests/test_dashboard.py::test_turn_breakdown_links_model_tool_and_exclusive_wait", "tests/test_dashboard.py::test_session_wait_meters_explain_named_waits"],
       "modes": {
-        "default": {"argv": ["session","watch"], "patterns": ["detail"], "read_only": true, "terminal": true, "tests": ["tests/test_dashboard.py::test_watch_commands"], "layout": "inherit"},
-        "redirected": {"argv": ["session","watch"], "patterns": ["detail"], "read_only": true, "terminal": false, "tests": ["tests/test_dashboard.py::test_watch_commands"], "layout": "plain"}
+        "default": {"argv": ["session","watch"], "patterns": ["detail"], "read_only": true, "terminal": true, "tests": [
+          "tests/test_dashboard.py::test_watch_commands", "tests/test_dashboard.py::test_session_watch_parallel_capacity_keeps_both_queued_runs",
+          "tests/test_dashboard.py::test_compact_wait_keeps_distinct_suite_names", "tests/test_dashboard.py::test_short_session_shows_distinct_models_before_repeated_efforts",
+          "tests/test_dashboard.py::test_session_watch_distinguishes_efforts_on_one_route", "tests/test_dashboard.py::test_session_watch_mixed_waits_keep_worker_and_other_identity",
+          "tests/test_dashboard.py::test_session_watch_parallel_starts_before_receipts",
+          "tests/test_dashboard.py::test_session_watch_same_suite_starts_keep_count_and_worker_source"
+        ], "layout": "inherit"},
+        "redirected": {"argv": ["session","watch"], "patterns": ["detail"], "read_only": true, "terminal": false, "tests": ["tests/test_dashboard.py::test_watch_commands", "tests/test_dashboard.py::test_session_watch_distinguishes_routes_and_concurrent_waits"], "layout": "plain"}
       }, "layout": "mixed"
     },
     "runners watch": {
