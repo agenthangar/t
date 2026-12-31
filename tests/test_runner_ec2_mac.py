@@ -919,14 +919,17 @@ def test_local_waiter_yields_the_paid_host_to_the_next_job(tmp_path, monkeypatch
     assert cloud.changes == ['allocate', 'launch']
 
 
-@pytest.mark.parametrize('scenario', ['busy', 'spare', 'lost-recheck', 'heavier'])
+@pytest.mark.parametrize('scenario', ['busy', 'spare', 'lost-recheck', 'heavier', 'backlog', 'mixed-weights'])
 def test_mac_queue_separates_local_priority_reuse_and_purchase(tmp_path, monkeypatch, scenario):
     cloud = MacCloud(monkeypatch)
     p = module('placement')
     local, middle, buyer = [job(tmp_path) for _ in range(3)]
     local[0]['command'] = ['python3', 'scripts/smoke.py', '--macos', 'discovery']
-    if scenario == 'heavier':
+    heavy = scenario in ('heavier', 'backlog', 'mixed-weights')
+    if heavy:
         buyer[0]['command'] = list(local[0]['command'])
+    if scenario == 'backlog':
+        extra = job(tmp_path)
     started, finished = [], []
     probes = set()
     dropped = []
@@ -938,13 +941,13 @@ def test_mac_queue_separates_local_priority_reuse_and_purchase(tmp_path, monkeyp
             assert event['run'] == buyer[0]['id']
             if scenario in ('spare', 'lost-recheck'):
                 assert cloud.now >= 200, 'FIFO alone must not trigger a purchase'
-            if scenario == 'heavier':
+            if heavy:
                 assert cloud.now < 250, 'a two-slot local fit must not hold up the four-slot buyer'
         return cloud.handler(event, None)
 
     def ssh(host, *args, **kwargs):
         slots = 0
-        if host == 'mini' and scenario != 'busy' and (cloud.now < 200 or scenario == 'heavier'):
+        if host == 'mini' and scenario != 'busy' and (cloud.now < 200 or heavy):
             slots = 2
             if scenario == 'lost-recheck' and len(started) == 3:
                 if cloud.now in probes and not dropped:
@@ -958,12 +961,16 @@ def test_mac_queue_separates_local_priority_reuse_and_purchase(tmp_path, monkeyp
     def reserve(receipt, folder, timeout):
         started.append(receipt)
         receipt.update(targets={k: v for k, v in routes()['targets'].items() if k != 'ec2'}, queue_timeout=timeout)
+        if scenario == 'mixed-weights':
+            # Both jobs have a maximum weight of four. Only pytest fits Mini.
+            receipt['targets']['studio']['weight'] = 4
         with (folder / 'controller.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             chosen = p['reserve'](receipt, folder, list(receipt['targets']), ssh,
                                   dict(invoke=invoke, verify_operator=lambda _: DEVICE, probe_login=lambda *_: None),
                                   lambda *_: None, p['estimate'](receipt['command'], receipt['targets']))
-            finished.append(receipt)
+            if chosen:
+                finished.append(receipt)
             return chosen
 
     def sleep(delay):
@@ -971,9 +978,17 @@ def test_mac_queue_separates_local_priority_reuse_and_purchase(tmp_path, monkeyp
         # Keep the earlier FIFO tickets live. The middle job has a short
         # deadline or fits locally, while the last job needs the paid host.
         if len(started) == 1 and local[0]['placement'].get('reason', '').startswith('EC2 Mac '):
-            assert reserve(*middle, 1800 if scenario == 'heavier' else 1400) == 'mac'
+            assert reserve(*middle, 1800 if heavy else 1400) == 'mac'
         elif len(started) == 2 and middle[0]['placement'].get('reason'):
+            if scenario == 'backlog':
+                assert reserve(*extra, 1800) is None
+            else:
+                assert reserve(*buyer, 1800) == 'mac'
+        elif len(started) == 3 and scenario == 'backlog':
+            # This second light waiter is still behind the first and has
+            # never probed. Keep it queued until the heavy job is admitted.
             assert reserve(*buyer, 1800) == 'mac'
+            (extra[1] / 'cancel.requested').touch()
 
     monkeypatch.setitem(p['reserve'].__globals__, 'time', SimpleNamespace(
         time=lambda: cloud.now, monotonic=lambda: cloud.now, sleep=sleep))

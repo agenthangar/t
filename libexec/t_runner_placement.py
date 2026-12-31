@@ -16,7 +16,6 @@ CAPACITY = Path(__file__).with_name('t_runner_capacity.py')
 policy = runpy.run_path(str(CAPACITY))
 PROBE = CAPACITY.read_text() + '\nprint(json.dumps(probe()))'
 MAC_ALLOCATION_BUDGET = 25 * 60 + 15  # Boot and setup, plus the dispatch margin.
-LOCAL_FIT = 'local-fit'  # Still eligible for reuse; yield purchases to heavier jobs.
 
 
 def test_command(argv, files=None, *, mac=False):
@@ -69,8 +68,12 @@ def test_command(argv, files=None, *, mac=False):
             or name == 'ruff' and args[:1] == ['check'])
 
 
+def job_weight(command, target):
+    return policy['weight_for'](command, str(target.get('weight', 'auto')), 4)
+
+
 def estimate(command, selected):
-    return max(policy['weight_for'](command, str(spec.get('weight', 'auto')), 4) for spec in selected.values())
+    return max(job_weight(command, spec) for spec in selected.values())
 
 
 @contextmanager
@@ -122,7 +125,7 @@ def claim_mac(db, directory, macs, primary, ssh, deadline, receipt, *, from_pool
         try:
             raw = ssh(host, shlex.join(['python3', '-c', PROBE]), timeout=min(5, max(1, deadline - time.time())))
             sample = json.loads(raw)
-            weight = policy['weight_for'](receipt['command'], str(target.get('weight', 'auto')), 4)
+            weight = job_weight(receipt['command'], target)
             if (type(sample['normal']) is not bool or type(sample['slots']) is not int
                     or type(sample.get('used', 0)) is not int
                     or not all(type(sample[k]) in (int, float) and math.isfinite(sample[k]) for k in ('cores', 'ram'))
@@ -197,6 +200,12 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
     deadline = started + receipt['queue_timeout']
     pool = '/'.join(ec2[1][k] for k in ('account', 'region', 'pool', 'config')) if ec2 else ''
     lane = json.dumps([t['host'] for _, t in macs] + [pool])
+    # The lane already identifies the pool. Within it, identical local slot
+    # requirements share one buyer, regardless of how many tickets are queued.
+    cloud_lane = pool
+    if mac_pool and macs:
+        cloud_lane = json.dumps([(name == order[0], job_weight(receipt['command'], target))
+                                 for name, target in macs])
     placement = receipt['placement'] = {'order': [name for name, _ in candidates], 'state': 'waiting', 'weight': weight}
     if ec2:
         lock = directory.parent.parent / ('boot-' + hashlib.sha256(pool.encode()).hexdigest())
@@ -237,18 +246,22 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
         return True
 
     def has_turn(pending, now):
-        if next((j for j, group, *_ in pending if group == lane), None) == job:
+        queue = [(j, c, end) for j, group, c, _, end in pending if group == lane]
+        if not queue:
+            return False
+        first, first_cloud, first_deadline = queue[0]
+        if first == job:
             return True
         if not (mac_pool and ec2):
             return False
-        # A local-only waiter can't hold the pool. A short-deadline waiter
-        # can still use it, but can't hold up a job that can buy a host.
-        users = [(j, c, w, end) for j, group, c, w, end in pending if group == lane and c]
-        # A smaller job with room locally keeps its FIFO place but must
-        # not consume the boot budget of a job that needs more slots.
-        buyer = next((j for j, c, w, end in users if end - now >= MAC_ALLOCATION_BUDGET
-                      and (c != LOCAL_FIT or w >= weight)), None)
-        return job == buyer or bool(users and users[0][0] == job)
+        if first_cloud and first_deadline - now >= MAC_ALLOCATION_BUDGET:
+            return False
+        # A local-only or short-deadline head keeps local priority. Let the
+        # oldest cloud user check for reuse and the oldest buyer for each
+        # distinct demand check actual headroom before a serialized purchase.
+        user = next((j for j, c, _ in queue if c), None)
+        buyer = next((j for j, c, end in queue if c == cloud_lane and end - now >= MAC_ALLOCATION_BUDGET), None)
+        return job in (user, buyer)
 
     def pending_slots(pending):
         return min(4, sum(w for _, group, c, w, _ in pending if group == lane and c))
@@ -296,7 +309,7 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
         db.execute('CREATE TABLE IF NOT EXISTS tickets(job TEXT PRIMARY KEY, lane TEXT, cloud TEXT, '
                    'weight INTEGER, host TEXT, deadline REAL, snapshot TEXT)')
         db.execute('INSERT INTO tickets VALUES (?,?,?,?,?,?,?)',
-                   (job, lane, pool, weight, '', deadline, receipt['snapshot']['id']))
+                   (job, lane, cloud_lane, weight, '', deadline, receipt['snapshot']['id']))
         overflow = None
         next_save = 0
         retry_after = 0
@@ -385,7 +398,6 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                         if buying and (local_fit or blocked):
                             # A failed recheck cannot erase a local fit from
                             # this pass. Reconsider both hosts on the next one.
-                            db.execute('UPDATE tickets SET cloud=? WHERE job=? AND cloud=?', (LOCAL_FIT, job, pool))
                             placement['reason'] = 'waiting for earlier Mac job'
                             retry_after = time.monotonic() + 3
                             continue
@@ -403,7 +415,7 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                                 continue
                             if cold and overflow_route and age < 30 and (mac_pool or slots < 4):
                                 continue
-                            db.execute('UPDATE tickets SET host=?, cloud=? WHERE job=?', (pool, pool, job))
+                            db.execute('UPDATE tickets SET host=? WHERE job=?', (pool, job))
                         reason = 'overflow' if overflow_route else spec['os'] + '-required'
                         placement.update(state='requesting' if cold else 'waiting for EC2', selected=name,
                                          reason=reason, pending_slots=slots, overflow_seconds=age)
