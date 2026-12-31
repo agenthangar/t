@@ -16021,6 +16021,7 @@ Run `t help issue <verb>` for flags and arguments.
                  "Use t hosts run HOST t system update to upgrade an older remote host.\n")
     if group == "session":
         extra = ("\nTARGETS\n  t session <verb> [repo] [slot] [flags]\n"
+                 "  t session open [repo] SLOT SLOT ... opens one window per slot.\n"
                  "  Repositories accept an alias, checkout basename or local origin repository name.\n"
                  "  Most verbs infer the repository from the current checkout; open and resume can select sessions.\n"
                  "  Goal requires explicit REPO SLOT GOAL and never opens a picker.\n"
@@ -16543,19 +16544,22 @@ EXAMPLES
                       help="print machine-readable content")
 
     sp = sub.add_parser("open", help="open a live session or resume a conversation",
-        usage="%(prog)s [repo] [slot] [flags]",
-        description="Browse sessions or attach to a verified owner.",
+        usage="%(prog)s [repo] [slot ...] [flags]",
+        description="Browse, open or resume sessions.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""EXAMPLES
+  %(prog)s api 2 3 4
   %(prog)s api --codex --new
   %(prog)s api --opencode --new
-  %(prog)s api --aider --new
 """,
         help_details="""SESSION TARGETS
   Browsing requires no arguments. --repo, --all, --source and --wait are optional.
   Force reset requires an explicit slot.
 
   A lone slot number targets the current repo: t open 3.
+  Give multiple slot numbers to open a window for each distinct slot.
+  The repo defaults to the current checkout. Use --local, --remote or
+  --host HOST to choose where the slots run. The prompt returns here.
   Use --days all to include older conversations. `t session resume` also
   opens this picker for interactive browsing.
   Use a SESSION name from `t session list` to open a foreground session:
@@ -16571,8 +16575,7 @@ EXAMPLES
   Ctrl-E cycles 1, 7, 30, 90 days and all history. Alt-H and F4 also change the period.
   Ctrl-V shows full PR references and states for the focused
   multi-PR row. Shift-Up and Shift-Down scroll the PR list. Esc closes it.
-  Ctrl-G/O/R cycles agent, host or repo independently. Terminal.app and iTerm2
-  open each picker selection in a separate window.
+  Ctrl-G/O/R cycles agent, host or repo independently.
   Ctrl-S pauses sorting. Ctrl-Y cycles last turn, repository, agent, host and session.
   LAST TURN shows user turn time. Sort: last turn ↓ means newest first; unknown times sort last.
   Local titles, models and last turns update in the background. Ctrl-C cancels a wait.
@@ -16590,7 +16593,10 @@ EXAMPLES
   An explicit live slot opens directly. Narrow rows bring conversation titles into view.
   Right and Left expand and collapse history. Esc closes PR details,
   clears search or cancels the picker.
-  Tab marks ✓ independently of focus; Enter opens marked rows.
+  Tab marks ✓ independently of focus. Enter opens marked rows.
+  Terminal.app and iTerm2 open each selection in a separate window.
+  After a successful batch, the picker reopens here with no marks.
+  Press Esc to finish or select another batch.
   Session actions shows Ctrl-K for the focused live session. Ctrl-B resumes
   the displayed exact close from scoped history. The launch rechecks its source
   and ownership. Explicit --last requires complete scoped discovery.
@@ -16598,8 +16604,7 @@ EXAMPLES
   first asks for a registered local repository. Empty lists stay open until
   Ctrl-N or cancellation; Enter on an empty list does nothing.
   Explicit remote browsing uses --new to start remotely.
-  Use --new to start directly. When several rows are marked, additional sessions
-  can open in other terminal tabs. --fg opens one session.
+  Use --new to start directly. --fg opens one session.
 
 LIVE SESSION FILTERS
   In the live-only picker, Ctrl-F edits filters inline. Ctrl-X resets filters.
@@ -16672,7 +16677,8 @@ REMOTE SESSIONS
   --host HOST chooses a host explicitly, for either opening or attaching.""")
     sp._positionals.title = "arguments"
     sp.add_argument("repo", nargs="?", help="repository alias, name or session")
-    sp.add_argument("slot", nargs="?", help="slot number, session ID, or 'fg'")
+    sp.add_argument("slot", nargs="?", help="slot numbers, session ID, or 'fg'")
+    sp.add_argument("additional_slots", nargs="*", help=argparse.SUPPRESS)
     sp.add_argument("--new", action="store_true", help="start a fresh session")
     sp.add_argument("--attached", action="store_true", help=argparse.SUPPRESS)
     sp.add_argument("--last", action="store_true", help="resume the most recently verified close")
