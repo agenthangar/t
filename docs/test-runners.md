@@ -278,9 +278,10 @@ execution and transfer time. Extra hours can be billed. The root disk is
 deleted on termination, including any uncollected results. AWS [host scrubbing](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/mac-instance-stop.html)
 can delay release by up to 4.5 hours on Apple silicon. AWS pauses host billing
 during scrubbing. After a failed boot and scrub, a fresh job can try one more
-boot on the same host. A release after an attempted launch with no verified
-login blocks further purchases (`BootFailed`), including when all callers
-cancelled before login. Before removing and recreating capacity, check the
+boot on the same host. If no boot succeeds or a claimed SSH login is never
+verified, release blocks further purchases (`BootFailed`). A healthy worker
+that nobody claimed, for example because a local Mac freed up during boot,
+doesn't block the next purchase. Before removing and recreating capacity, check the
 AMI, client setup, dispatcher logs and regional Parameter Store entry
 `/<pool>/ready`. Before publishing a key, a failing worker tries to record
 the instance ID, `failed`, script (`bootstrap` or `ready`), line and exit
@@ -290,8 +291,10 @@ or removes this evidence.
 After a normal release a later eligible test can start a **new** 24-hour period.
 
 Check the `SweepAlarm` resource in the capacity stack. It watches for missing
-successful retirement checks over three five-minute periods. It has no
-notification action by default; configure one in CloudWatch for alerts. If it fires, check the
+successful retirement checks over three five-minute periods. A host still
+waiting for termination or scrubbing 37 hours after allocation logs
+`MacSweepOverdue` instead of a successful check. The alarm has no notification
+action by default; configure one in CloudWatch for alerts. If it fires, check the
 regional `/aws/lambda/t-runners-mac-dispatch` log group (14-day retention),
 EventBridge schedule, lease and EC2 Dedicated Hosts. Keep the schedule active
 and confirm actual release in EC2; a shutdown or alarm is not proof of release.

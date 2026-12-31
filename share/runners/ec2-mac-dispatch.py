@@ -15,6 +15,8 @@ BOOT_BUDGET = 25 * 60
 # Stop admitting work at 24h. Allow the maximum queue (1h), job (6h)
 # and transfer/collection margin before enforcing retirement without SSH.
 DRAIN = 8 * 3600
+# Allow for the last termination and up to 4.5h of host scrubbing.
+OVERDUE = DAY + DRAIN + 5 * 3600
 RELEASED = ('released', 'released-permanent-failure')
 REFUSALS = ('UnauthorizedOperation', 'HostLimitExceeded', 'InvalidQuantity', 'InsufficientHostCapacity',
             'InsufficientInstanceCapacity', 'InvalidHostConfiguration', 'UnsupportedHostConfiguration',
@@ -30,7 +32,7 @@ def eligible(event, now):
         return False
     if (event['action'] != 'test' or event['config'] != os.environ['CONFIG']
             or event['device'] != os.environ['DEVICE']
-            or bool(event['instance']) != ('verifiedKey' in event)
+            or 'verifiedKey' in event and not event['instance']
             or event['reason'] not in ('macos-required', 'overflow')
             or event['dedicatedHost'] != '' and not re.fullmatch('h-[0-9a-f]{17}', str(event['dedicatedHost']))
             or event['instance'] != '' and (not event['dedicatedHost']
@@ -78,8 +80,10 @@ def forget_released(table, lease):
         guard = dict(ConditionExpression='#token = :token AND attribute_not_exists(#removing)',
                      ExpressionAttributeNames={'#token': 'Token', '#removing': 'Removing'},
                      ExpressionAttributeValues={':token': lease['Token']})
-        if lease.get('Attempted') and not lease.get('Ready'):
-            # Don't charge for another day of the same broken configuration.
+        # A local Mac can win during startup. A healthy boot nobody tried
+        # to use isn't evidence of a broken SSH configuration.
+        unused = lease.get('Booted') and not lease.get('LoginStarted')
+        if lease.get('Attempted') and not (lease.get('Ready') or unused):
             table.put_item(Item=dict(key, Blocked=True), **guard)
         else:
             table.delete_item(Key=key, **guard)
@@ -178,7 +182,10 @@ def handler(event, context):
     result = dispatch(event)
     if event == {'action': 'sweep'}:
         # Only completed reconciliation counts toward the retirement alarm.
-        print('MacSweepUnconfirmed' if result['state'] == 'unconfirmed' else 'MacSweepOK')
+        if result.pop('overdue', False):
+            print('MacSweepOverdue')
+        else:
+            print('MacSweepUnconfirmed' if result['state'] == 'unconfirmed' else 'MacSweepOK')
     return result
 
 
@@ -229,6 +236,8 @@ def dispatch(event):
         lease = dict(lease, Host=host_id, Instance=worker['InstanceId'], Retiring=True)
         table.put_item(Item=lease)
         worker = None
+    if sweep and age >= OVERDUE and (worker or host['State'] != 'available' or host['Instances']):
+        result['overdue'] = True
     if worker:
         state = worker['State']['Name']
         result['instance'] = worker['InstanceId']
@@ -240,17 +249,22 @@ def dispatch(event):
                 return dict(result, state='running')
             public = ready_key(ssm, pool, worker)
             if public and connected(ssm, worker):
-                if sweep and not lease.get('Booted'):
-                    # A cancelled job may leave a healthy, unclaimed worker.
+                claim = test and (event['dedicatedHost'], event['instance']) == (host_id, worker['InstanceId'])
+                if claim and not eligible(event, int(time.time())):
+                    return {'state': 'stale'}
+                if claim and 'verifiedKey' not in event and not lease.get('LoginStarted'):
+                    # Record intent before SSH so a lost controller or failed
+                    # login cannot silently authorize another 24-hour purchase.
+                    lease = dict(lease, Booted=True, LoginStarted=True)
+                    table.put_item(Item=lease)
+                elif sweep and not lease.get('Booted'):
                     table.put_item(Item=dict(lease, Booted=True))
                 # Before the first upload, durably pin the verified key. A
                 # missing or overwritten SSM parameter must never make the
                 # sweeper terminate an admitted (possibly busy) runner.
-                if (not test or (event['dedicatedHost'], event['instance']) != (host_id, worker['InstanceId'])
-                        or event.get('verifiedKey') != public):
-                    return dict(result, state='running', pinRequired=True, probeKey=public)
-                if not eligible(event, int(time.time())):
-                    return {'state': 'stale'}
+                if not claim or not lease.get('LoginStarted') or event.get('verifiedKey') != public:
+                    return dict(result, state='running', pinRequired=True, probeKey=public,
+                                loginStarted=bool(lease.get('LoginStarted')))
                 table.put_item(Item=dict(lease, Host=host_id, Instance=worker['InstanceId'], Ready=public))
                 return dict(result, state='running', hostKey=public)
             if lease.get('Booted'):

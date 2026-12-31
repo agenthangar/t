@@ -172,8 +172,20 @@ def ready_sandbox(tmp_path):
         # Like OpenSSH, the first value obtained for a keyword wins.
         'bin/sshd': log + '[ "$1" = -T ] || exit 0\n'
                     'awk \'{ name = tolower($1); $1 = ""; if (!seen[name]++) print name $0 }\' "$T/effective"\n',
-        'bin/launchctl': log + 'case "$1 $2" in\n"print system/t-runner.idle") [ -e "$T/idle-loaded" ] ;;\n'
-                         '"bootstrap system") touch "$T/idle-loaded" ;;\nesac\n',
+        'bin/sleep': log,
+        'bin/launchctl': log + '''case "$1 $2" in
+  "print system/t-runner.idle") [ -e "$T/idle-loaded" ] ;;
+  "bootstrap system") touch "$T/idle-loaded" ;;
+  "print system/t-runner.guard")
+    if [ -e "$T/in-progress" ]; then rm "$T/in-progress"; exit 0; fi
+    [ ! -e "$T/removed" ] ;;
+  "bootout system/t-runner.guard")
+    if [ -e "$T/stuck" ]; then exit 36; fi
+    if [ -e "$T/rejected" ]; then exit 5; fi
+    touch "$T/removed"
+    if [ -e "$T/delayed" ]; then touch "$T/in-progress"; exit 36; fi ;;
+esac
+''',
     }
     for name, body in fakes.items():
         executable(tmp_path / name, '#!/bin/sh\n' + body)
@@ -194,17 +206,33 @@ def test_readiness_admits_only_after_the_firewall_and_ssh_policy_and_publishes_o
     assert code == 0
     assert log == ['pfctl -E', f'pfctl -f {tmp_path}/opt/pf.conf', 'sshd -t',
                    'launchctl print system/com.openssh.sshd',
-                   'sshd -T -C user=tjob,host=localhost,addr=127.0.0.1', 'gate open',
-                   f'aws ssm put-parameter --region ap-southeast-5 --name /{POOL}/ready --type String --overwrite '
-                   f'--value {INSTANCE} {KEY} --cli-connect-timeout 10 --cli-read-timeout 20',
+                   'sshd -T -C user=tjob,host=localhost,addr=127.0.0.1',
                    'launchctl print system/t-runner.idle',
                    'launchctl bootstrap system /Library/LaunchDaemons/t-runner.idle.plist',
-                   'launchctl print system/t-runner.guard', 'launchctl bootout system/t-runner.guard']
+                   'launchctl print system/t-runner.guard', 'launchctl bootout system/t-runner.guard',
+                   'launchctl print system/t-runner.guard', 'gate open',
+                   f'aws ssm put-parameter --region ap-southeast-5 --name /{POOL}/ready --type String --overwrite '
+                   f'--value {INSTANCE} {KEY} --cli-connect-timeout 10 --cli-read-timeout 20']
     assert (tmp_path / 'state/published').exists()
     # A reboot reapplies the firewall and reopens the gate, but keeps the
     # first publication, which the dispatcher accepts only near launch.
     code, log = boot()
     assert code == 0 and 'gate open' in log and not any(line.startswith(('aws', 'shutdown')) for line in log)
+
+
+@pytest.mark.parametrize('mode', ['delayed', 'stuck', 'rejected'])
+def test_guard_must_be_gone_before_login_or_key_publication(tmp_path, mode):
+    boot = ready_sandbox(tmp_path)
+    (tmp_path / mode).touch()
+    code, log = boot()
+    if mode == 'delayed':
+        assert code == 0 and 'shutdown -h now' not in log
+        assert log.index('sleep 1') < log.index('gate open') and KEY in log[-1]
+        assert (tmp_path / 'state/published').exists()
+    else:
+        assert code and log[-1] == 'shutdown -h now' and 'gate open' not in log
+        assert 'failed ready:' in log[-2] and KEY not in '\n'.join(log)
+        assert not (tmp_path / 'state/published').exists()
 
 
 @pytest.mark.parametrize('weaken', ['imds', 'PasswordAuthentication yes', 'AuthorizedKeysFile .ssh/authorized_keys'])
@@ -230,12 +258,16 @@ def test_bootstrap_failure_reports_line_and_status_but_never_overwrites_a_publis
     ready_sandbox(tmp_path)
     trap = next(line for line in SOURCE.splitlines() if line.startswith('trap '))
     trap = trap.replace('/opt/t-runner/report', f'{tmp_path}/opt/report')
+    # Bash 3.2 can exec the last external command in -c without firing
+    # ERR. Run a script file like EC2 macOS Init, with a real line number.
+    script = tmp_path / 'bootstrap'
+    script.write_text(trap + "\n/bin/sh -c 'exit 17'\nexit 0\n")
     env = dict(T=str(tmp_path), PATH=f"{tmp_path}/bin:/usr/bin:/bin")
     for published in (False, True):
         if published:
             (tmp_path / 'state/published').touch()
         (tmp_path / 'log').write_text('')
-        result = subprocess.run([BASH, '-ec', trap + "\n/bin/sh -c 'exit 17'"], env=env)
+        result = subprocess.run([BASH, '-e', str(script)], env=env)
         log = (tmp_path / 'log').read_text().splitlines()
         assert result.returncode and log[-1] == 'shutdown -h now'
         if published:

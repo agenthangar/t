@@ -288,8 +288,7 @@ if __name__ == '__main__':
 PY
 cat >/opt/t-runner/ready <<'READY'
 #!/bin/bash
-# Every boot: confine IMDS to root and verify the SSH policy before admitting
-# tjob for this boot only. Publish the pinned host key once per instance.
+# Verify this boot before admitting tjob. Publish once per instance.
 set -Eeuo pipefail
 umask 022
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/root
@@ -314,6 +313,16 @@ if grep -q '^authorizedkeysfile ' <<<"$cfg"; then false; fi
 while read -r name value; do
   [ "$name" = AuthorizedKeysFile ] || grep -qxF "$(tr '[:upper:]' '[:lower:]' <<<"$name") $value" <<<"$cfg"
 done <"$conf"
+launchctl print system/t-runner.idle >/dev/null 2>&1 || launchctl bootstrap system /Library/LaunchDaemons/t-runner.idle.plist
+guard=system/t-runner.guard
+if launchctl print "$guard" >/dev/null 2>&1; then
+  launchctl bootout "$guard" || [ "$?" -eq 36 ]
+  for i in $(seq 15); do
+    launchctl print "$guard" >/dev/null 2>&1 || break
+    [ "$i" -lt 15 ]
+    sleep 1
+  done
+fi
 /opt/t-runner/gate open
 if [ ! -f /var/db/t-runner/published ]; then
   id=$(curl -fsS --max-time 5 -H "X-aws-ec2-metadata-token: $(token)" "$imds/meta-data/instance-id")
@@ -324,8 +333,6 @@ if [ ! -f /var/db/t-runner/published ]; then
     --value "$host" --cli-connect-timeout 10 --cli-read-timeout 20 >/dev/null
   touch /var/db/t-runner/published
 fi
-launchctl print system/t-runner.idle >/dev/null 2>&1 || launchctl bootstrap system /Library/LaunchDaemons/t-runner.idle.plist
-if launchctl print system/t-runner.guard >/dev/null 2>&1; then launchctl bootout system/t-runner.guard; fi
 READY
 chmod 0755 /opt/t-runner/gate /opt/t-runner/ready
 echo 'block return out quick proto { tcp udp } to { 169.254.169.254 fd00:ec2::254 } user != 0' >/opt/t-runner/pf.conf

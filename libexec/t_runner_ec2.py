@@ -670,8 +670,9 @@ def invoke(spec, request):
             and not re.fullmatch(r'i-[a-f0-9]{17}', str(result.get('instance')))
             or mac and result['state'] in ('allocated', 'pending', 'running')
             and not re.fullmatch(r'h-[a-f0-9]{17}', str(result.get('dedicatedHost')))
-            or ('pinRequired' in result or 'probeKey' in result) and (
+            or ('pinRequired' in result or 'probeKey' in result or 'loginStarted' in result) and (
                 not mac or result['state'] != 'running' or 'hostKey' in result
+                or type(result.get('loginStarted')) is not bool
                 or result.get('pinRequired') is not True or not KEY.fullmatch(str(result.get('probeKey'))))
             or 'hostKey' in result and (result['state'] != 'running' or not KEY.fullmatch(str(result['hostKey'])))):
         raise Unavailable('Pool unavailable or changed. Check access and capacity in t runners setup.')

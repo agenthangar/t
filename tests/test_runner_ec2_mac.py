@@ -657,6 +657,7 @@ def test_controller_and_dispatcher_agree_on_cold_boot(tmp_path, monkeypatch, out
 
     def login(spec, remote, timeout):
         assert spec == MAC and remote.get('probeKey') == KEY and 'Ready' not in cloud.item
+        assert cloud.item['LoginStarted']
         logins.append(remote['instance'])
         if outcome == 'bad-ssh':
             raise ValueError('Permission denied')
@@ -685,22 +686,30 @@ def test_controller_and_dispatcher_agree_on_cold_boot(tmp_path, monkeypatch, out
         assert requests[0]['checked'] >= first['checked'] + 2
     admitted = outcome in ('success', 'throttled', 'transient')
     mutations = [(e['dedicatedHost'], e['instance']) for e in requests]
-    assert mutations == [('', ''), (HOST, '')] + ([(HOST, INSTANCE)] if admitted else [])
+    assert mutations == [('', ''), (HOST, '')] + [(HOST, INSTANCE)] * (bool(logins) + admitted)
+    if logins:
+        assert 'verifiedKey' not in requests[2]
     if admitted:
         assert logins == [INSTANCE] and requests[-1]['verifiedKey'] == KEY
         assert receipt['targets']['mac']['host_key'] == cloud.item['Ready'] == KEY
     else:
         assert 'Ready' not in cloud.item
-    if outcome == 'bad-ssh':
-        assert receipt['placement']['cloud']['code'] == 'LoginFailed'
+    if outcome in ('local', 'cancel', 'bad-ssh'):
+        assert bool(cloud.item.get('LoginStarted')) == (outcome == 'bad-ssh')
         cloud.call('sweep')
+        assert cloud.item['Booted']
         cloud.now += 86400
         cloud.call('sweep')
         cloud.host['State'] = 'available'
         cloud.call('sweep')
-        cloud.request.update(checked=cloud.now, deadline=cloud.now+1800)
-        assert cloud.call('test')['code'] == 'BootFailed'
         assert cloud.changes == ['allocate', 'launch', 'terminate', 'release']
+        cloud.request.update(checked=cloud.now, deadline=cloud.now+1800)
+        if outcome == 'bad-ssh':
+            assert receipt['placement']['cloud']['code'] == 'LoginFailed'
+            assert cloud.call('test')['code'] == 'BootFailed' and cloud.changes.count('allocate') == 1
+        else:
+            assert cloud.call()['state'] == 'absent' and not cloud.item
+            assert cloud.call('test')['state'] == 'allocating'
 
 
 @pytest.mark.parametrize('failure', ['early-local', 'allocation', 'launch', 'boot', 'unconfirmed', 'explicit',
@@ -796,15 +805,19 @@ def test_bootstrap_cannot_admit_before_ssm_connects(monkeypatch):
     cloud.call('test')
     cloud.request.update(dedicatedHost=HOST)
     cloud.call('test')
-    cloud.request.update(instance=INSTANCE, verifiedKey=KEY)
+    cloud.request.update(instance=INSTANCE)
     status = {'Target': INSTANCE, 'Status': 'notconnected'}
     monkeypatch.setattr(cloud, 'get_connection_status', lambda Target: status)
     for target, state in [(INSTANCE, 'notconnected'), ('i-wrong', 'connected')]:
         status.update(Target=target, Status=state)
         assert not cloud.call().get('pinRequired') and 'hostKey' not in cloud.call('test')
-        assert 'Ready' not in cloud.item
+        assert 'Ready' not in cloud.item and 'LoginStarted' not in cloud.item
     status.update(Target=INSTANCE, Status='connected')
     assert cloud.call()['pinRequired'] and cloud.call()['probeKey'] == KEY
+    assert 'LoginStarted' not in cloud.item
+    assert cloud.handler(dict(cloud.request, instance='i-'+'f'*17), None)['pinRequired']
+    assert 'LoginStarted' not in cloud.item and cloud.call('test')['loginStarted']
+    cloud.request.update(verifiedKey=KEY)
     assert cloud.handler(dict(cloud.request, verifiedKey='ssh-ed25519 ' + 'B'*68), None)['pinRequired']
     assert 'Ready' not in cloud.item and cloud.call('test')['hostKey'] == KEY
     status.update(Status='notconnected')
@@ -852,6 +865,8 @@ class Native(unittest.TestCase):
     env = dict(runner['_helper']().clean_environment(home), ZDOTDIR=str(home), TERM='dumb')
 
     def transport(args, **kwargs):
+        if args[0] == 'ssh' and args[-2] in ('studio', 'mini'):
+            return json.dumps(dict(normal=True, ram=80, cores=10, slots=0))
         assert 'StrictHostKeyChecking=yes' in args and any('AWS-StartSSHSession' in a for a in args)
         if args[0] == 'scp':
             if ':/' in args[-1]:
@@ -879,8 +894,14 @@ class Native(unittest.TestCase):
     monkeypatch.setitem(runner['start'].__globals__, '_run', transport)
     for index, text in enumerate(('first snapshot', 'uncommitted change'), 1):
         (repo / 'input.txt').write_text(text)
-        result = runner['start'](repo, {'targets': {'mac': spec}}, ['python3', '-m', 'unittest'],
-                                 targets=['mac'], timeout=30)
+        settings = routes()
+        settings['targets']['mac'] = spec
+        selection = dict(os_filter='macos') if index == 1 else dict(targets=['mac'])
+        result = runner['start'](repo, settings, ['python3', '-m', 'unittest'], timeout=30, **selection)
+        assert list(result['targets']) == ['mac']
+        if index == 1:
+            assert result['placement']['order'] == ['studio', 'mini', 'mac']
+            assert result['placement']['reason'] == 'overflow' and result['placement']['overflow_seconds'] >= 30
         target = result['targets']['mac']
         assert result['status'] == 'succeeded', target.get('error') or target.get('result')
         assert target['result']['os'] == 'darwin' and target['result']['snapshot_id'] == result['snapshot']['id']
@@ -912,7 +933,9 @@ def test_dispatch_to_idle_release(monkeypatch, lost):
     cloud.request.update(dedicatedHost=HOST)
     assert cloud.call('test')['state'] == 'pending'
     assert cloud.call()['pinRequired'] and 'Ready' not in cloud.item
-    cloud.request.update(instance=INSTANCE, verifiedKey=KEY)
+    cloud.request.update(instance=INSTANCE)
+    assert cloud.call('test')['loginStarted'] and 'Ready' not in cloud.item
+    cloud.request.update(verifiedKey=KEY)
     assert cloud.call('test')['hostKey'] == cloud.call()['hostKey'] == KEY
     cloud.worker['Placement']['HostId'] = 'h-wrong'
     with pytest.raises(ValueError, match='unexpected Mac worker'):
@@ -956,7 +979,9 @@ def test_pinned_worker_drains_before_forced_retirement_and_release_alarm(monkeyp
     cloud.call('test')
     cloud.request.update(dedicatedHost=HOST)
     cloud.call('test')
-    cloud.request.update(instance=INSTANCE, verifiedKey=KEY)
+    cloud.request.update(instance=INSTANCE)
+    assert cloud.call('test')['loginStarted']
+    cloud.request.update(verifiedKey=KEY)
     assert cloud.call('test')['hostKey'] == KEY
     cloud.now += 86400 - 1
     assert cloud.call()['hostKey'] == KEY
@@ -980,6 +1005,29 @@ def test_pinned_worker_drains_before_forced_retirement_and_release_alarm(monkeyp
     assert 'MacSweepOK' not in capsys.readouterr().out and cloud.item['Host'] == HOST
     cloud.call('sweep')
     assert cloud.changes[-1] == 'release' and not cloud.item
+
+
+@pytest.mark.parametrize('stuck', ['stopping', 'pending'])
+def test_overdue_retirement_stops_alarm_heartbeat(monkeypatch, capsys, stuck):
+    cloud = MacCloud(monkeypatch)
+    cloud.call('test')
+    if stuck == 'stopping':
+        cloud.request.update(dedicatedHost=HOST)
+        cloud.call('test')
+        cloud.worker['State']['Name'] = 'stopping'
+    else:
+        cloud.host['State'] = 'pending'
+    cloud.now += 36 * 3600
+    cloud.call('sweep')
+    assert capsys.readouterr().out.strip() == 'MacSweepOK'  # within the scrub window
+    cloud.now += 3600
+    cloud.call('sweep')
+    assert capsys.readouterr().out.strip() == 'MacSweepOverdue'
+    assert cloud.item and 'release' not in cloud.changes
+    cloud.worker = None
+    cloud.host['State'] = 'available'
+    cloud.call('sweep')
+    assert cloud.changes[-1] == 'release' and capsys.readouterr().out.strip() == 'MacSweepOK'
 
 
 def test_immediate_termination_is_remembered_through_scrubbing(monkeypatch):
@@ -1030,7 +1078,7 @@ def test_late_launch_uses_original_minimum_and_reconciles_lost_release(monkeypat
         cloud.call('sweep')
     assert cloud.call()['state'] == 'retiring' and cloud.item['Host'] == HOST
     cloud.call('sweep')
-    assert cloud.call()['code'] == 'BootFailed'  # no verified tjob login before release
+    assert cloud.call()['state'] == 'absent'  # healthy, cancelled before anyone tried to log in
     assert cloud.changes == ['allocate', 'launch', 'terminate', 'release']
 
 

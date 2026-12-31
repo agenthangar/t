@@ -223,7 +223,7 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
         ec2 = None
         return True
 
-    def request(remote, checked):
+    def request(remote, checked, *, verified=False):
         event = dict(action='test', reason=reason, run=job, snapshot=receipt['snapshot']['id'],
                      checked=checked, deadline=int(deadline), weight=slots, age=age, config=spec['config'])
         if mac_pool:
@@ -231,7 +231,7 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
             # A launch or readiness check can never buy a replacement host.
             event.update(device=operator, dedicatedHost=remote.get('dedicatedHost', '') if remote['state'] != 'absent' else '',
                          instance=remote['instance'] if remote.get('pinRequired') else '')
-            if remote.get('pinRequired'):
+            if verified:
                 event['verifiedKey'] = remote['probeKey']
         try:
             return cloud['invoke'](spec, event)
@@ -241,6 +241,19 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
             # A mutation may have succeeded. Keep the local options, but
             # never resubmit this request or assume a second host is needed.
             return {'state': 'unconfirmed'}
+
+    def login_request(remote, *, verified=False):
+        """Claim the first SSH probe, or pin its verified identity."""
+        if authorize:
+            authorize()
+        with lock.open('a') as boot:
+            try:
+                fcntl.flock(boot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return {'state': 'busy'}
+            if (directory / 'cancel.requested').exists() or time.time() >= deadline:
+                return None
+            return request(remote, int(time.time()), verified=verified)
 
     save(receipt, directory)
     db = sqlite3.connect(directory.parent.parent / 'placement.sqlite3', timeout=5, isolation_level=None)
@@ -385,7 +398,14 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                         if chosen:
                             placement['reason'] = 'Mac available during EC2 startup'
                             return chosen
-                    if mac_pool and (remote.get('pinRequired') or remote.get('hostKey')):
+                    if mac_pool and remote.get('pinRequired') and not remote['loginStarted']:
+                        remote = login_request(remote)
+                        if remote is None:
+                            continue
+                        observe(remote)
+                        if unavailable(remote, booting=True):
+                            break
+                    if mac_pool and (remote.get('loginStarted') or remote.get('hostKey')):
                         # Prove tjob login via the real pinned transport before
                         # claiming readiness. Never upload or execute a job here.
                         if (directory / 'cancel.requested').exists():
@@ -403,23 +423,20 @@ def reserve(receipt, directory, order, ssh, cloud, save, weight, authorize=None)
                             observe(remote)
                             if unavailable(remote, booting=True):
                                 break
-                    if mac_pool and remote.get('pinRequired'):
-                        if authorize:
-                            authorize()
-                        if (directory / 'cancel.requested').exists():
-                            return None
-                        if time.time() >= deadline:
+                    if mac_pool and remote.get('loginStarted'):
+                        previous = remote
+                        remote = login_request(remote, verified=True)
+                        if remote is None:
+                            continue
+                        observe(remote)
+                        if unavailable(remote, booting=True):
                             break
-                        with lock.open('a') as boot:
-                            try:
-                                fcntl.flock(boot, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                            except BlockingIOError:
-                                time.sleep(.25)
-                                continue
-                            remote = request(remote, int(time.time()))
-                            observe(remote)
-                            if unavailable(remote, booting=True):
-                                break
+                        if remote.get('hostKey') and (remote['hostKey'] != previous['probeKey']
+                                                      or remote['instance'] != previous['instance']
+                                                      or remote['dedicatedHost'] != previous['dedicatedHost']):
+                            # Another controller pinned a different worker.
+                            # Prove its identity ourselves before accepting it.
+                            continue
                     if remote.get('hostKey') and remote['state'] == 'running':
                         if authorize:
                             authorize()
