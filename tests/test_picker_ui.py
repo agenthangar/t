@@ -1712,13 +1712,16 @@ def test_resume_pan_excludes_details_preview_and_survives_resize_cancel(picker):
     assert '<' not in next(line for line in frame.splitlines() if '▸' in line and 'filters ▸' not in line)
     keys('-l', '\x1f')
     wait('[OPEN]', absent=(detail,))
+    # Both rows can be clipped to "[OPEN]    ··" while fzf resizes. Establish
+    # the second row's identity while its slot is visible, then require that
+    # same row to retain focus through resize and horizontal scrolling.
+    keys('Down')
+    wait('[OPEN]', row_pattern=r'▸.*\[OPEN\] +2\b')
     keys.resize(32, 12)
     frame = wait('Edit filters', focused='[OPEN]', columns=32)
-    focus = next(line for line in frame.splitlines() if '▸' in line and 'filters ▸' not in line)
-    ending = 'FAR-RIGHT' if re.search(r'\[OPEN\]\s+2', focus) else 'END-OF-TITLE'
     row = next(i for i, line in enumerate(frame.splitlines(), 1) if '▸' in line and 'filters ▸' not in line)
     keys('-l', f'\x1b[<65;12;{row}M' * 10)
-    wait(ending[-5:], focused=ending[-5:], columns=32)
+    wait('RIGHT', focused='RIGHT', columns=32)
     assert finish('Escape', 130) == []
 
 
