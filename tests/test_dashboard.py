@@ -90,6 +90,51 @@ def test_idle_session_has_historical_wait_totals(t_mod):
     assert 'CURRENT WORK' not in text and 'WAITING ON' not in text
 
 
+def test_session_wait_meters_explain_named_waits(t_mod, tmp_path, monkeypatch, capsys):
+    for key in ('XDG_DATA_HOME', 'XDG_STATE_HOME'):
+        monkeypatch.setenv(key, str(tmp_path))
+    sid = '11111111-2222-4333-8444-555555555555'
+    session = dict(sid=sid, slot='demo-1', agent='opencode', cwd='/work', state='attached')
+    api = dict(vars(t_mod), _mcp_context=lambda *_: {}, _tool_list=lambda *_: dict(sessions=[session]))
+    info = dict(id='s', location=dict(directory='/work'))
+    path = watch['managed']['path_for']('opencode', sid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(dict(sid=sid, cwd='/work', native=dict(info=info))))
+    (tmp_path / 'opencode').mkdir()
+    with sqlite3.connect(tmp_path / 'opencode/opencode.db') as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,time_busy,time_idle);
+            INSERT INTO session_v2 VALUES('s','/work',1000,12000);
+            CREATE TABLE session_message(session_id,type,time_created,seq,data);
+            CREATE TABLE session_part(session_id,type,time_created,data);
+            INSERT INTO session_message VALUES('s','assistant',1000,1,
+                '{"model":{"providerID":"claude-agent","id":"claude-opus-5-6","variant":"max"},"time":{"completed":3000}}');
+        """)
+        for name, start, end in [('wait_task', 3000, 6000), ('wait_for_capacity', 6000, 8000),
+                                 ('question', 8000, 12000)]:
+            tool = dict(name=name, time=dict(ran=start, completed=end),
+                        state=dict(status='completed', input=dict(task_id='a'*32)))
+            db.execute("INSERT INTO session_part VALUES('s','tool',?,?)", (start, json.dumps(tool)))
+    args = SimpleNamespace(dashboard='session')
+    assert dashboard['run'](None, args, api) == 0
+    plain = capsys.readouterr().out
+    assert 'Claude Opus 5.6 · Max · Claude Agent' in plain and 'Worker result · aaaaaaaa' in plain
+    view = dashboard['View']('session', api, False)
+    view.update(dashboard['snapshot'](None, args, api, {})[0], time.time())
+    view.key('enter', 37)
+    for width in (80, 32):
+        detail = screen(view, width, 37)
+        assert 'Wait 00:09' in detail and 'Worker result · aaaaaaaa' in ' '.join(detail.split())
+        for name, elapsed in [('Result wait', '00:03'), ('Capacity wait', '00:02'), ('User input', '00:04')]:
+            assert any(line.strip().startswith(name) and line.endswith(elapsed) for line in detail.splitlines())
+    with sqlite3.connect(tmp_path / 'opencode/opencode.db') as db:
+        db.execute('UPDATE session_v2 SET time_idle=NULL')
+        db.execute("""UPDATE session_part SET data='{"name":"question","time":{"ran":8000},"state":{"status":"running"}}'
+                      WHERE time_created=8000""")
+    assert dashboard['run'](None, args, api) == 0
+    assert 'demo-1 · User input' in capsys.readouterr().out
+
+
 def test_concurrent_work_not_waiting():
     spans = [(0, 4, 'Inference'), (2, 7, 'Tools'), (3, 8, 'Dependencies'),
              (6, 9, 'Resources'), (8, 10, 'Human')]

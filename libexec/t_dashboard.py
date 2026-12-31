@@ -13,6 +13,7 @@ TITLES = {'models': 'Local inference', 'runners': 'Test runners', 'session': 'Se
 EMPTY = {'models': 'No assignment hosts configured', 'runners': 'No runner observations',
          'session': 'No live sessions'}
 WAITS = {'Dependencies': 'Worker or runner result', 'Resources': 'Runner capacity', 'Human': 'User input'}
+WAIT_METERS = {'Dependencies': 'Result wait', 'Resources': 'Capacity wait', 'Human': 'User input'}
 
 
 def snapshot(cfg, args, api, cache):
@@ -276,6 +277,8 @@ class View:
         return self.paint(role, self.cell(self.clip(left, width-int(bool(right))), width)) + self.paint(accent, right)
 
     def meter(self, name, used, total, unit, role, w):
+        if self.family == 'session':
+            name = WAIT_METERS.get(name, name)
         ratio = min(1, max(0, used/total)) if total else 0
         label = min(14 if unit == 's' else 15 if self.family == 'models' else 10, w//2)
         value = clock(used) if unit == 's' else f'{ratio:4.0%}'
@@ -1155,7 +1158,12 @@ def run(cfg, args, api):
         elif not rows:
             print(EMPTY[args.dashboard])
         for item in rows:
-            print(' · '.join(clean(item[k]) for k in ('name', 'model', 'state', 'memory') if k in item))
+            if args.dashboard == 'session' and item['state'].startswith('waiting: '):
+                # The next line of work identifies the specific job, worker or question.
+                cause = item['state'].removeprefix('waiting: ').capitalize()
+                print(clean(item['name'])+' · '+WAIT_METERS.get(cause, 'Waiting'))
+            else:
+                print(' · '.join(clean(item[k]) for k in ('name', 'model', 'state', 'memory') if k in item))
             for line in view.body(item, 72):
                 if line:
                     print('  '+line.rstrip())
