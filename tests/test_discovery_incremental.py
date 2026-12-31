@@ -301,6 +301,26 @@ def test_only_top_level_conversations_are_resumable(app, history, store, adapter
     assert choices() == {'human': 'unknown', SID: 'unknown', 'worker': 'complete'}
 
 
+def test_retained_repository_name_cannot_restore_a_worker(app, store):
+    app.cache_discovery = True
+    cwd = app.cfg.repos['repo']
+    row = dict(type='user', sessionId='worker', cwd=cwd, entrypoint='opencode',
+               promptSource='sdk', turnOrigin='sdk', message=dict(role='user', content='Check this'))
+    path = transcript_file(Path.home() / '.claude/projects/repo/worker.jsonl', [row])
+    # The pre-transfer record predates origin tracking. The scan only writes
+    # to the current repository, but both entries point to this same file.
+    store.merge(dict(repo='old/repo', agent='claude', sid='worker', title='Retained title',
+                     associations=[dict(host='local', workspace=cwd, evidence='close', observed=1)],
+                     sources=[dict(host='local', path=str(path))]))
+    assert not app.local_catalog()['conversations']
+    assert not app.records('old/repo')
+    assert not app.local_catalog()['conversations']
+    with path.open('a') as stream:
+        stream.write(json.dumps(dict(row, entrypoint='cli', message=dict(role='user', content='Continue'))) + '\n')
+    # Without GitHub evidence the two repository names remain distinct.
+    assert {r['repo'] for r in app.local_catalog()['conversations']} == {'old/repo', 'org/repo'}
+
+
 @pytest.mark.parametrize('outcome', ['failed', 'interrupted'])
 def test_recovered_opencode_work_is_bound_to_latest_user_turn(app, history, store, adapter, cache, outcome):
     from test_managed_agents import SID, archive
@@ -380,6 +400,15 @@ def test_picker_coalesces_only_proven_repository_renames(app, history, store, is
     assert merged['repo'] == 'org/repo'
     assert any(a.get('slot') == '7' for a in merged['associations'])
     assert {r['repo'] for r in store.records()} == {'org/repo', 'old/repo'}
+    # A later close of an old copy isn't a newer user turn or work report.
+    from test_managed_agents import SID
+    prior = dict(repo='old/repo', agent='opencode', sid=SID, updated=100,
+                 work_report=dict(state='complete', at=60), native_turn=dict(at=50, state='unknown'))
+    recovered = dict(repo='org/repo', agent='opencode', sid=SID, updated=90,
+                     native_turn=dict(at=80, state='unfinished'))
+    for copies in ([prior, recovered], [recovered, prior]):
+        combined, = history.merge_repository_renames(copies, store.directory)
+        assert history._CACHE['work_evidence'](combined) == recovered['native_turn']
     for bad in (dict(id='R_reused'), dict(verified=time.time() - 90000), dict(canonical='unrelated/repo')):
         proofs['old/repo'] = dict(dict(id='R_same', canonical='org/repo', verified=time.time()), **bad)
         assert len(app.local_catalog()['conversations']) == 2

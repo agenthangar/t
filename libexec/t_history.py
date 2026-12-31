@@ -354,7 +354,15 @@ class Store:
         rows = [json.loads(row[0]) for row in self.db.execute('select record from conversations')]
         reports = {(agent, sid): dict(state=state, at=at) for agent, sid, state, at in
                    self.db.execute('select agent, sid, state, at from work_reports')}
+        # A rename can leave a pre-upgrade row for the very same local file.
+        # Project its origin without changing either repository's stored history.
+        worker_files = {(row['agent'], row['sid'], source['path']) for row in rows if not top_level(row)
+                        for source in row.get('sources', []) if source['host'] == 'local'}
         for row in rows:
+            if worker_files and 'subagent' not in row and any(
+                    (row['agent'], row['sid'], source['path']) in worker_files
+                    for source in row.get('sources', []) if source['host'] == 'local'):
+                row['subagent'] = True
             if local_reports_only:
                 row.pop('work_report', None)
             report = reports.get((row['agent'], row['sid']))
