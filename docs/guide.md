@@ -2043,6 +2043,12 @@ Use ↑/↓ or j/k to select, Enter for details, Esc to return and q to close.
 Redirect output for one plain-text snapshot. These views never start a job,
 load a model or provision a host.
 
+```sh
+t models watch
+t runners watch
+t session watch > snapshot.txt
+```
+
 The model table gives each loaded or sleeping profile its own row. When two
 models run on one Mac, select each to see its own request, queue and output
 rate. The watch initially selects busy work, then keeps your selection as
@@ -2058,11 +2064,17 @@ Studio directly over SSH.
 **Studio online via SSH** means monitoring still works. Enter shows the failed
 address and the status source. Offline mode skips Studio.
 
-**Host capacity** shows current memory, GPU, CPU and swap for the whole Mac.
-The GPU percentage includes other applications. A dash means no reading.
-Enter shows pressure, compressed memory, llama.cpp process usage and the state
-of all configured profiles. The time beside an operation is time in that
-phase; **Turn** includes the other operations in the turn. **Last work** shows
+**Model VRAM** adds the weights, context and compute buffers measured by
+llama.cpp on Metal devices. A sleeping profile may show **last loaded** in
+details; that measurement is historical. **GPU in use** and the GPU percentage
+cover the whole Mac, including other applications. GPU memory is part of
+unified **Host RAM**. Don't add those figures together. A dash means no reading.
+Enter shows pressure, compressed memory, llama.cpp CPU use and the state of
+all configured profiles.
+
+The timer beside **Generating response** starts at the first token. Waiting
+for a first token starts when the reply was requested. A tool's timer starts
+when it ran. **Turn** covers all the operations in the turn. **Last work** shows
 the previous task and its finish time, or the last observed activity if no
 finish was recorded. **Session in** and **Session out** are totals for that
 session on the named model. Without a matching session, **Server in** and
@@ -2071,8 +2083,10 @@ session on the named model. Without a matching session, **Server in** and
 context window. Enter shows its input, cache and output token counts. It is
 not a progress estimate. **Last reply** is the output speed for that reply;
 **Model rate** is a change in the server's output counter between samples.
-Decode calls are server activity, not tokens. A provider and model match is
-an observation, not proof of ownership.
+Decode calls are server activity, not tokens. **Inferred match** means one
+recent session matches the provider, profile and request activity. **Possible
+match** shows a candidate's last operation separately from the server's
+counters. Neither proves that the session owns the request.
 
 **Recent activity** covers the selected Mac, including work on other profiles.
 Each row names a session, its task and the latest observed action. The overview
@@ -2094,19 +2108,36 @@ across instance changes. **Waiting
 to upload** precedes the host queue. Unknown and stale receipts are marked
 **Unconfirmed**. Short run IDs
 distinguish jobs with the same test name across checkouts. Receipts from a
-previous destination stay separate when a target name is reused. **Total**
-includes setup and queue time for an active job. Enter separates **Job age**
-from the measured **Queue wait** and the state of the host. **Recent**
-shows measured execution time. After 45 seconds without an update, an outstanding job
+previous destination stay separate when a target name is reused. **Run** is
+measured execution time. **Total** includes setup, placement and queue time.
+Enter separates **Job age** from the measured **Queue wait** and host state.
+**Recent activity** identifies recognized suites and test scope. At narrow
+widths the suite name and short ID take priority; Enter shows the checkout
+and individual unconfirmed receipts. Two pytest
+summaries appear as, for example, **73 + 115 passed**. Test selections can
+produce multiple cases. Job status comes from the receipt, even if an earlier
+batch passed. Counts are omitted for missing, truncated or oversized logs.
+A checkout name alone does not identify a session. A session title requires
+a matching run ID in that session's runner submission result. Titles copied
+from the beginning of a prompt are suppressed across all three views.
+**Updated** is the receipt timestamp. **Finished** requires a recorded
+completion time. After 45 seconds without an update, an outstanding job
 shows its last reported state and age until the job's time budget expires.
 An unobserved host may still be running.
 
-Session meters partition the current or last measured OpenCode turn. Concurrent
-inference and tools count once. A direct foreground runner start or watch is a
-dependency wait; a matching queued receipt can identify resource wait within
-that interval. The watch retains observed queue intervals when the job starts.
-Background observers are separate. Gaps without timing evidence stay
-unattributed. The wait breakdown is cumulative for that turn. Other clients
+Session meters partition the current or last measured OpenCode turn. **Inference**
+lists lead and direct worker models, reply counts and tokens. Individual models
+can run concurrently, so their times need not add up to the turn's inference
+time. **Tools** breaks down calls by type. **Waits** names the runner job,
+PR checks, worker result, capacity or user input that blocked work. A direct
+foreground runner start or watch can block the session. A matching queue
+observation identifies the part spent waiting for capacity. **Queued on** shows
+the time of that observation. The action timer covers the uninterrupted wait
+for the job, including time between queue updates. The watch retains measured
+queue intervals when the job starts or its receipt becomes unavailable.
+Concurrent waits share one interval, and
+time with active inference or other tools is excluded. Background observers
+do not count as waits. Gaps without timing evidence stay unattributed. Other clients
 show discovery state when timing is unavailable. Untitled sessions use a
 neutral label. Refreshing or retained session data is marked in the header.
 

@@ -16047,7 +16047,7 @@ LEARN MORE
 
 COMMANDS
   list   Show runners and workflows (--json)
-  watch  Follow jobs and capacity for this checkout or global defaults
+  watch  Follow jobs, results and capacity for this checkout or global defaults
   setup  Add an SSH or EC2 runner
   edit   Edit settings as JSON
   runs   Test this checkout or view results
@@ -16505,11 +16505,12 @@ def build_parser():
     def add_watch(parent, family, description):
         leaf = parent.add_parser('watch', help=description,
             description=description + '. Read-only. No repository argument or picker. '
-                        'Use arrows to select, Enter for details and q to close. Redirect for a single snapshot.',
-            epilog='EXAMPLES\n  t ' + family + ' watch')
+                        'Use arrows or j/k to select, Enter for details, Esc to return and q to close. '
+                        'Redirect for a single snapshot.',
+            epilog=f'EXAMPLES\n  t {family} watch\n  t {family} watch > snapshot.txt')
         leaf.set_defaults(dashboard=family)
         return leaf
-    add_watch(model_actions, 'models', 'Watch local inference and configured assignment hosts')
+    add_watch(model_actions, 'models', 'Watch current inference, measured model VRAM and host capacity')
     for action in ('ls', 'usage'):
         leaf = model_actions.add_parser(action,
             help='list installed local models' if action == 'ls' else 'browse recorded model usage',
@@ -17749,7 +17750,7 @@ EXAMPLES
 
     runners = sub.add_parser("runners", help="configure SSH and on-demand EC2 test runners")
     runner_sub = runners.add_subparsers(dest="runner_action")
-    add_watch(runner_sub, 'runners', 'Watch jobs and capacity for this checkout or global defaults').add_argument(
+    add_watch(runner_sub, 'runners', 'Watch jobs, results and capacity for this checkout or global defaults').add_argument(
         '--tool', dest='workflow_tool', choices=WORKFLOW_TOOLS, help='workflow tool; defaults to repository or account tool')
     for verb in ("list", "edit", "setup"):
         leaf = runner_sub.add_parser(verb, help={"list": "list configured test targets", "edit": "edit runner JSON in VISUAL/EDITOR",
@@ -18197,7 +18198,7 @@ PERIODIC CHECKS
         family = system if scope == 'system' else sub.add_parser(scope, hidden=True, help='session resources')
         resources = system_sub if scope == 'system' else family.add_subparsers(dest='resource', required=True)
         if scope == 'session':
-            add_watch(resources, scope, 'Watch live sessions across local repositories and inspect measured waits')
+            add_watch(resources, scope, 'Watch live sessions, model and tool activity, and measured waits across local repositories')
         rp = resources.add_parser('recovery', help='automatic recovery status and session eligibility')
         rp.set_defaults(scope=scope)
         actions = rp.add_subparsers(dest='action', required=True)

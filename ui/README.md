@@ -23,6 +23,15 @@ the work, meter, usage and activity areas by terminal height. Show one recent
 action per session on the selected host, with a readable task title. Give
 workers sharing a slot stable numbers and show full IDs in details.
 
+Use **Model VRAM** only for measured, loaded Metal device buffers. Show host
+RAM separately and mark a sleeping profile's allocation as **last loaded**.
+Keep the action and its duration together. Identify a possible session match
+as such, even when its slot is known. Show runner suite and outcome before
+receipt identifiers, with **Run** distinct from end-to-end **Total**.
+Session details explain which models contributed, what tools ran and which
+jobs, workers or decisions blocked the turn. Count overlapping time once;
+show missing readings as a dash, never as measured zero.
+
 Show the action, current value, and only the context needed to choose. Omit
 extraneous prose, implementation details, policy reminders, and repeated caveats
 from routine settings screens. Add a short subtext when a control would otherwise

@@ -13982,7 +13982,7 @@
       "remote_policy": "single"
     },
     "models watch": {
-      "patterns": ["detail"], "renderer": "mixed", "scope": "local model activity and configured hosts",
+      "patterns": ["detail"], "renderer": "mixed", "scope": "local model activity, measured VRAM and configured hosts",
       "confirmation": "none", "tests": ["tests/test_dashboard.py::test_watch_commands"],
       "modes": {
         "default": {"argv": ["models","watch"], "patterns": ["detail"], "read_only": true, "terminal": true, "tests": ["tests/test_dashboard.py::test_watch_commands"], "layout": "inherit"},
@@ -13990,7 +13990,7 @@
       }, "layout": "mixed"
     },
     "session watch": {
-      "patterns": ["detail"], "renderer": "mixed", "scope": "local live sessions across repositories",
+      "patterns": ["detail"], "renderer": "mixed", "scope": "local live sessions, contributors and waits across repositories",
       "confirmation": "none", "tests": ["tests/test_dashboard.py::test_watch_commands"],
       "modes": {
         "default": {"argv": ["session","watch"], "patterns": ["detail"], "read_only": true, "terminal": true, "tests": ["tests/test_dashboard.py::test_watch_commands"], "layout": "inherit"},
@@ -13998,7 +13998,7 @@
       }, "layout": "mixed"
     },
     "runners watch": {
-      "patterns": ["detail"], "renderer": "mixed", "scope": "current checkout or global targets and local receipts",
+      "patterns": ["detail"], "renderer": "mixed", "scope": "current checkout or global targets and local run results",
       "confirmation": "none", "tests": ["tests/test_dashboard.py::test_watch_commands"],
       "modes": {
         "default": {"argv": ["runners","watch"], "patterns": ["detail"], "read_only": true, "terminal": true, "tests": ["tests/test_dashboard.py::test_watch_commands"], "layout": "inherit"},
