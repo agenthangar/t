@@ -2141,11 +2141,12 @@ time. **Tools** breaks down calls by type. **Waits** names the runner job,
 PR checks, worker result, capacity or user input that blocked work. The detail
 meters group these intervals by **Result wait**, **Capacity wait** and
 **User input**. Starting or watching a runner job in the foreground can block
-the session. A matching queue observation identifies the part spent waiting
-for capacity. **Queued on** shows the time of that observation. The action
-timer covers the uninterrupted wait for the job, including time between
-queue updates. The watch retains measured
-queue intervals when the job starts or its receipt becomes unavailable.
+the session. Before a run ID is available, the watch uses the recognized suite
+and, for design checks, the fzf version. A matching queue observation identifies
+the part spent waiting for capacity. **Queued on** shows when it was observed.
+The action timer covers the uninterrupted wait for the job, including time between
+queue updates. The watch retains measured queue intervals when the job
+starts or its receipt becomes unavailable.
 Concurrent waits share one interval, and
 time with active inference or other tools is excluded. Background observers
 do not count as waits. Gaps without timing evidence stay unattributed. Other clients

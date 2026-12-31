@@ -209,6 +209,8 @@ def test_session_watch_distinguishes_efforts_on_one_route(t_mod):
             line = next(line for line in text.splitlines() if effort in line)
             assert 'Opus 5.6' in line and line.endswith('00:03')
             assert 'Claude Agent' in line or '…' in line
+            if width >= 44:
+                assert 'Claude Agent' in line
     summary = screen(view, 80, 12)
     assert 'High' in summary and 'Max' in summary
     view.key('enter', 37)
@@ -237,6 +239,50 @@ def test_session_watch_mixed_waits_keep_worker_and_other_identity(t_mod):
             assert any(other in line and 'bbbbbbbb' in line and line.endswith(elapsed) for line in text.splitlines())
     view.key('enter', 37)
     assert 'PR #32 checks · org/long-project-name-for-checks · aaaaaaa' in screen(view, 97, 37)
+    view.key('esc', 37)
+    item.update(state='waiting: dependencies', action='Waiting for PR #32 checks · org/project · aaaaaaa',
+                action_seconds=1)
+    assert any('PR #32' in line and 'for 00:01' in line for line in screen(view, 32, 20).splitlines())
+
+
+@pytest.mark.parametrize('commands,subjects', [
+    (('python3 scripts/smoke.py', None), ('Smoke', 'bbbbbbbb')),
+    (('python3 -m pytest tests/test_dashboard.py', None), ('dashboard', 'bbbbbbbb')),
+    (('python3 -m pytest tests/test_session_with_a_very_long_name.py', None), ('session', 'bbbbbbbb')),
+    (('pytest tests/test_session_state_at_startup.py', 'pytest tests/test_session_state_on_resume.py'),
+     ('at_sta', 'on_res')),
+    (('python3 scripts/smoke.py', 'python3 scripts/lint_cli.py'), ('Smoke', 'CLI lint')),
+    (('scripts/check_design.sh 0.44.1', 'scripts/check_design.sh 0.74.5'), ('0.44.1', '0.74.5')),
+])
+def test_session_watch_parallel_starts_before_receipts(t_mod, commands, subjects):
+    item = watch['row']('s', 'demo-1', '', 'Verify')
+    with sqlite3.connect(':memory:') as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,time_busy,time_idle);
+            INSERT INTO session_v2 VALUES('s','/work',1000,NULL);
+            CREATE TABLE session_message(session_id,type,time_created,seq,data);
+            CREATE TABLE session_part(session_id,type,time_created,data);
+        """)
+        for command in commands:
+            args = (dict(command='t runners runs start --json --next-step PRIVATE -- '+command) if command
+                    else dict(task_id='b'*32, prompt='PRIVATE'))
+            tool = dict(name='shell' if command else 'wait_task', time=dict(ran=1000),
+                        state=dict(status='running', input=args))
+            db.execute("INSERT INTO session_part VALUES('s','tool',1000,?)", (json.dumps(tool),))
+        phase, seconds, totals, *_ = watch['timing'](db, 's', '/work', 8, turn=item)
+    item.update(state=phase, seconds=seconds, totals=totals)
+    assert totals == {'Dependencies': 7000} and 'PRIVATE' not in str(item)
+    view = dashboard['View']('session', vars(t_mod), False)
+    view.update([item], time.time())
+    for width in (44, 40, 32, 29):
+        text = screen(view, width, 20)
+        assert any(all(subject in line for subject in subjects) and line.endswith('00:07')
+                   for line in text.splitlines())
+    view.key('enter', 37)
+    detail = screen(view, 97, 37)
+    assert '00:07 · Concurrent waits' in detail and 'Runner · ' in detail
+    if subjects[0] == '0.44.1':
+        assert 'fzf 0.44.1' in detail and 'fzf 0.74.5' in detail
 
 
 @pytest.mark.parametrize('other_host', ['studio', 'mini'])

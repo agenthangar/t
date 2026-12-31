@@ -461,6 +461,14 @@ def host_label(name):
     return {'studio': 'Studio', 'mini': 'Mini', 'ec2': 'EC2', 'local': 'Local'}.get(name, clean(name))
 
 
+def runner_suite(command):
+    """Use the same safe suite identity before and after the receipt arrives."""
+    suite, scope = jobs_ui['describe'](command)
+    if scope.startswith('fzf ') or (suite == 'macOS smoke suite' and scope):
+        return suite+' · '+scope
+    return suite
+
+
 def queue_span(runner, job_id, history, info, now):
     """Only a timestamped, single-target queue observation localizes a resource wait."""
     if not runner or not JOB_ID.fullmatch(job_id):
@@ -479,8 +487,7 @@ def queue_span(runner, job_id, history, info, now):
         info['host'] = host_label(name)
         info['state'] = clean(target.get('status'))
         if receipt.get('command'):
-            suite, scope = jobs_ui['describe'](receipt['command'])
-            info['suite'] = suite+' · '+scope if scope.startswith('fzf ') else suite
+            info['suite'] = runner_suite(receipt['command'])
         if target.get('status') in runner.get('TERMINAL', ()):
             result = target.get('result') or {}
             info['counts'] = jobs_ui['results'](runner['_job_dir'](job_id), name, result)
@@ -538,7 +545,7 @@ def runner_wait(command, background, result):
             return match[1]
         if '$(' in command or '`' in command:
             return
-        return 'Runner · ' + jobs_ui['describe'](args[split+1:])[0]
+        return 'Runner · ' + runner_suite(args[split+1:])
     if args[3] == 'watch':
         ref = inference['watch_reference'](args[4:])
         if JOB_ID.fullmatch(ref):

@@ -1,4 +1,5 @@
 """Shared terminal dashboard. Collection never owns the keyboard or the screen."""
+from os.path import commonprefix
 from pathlib import Path
 import queue
 import re
@@ -100,22 +101,41 @@ def measured_clock(ms):
     return clock(ms/1000) if ms is not None else '—'
 
 
+def short_suite(suite):
+    if suite.startswith('test_'):
+        return suite.removeprefix('test_').removesuffix('.py')
+    if suite.startswith('Python wrapper · '):
+        return suite.rpartition(' · ')[2].capitalize()
+    return {'Pre-push smoke suite': 'Smoke', 'Design adherence': 'Design',
+            'Recovery and session discovery': 'Recovery', 'Selected tests': 'Tests',
+            'Watch dashboards and packaging': 'Watches', 'Watch dashboards': 'Watches',
+            'Python, shell and CLI checks': 'Checks', 'Python compilation': 'Compile',
+            'Python command': 'Python', 'Progress lint': 'Lint'}.get(suite, suite)
+
+
 def wait_parts(label):
     """Return a concise subject and the observed short reference, if present."""
     parts = label.split(' · ')
     if len(parts) == 3 and re.fullmatch(r'PR #\d+ checks', parts[0]) and re.fullmatch('[0-9a-f]{7}', parts[2]):
         return parts[0].removesuffix(' checks'), parts[2]
-    # Capacity receipts can append a slot count after the job ID.
-    if parts[0] == 'Runner capacity':
-        parts = parts[:3]
-    if len(parts) < 2 or not re.fullmatch('[0-9a-f]{8}', parts[-1]):
+    if parts[0] == 'Runner' and len(parts) > 1:
+        # A live foreground start may not have a receipt ID yet.
+        parts, ref = parts[1:], ''
+    elif parts[0] == 'Runner capacity' and len(parts) >= 3:
+        # Capacity receipts can append a slot count after the job ID.
+        return parts[1]+' capacity', parts[2]
+    elif len(parts) > 1 and re.fullmatch('[0-9a-f]{8}', parts[-1]):
+        ref = parts.pop()
+    else:
         return label, ''
-    title = {'Worker result': 'Worker', 'Runner result': 'Runner',
-             'Runner capacity': parts[1]+' capacity',
-             'Recovery and session discovery': 'Recovery + discovery',
-             'Pre-push smoke suite': 'Smoke', 'Python, shell and CLI checks': 'CLI checks',
-             'Design adherence': parts[1] if parts[1].startswith('fzf ') else 'Design'}.get(parts[0], parts[0])
-    return title, parts[-1]
+    if parts[0] == 'Design adherence' and len(parts) > 1 and parts[1].startswith('fzf '):
+        return parts[1], ref
+    if parts[0] == 'macOS smoke suite' and len(parts) > 1:
+        return 'macOS '+parts[1], ref
+    if parts[0] == 'Python wrapper' and len(parts) > 1:
+        return parts[1].capitalize(), ref
+    title = {'Worker result': 'Worker', 'Runner result': 'Runner', 'Python, shell and CLI checks': 'CLI checks'}
+    return title.get(parts[0], short_suite(parts[0])), ref
 
 
 def model_route(name):
@@ -622,15 +642,7 @@ class View:
         checkout, sep, suite = job.label.partition(' · ')
         if not sep:
             suite = checkout
-        short = {'Pre-push smoke suite': 'Smoke', 'Design adherence': 'Design',
-                 'Recovery and session discovery': 'Recovery', 'Selected tests': 'Tests',
-                 'Watch dashboards and packaging': 'Watches', 'Watch dashboards': 'Watches',
-                 'Python, shell and CLI checks': 'Checks', 'Python compilation': 'Compile',
-                 'Python command': 'Python', 'Progress lint': 'Lint'}.get(suite, suite)
-        if short.startswith('test_'):
-            short = short.removeprefix('test_').removesuffix('.py')
-        elif short.startswith('Python wrapper · '):
-            short = short.rpartition(' · ')[2].capitalize()
+        short = short_suite(suite)
         for label in (checkout+' · '+short, suite):
             if self.width(label) <= space:
                 return label+suffix
@@ -823,8 +835,8 @@ class View:
         choices = [prefix+full]
         if len(settings) > 1:
             if contrast == 'effort':
-                choices += [prefix+model+' · '+settings[0]+'…',
-                            ' '.join(filter(None, (short_role, model, settings[0])))+'…',
+                compact = ' '.join(filter(None, (short_role, model, settings[0])))
+                choices += [compact+' · '+settings[-1], prefix+model+' · '+settings[0]+'…', compact+'…',
                             model+' '+settings[0]+'…']
             else:
                 choices += [prefix+model+' … '+settings[-1], short_prefix+model+' … '+settings[-1]]
@@ -854,7 +866,9 @@ class View:
                 return self.contributor_label('', combined, space, contrast='effort')
             return self.contributor_label('', routes[0], space)
         models = list(dict.fromkeys(name.partition(' · ')[0] for name in names))
-        for labels in (routes, models):
+        brief_routes = [route.replace(' · ', ' … ', 1) if route not in names else route for route in routes]
+        brief_models = [model+('…' if model not in names else '') for model in models]
+        for labels in (brief_routes, brief_models):
             if len(labels) == 1:
                 continue
             for prefix in ('', 'Claude '):
@@ -962,7 +976,7 @@ class View:
         # including when the same worker waits on two successive runner jobs.
         generic = {'Worker', 'Runner'}
         if generic.intersection(names):
-            mixed = ' + '.join(ref if name in generic else (name+' '+ref).rstrip() for name, ref in jobs)
+            mixed = ' + '.join(ref if ref and name in generic else (name+' '+ref).rstrip() for name, ref in jobs)
             if self.width(mixed) <= space:
                 return mixed
         elif len(set(names)) == len(names):
@@ -973,8 +987,22 @@ class View:
                 versions = 'fzf '+' + '.join(name[4:] for name in names)
                 if self.width(versions) <= space:
                     return versions
-        return ' + '.join(name if name.startswith('PR #') and names.count(name) == 1 else ref or name
-                          for name, ref in jobs)
+        labels = [name if name.startswith('PR #') and names.count(name) == 1 else ref or name
+                  for name, ref in jobs]
+        # A long suite without an ID must not push its companion off screen.
+        # Fit short references first, then share the remaining cells fairly.
+        budget = space-3*(len(labels)-1)
+        if budget < 4*len(labels):
+            more = f' +{len(labels)-1} more'
+            return self.clip(labels[0], space-len(more))+more
+        if not any(refs) and sum(map(self.width, labels)) > budget:
+            shared = commonprefix(labels)
+            if shared not in labels and self.width(shared) >= 4:
+                labels = ['…'+name[len(shared):] for name in labels]
+        for count, index in enumerate(sorted(range(len(labels)), key=lambda i: self.width(labels[i]))):
+            labels[index] = self.clip(labels[index], budget//(len(labels)-count))
+            budget -= self.width(labels[index])
+        return ' + '.join(labels)
 
     def wait_lines(self, r, w):
         detail = self.detail or self.snapshot
@@ -1046,7 +1074,7 @@ class View:
                 name, identifier = wait_parts(action.removeprefix('Waiting for '))
                 action = 'Waiting · '+(name+' '+identifier).rstrip()
                 if self.width(action)+11 > w and identifier:
-                    action = 'Wait · '+identifier
+                    action = 'Wait · '+(name if name.startswith('PR #') else identifier)
             yield self.pair(action, 'for '+clock(r['action_seconds']), w,
                             'inference' if r['state'] == 'inference' else tone(r['state']))
         elif r['state'].startswith('waiting: '):
