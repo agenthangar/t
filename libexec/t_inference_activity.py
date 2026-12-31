@@ -183,6 +183,33 @@ def source_name(value):
     return ''
 
 
+def watch_reference(args):
+    """Extract the sole positional ID without mistaking option values for jobs."""
+    words = iter(args)
+    ref = ''
+    options = True
+    for word in words:
+        if options and word == '--':
+            options = False
+        elif options and word == '--json':
+            continue
+        elif options and word.startswith('-'):
+            flag, equals, value = word.partition('=')
+            if flag not in ('--timeout', '--next-step'):
+                return ''
+            if not equals:
+                value = next(words, None)
+                if value is None or value.startswith('-'):
+                    return ''
+            if flag == '--timeout' and not (re.fullmatch('[0-9]{1,4}', value) and 1 <= int(value) <= 3600):
+                return ''
+        elif ref or not word:
+            return ''
+        else:
+            ref = word
+    return ref
+
+
 def shell_operation(command):
     """Recognize a small set of operations without executing or echoing shell input."""
     if not isinstance(command, str) or len(command) > 2048 or re.search(r'[\r\n;&`$<>]', command):
@@ -215,14 +242,15 @@ def shell_operation(command):
         if any(arg in ('-h', '--help') for arg in words[4:words.index('--') if '--' in words else None]):
             return 'file', 'runner help'
         if words[3] in ('inspect', 'logs', 'watch') and len(words) >= 5:
-            if re.fullmatch('[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', words[4]):
+            ref = watch_reference(words[4:]) if words[3] == 'watch' else words[4]
+            if re.fullmatch('[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', ref):
                 kind = 'watch' if words[3] == 'watch' else 'file'
-                return kind, ('runner logs' if words[3] == 'logs' else 'runner result')+' · '+words[4][:8]
+                return kind, ('runner logs' if words[3] == 'logs' else 'runner result')+' · '+ref[:8]
             if words[3] == 'watch':
-                pr = re.fullmatch(r'[\w.-]+/[\w.-]+#([1-9][0-9]*)@([a-f0-9]{40})', words[4])
+                pr = re.fullmatch(r'[\w.-]+/[\w.-]+#([1-9][0-9]*)@([a-f0-9]{40})', ref)
                 if pr:
                     return 'watch', f'PR #{pr[1]} checks · {pr[2][:7]}'
-        return {'start': ('run', 'runner checks'), 'watch': ('watch', 'runner results'),
+        return {'start': ('run', 'runner checks'),
                 'inspect': ('file', 'runner results'), 'logs': ('file', 'runner logs')}.get(words[3])
     if words[0] in ('python', 'python3') and words[1:2] == ['-m']:
         words = words[2:]
@@ -248,7 +276,7 @@ def tool_activity(name, status, code, command, path, background=False):
     if not op:
         return 'Command failed' if failed and name == 'shell' else None
     action, target = op
-    if action == 'watch' and background:
+    if action == 'watch' and (background or name == 'shell' and '|' in command):
         action = 'observe'
     current, past = {
         'file': ('Reading', 'Read'), 'search': ('Searching', 'Searched'),

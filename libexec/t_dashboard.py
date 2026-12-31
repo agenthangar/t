@@ -86,7 +86,10 @@ def tool_counts(counts):
 
 
 def run_summary(run):
-    values = [run['label'], run['state'].replace('_', ' '), run.get('counts')]
+    state = run['state'].replace('_', ' ')
+    if run.get('stale'):
+        return f"Last seen {state} {run['stale']} · {run['label']}"
+    values = [run['label'], state, run.get('counts')]
     return ' · '.join(filter(None, values))
 
 
@@ -615,8 +618,9 @@ class View:
                 return label+suffix
         return self.clip(short, space)+suffix
 
-    def runner_body(self, r, w, room, *, compact_capacity=False):
+    def runner_body(self, r, w, room, *, compact_capacity=False, compact_jobs=False):
         short = room < 12
+        show_notes = not short and not compact_jobs
         jobs = r.get('jobs', [])
         active, waiting, older = [], [], list(r.get('unconfirmed', []))
         for job in jobs:
@@ -632,7 +636,7 @@ class View:
         if label and sample and w >= 36:
             label += ' on host'
         heading = 'ACTIVE JOBS · '+r['name'] if w >= 53 else 'ACTIVE JOBS'
-        stage_in_heading = room < 9 and w < 40 and active and active[0].state != 'running'
+        stage_in_heading = (room < 9 or compact_jobs) and w < 40 and len(active) == 1 and active[0].state != 'running'
         if stage_in_heading:
             heading = active[0].state.upper()
         yield self.pair(heading, label, w, 'heading')
@@ -642,14 +646,14 @@ class View:
             stage = '' if stage_in_heading or j.state == 'running' else j.state.capitalize()+' · '
             total = 'Total '+clock(self.as_of()-j.created)
             width = w-len(total)-len(stage)-1
-            if room >= 15 and w >= 50:
+            if room >= 15 and w >= 50 and not compact_jobs:
                 yield self.pair(stage+self.runner_label(j, width), total, w, 'bold')
                 weight = j.scheduler.get('weight')
                 note = f'{j.id[:8]} · {j.state.capitalize()}'
                 if weight:
                     note += f' · {weight} slots'
                 yield self.paint('hint', self.clip(note + (' · '+j.scope if j.scope else ''), w))
-            elif w < 48 and room >= 9:
+            elif w < 48 and room >= 9 and not compact_jobs:
                 yield self.pair(stage+self.runner_label(j, width), total, w, 'bold')
                 yield self.paint('hint', self.clip(f'{j.id[:8]} · {j.state.capitalize()}', w))
             else:
@@ -681,13 +685,13 @@ class View:
                 stage = activity['RUNNER_WAITS'][j.state]
                 age = 'Job age '+clock(self.as_of()-j.created) if w >= 52 else ''
                 yield self.pair(f'{j.id[:8]} · {stage}', age, w, 'warning')
-                if not short:
+                if show_notes:
                     weight = j.scheduler.get('weight')
                     yield self.pair(j.label, f'Needs {weight} slots' if weight else '', w, 'action', 'hint')
                 continue
             wait = ('Queued ' if w >= 48 else '')+clock(j.scheduler.get('wait_seconds'))
             yield self.pair(self.runner_label(j, w-len(wait)-1, with_id=True), wait, w)
-            if j.scheduler.get('position') and not short and w >= 48:
+            if j.scheduler.get('position') and show_notes and w >= 48:
                 reason = f"Queue #{j.scheduler['position']} · needs {j.scheduler.get('weight', '—')} slots"
                 yield self.paint('hint', self.clip(reason, w))
         if not waiting:
@@ -701,7 +705,7 @@ class View:
                 last = j.state.replace('_', ' ')
                 age = activity['duration'](time.time()-j.observed)+' ago'
                 yield self.pair(f'{j.id[:8]} · {last}', age if short else 'Seen '+age, w, 'warning')
-                if not short:
+                if show_notes:
                     yield self.paint('hint', self.clip(j.label, w))
         yield ''
 
@@ -772,6 +776,8 @@ class View:
                 body.remove('')
             if len(body)+reserve > room:
                 body = [line for line in self.runner_body(r, w, room, compact_capacity=True) if line]
+            if len(body)+2 > room:
+                body = [line for line in self.runner_body(r, w, room, compact_capacity=True, compact_jobs=True) if line]
         yield from body
         yield from self.runner_recent(r, w, room-len(body))
 

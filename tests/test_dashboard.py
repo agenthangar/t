@@ -481,6 +481,64 @@ def test_background_watcher_is_an_observation_not_a_wait():
         assert 'Waiting' not in str((phase, events))
 
 
+@pytest.mark.parametrize('ref,label', [('11111111-2222-4333-8444-555555555555', '11111111'),
+                                       ('org/project#33@'+'b'*40, 'PR #33')])
+def test_watch_option_order_preserves_exclusive_wait(ref, label):
+    with sqlite3.connect(':memory:') as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,time_busy,time_idle);
+            INSERT INTO session_v2 VALUES('s','/work',1000,NULL);
+            CREATE TABLE session_message(session_id,type,time_created,seq,data);
+            CREATE TABLE session_part(session_id,type,time_created,data);
+            INSERT INTO session_part VALUES('s','tool',11000,'{"name":"read","time":{"ran":11000,"completed":21000}}');
+        """)
+        for args in (f'{ref} --json', f'--json {ref}', f'--timeout 60 {ref} --json',
+                     f'--next-step "PRIVATE" --timeout=60 --json {ref}', f'--json -- {ref}'):
+            cmd = 't runners runs watch '+args
+            tool = dict(name='shell', time=dict(ran=1000), state=dict(status='running', input=dict(command=cmd)))
+            db.execute("DELETE FROM session_part WHERE time_created=1000")
+            db.execute("INSERT INTO session_part VALUES('s','tool',1000,?)", (json.dumps(tool),))
+            turn = {}
+            phase, _, totals, *_ = watch['timing'](db, 's', '/work', 51, turn=turn)
+            assert phase == 'waiting: dependencies' and totals == {'Tools': 10000, 'Dependencies': 40000}
+            assert turn['action_seconds'] == 30 and label in turn['action'] and 'PRIVATE' not in str(turn)
+            assert label in activity['tool_activity']('shell', 'running', None, cmd, None)
+        for suffix in (f'--next-step {ref}', f'--timeout 0 {ref}', f'{ref} --help', f'{ref} {ref}'):
+            assert not watch['runner_wait']('t runners runs watch '+suffix, False, '')
+
+
+@pytest.mark.parametrize('state', ['queued', 'running'])
+def test_related_run_distinguishes_last_report_from_current_status(t_mod, state):
+    job = '11111111-2222-4333-8444-555555555555'
+    target = dict(status=state, observed_at=21, scheduler=dict(wait_seconds=20))
+    runner = dict(_job_dir=Path, _summary=lambda _: dict(id=job, targets=dict(studio=target)), TERMINAL={'succeeded'})
+    with sqlite3.connect(':memory:') as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,time_busy,time_idle);
+            INSERT INTO session_v2 VALUES('s','/work',1000,NULL);
+            CREATE TABLE session_message(session_id,type,time_created,seq,data);
+            CREATE TABLE session_part(session_id,type,time_created,data);
+        """)
+        tool = dict(name='shell', time=dict(ran=1000), state=dict(status='running',
+                    input=dict(command='t runners runs watch '+job)))
+        db.execute("INSERT INTO session_part VALUES('s','tool',1000,?)", (json.dumps(tool),))
+        view = dashboard['View']('session', vars(t_mod), False)
+        def render(now):
+            item = watch['row']('s', 'demo-1', '', 'Run tests')
+            phase, seconds, totals, *_ = watch['timing'](db, 's', '/work', now, runner, turn=item)
+            item.update(state=phase, seconds=seconds, totals=totals)
+            view.update([item], time.time())
+            return screen(view, 97, 37).split('RELATED RUNS')[1]
+        assert 'Last seen' not in render(66)
+        for detail in (False, True):
+            view.detail = detail
+            assert f'Last seen {state} 1m 01s ago' in render(82)
+        target.update(observed_at=82)
+        assert 'Last seen' not in render(82)
+        target.update(status='succeeded')
+        assert 'Last seen' not in render(160)
+
+
 def test_current_capacity_wait_agrees_with_exclusive_time(t_mod):
     job = '11111111-2222-4333-8444-555555555555'
     target = dict(status='queued', observed_at=61, scheduler=dict(wait_seconds=60))
@@ -651,6 +709,23 @@ def test_short_runner_keeps_suites_and_latest_result_when_a_receipt_goes_stale(t
     item['jobs'] = [job._replace(state='uploading', label='long-checkout-7 · Python wrapper · native')]
     text = screen(view, width, 12).lower()
     assert 'uploading' in text and 'native' in text and 'total ' in text
+
+
+def test_resize_keeps_latest_result_on_a_busy_runner(t_mod):
+    now = time.time()
+    job = watch['Job']('studio', '12345678', 'demo-7 · Design adherence', 'running',
+                       now-75, now, dict(position=1, weight=2, wait_seconds=32), None, now+300, ('ssh', 'host'))
+    jobs = [job._replace(id=f'0000000{i}', state=s) for i, s in enumerate(['running', 'running', 'queued', 'queued'])]
+    done = job._replace(id='abcd1234', label='demo-7 · Pre-push smoke suite', state='succeeded', execute=21)
+    item = watch['row']('studio', 'Studio', 'running', '')
+    item.update(jobs=jobs, queued=2, recent=[done], unconfirmed=[job._replace(state='unknown')],
+                sample=dict(used=4, capacity=4, cpu_percent=50), evidence={done.id: ('', '39 passed')})
+    view = dashboard['View']('runners', vars(t_mod), False)
+    view.update([item, *[watch['row'](h, h, 'idle', '') for h in ('Mini', 'EC2', 'Local')]], now)
+    for height in (23, 24, 25, 24):
+        text = screen(view, 80, height)
+        assert 'UNCONFIRMED' in text and '39 passed' in text and 'abcd1234' in text
+        assert all(j.id in text for j in jobs)
 
 
 def test_runner_receipts_match_destination_and_keep_host_queue(t_mod, monkeypatch, tmp_path):

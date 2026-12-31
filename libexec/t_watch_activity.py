@@ -448,13 +448,18 @@ def native_id(session):
 
 
 JOB_ID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
+RECEIPT_FRESH_SECONDS = 45
+
+
+def fresh_receipt(now, observed):
+    return isinstance(observed, (int, float)) and 0 <= now-observed <= RECEIPT_FRESH_SECONDS
 
 
 def host_label(name):
     return {'studio': 'Studio', 'mini': 'Mini', 'ec2': 'EC2', 'local': 'Local'}.get(name, clean(name))
 
 
-def queue_span(runner, job_id, history, info):
+def queue_span(runner, job_id, history, info, now):
     """Only a timestamped, single-target queue observation localizes a resource wait."""
     if not runner or not JOB_ID.fullmatch(job_id):
         return
@@ -481,6 +486,11 @@ def queue_span(runner, job_id, history, info):
                 ('Run', (result.get('timings') or {}).get('execute')),
                 ('Placement', (receipt.get('timings') or {}).get('placement')),
                 ('Total', (receipt.get('timings') or {}).get('total'))) if value is not None]
+        else:
+            observed = target.get('observed_at') or receipt.get('updated_at')
+            if not fresh_receipt(now, observed):
+                info['stale'] = (duration(now-observed)+' ago'
+                                 if isinstance(observed, (int, float)) and 0 < observed <= now else 'time unknown')
         info['weight'] = (target.get('scheduler') or {}).get('weight')
         if target['status'] == 'queued':
             end = target['observed_at'] * 1000
@@ -489,7 +499,7 @@ def queue_span(runner, job_id, history, info):
                 history[job_id] = span, {k: info[k] for k in ('host', 'weight', 'suite') if k in info}
                 if len(history) > 512:
                     history.pop(next(iter(history)))
-            return *span, True
+            return *span, 'stale' not in info
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         pass
     # A running receipt's observed_at is a heartbeat, not admission time.
@@ -527,10 +537,11 @@ def runner_wait(command, background, result):
         if '$(' in command or '`' in command:
             return
         return 'Runner · ' + jobs_ui['describe'](args[split+1:])[0]
-    if args[3] == 'watch' and not {'-h', '--help'}.intersection(args):
-        if JOB_ID.fullmatch(args[4]):
-            return args[4]
-        pr = watchers['PR_RUN'].fullmatch(args[4])
+    if args[3] == 'watch':
+        ref = inference['watch_reference'](args[4:])
+        if JOB_ID.fullmatch(ref):
+            return ref
+        pr = watchers['PR_RUN'].fullmatch(ref)
         if pr:
             return f'PR #{pr[2]} checks · {pr[1]} · {pr[3][:7]}'
 
@@ -661,7 +672,7 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, pro
             label, reason = 'Dependencies', watched
             if JOB_ID.fullmatch(watched):
                 job = {}
-                queued = queue_span(runner, watched, queue_history, job)
+                queued = queue_span(runner, watched, queue_history, job, now)
                 reason = ' · '.join(filter(None, (job.get('suite') or 'Runner result', job.get('host'), watched[:8])))
                 if job.get('state'):
                     runs[watched] = dict(job, label=reason)
@@ -673,7 +684,7 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, pro
                 if job.get('weight'):
                     capacity += f" · {job['weight']} slots"
                 spans.append((max(a, queued[0]), min(b or end, queued[1]), 'Resources', capacity))
-                if running and queued[2] and 0 <= end-queued[1] <= 45000 and max(a, queued[0]) < queued[1]:
+                if running and queued[2] and max(a, queued[0]) < queued[1] <= end:
                     queues[reason] = (queued[1], job['host'])
         if running and live:
             state = (action or 'working') if label == 'Tools' else 'waiting: ' + label.lower()
@@ -1029,9 +1040,9 @@ def runners(cfg, args, api, cache):
     for (name, origin), spec in targets.items():
         recent = [j for j in jobs if j.host == name and j.route == origin]
         pending = [j for j in recent if j.state not in runner['TERMINAL'] and now <= j.deadline]
-        active = sorted((j for j in pending if j.state != 'unknown' and 0 <= now-j.observed <= 45),
+        active = sorted((j for j in pending if j.state != 'unknown' and fresh_receipt(now, j.observed)),
                         key=lambda j: (j.state != 'running', j.scheduler.get('position', 0)))
-        unconfirmed = [j for j in pending if j.state == 'unknown' or now-j.observed > 45]
+        unconfirmed = [j for j in pending if j.state == 'unknown' or not fresh_receipt(now, j.observed)]
         sample = {}
         if spec.get('provider') == 'ssh' and os.getenv('T_RUNNERS_OFFLINE') != '1':
             host = cfg.hosts.get(spec['host'])
@@ -1091,7 +1102,7 @@ def runners(cfg, args, api, cache):
             item['details'].append(' · '.join(times + [job.id]))
         for job in recent[:20]:
             state = job.state.replace('_', ' ')
-            if state not in runner['TERMINAL'] and now-job.observed > 45:
+            if state not in runner['TERMINAL'] and not fresh_receipt(now, job.observed):
                 state = 'last seen ' + state
             item['events'].append((job.observed, f'{job.id[:8]} · {job.label} · {state}'))
         yield runner_focus(item, focus, now) if focus else item
