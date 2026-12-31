@@ -33,6 +33,9 @@ async function verify(page) {
   await select('miniState', 'ready');
   assert.equal(await text('awsTag'), 'Stopped');
   assert.doesNotMatch(await text('explain'), /both macs are full/i);
+  await scenario('normal');
+  await slide('ram', 7.5);
+  assert.equal(await text('N'), '0');
 
   // Three ordinary tests fit on the Macs. One more waits; two more can request a boot.
   await scenario('normal');
@@ -52,6 +55,9 @@ async function verify(page) {
   await scenario('offline');
   for (const host of ['studio', 'mini', 'aws']) assert.equal(await text(host + 'Tag'), 'Excluded');
 
+  await select('mode', 'away');
+  await select('authorBudget', 90);
+  assert.match(await text('selection'), /m5-max\/muse-128k#xhigh.*Wait for a reviewer/);
   await select('mode', 'private');
   await select('authorBudget', 610);
   assert.match(await text('selection'), /studio\/nano-768k#max/);
@@ -70,6 +76,8 @@ async function verify(page) {
   assert.doesNotMatch(await text('selection'), /studio\/|openrouter\/|openai\//);
   await select('reviewBudget', 175);
   assert.match(await text('selection'), /Wait for a reviewer/);
+  await slide('hours', 3);
+  assert.equal(await text('total'), '$7.56');
 
   for (const width of [1440, 850, 320]) {
     await page.setViewportSize({ width, height: 820 });

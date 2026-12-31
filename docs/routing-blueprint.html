@@ -754,8 +754,9 @@ function draw(){
  ["studio","mini","aws","max"].forEach((id,i)=>path(loc("router",true,.14+.24*i),loc(id,false),$(id).dataset.state));
 }
 function cost(){
- const hours=+$("hours").value,usd=n=>"$"+(Math.round((n+1e-8)*100)/100).toFixed(2);
- text("hourVal",hours+" h");text("compute",usd(hours*.8064));text("ip",usd(hours*.005));text("total",usd(5.12+hours*.8114));
+ const hours=+$("hours").value,usd=cents=>"$"+(cents/100).toFixed(2);
+ const compute=Math.round(hours*8064/100),ip=Math.round(hours/2);
+ text("hourVal",hours+" h");text("compute",usd(compute));text("ip",usd(ip));text("total",usd(512+compute+ip));
 }
 document.querySelectorAll("[data-case]").forEach(b=>b.addEventListener("click",()=>setExample(b.dataset.case)));
 $("extra").addEventListener("change",e=>setExample(e.target.value));
