@@ -445,8 +445,11 @@ class View:
             yield ''
         queue = f"{r['queued']} queued" if r.get('queued') is not None else ''
         connection = r.get('connection')
-        if connection and self.width(connection) > w and connection.startswith('Studio online'):
-            connection = 'Studio OK · OpenCode link failed' if w >= 32 else 'OpenCode link failed'
+        if connection and connection.startswith('Studio online via SSH'):
+            if w < 30 or room < 10 and w < 42:
+                connection = 'SSH · API failed'
+            elif self.width(connection) > w:
+                connection = 'Via SSH · OpenCode link failed'
         if historical:
             ended = time.strftime('%H:%M', time.localtime(task['updated']))
             label = 'Last seen' if task['phase'] == 'stale' else task['phase'].capitalize()
@@ -487,12 +490,14 @@ class View:
             if not historical:
                 phase = activity['request_action'](task)
                 phase_time = clock(task.get('phase_seconds'))
+                if w < 36:
+                    phase = phase.replace('Generating response', 'Generating').replace('Waiting for first token · reply', 'First token')
                 if task['phase'] == 'queued':
                     phase, phase_time = 'Queued for a model slot', 'Request '+phase_time
                 elif phase_time != '—' and self.width(phase)+len(phase_time)+6 <= w:
                     phase += ' for '+phase_time
                     phase_time = ''
-                phase_role = 'warning' if phase.startswith('Waiting') else 'inference'
+                phase_role = 'warning' if phase.startswith(('Waiting', 'Pending')) else 'inference'
                 if queue and w >= 51:
                     stats += ' · '+queue
             elif task.get('last_operation'):
@@ -522,11 +527,11 @@ class View:
                 stats = f"Model activity · {model['decodes_per_second']:g} decode calls/s"
         if room >= 10:
             yield self.paint('warning' if connection else 'hint', self.clip(clean(connection or meta), w))
+        yield self.pair(phase, phase_time, w, phase_role, 'hint' if historical else 'warning')
         if connection and room < 10:
-            yield self.paint('warning', self.clip(connection, w))
+            yield self.pair(connection, turn, w, 'warning')
         else:
-            yield self.pair(phase, phase_time, w, phase_role, 'hint' if historical else 'warning')
-        yield self.pair(stats, turn, w)
+            yield self.pair(stats, turn, w)
         if room >= 19:
             if task.get('active') and task.get('last_operation') and not task.get('operation'):
                 stamp, op = task['last_operation']
@@ -868,6 +873,12 @@ class View:
                 action += ' · '+r['source']
             if w < 36:
                 action = action.replace('Generating reply', 'Generating').replace('Waiting for first token · reply', 'First token')
+            if r['state'].startswith('waiting: ') and self.width(action)+11 > w:
+                cause = action.removeprefix('Waiting for ')
+                action = 'Waiting · '+short_wait(cause)
+                identifier = cause.rpartition(' · ')[2]
+                if self.width(action)+11 > w and len(identifier) == 8:
+                    action = 'Wait · '+identifier
             yield self.pair(action, 'for '+clock(r['action_seconds']), w,
                             'inference' if r['state'] == 'inference' else tone(r['state']))
         elif r['state'].startswith('waiting: '):
@@ -877,7 +888,9 @@ class View:
         elif idle and r.get('ended'):
             yield self.pair(status if w < 54 and status else 'No active turn',
                             r.get('pr') or time.strftime('%H:%M:%S', time.localtime(r['ended'])), w, 'hint', 'hint')
-        if r.get('previous_action') and room >= 11:
+        if r.get('queue_observation'):
+            yield self.paint('warning', self.clip(r['queue_observation'], w))
+        elif r.get('previous_action') and room >= 11:
             yield self.paint('hint', self.clip('Last tool · '+r['previous_action'], w))
         elif r.get('worker_task') and room >= 11:
             yield self.paint('hint', self.clip('Worker · '+r['worker_task'], w))
@@ -953,6 +966,8 @@ class View:
             elif state.startswith('waiting: '):
                 state = wait_reason(state)
             yield from self.wrapped(state, w)
+            if r.get('queue_observation'):
+                yield from self.wrapped(r['queue_observation'], w)
             if r.get('totals'):
                 yield self.pair('Turn '+clock(r['seconds']), 'Wait '+clock(wait_total(r['totals'])), w, 'bold')
             if r.get('source'):

@@ -567,13 +567,17 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, pro
         return
     # Only a native parent edge establishes worker contribution. A common
     # checkout, provider or matching session title is insufficient.
-    participants = {sid: ('Lead', '', live)}
+    # A worker can still be in an earlier turn when its parent follows up.
+    # Include intersecting work, clipping wall time at both parent boundaries.
+    participants = {sid: ('Lead', '', live, start)}
+    earliest = start
     if 'parent_id' in columns:
         for child, task, busy, stopped in db.execute(f"""
                 SELECT id,{title},time_busy,time_idle FROM session_v2
-                WHERE parent_id=? AND (time_busy>=? OR time_idle>=?)""", (sid, start, start)):
+                WHERE parent_id=? AND (time_busy>coalesce(time_idle,0) OR time_idle>=?)""", (sid, start)):
+            earliest = min(earliest, busy or start)
             participants[child] = ('Worker', inference['native_title'](db, child, task),
-                                   live and (busy or 0) > (stopped or 0))
+                                   (busy or 0) > (stopped or 0), busy or start)
     slots = ','.join('?' for _ in participants)
     spans, events, outputs = [], [], []
     ongoing, models, counts, waits, runs, shells = {}, {}, Counter(), Counter(), {}, Counter()
@@ -583,12 +587,15 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, pro
                json_extract(data,'$.model.id'),json_extract(data,'$.model.variant'),
                json_extract(data,'$.tokens.input'),json_extract(data,'$.tokens.output') FROM session_message
         WHERE session_id IN ({slots}) AND type='assistant' AND time_created BETWEEN ? AND ?
-        ORDER BY time_created,seq""", (*participants, start, end)):
-        role, task, running = participants[owner]
+        ORDER BY time_created,seq""", (*participants, earliest, end)):
+        role, task, busy, since = participants[owner]
+        running = busy and a >= since and not streamed and not done
+        if a < start and (owner == sid or (streamed or done or (end if running else 0)) <= start):
+            continue
         key = (owner, clean(provider), clean(model), clean(variant))
         group = models.setdefault(key, dict(name=model_label(*key[1:]), role=role, task=task, owner=owner,
                                             replies=0, input=0, output=0, intervals=[]))
-        complete = done and a <= done <= end
+        complete = done and start <= a <= done <= end
         outputs.append(output if complete else None)
         if complete:
             group['replies'] += 1
@@ -598,16 +605,18 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, pro
             span = (a, streamed or done or end, 'Inference')
             spans.append(span)
             group['intervals'].append(span)
-        if running and not streamed and not done:
+        if running and live:
             op = 'Generating reply' if first else 'Waiting for first token · reply'
-            ongoing['Inference'] = ('inference', f"{op} #{group['replies']+1}", first or a, group['name'], owner)
+            if a >= start:
+                op += f" #{group['replies']+1}"
+            ongoing['Inference'] = ('inference', op, max(first or a, start), group['name'], owner)
     for group in models.values():
         intervals = group.pop('intervals')
         group['ms'] = partition(start, end, intervals).get('Inference')
     operation = inference['activity_query'](db)
     db.create_function('runner_wait', 3, runner_wait)
     db.create_function('shell_category', 1, shell_category)
-    last_tool = {}
+    last_tool, queues = {}, {}
     for owner, a, b, name, status, action, watched, worker, shell in db.execute(f"""
         SELECT session_id,json_extract(data,'$.time.ran'),json_extract(data,'$.time.completed'),
                json_extract(data,'$.name'),json_extract(data,'$.state.status'),{operation},
@@ -619,9 +628,14 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, pro
                CASE WHEN json_extract(data,'$.name')='shell'
                     THEN shell_category(substr(json_extract(data,'$.state.input.command'),1,64)) END
         FROM session_part WHERE session_id IN ({slots}) AND type='tool' AND time_created BETWEEN ? AND ?
-        ORDER BY time_created DESC""", (*participants, start, end)):
-        if not a or a < start or a > end:
+        ORDER BY time_created DESC""", (*participants, earliest, end)):
+        if not a or a > end:
             continue
+        running = participants[owner][2] and a >= participants[owner][3] and status == 'running' and not b
+        if a < start:
+            if owner == sid or (b or (end if running else 0)) <= start:
+                continue
+            a = start
         counts[clean(name)] += 1
         if shell:
             shells[shell] += 1
@@ -640,7 +654,6 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, pro
                 if job.get('state'):
                     runs[watched] = dict(job, label=reason)
             action = ('Waited for ' if b else 'Waiting for ') + reason
-        running = participants[owner][2] and status == 'running' and not b
         if b or running:
             spans.append((a, b or end, label, reason))
             if queued:
@@ -648,14 +661,13 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, pro
                 if job.get('weight'):
                     capacity += f" · {job['weight']} slots"
                 spans.append((max(a, queued[0]), min(b or end, queued[1]), 'Resources', capacity))
-                if queued[2] and max(a, queued[0]) < end <= queued[1]:
-                    label, reason = 'Resources', capacity
-                    a = max(a, queued[0])
-        if running:
+                if running and queued[2] and 0 <= end-queued[1] <= 45000 and max(a, queued[0]) < queued[1]:
+                    queues[reason] = (queued[1], job['host'])
+        if running and live:
             state = (action or 'working') if label == 'Tools' else 'waiting: ' + label.lower()
             op = ('Waiting for '+reason if reason else action or 'Running '+clean(name))
             ongoing.setdefault(label, (state, op, a, participants[owner][1], owner))
-        if action and (running or b and a <= b <= end):
+        if action and (running and live or b and a <= b <= end):
             events.append(((b or a)/1000, action))
             if b and b <= end and b > last_tool.get(owner, (0,))[0]:
                 last_tool[owner] = (b, action)
@@ -667,8 +679,15 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, pro
     if kind in ('Human', 'Resources', 'Dependencies'):
         # A command running for ten minutes may only have blocked the session
         # since the most recent parallel tool or inference finished.
-        higher = priorities[:priorities.index(kind)]
+        # A sampled queue is a subdivision of the same foreground operation.
+        # Its heartbeat must not reset the job's uninterrupted blocking timer.
+        higher = ('Inference', 'Tools') if kind == 'Human' else ('Inference', 'Tools', 'Human')
         since = max([since] + [b for a, b, label, *_ in spans if label in higher and since < b <= end])
+        observation = queues.get(action.removeprefix('Waiting for '))
+        if observation and since < observation[0]:
+            observed, host = observation
+            phase = 'waiting: resources'
+            turn['queue_observation'] = 'Queued on '+host+' at '+time.strftime('%H:%M:%S', time.localtime(observed/1000))
     if kind == 'Inference':
         turn['inference_owner'] = owner
         if participants[owner][1]:
@@ -708,8 +727,7 @@ def session_title(s):
     if not isinstance(prompts, list) or s.get('agent') == 'aider' or title == 'New session':
         return 'Untitled session'
     for prompt in prompts:
-        text = clean(prompt.get('text') if isinstance(prompt, dict) else prompt)
-        if text and (text.startswith(title) or title.startswith(text)):
+        if inference['prompt_copy'](title, prompt.get('text') if isinstance(prompt, dict) else prompt):
             return 'Untitled session'
     return title or 'Untitled session'
 

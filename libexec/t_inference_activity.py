@@ -155,14 +155,10 @@ def clean(text):
 
 
 def prompt_copy(title, prompt):
-    """Reject prompt fallbacks. A distinct native title can match a sentence heading."""
+    """A prompt prefix is still private, including text before punctuation."""
     text = clean(prompt)
-    if not title or not text:
-        return False
-    if title.startswith(text):
-        return True
     prefix = title.rstrip('…').rstrip()
-    return text.startswith(prefix) and (len(title) >= 80 or not text[len(prefix):].startswith(('. ', ': ')))
+    return bool(text and prefix and (text.startswith(prefix) or title.startswith(text)))
 
 
 def native_title(db, sid, name, prompts=()):
@@ -246,6 +242,8 @@ def tool_activity(name, status, code, command, path):
         'wait_for_capacity': ('watch', 'capacity'),
         'subagent': ('delegate', 'a worker'),
     }.get(name)
+    if status == 'pending':
+        return 'Pending '+clean(name)+(' · '+op[1] if op else '')
     failed = status in ('error', 'failed') or isinstance(code, int) and code != 0
     if not op:
         return 'Command failed' if failed and name == 'shell' else None
@@ -261,7 +259,7 @@ def tool_activity(name, status, code, command, path):
         return f'{current} {target} · cancelled'
     if failed:
         return f'{current} {target} · failed'
-    if status in ('running', 'pending', 'completed'):
+    if status in ('running', 'completed'):
         return (past if status == 'completed' else current) + ' ' + target
 
 
@@ -322,6 +320,7 @@ def tasks(path, providers, now):
                 FROM session_message WHERE """ + where + ' ORDER BY seq DESC LIMIT 2', params).fetchall()
             tools = db.execute(f"""SELECT json_extract(p.data,'$.name') AS name,
                 json_extract(p.data,'$.state.status') AS status,
+                json_extract(p.data,'$.time.ran') AS ran,
                 coalesce(json_extract(p.data,'$.time.completed'), json_extract(p.data,'$.time.ran'),
                          p.time_updated) AS stamp, {operation} AS activity, count(*) OVER () AS total
                 FROM session_part p JOIN session_message m ON p.message_id=m.id
@@ -340,7 +339,9 @@ def tasks(path, providers, now):
             if active:
                 phase = 'waiting'
                 if current_tool:
-                    phase, phase_start = 'tool: ' + clean(current_tool['name']), current_tool['stamp']
+                    pending = current_tool['status'] == 'pending'
+                    phase = 'tool: ' + ('pending ' if pending else '') + clean(current_tool['name'])
+                    phase_start = None if pending else current_tool['ran']
                 elif step and step['time_created'] >= busy and not step['done'] and not step['streamed']:
                     phase = 'generating' if step['first'] else 'awaiting first token'
                     phase_start = step['first'] or step['time_created']
@@ -387,7 +388,7 @@ def tasks(path, providers, now):
                        session=clean(sid), parent_session=clean(row['parent']) or None,
                        updated=(observed if active else ended) / 1000, active=active, phase=phase,
                        elapsed=max(0, int((now if active else ended / 1000) - busy / 1000)),
-                       phase_seconds=max(0, int(now - phase_start / 1000)) if active else None,
+                       phase_seconds=max(0, int(now - phase_start / 1000)) if active and phase_start else None,
                        events=events[:12], last_operation=last_operation,
                        operation=(current_tool['activity'] or 'Running '+clean(current_tool['name']))
                        if active and current_tool else None,

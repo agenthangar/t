@@ -2116,7 +2116,8 @@ summaries appear as, for example, **73 + 115 passed**. Test selections can
 produce multiple cases. Job status comes from the receipt, even if an earlier
 batch passed. Counts are omitted for missing, truncated or oversized logs.
 A checkout name alone does not identify a session. A session title requires
-a matching run ID in that session's runner submission result.
+a matching run ID in that session's runner submission result. Titles copied
+from the beginning of a prompt are suppressed across all three views.
 **Updated** is the receipt timestamp. **Finished** requires a recorded
 completion time. After 45 seconds without an update, an outstanding job
 shows its last reported state and age until the job's time budget expires.
@@ -2128,8 +2129,10 @@ can run concurrently, so their times need not add up to the turn's inference
 time. **Tools** breaks down calls by type. **Waits** names the runner job,
 PR checks, worker result, capacity or user input that blocked work. A direct
 foreground runner start or watch can block the session. A matching queue
-observation identifies the part spent waiting for capacity. The watch retains
-that interval when the job starts. Concurrent waits share one interval, and
+observation identifies the part spent waiting for capacity. **Queued on** shows
+the time of that observation. The action timer covers the uninterrupted wait
+for the job, including time between queue updates. The watch retains measured
+queue intervals when the job starts. Concurrent waits share one interval, and
 time with active inference or other tools is excluded. Background observers
 do not count as waits. Gaps without timing evidence stay unattributed. Other clients
 show discovery state when timing is unavailable. Untitled sessions use a

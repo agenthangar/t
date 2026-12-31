@@ -51,6 +51,8 @@ def test_session_watch_never_uses_prompt_as_title(t_mod, capsys, monkeypatch, tm
     assert 'Untitled session' in screen(view) and 'PRIVATE' not in str(rows)
     assert dashboard['run'](None, args, api) == 0
     assert 'PRIVATE' not in capsys.readouterr().out
+    item['title'] = 'PRIVATE diagnostic…'
+    assert watch['session_title'](item) == 'Untitled session'
     item['title'] = 'Review pipeline'
     assert watch['session_title'](item) == 'Review pipeline'
 
@@ -174,6 +176,38 @@ def test_turn_bounds_worker_evidence_and_keeps_distinct_siblings(t_mod):
         assert refreshed.index('Worker #2') < refreshed.index('ses_two') < refreshed.index('Worker #1')
 
 
+@pytest.mark.parametrize('reply_start', [7000, 11000])
+def test_worker_already_busy_when_followup_starts(reply_start):
+    with sqlite3.connect(':memory:') as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,time_busy,time_idle,parent_id,title);
+            INSERT INTO session_v2 VALUES('s','/work',10000,9000,NULL,'PRIVATE account 444');
+            INSERT INTO session_v2 VALUES('child','/work',5000,NULL,'s','PRIVATE worker');
+            CREATE TABLE session_message(session_id,type,time_created,seq,data);
+            INSERT INTO session_message VALUES('child','user',5000,0,'{"text":"PRIVATE worker. Do this task."}');
+            INSERT INTO session_message VALUES('child','assistant',5100,1,'{"time":{"completed":5500},"tokens":{"output":111}}');
+            CREATE TABLE session_part(session_id,type,time_created,data);
+            INSERT INTO session_part VALUES('s','tool',10000,'{"name":"wait_task","state":{"status":"running"},"time":{"ran":10000}}');
+        """)
+        reply = dict(model=dict(id='nano-128k', providerID='studio'), time=dict(firstToken=reply_start+500))
+        db.execute("INSERT INTO session_message VALUES('child','assistant',?,2,?)", (reply_start, json.dumps(reply)))
+        turn = {}
+        phase, _, totals, *_ = watch['timing'](
+            db, 's', '/work', 20, turn=turn, prompts=['PRIVATE account 444: please review this transaction'])
+        assert 'PRIVATE' not in str(turn) and '111' not in str(turn['contributors'])
+        assert phase == 'inference' and turn['inference_owner'] == 'child'
+        assert totals['Inference'] == 20000-max(reply_start, 10000)
+        assert totals['Dependencies'] == max(reply_start-10000, 0)
+        db.execute("UPDATE session_message SET data=json_set(data,'$.time.completed',20000) WHERE seq=2")
+        db.execute("UPDATE session_v2 SET time_idle=20000 WHERE id='child'")
+        assert watch['timing'](db, 's', '/work', 20)[2] == totals
+        db.execute("DELETE FROM session_message WHERE seq=2")
+        db.execute("UPDATE session_v2 SET time_idle=NULL WHERE id='child'")
+        db.execute("""INSERT INTO session_part VALUES('child','tool',8500,
+                    '{"name":"read","state":{"status":"running","input":{"path":"start.py"}},"time":{"ran":8500}}')""")
+        assert watch['timing'](db, 's', '/work', 20)[2] == {'Tools': 10000}
+
+
 def test_metal_measurement_distinguishes_sleep_host_and_zero(t_mod):
     device = dict(kind='device', name='MTL0', model=49*2**30, context=2**30, compute=2**29)
     memory = dict(status='measured', effective=dict(devices=[device, dict(device, kind='host', name='Host')]))
@@ -254,10 +288,12 @@ def test_busy_model_explains_request_evidence_without_lending_usage(t_mod):
     text = render()
     assert 'Generating response #9 for 00:18' in text and 'Last tool · Read queue.py' in text
     assert 'Inferred match' in text and 'Turn 00:32' in text
-    host['connection'] = 'SSH status only'
+    host['connection'] = 'Studio online via SSH · OpenCode connection failed'
     render()
     for size in [(44, 20), (32, 12), (120, 12)]:
-        assert 'Inferred' in screen(v, *size)
+        text = screen(v, *size)
+        assert 'Inferred' in text and 'SSH' in text and 'failed' in text
+        assert '00:18' in next(line for line in text.splitlines() if 'Generating' in line)
     v.key('enter', 37)
     assert 'ownership is inferred' in screen(v, 97, 37)
 
@@ -301,7 +337,7 @@ def test_receipt_summary_requires_submission_proof_and_complete_log(t_mod, tmp_p
         add('s', command, 'Run: '+key+'\nStatus: failed\nPRIVATE')
         evidence = watch['job_evidence'](runner, receipt, {})
         assert evidence == ('Recover a worktree', '1 failed, 18 passed')
-        db.execute("""INSERT INTO session_message VALUES('s','user',1,'{"text":"Recover a worktree"}')""")
+        db.execute("""INSERT INTO session_message VALUES('s','user',1,'{"text":"Recover a worktree: after a restart"}')""")
         db.commit()
         assert not watch['run_title'](job)
         db.execute('DELETE FROM session_message')
@@ -411,6 +447,18 @@ def test_current_capacity_wait_agrees_with_exclusive_time(t_mod):
         view.update([item], time.time())
         assert 'Waiting for runner capacity' in screen(view, 32, 12)
         assert totals == {'Resources': 60000}
+        for stamp in (61, 71):
+            target.update(observed_at=stamp, scheduler=dict(wait_seconds=stamp-1))
+            turn = {}
+            phase, _, totals, *_ = watch['timing'](db, 's', '/work', stamp+.25, runner, history, turn=turn)
+            assert phase == 'waiting: resources' and turn['action_seconds'] == stamp-.75
+            assert totals == {'Resources': (stamp-1)*1000, 'Dependencies': 250}
+            assert '11111111' in turn['action'] and 'Queued' in turn['queue_observation']
+            item.update(turn, seconds=stamp-.75, totals=totals)
+            text = screen(view, 32, 12)
+            assert 'Queued on Studio' in text
+            assert dashboard['clock'](stamp-.75) in next(line for line in text.splitlines() if '11111111' in line)
+        target.update(observed_at=61, scheduler=dict(wait_seconds=60))
         db.execute("""INSERT INTO session_message VALUES('s','assistant',1000,1,'{"time":{"completed":80000}}')""")
         turn = {}
         phase, _, totals, *_ = watch['timing'](db, 's', '/work', 91, runner, history, turn=turn)
@@ -783,6 +831,12 @@ def test_background_activity_filters_provider_and_private_content(tmp_path):
     assert task['active'] and task['phase'] == 'generating' and task['phase_seconds'] == 5
     assert task['responses'] == task['tools'] == 1 and task['last_context'] == 200
     assert task['last_tokens_per_second'] == 20 and 'PRIVATE' not in str(task)
+    with sqlite3.connect(path) as db:
+        pending = dict(name='read', state=dict(status='pending', input=dict(path='/work/check.py')))
+        db.execute("INSERT INTO session_part VALUES (2,'s','tool',4000,4000,?)", (json.dumps(pending),))
+    task, = activity['tasks'](path, ['device'], 20)
+    assert 'Pending' in task['operation'] and 'check.py' in task['operation'] and task['phase_seconds'] is None
+    assert 'Reading check.py' not in str(task)
     with sqlite3.connect(path) as db:
         db.execute("UPDATE session_v2 SET title='PRIVATE prompt',time_idle=9000")
         db.execute("""INSERT INTO session_message VALUES (5,'s','user',0,0,'{"text":"PRIVATE prompt"}')""")
