@@ -83,6 +83,8 @@ def changes(w, document, roots):
 def install(w, *, roots=None, confirm=None):
     document, before = w['load']()
     proposed = w['_ensure_claude_catalogue'](migrate_defaults(document), document if before else None)
+    # The installer owns workflow.json, not the device-local runner overlay.
+    proposed.pop('runner_routes', None)
     updates = changes(w, proposed, repositories(proposed) if roots is None else roots)
     config = w['config_path']()
     if before is None or w['decode'](before[0]) != proposed:
