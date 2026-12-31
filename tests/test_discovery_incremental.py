@@ -290,11 +290,18 @@ def test_worktree_uses_exact_indexed_receipts_and_untitled_closes_with_v10_colle
     cwd = app.cfg.repos['repo']
     path = history.MANAGED['path_for']('opencode', SID)
     native = archive('opencode', cwd)
-    native['native']['messages'].append(dict(type='assistant', content=[dict(type='tool', name='shell', state=dict(
-        status='completed', metadata=dict(exit=0), input=dict(command='gh pr create'),
-        content=[dict(type='text', text='https://github.com/org/repo/pull/25')]))]))
+    native['native']['messages'].append(dict(type='assistant', content=[
+        dict(type='tool', name='shell', state=dict(status='completed', metadata=dict(exit=0),
+             input=dict(command=command), content=[dict(type='text', text=output)]))
+        for command, output in [('gh pr create', 'https://github.com/org/repo/pull/25'),
+                                ('gh pr merge 26 --auto', '(no output, exit code 0)')]]))
     history.MANAGED['write'](path, json.dumps(native))
     scan = store.scan(path, 'opencode', metadata_only=True)
+    # A v10 background refresh writes both of its old scan keys. It cannot
+    # interpret shell receipts, even when the underlying file is unchanged.
+    for suffix in ('', '#resume'):
+        memory.handle('artifact', dict(key=f'{store.directory}:scan:{path}{suffix}',
+                                       value=dict(record=dict(scan, _scan=dict(parser=10), prs=[], pr_numbers=[]))))
     assoc = dict(workspace=cwd, host='local', evidence='close', observed=1800)
     row = dict(agent='opencode', repo='org/repo', sid=SID, title=scan['title'], associations=[assoc],
                sources=[dict(path=str(path), host='local')])
@@ -313,7 +320,7 @@ def test_worktree_uses_exact_indexed_receipts_and_untitled_closes_with_v10_colle
     monkeypatch.setattr(history, 'transcript', lambda *a, **kw: pytest.fail('picker scanned a transcript'))
     view = adapter.discover(app.cfg, local=True, fields=['resume'])
     assert adapter.last_closed_candidate(view, ['repo']).split('\t')[3] == 'untitled'
-    assert list(adapter.candidates(view, ['repo']))[0].split('\t')[13] == 'org/repo#25:UNKNOWN'
+    assert list(adapter.candidates(view, ['repo']))[0].split('\t')[13] == 'org/repo#25:UNKNOWN org/repo#26:UNKNOWN'
     history.MANAGED['write'](path, json.dumps(archive('opencode', cwd)))
     view = adapter.discover(app.cfg, local=True, fields=['resume', 'catalog'])
     assert list(adapter.candidates(view, ['repo']))[0] == old

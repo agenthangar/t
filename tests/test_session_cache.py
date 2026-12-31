@@ -220,6 +220,55 @@ def test_mcp_cache_pages_large_history_and_limits_live_discovery(cache, engine, 
             thread.join()
 
 
+def test_session_tools_follow_report_across_slot_recovery(engine, monkeypatch, t_mod):
+    memory, _, jobs, _ = engine
+    adapter = load_script(REPO_ROOT / 'libexec/t_session_discovery.py', 'session_work_cache')
+    cfg = SimpleNamespace(hosts={'mini': 'mini'}, repos={'api': '/repo'},
+                          repo_of_dir=lambda cwd: ('api', cwd.rsplit('/', 1)[-1]))
+    monkeypatch.delenv('T_DISCOVERY_COLLECTOR', raising=False)
+    monkeypatch.delenv('T_SESSION_SOURCE', raising=False)
+    monkeypatch.setattr(adapter, 'request', memory.handle)
+    monkeypatch.setattr(t_mod, '_session_discovery', lambda: vars(adapter))
+    monkeypatch.setattr(t_mod, '_dev_url', lambda *a: None)
+    monkeypatch.setattr(t_mod, '_git_brief', lambda *a: None)
+    monkeypatch.setattr(t_mod, '_watchers', lambda: dict(records=lambda *a, **kw: []))
+    sid = 'ab123456'
+    live = dict(slot='api-2', cwd='/repo/2', state='attached', context='active')
+    row = dict(live, sid=sid, agent='opencode', activity_epoch=10000, title='Review',
+               repo='api', branch='dev/api-2', worktree_exists=False, plan=None, live=True)
+    ctx = dict(recs=[dict(sid=sid, cwd='/repo/1', _cached_row=row, n_prompts=1,
+                          prompts=[dict(text='Review the picker', ts=10000)])],
+               live={sid: live}, idle=[], now=10000, cache_root=None)
+    def collect(spec):
+        local = spec['target'] == 'local'
+        owner = sid if local else 'remote'
+        report = dict(repo='org/api', agent='opencode', sid=owner,
+                      associations=[dict(host='local', slot='1', workspace='/repo/1')],
+                      work_report=dict(state='unfinished' if local else 'complete', at=2))
+        # Same id under another agent and another conversation in the current
+        # slot must not displace the verified owner. PR text is unrelated.
+        other = dict(report, work_report=dict(state='complete' if local else 'unfinished', at=3))
+        catalog = dict(repositories=[dict(alias='api', repo='org/api')],
+                       conversations=[report, dict(other, agent='codex'), dict(other, sid='replacement')])
+        summary = 'Review' if local else 'Review · #52 merged, still in progress'
+        return dict(rows=f'{owner}\t/repo/2\tapi-2\tattached\tactive\t{summary}\topencode\n',
+                    mcp=ctx, catalog=catalog, resume=[])
+    memory.collect = collect
+    adapter.discover(cfg, fields=['rows'])
+    while jobs:
+        drain(jobs)
+    def call(name, **args):
+        return t_mod._mcp_call(cfg, {}, name, args)
+    listed = call('list_sessions', all_hosts=True)
+    for result in (listed['sessions'][0], call('list_sessions')['sessions'][0],
+                   call('find_sessions', query='picker', days=0)['results'][0],
+                   call('session_detail', session=sid, plan_lines=0)):
+        assert result['slot'] == 'api-2'
+        assert result['work_status'] == 'unfinished' and result['in_progress'] is True
+    remote, = listed['remote']
+    assert remote['work_status'] == 'complete' and remote['in_progress'] is False
+
+
 @pytest.mark.parametrize('operation', ['discover', 'hydrate'])
 @pytest.mark.parametrize('projection', ['list', 'resume'])
 def test_live_projection_bounds_service_responses_and_keeps_list_display(cache, engine, monkeypatch,

@@ -14361,6 +14361,7 @@ def _session_row(cfg, rec, live_by_sid, now, cache_root=None, this_sid=None,
     """Session display from shared cached metadata and native origin evidence."""
     if rec.get('_cached_row') is not None:
         row = dict(rec['_cached_row'])
+        row.update(_session_work(row.get('work_status')))
         row['this_session'] = bool(this_sid and rec.get('sid') == this_sid)
         row['ago'] = _ago(row.get('activity_epoch', 0), now)
         return row
@@ -14390,6 +14391,7 @@ def _session_row(cfg, rec, live_by_sid, now, cache_root=None, this_sid=None,
         origin = None
     return {
         "sid": sid, "short": sid[:8], "title": _rec_title(rec), "agent": rec.get("agent", "claude"),
+        **_session_work(rec.get('work_status')),
         **({"model": rec["model"]} if rec.get("model") else {}),
         "repo": alias, "slot": live["slot"] if live else key,
         "cwd": cwd, "worktree": worktree,
@@ -14409,6 +14411,13 @@ def _session_row(cfg, rec, live_by_sid, now, cache_root=None, this_sid=None,
         "this_session": bool(this_sid and sid == this_sid),
         **({'index_retained': True} if rec.get('index_retained') else {}),
     }
+
+
+def _session_work(state):
+    """Keep an unreported conversation distinct from a verified completion."""
+    if state not in ('unfinished', 'complete'):
+        return dict(work_status='unknown', in_progress=None)
+    return dict(work_status=state, in_progress=state == 'unfinished')
 
 
 # ── liveness ──
@@ -14762,8 +14771,8 @@ _MCP_TOOLS = [
     {"name": "list_sessions",
      "description": (
          "Cached live agent sessions (hourly expiry): tmux dev slots (<repo>-<n>) and foreground "
-         "claudes, with title, branch, PR + state, dev-server URL, and "
-         "the last prompts. Use it for 'what is running', 'what is slot 17 doing', or to "
+         "claudes, with title, branch, PR + state, dev-server URL, work_status "
+         "(unfinished, complete or unknown) and the last prompts. Use it for 'what is running', 'what is slot 17 doing', or to "
          "map a slot to its worktree/branch. all_hosts includes cached remote hosts. "
          "Cold or expired data refreshes in the background; inspect freshness and retry for updated results."),
      "inputSchema": {"type": "object", "properties": {
@@ -14864,20 +14873,19 @@ def _tool_list(cfg, ctx, args):
     out = {"count": len(rows), "sessions": rows}
     if args.get("all_hosts"):
         remote = []
+        reports = {}
         if os.environ.get('T_DISCOVERY_COLLECTOR') == '1':
             remote_text = zsh_capture("_dev_rows_all", stdin=subprocess.DEVNULL)
         else:
             cache = _session_discovery()
-            view = cache['discover'](cfg, fields=['rows'], row_projection='list')
+            view = cache['discover'](cfg, fields=['rows', 'work_reports'], row_projection='list')
             remote_text = cache['rows'](view)
+            reports = {(host['host'], slot, agent, sid): state for host in view.get('hosts', [])
+                       for slot, agent, sid, state in (host.get('value') or {}).get('work_reports', [])}
             out['freshness'] = cache['freshness'](view)
         display_rows = _parse_rows(remote_text, host_prefixed=True)
-        local_by_key = {(row.get('slot'), row.get('sid') or '-'): row for row in rows}
         for r in display_rows:
             if r["host"] == "local":
-                local_row = local_by_key.get((r['slot'], r['sid']))
-                if local_row is not None:
-                    local_row['in_progress'] = bool(re.search(r'#\d+ merged, still in progress', r['summary']))
                 continue
             alias, _ = cfg.repo_of_dir(r["cwd"]) if r["cwd"] else (None, None)
             tag = re.search(r' · #([1-9]\d*)(?: (open|closed|merged|draft|conflict|\?)(?:, still in progress)?)?$', r['summary'])
@@ -14886,7 +14894,8 @@ def _tool_list(cfg, ctx, args):
                            "state": r["state"], "context": r["context"],
                            "title": r["summary"],
                            "agent": r.get("agent"),
-                           "in_progress": bool(re.search(r'#\d+ merged, still in progress', r["summary"])),
+                           **(_session_work(reports.get((r['host'], r['slot'], r['agent'], r['sid'])))
+                              if r['sid'] != '-' else {'in_progress': False}),
                            "pr": {"number": int(tag[1]), "state": tag[2] or "unknown"} if tag else None})
         out["remote"] = remote
         out["hosts"] = sorted(cfg.hosts)

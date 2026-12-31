@@ -40,9 +40,11 @@ is done. Never infer completion from exit, inactivity or conversation text.
 Keep `test_slot_work_reporting` in required PR smoke for every agent in
 `bin/t`’s `AGENTS`. Exercise fresh and resumed instruction delivery, real
 isolated tmux ownership, rejection of stale reports, saved state and Ctrl-P
-in the shared open/resume picker. A mocked owner alone is insufficient. Add an
-exact smoke case and update the agent parity matrix and guide with any new slot
-agent. Preserve unknown work when verified evidence is absent.
+in the shared open/resume picker. Check the actual work glyphs and follow
+the same OpenCode conversation into a different slot on recovery. A mocked
+owner alone is insufficient. Add an exact smoke case and update the agent
+parity matrix and guide with any new slot agent. Preserve unknown work when
+verified evidence is absent.
 
 Prioritize simple UI flows with the fewest useful screens and actions. Keep the
 information needed for one task together; do not add a submenu merely to separate

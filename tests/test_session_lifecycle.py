@@ -821,6 +821,7 @@ def test_slot_work_reporting(lifecycle, agent, monkeypatch, t_mod):
     managed = agent in history['MANAGED']['AGENTS']
     if managed:
         _managed_client(base, agent)
+        path = history['MANAGED']['path_for'](agent, SID)
     elif agent == 'claude':
         path = Path(env['CLAUDE_CONFIG_DIR']) / 'projects' / re.sub('[^A-Za-z0-9]', '-', str(cwd)) / (SID + '.jsonl')
         path.parent.mkdir(parents=True)
@@ -847,7 +848,7 @@ def test_slot_work_reporting(lifecycle, agent, monkeypatch, t_mod):
         log = base / 'agents.log'
         log.unlink(missing_ok=True)
         report.unlink(missing_ok=True)
-        pane, pid, socket = tmux('new-session', '-d', '-s', 'dev-repo-1', '-c', str(cwd),
+        pane, pid, socket = tmux('new-session', '-d', '-s', 'dev-' + slot, '-c', str(cwd),
                                  '-e', 'DEV_AGENT=' + agent, '-e', 'CLAUDE_RESUME_ID=' + SID,
                                  '-P', '-F', '#{pane_id} #{pane_pid} #{socket_path}', *argv).split(' ', 2)
         _until(lambda: log.exists() and log.stat().st_size)
@@ -871,15 +872,23 @@ def test_slot_work_reporting(lifecycle, agent, monkeypatch, t_mod):
         return {words[-1]: words for cmd in re.findall(r'`([^`]+)`', text.split('Session work status:')[-1])
                 if 't_session_appearance.py' in cmd and (words := shlex.split(cmd))}
 
-    def status(expected):
+    def status(expected, *, live=False):
         store = history['Store']()
         try:
             rows = store.records()
         finally:
             store.close()
         row = next(r for r in rows if r['agent'] == agent and r['sid'] == SID)
+        assert history['resumable_record'](row)
         raw = history['resume_candidate'](row, 'repo', row['associations'][0], 'local')
-        view = dict(hosts=[dict(host='local', value=dict(resume=[raw], catalog=dict(conversations=[row])))])
+        # After recovery the original saved association can still be the only
+        # indexed one. The picker must follow the actual owner, not the old slot.
+        owners = ''
+        if live:
+            owner = tmux('display-message', '-p', '-t', 'dev-' + slot, '#{session_name} #{pane_current_path}')
+            assert owner == f'dev-{slot} {cwd}'
+            owners = f'{SID}\t{cwd}\t{slot}\tdetached\tactive\tReview\t{agent}\tmodel\t-\n'
+        view = dict(hosts=[dict(host='local', value=dict(rows=owners, resume=[raw], catalog=dict(conversations=[row])))])
         candidate, = discovery['candidates'](view, ['repo'])
         assert candidate.split('\t')[14] == expected
         snapshot = base / 'picker'
@@ -888,18 +897,26 @@ def test_slot_work_reporting(lifecycle, agent, monkeypatch, t_mod):
             picker.delenv('T_DISCOVERY_COLLECTOR', raising=False)
             t_mod._resume_picker_stage(snapshot, discovery, view, ['repo'], None, ['repo'])
         filters.render(snapshot, 'resume', 'current', 120)
-        fields = (snapshot / 'current').read_text().rstrip('\n').split('\t')
+        line, = (snapshot / 'current').read_text().splitlines()
+        fields = line.split('\t')
         assert fields[2] == SID and fields[15] == expected, fields
-        assert fields[-1][4] == {'complete': ' ', 'unfinished': '↻', 'unknown': '?'}[expected], fields
+        assert fields[-1][4] == {'complete': '✓', 'unfinished': '↻', 'unknown': '?'}[expected], fields
+        if live:
+            assert (fields[1], fields[3], fields[6], fields[-1][0]) == (slot.split('-')[1], str(cwd), 'here', '○')
+            if agent == 'opencode':
+                assert 'org/repo#25:' in fields[14] and '↶' not in fields[-1][:8]
         filters.render(snapshot, 'resume', 'wip', 120)
         assert (SID in (snapshot / 'current').read_text()) == (expected == 'unfinished')
         filters.render(snapshot, 'resume', 'wip', 120)
         return row.get('work_report', {}).get('at', 0)
 
+    slot = 'repo-1'
     commands = launch('new')
     store = history['Store']()
     try:
         store.merge(dict(repo='org/repo', agent=agent, sid=SID, title='Review the sample', updated=time.time(),
+                         sources=[dict(path=str(path), host='local')],
+                         prs=[dict(repo='org/repo', number=25)] if agent == 'opencode' else [],
                          associations=[dict(workspace=str(cwd), host='local', slot='1')]))
     finally:
         store.close()
@@ -921,12 +938,18 @@ def test_slot_work_reporting(lifecycle, agent, monkeypatch, t_mod):
     tmux('kill-session', '-t', 'dev-repo-1')
     if managed:
         _until(lambda: not (base / f'state/t/agents/{agent}/{SID}.pending').exists())
+    if agent == 'opencode':
+        slot = 'repo-2'
+        destination = base / 'worktrees/repo' / slot
+        moved = _run(['git', 'worktree', 'add', '-b', 'dev/' + slot, str(destination)], env=env, cwd=cwd)
+        assert moved.returncode == 0, moved.stderr
+        cwd = destination
     resumed = launch('resume')
     assert _run(commands['resume'], env=env, cwd=cwd).returncode != 0
-    assert status('complete') == last
+    assert status('complete', live=True) == last
     result = _run(resumed['resume'], env=env, cwd=cwd)
     assert result.returncode == 0, result.stderr
-    status('unfinished')
+    status('unfinished', live=True)
 
 
 @pytest.mark.parametrize('agent', ('opencode', 'aider', 'ori'))

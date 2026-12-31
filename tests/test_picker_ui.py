@@ -1901,6 +1901,7 @@ def test_unified_picker_matches_approved_mockup(picker):
     assert 'Rotate signing keys' not in frame and 'Trace slow requests' not in frame, frame
     assert re.search(r'STATUS +PRS +REPO +SLOT +AGENT +HOST +LAST TURN ↓ +TITLE', frame), frame
     assert '● attached  ○ unattached' in frame and '↻ in progress' in frame, frame
+    assert '✓ complete' in frame and '? work unknown' in frame and '↗ preview' in frame, frame
     assert 'Past' not in frame and 'no PR' not in frame, frame
     lines = frame.splitlines()
     heading = next(line for line in lines if 'STATUS' in line)
@@ -1910,6 +1911,7 @@ def test_unified_picker_matches_approved_mockup(picker):
     assert '?' in next(line for line in lines if 'Restore keyboard navigation' in line), frame
     assert '?' not in next(line for line in lines if 'Polish empty states' in line), frame
     assert '↶' in next(line for line in lines if 'Polish empty states' in line), frame
+    assert next(line for line in lines if 'Polish empty states' in line)[heading.index('STATUS') + 4] == '✓'
     assert {line.index(title) for title in ('Fix token refresh', 'Restore keyboard navigation', 'Polish empty states')
             for line in lines if title in line} == {heading.index('TITLE')}, frame
     styled = keys.styled()

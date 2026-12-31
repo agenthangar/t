@@ -134,15 +134,17 @@ def _include_indexed_sessions(cfg, value, catalog, options):
     aliases = {r['repo']: r['alias'] for r in catalog.get('repositories', [])}
     lines = value.get('resume', [])
     positions = {(f[10], f[8], f[3]): i for i, line in enumerate(lines) if len(f := line.split('\t')) >= 12}
-    scans = history['Store'].indexed_opencode_prs(**options)
+    scans = history['Store'].indexed_opencode_scans(**options)
     for record in catalog.get('conversations', []):
         key = record['repo'], record['agent'], record['sid']
         index = positions.get(key)
-        refs = [pr for source in record.get('sources', []) if record['agent'] == 'opencode'
-                and source['host'] == 'local' for pr in scans.get((record['sid'], source['path']), ())]
-        if refs:
-            prs = {(pr['repo'], pr['number']): pr for pr in (*refs, *record.get('prs', []))}
-            record = dict(record, prs=list(prs.values()))
+        scan = None
+        if record['agent'] == 'opencode':
+            for source in record.get('sources', []):
+                if source['host'] == 'local' and (scan := scans.get((record['sid'], source['path']))):
+                    break
+        if scan:
+            record = dict(record, prs=history['Store'].scan_prs(record['repo'], scan, record.get('prs', [])))
         elif index is not None or record.get('title'):
             continue
         history['validate'](record)
@@ -158,6 +160,32 @@ def _include_indexed_sessions(cfg, value, catalog, options):
             lines.append(line)
         else:
             lines[index] = line
+
+
+def _linked_work_metadata(cfg, view, payload, options, installed):
+    """Use the installed v10 broker's matching generation while previewing a worktree."""
+    if not view or not installed or not _old_resume_projection(installed):
+        return
+    for entry in view.get('hosts', []):
+        value = entry.get('value') or {}
+        history = entry['host'] == 'local' and 'resume' in value
+        tools = 'mcp' in value or ('work_reports' in payload['fields'] and entry['host'] != 'local' and value.get('rows'))
+        if not (history or tools):
+            continue
+        catalog = value.get('catalog')
+        if catalog is None:
+            specs = [spec for spec in payload['hosts'] if spec['host'] == entry['host']]
+            retained = _picker_cache_request('discover', dict(hosts=specs, fields=['catalog'], observe=True), **options)
+            if retained.get('instance') != view.get('instance'):
+                continue
+            generation = ('host', 'checked', 'refresh_revision', 'work_revision')
+            catalog = next(((h.get('value') or {}).get('catalog') for h in retained.get('hosts', [])
+                            if all(h.get(k) == entry.get(k) for k in generation)), None)
+        if catalog:
+            if history:
+                _include_indexed_sessions(cfg, value, catalog, options)
+            if tools:
+                _CACHE['project_work'](value, catalog)
 
 
 def _legacy_row_catalogs(view, specs, options):
@@ -297,8 +325,8 @@ def discover(cfg, *, local=False, host=None, fields=('rows', 'resume'), deadline
         payload['recheck'] = True
     if observe:
         payload['observe'] = True
-    installed = _CACHE['_canonical_source']() if 'resume' in fields or 'catalog' in fields else None
-    legacy = installed and not (installed / 'libexec/t_transcript_io.py').exists()
+    installed = _CACHE['_canonical_source']() if set(fields) & {'resume', 'catalog', 'mcp', 'work_reports'} else None
+    legacy = installed and ('resume' in fields or 'catalog' in fields) and not (installed / 'libexec/t_transcript_io.py').exists()
     if legacy and refresh and live_wait and payload.get('row_projection') == 'resume' and 'local' in targets:
         # Older agents give a live wait exclusively to tmux. Start the local
         # history refresh first, then let the combined request join it.
@@ -308,7 +336,9 @@ def discover(cfg, *, local=False, host=None, fields=('rows', 'resume'), deadline
         payload.pop('row_projection', None)
         payload['fields'] = [field for field in fields if field != 'rows']
     if local and list(fields) == ['mcp'] and list(targets) == ['local']:
-        return _mcp_snapshot(dict(payload, mcp_live=mcp_live), options)
+        view = _mcp_snapshot(dict(payload, mcp_live=mcp_live), options)
+        _linked_work_metadata(cfg, view, payload, options, installed)
+        return view
     view = _picker_cache_request('discover', payload, **options)
     if (row_projection == 'list' and view.get('unavailable') and
             view.get('message') == _TOO_LARGE):
@@ -336,19 +366,7 @@ def discover(cfg, *, local=False, host=None, fields=('rows', 'resume'), deadline
         for entry in view.get('hosts', []):
             if entry['host'] == 'local' and entry.get('value') is not None:
                 _include_retained_rollouts(cfg, entry['value'], fields)
-    if installed and 'resume' in fields and view and _old_resume_projection(installed):
-        for entry in view.get('hosts', []):
-            value = entry.get('value') or {}
-            if entry['host'] != 'local' or 'resume' not in value:
-                continue
-            catalog = value.get('catalog')
-            if catalog is None:
-                local = [spec for spec in payload['hosts'] if spec['target'] == 'local']
-                retained = _picker_cache_request('discover', dict(hosts=local, fields=['catalog'], observe=True), **options)
-                catalog = next(((h.get('value') or {}).get('catalog') for h in retained.get('hosts', [])
-                                if h.get('checked') == entry.get('checked')), None)
-            if catalog:
-                _include_indexed_sessions(cfg, value, catalog, options)
+    _linked_work_metadata(cfg, view, payload, options, installed)
     if payload.get('row_projection') == 'resume' and view:
         # Older running services ignore the optional projection.
         _CACHE['compact_owner_rows'](view.get('hosts', []))
@@ -1017,6 +1035,7 @@ def collect(spec, api):
             timings['history_seconds'] = round(time.monotonic() - stage, 4)
             stage = time.monotonic()
             phase = 'display metadata'
+            # Earlier projections cached empty candidate lists for untitled closes.
             cache_key = 'display-v7:' + _CACHE['_digest'](spec.get('context', {}))
             previous = request('artifact', {'key': cache_key}).get('value') or {}
             state = {}

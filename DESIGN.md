@@ -476,7 +476,10 @@ approximate the opacity by blending foreground and background colors. Keep a
 regular-weight Resume action. Right-align each row's action at the table edge
 and give the title its available space. Reserve space for Resume and the history
 count before shortening titles. Manual horizontal scrolling reveals the full
-title. Live rows show a work mark only for known activity.
+title. Live rows show a work mark only for a known report. Keep `✓` for a
+verified completion in the same cell as `↻`, even after a slot change.
+Ctrl-P includes running previews; keep `↗` in its own cell so it never
+overwrites the reported work state.
 Use the right overflow indicator only when that row has more content to pan to.
 Fix Status at 8 cells, Slot at 5, Agent at 6 and Last turn at 16.
 Fit Repo and Host to 5–16 cells based on the visible rows. Fit PRs to the current

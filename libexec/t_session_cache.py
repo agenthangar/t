@@ -878,6 +878,31 @@ def mcp_page(context, payload):
     return page
 
 
+def project_work(value, catalog):
+    """Join reports to the returned page or live owners, never by reusable slot."""
+    aliases = {r['repo']: r['alias'] for r in catalog.get('repositories', [])}
+    reports = {(aliases.get(r['repo'], r['repo']), r['agent'], r['sid']): r['work_report']['state']
+               for r in catalog.get('conversations', []) if r.get('work_report')}
+    if 'mcp' in value:
+        for rec in (value['mcp'] or {}).get('recs', []):
+            row = rec.get('_cached_row')
+            if row and row.get('agent') and row.get('sid') == rec.get('sid'):
+                key = row.get('repo'), row['agent'], rec.get('sid')
+                row['work_status'] = reports.get(key, 'unknown')
+    else:
+        # Only send work evidence for this host's returned live conversations.
+        value['work_reports'] = []
+        for line in value.get('rows', '').splitlines():
+            fields = line.split('\t', 7)
+            if len(fields) < 7 or fields[0] in ('', '-'):
+                continue
+            slot = fields[2]
+            alias = slot.partition(':')[0] if ':' in slot else slot.rpartition('-')[0]
+            state = reports.get((alias, fields[6], fields[0]))
+            if state:
+                value['work_reports'].append([slot, fields[6], fields[0], state])
+
+
 def row_catalog(source, host):
     """Project registry identity and legacy membership for the returned live rows."""
     catalog = source.get('catalog') or {}
@@ -1167,6 +1192,7 @@ class _Memory:
             row_scope = payload.get('row_scope') is True
             hosts = []
             row_sources = []
+            work_sources = []
             for spec in payload.get('hosts', []):
                 if not isinstance(spec, dict) or not isinstance(spec.get('target'), str):
                     raise ValueError('invalid discovery host')
@@ -1244,6 +1270,9 @@ class _Memory:
                                              if k in payload.get('fields', entry['value'])} if 'value' in entry else None))
                     if 'row_catalog' in payload.get('fields', []) and 'catalog' not in payload['fields'] and 'value' in entry:
                         row_sources.append((hosts[-1], entry['value']))
+                    if 'value' in entry and ('mcp_offset' in payload or
+                            spec['target'] != 'local' and 'work_reports' in payload.get('fields', [])):
+                        work_sources.append((hosts[-1], entry['value']))
                 else:
                     hosts.append(dict(host=spec.get('host', spec['target']), target=spec['target'],
                                       checked=0, stale=True, refreshing=False, error='', retry_at=0, value=None,
@@ -1257,6 +1286,8 @@ class _Memory:
                         host['refreshing'] |= host.get('live_pending', False)
             for host, source in row_sources:
                 host['value']['catalog'] = row_catalog(source, host)
+            for host, source in work_sources:
+                project_work(host['value'], source.get('catalog') or {})
             if payload.get('row_projection') == 'resume':
                 compact_owner_rows(hosts)
             elif payload.get('row_projection') == 'list':

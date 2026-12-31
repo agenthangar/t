@@ -484,3 +484,30 @@ def test_mcp_pages_never_mix_generations_or_return_a_partial_search(adapter, mon
     data = adapter.discover(cfg, local=True, fields=['mcp'])
     assert [r['sid'] for r in data['hosts'][0]['value']['mcp']['recs']] == ['4-0', '4-1']
     assert '_next_offset' not in data['hosts'][0]['value']['mcp']
+
+
+@pytest.mark.parametrize('changed', [None, 'instance', 'refresh_revision', 'work_revision'])
+def test_linked_mcp_uses_only_same_generation_reports(adapter, monkeypatch, tmp_path, changed):
+    (tmp_path / 'libexec').mkdir()
+    (tmp_path / 'libexec/t_history.py').write_text('PARSER_VERSION = 10\n')
+    monkeypatch.setitem(adapter._CACHE, '_canonical_source', lambda: tmp_path)
+    monkeypatch.delenv('T_SESSION_SOURCE', raising=False)
+    def request(operation, payload):
+        host = dict(host='local', checked=1, refresh_revision=2, work_revision=3)
+        view = dict(instance='one', hosts=[host])
+        if payload['fields'] == ['mcp']:
+            row = dict(sid='saved', agent='opencode', repo='api', slot='api-2')
+            host['value'] = dict(mcp=dict(recs=[dict(sid='saved', _cached_row=row)]))
+        else:
+            assert payload['fields'] == ['catalog'] and payload['observe']
+            if changed == 'instance':
+                view['instance'] = 'two'
+            elif changed:
+                host[changed] += 1
+            report = dict(sid='saved', agent='opencode', repo='org/api', work_report=dict(state='unfinished', at=1))
+            host['value'] = dict(catalog=dict(repositories=[dict(repo='org/api', alias='api')], conversations=[report]))
+        return view
+    monkeypatch.setattr(adapter, 'request', request)
+    data = adapter.discover(SimpleNamespace(hosts={}), local=True, fields=['mcp'])
+    rec, = data['hosts'][0]['value']['mcp']['recs']
+    assert rec['_cached_row'].get('work_status') == (None if changed else 'unfinished')

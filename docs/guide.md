@@ -300,10 +300,13 @@ refresh running. Redirected waits stay silent and prompt-free.
 Plain `t open` shows discovery status and cached session details in the picker.
 Local titles, models and last turns update in the background.
 
-In the shared `t open` and `t resume` picker, **Ctrl-P** shows work in progress
-(`↻`), including a task paused for input or a verified running preview. A saved
-conversation with no work evidence shows `?`. A completed task leaves the
-in-progress filter; a follow-up can put it back. **Ctrl-]** shows the single
+In the shared `t open` and `t resume` picker, `↻` means unfinished (including
+waiting for input) and `✓` means the agent reported completion. The report
+follows the conversation if it resumes in a different slot. With no report,
+saved conversations show `?` and live sessions leave the work cell blank.
+**Ctrl-P** shows unfinished tasks and verified running previews (`↗`). A
+preview has its own mark and can stay visible after the task is complete.
+A follow-up can put the task back in progress. **Ctrl-]** shows the single
 verified last close (`↶`), even when the conversation has no title. Reopening
 it invalidates that close. **Ctrl-D** filters associated PRs. A PR link pasted
 into chat is not an association.
@@ -352,11 +355,11 @@ search and removes hidden marks. Choices use the current snapshot without
 expanding repository scope or fetching new sessions.
 
 `●` means a CLI terminal is attached or a desktop conversation is loaded;
-`○` means unattached/unloaded. A `✓` **inside** the row means an agent has loaded
-conversation context, independently of terminal attachment. It does not mean the
-agent is generating. In the close picker `↻` can mean work continued after a
-merged PR (edits or commits not known to have landed). An unmarked row is not
-proof that work is finished.
+`○` means unattached/unloaded. In the list and close views, `✓` means an agent
+has loaded conversation context, independently of terminal attachment. In
+the shared open/resume picker it means work is complete. In the close picker
+`↻` can mean work continued after a merged PR (edits or commits not known to
+have landed). An unmarked row is not proof that work is finished.
 The separate `✓` in the left selection gutter means you marked that row to open.
 
 Resume never invents a historical interface. Resume and close use the same
@@ -798,6 +801,10 @@ with `t mcp install`. Existing custom or disabled entries are preserved.
 Set `T_NO_MCP=1` to skip automatic registration. Stock Aider has no native MCP
 client: t supplies its read-only lookup instructions through `--read`. In Aider
 use `/run t mcp --call list_sessions '{"all_hosts":true}'` to list sessions.
+For conversations, `list_sessions`, `find_sessions` and `session_detail` return
+`work_status` (`unfinished`, `complete` or `unknown`) and `in_progress` (`true`,
+`false` or `null`, respectively). A PR summary or an attached terminal alone
+does not establish a work report.
 Search includes saved Claude transcripts, Codex active/archived rollouts under
 `CODEX_HOME` (default `~/.codex`), and OpenCode and Aider conversations started
 by t. Standalone OpenCode and Aider history stays outside the index.

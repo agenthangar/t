@@ -248,24 +248,24 @@ def same_generation(row, association, path):
 
 class Store:
     @staticmethod
-    def indexed_opencode_prs(**options):
-        """Reuse only references from a current, matching native scan."""
+    def indexed_opencode_scans(**options):
+        """Reuse only PR evidence from a current, matching native scan."""
         state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
         prefix = str(state / 't/history/v1') + ':scan:' + str(MANAGED['root']() / 'opencode') + '/'
         scans = _CACHE_REQUEST('artifacts', {'prefix': prefix}, **options).get('values', {})
         result = {}
         for key, cached in scans.items():
             row = (cached or {}).get('record') or {}
-            if (row.get('agent') != 'opencode' or not row.get('prs')
+            if (row.get('agent') != 'opencode' or not (row.get('prs') or row.get('pr_numbers'))
                     or row.get('_scan', {}).get('parser') != PARSER_VERSION):
                 continue
             try:
                 path = MANAGED['path_for']('opencode', row.get('sid'))
-                if key.removesuffix('#resume') != prefix + path.name or not MANAGED['safe_file'](path):
+                if key != prefix + path.name + '#managed' or not MANAGED['safe_file'](path):
                     continue
                 info = path.stat()
                 if cached.get('stamp') == json.dumps([info.st_ino, info.st_size, info.st_mtime_ns]):
-                    result[row['sid'], str(path)] = row['prs']
+                    result[row['sid'], str(path)] = row
             except (OSError, ValueError):
                 continue
         return result
@@ -324,6 +324,11 @@ class Store:
         found = self.db.execute('select record from conversations where key=?',
                                 (json.dumps([repo, agent, sid]),)).fetchone()
         stored = json.loads(found[0]).get('prs', []) if found else []
+        return self.scan_prs(repo, scan, stored)
+
+    @staticmethod
+    def scan_prs(repo, scan, stored=()):
+        """Resolve numeric targets only against the conversation's known repository."""
         numbered = [{**p, 'repo': p.get('repo') or repo} for p in scan.get('pr_numbers', [])]
         refs = {}
         for pr in [*stored, *scan['prs'], *numbered]:
@@ -386,7 +391,8 @@ class Store:
                 for source in row.get('sources', []):
                     if source.get('host') != 'local' or not source.get('path'):
                         continue
-                    for suffix in ('', '#resume'):
+                    suffixes = ('', '#resume', '#managed') if row['agent'] in MANAGED['AGENTS'] else ('', '#resume')
+                    for suffix in suffixes:
                         key = source['path'] + suffix
                         self.db.execute('delete from scans where path=?', (key,))
                         _CACHE_REQUEST('artifact', {'key': str(self.directory) + ':scan:' + key, 'value': None})
@@ -442,7 +448,10 @@ class Store:
         path = _TRANSCRIPT_IO['resolve_transcript'](path)
         info = path.stat()
         stamp = json.dumps([info.st_ino, info.st_size, info.st_mtime_ns])
-        key = str(path) + ('#resume' if metadata_only else '')
+        # Managed JSON has one projection for both scan modes. Keep it separate
+        # from legacy collectors that still write scans without PR receipts.
+        suffix = '#managed' if agent in MANAGED['AGENTS'] else '#resume' if metadata_only else ''
+        key = str(path) + suffix
         key = str(self.directory) + ':scan:' + key
         old = _CACHE_REQUEST('artifact', {'key': key}).get('value') or {}
         cached = old.get('record')
