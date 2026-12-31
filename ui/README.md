@@ -704,7 +704,12 @@ unavailable report restart-required. When updating the installed checkout,
 `t` adopts recognized legacy cache helpers in registered worktrees and retires
 their old database writers. For a live conversation that predates adoption,
 update verifies its native owner and resumes the same conversation in its
-existing pane. It reports unverifiable owners and locally edited cache helpers.
+existing pane. Cache migration still reports unverifiable conversation owners.
+For edits blocking cache migration, name each preserved file once on stderr.
+Keep unrelated edits to already managed helpers in the private receipt only.
+Keep routine hook deferrals for unverified owners and pinned sources, and
+observers waiting for attachment, in the private receipt only. Other deferrals,
+restart requirements and failures stay visible.
 Existing shells adopt their source at the next prompt or t invocation.
 
 A stable private per-user dispatcher survives versioned Homebrew/release source
@@ -713,7 +718,7 @@ route under `system update`, with an installer-only concise display mode; it is
 not a public command. Installer bootstrap runs only after setup succeeds.
 `--check` remains read-only; failed setup never refreshes live runtimes. Partial
 failures return nonzero and retry on the next update, including no-op updates.
-Deferred and restart-required outcomes are reported without forcing a restart.
+Deferred and restart-required outcomes are recorded without forcing a restart.
 Ordinary updates remain local; `--all` retains its explicit selected-host scope.
 Continue after failures, including unreachable
 hosts; return nonzero if any fail. Ctrl-C stops the batch with 130. No registered

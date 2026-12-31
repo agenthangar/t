@@ -11279,7 +11279,26 @@ def _t_refs_refresh(repository):
 
 
 def _t_runtime_report(value):
-    changed = [item for item in value['results'] if item['status'] != 'current']
+    # These skips need no intervention. Keep them in the private receipt only.
+    routine = {('terminalhooks', 'unverified-owner'), ('terminalhooks', 'pinned-source'),
+               ('terminalobserver', 'waiting-for-attachment'), ('cacheclient', 'managed-local-edits')}
+    changed = []
+    edits = set()
+    for item in value['results']:
+        if item['status'] == 'current':
+            continue
+        if item['status'] == 'deferred':
+            if (item['component'], item.get('reason_code')) in routine:
+                continue
+            # Older cache rollout receipts lack reason codes. Keep unknown reasons visible.
+            if (item['component'] == 'cacheclient' and item.get('target')
+                    and item.get('reason') == 'cache helper has local edits'):
+                edits.add(item['target'])
+                continue
+        changed.append(item)
+    for tree in sorted(edits):
+        path = os.path.join(_tilde(tree), 'libexec/t_session_cache.py')
+        print('t update: kept local edits to ' + (path if path.isprintable() else repr(path)), file=sys.stderr)
     if changed:
         counts = {}
         for item in changed:
@@ -18019,6 +18038,10 @@ PERIODIC CHECKS
   Already-current installations skip setup. Routine Git and setup output is quiet;
   --all reports one result per host. Required prompts and errors remain visible.
   Helper refresh skips private tmux sockets with no server listening.
+  Routine session skips are silent. Local edits are preserved; edits blocking
+  cache migration are reported by file. See the per-session details in
+  $XDG_STATE_HOME/t/runtime/last-reconcile.json
+  (XDG_STATE_HOME defaults to ~/.local/state).
   Update migrates verified legacy worktree cache clients and reopens affected
   live conversations in their existing panes. Already-current updates retry cleanup.
   --relink repeats the selected source without fetching; --dev makes development
