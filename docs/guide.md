@@ -1860,6 +1860,21 @@ retry adoption after that owner finishes. Recovery watchers use their own safe
 lifecycle boundary. Pending migration clears only after a verified live helper
 acknowledges the installed fingerprint, never from package installation alone.
 
+`t system update` quietly leaves hooks alone when it cannot verify the session
+owner or the hooks belong to another installation. Observers waiting for normal
+attachment are also quiet. The latest per-target results are in
+`${XDG_STATE_HOME:-$HOME/.local/state}/t/runtime/last-reconcile.json`.
+Edits to an already managed cache helper stay quiet when the startup guard
+is intact and there's no prior migration to finish. If local edits prevent
+`t` from migrating an old helper, you'll see the file once, for example:
+
+```text
+t update: kept local edits to ~/work/t-2/libexec/t_session_cache.py
+```
+
+You can keep working. Once the edits are committed or otherwise resolved,
+run `t system update` again to retry the helper refresh.
+
 SSH authentication must already work without a password prompt. Unreachable
 hosts and failed updates are reported while the remaining hosts continue; any
 failure returns a nonzero status. Ctrl-C returns 130 and stops the remaining

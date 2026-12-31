@@ -828,10 +828,14 @@ class Discovery:
         enrollment = module('t_cache_rollout.py')['migrate_worktrees'](ROOT, context['registered_repos'])['results']
         details = context.setdefault('cache_results', [])
         for row in enrollment:
-            details.append(dict(component='cacheclient', target=row['worktree'], protocol=PROTOCOL,
-                                status='updated' if row['status'] == 'adopted' else row['status'],
-                                reason=row['reason'], next_action='review the cache helper and retry t update'
-                                if row['status'] == 'deferred' else ''))
+            detail = dict(component='cacheclient', target=row['worktree'], protocol=PROTOCOL,
+                          status='updated' if row['status'] == 'adopted' else row['status'],
+                          reason=row['reason'], next_action='')
+            if row.get('reason_code'):
+                detail['reason_code'] = row['reason_code']
+            if row['status'] == 'deferred' and row.get('reason_code') != 'managed-local-edits':
+                detail['next_action'] = 'review the cache helper and retry t update'
+            details.append(detail)
         helper = module('t_session_cache.py')
         sources = [row['worktree'] for row in enrollment if row['status'] in ('current', 'adopted')]
         for writer in helper['retire_enrolled_writers'](sources):
