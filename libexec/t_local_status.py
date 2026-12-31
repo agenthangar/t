@@ -283,6 +283,18 @@ def install(socket, session, folder=None, migrate_only=False):
             tmux(socket, 'set-option', '-t', session, option + '-length', str(max(width, int(previous))))
 
 
+def _response_media(value):
+    """Build a single Content-Type from known inference formats, never raw header text."""
+    name, separator, parameters = value.lower().partition(';')
+    if separator and not re.fullmatch(r'[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8")[ \t]*', parameters):
+        return None
+    for media in ('application/json', 'application/problem+json', 'application/x-ndjson',
+                  'application/ndjson', 'text/event-stream', 'text/plain'):
+        if name.strip(' \t') == media:
+            return media + ('; charset=utf-8' if separator else '')
+    return None
+
+
 class Activity:
     def __init__(self, model, *, role=None, workspace=None, sid=None, ident=None):
         self.model, self.state = model, 'loading'
@@ -416,9 +428,13 @@ class Activity:
                     response = connection.getresponse()
                     failed = response.status >= 400
                     self.send_response(response.status)
-                    for key, value in response.getheaders():
-                        if key.lower() in ('content-type', 'content-length'):
-                            self.send_header(key, value)
+                    # getheader joins duplicates with commas, which neither format accepts.
+                    media = _response_media(response.getheader('Content-Type', ''))
+                    if media:
+                        self.send_header('Content-Type', media)
+                    length = response.getheader('Content-Length', '').strip(' \t')
+                    if 'Transfer-Encoding' not in response.headers and re.fullmatch(r'[0-9]{1,20}', length):
+                        self.send_header('Content-Length', str(int(length)))
                     self.send_header('Connection', 'close')
                     self.end_headers()
                     while chunk := response.read1(65536):
