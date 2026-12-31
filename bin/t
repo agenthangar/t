@@ -18206,7 +18206,7 @@ PERIODIC CHECKS
         family = system if scope == 'system' else sub.add_parser(scope, hidden=True, help='session resources')
         resources = system_sub if scope == 'system' else family.add_subparsers(dest='resource', required=True)
         if scope == 'session':
-            add_watch(resources, scope, 'Watch live sessions, model and tool activity, and measured waits across local repositories')
+            add_watch(resources, scope, 'Watch live sessions, contributing models and providers, tool activity and measured waits across local repositories')
         rp = resources.add_parser('recovery', help='automatic recovery status and session eligibility')
         rp.set_defaults(scope=scope)
         actions = rp.add_subparsers(dest='action', required=True)
