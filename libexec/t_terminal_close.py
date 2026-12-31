@@ -480,11 +480,35 @@ def attachment_matches(socket, identity, pane, pane_pid, stamp):
 
 CODEX_IDLE_PROMPT = '\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m'
 CODEX_IDLE_KEYS = '  \x1b[1m←\x1b[0m for agents · \x1b[1m?\x1b[0m for shortcuts'
+CODEX_MESSAGE_KEYS = re.compile(re.escape(CODEX_IDLE_KEYS) +
+    r'(?: +⚠ \x1b\[38;2;\d+;\d+;\d+m\d+ warnings?\x1b\[39m · \x1b\[1mf2\x1b\[0m to view)?')
 CODEX_STATUS_SEGMENT = r'\x1b\[38;2;\d+;\d+;\d+m[^\x1b]+\x1b\[39m'
 CODEX_STATUS_LINE = re.compile(rf'  {CODEX_STATUS_SEGMENT}(?: · {CODEX_STATUS_SEGMENT})*')
 
 
-def composer_empty(agent, screen, cursor, column=None):
+def _bordered_input(agent, lines, row, column):
+    """Current tmux -e captures: require both borders, idle cursor and styled footer."""
+    if column != '2' or row < 1 or row + 2 >= len(lines):
+        return False
+    top, prompt, bottom = lines[row - 1:row + 2]
+    footer = lines[row + 2:]
+    if agent == 'codex':
+        if (top != bottom or not re.fullmatch(r'\x1b\[38;2;128;128;128m─+', top)
+                or prompt != CODEX_IDLE_PROMPT.replace('›', '\x1b[39m›')
+                or len(footer) < 2 or not CODEX_MESSAGE_KEYS.fullmatch(footer[-1])):
+            return False
+        # The border's foreground resets on the first status line. Wrapping
+        # can leave a separator at the end instead of between two segments.
+        status = [footer[0].removeprefix('\x1b[39m'), *footer[1:-1]]
+        return all(CODEX_STATUS_LINE.fullmatch(line.removesuffix(' ·')) for line in status)
+    return (agent == 'claude' and prompt == '\x1b[39m❯\xa0\x1b[7m \x1b[0m'
+            and re.fullmatch(r'\x1b\[38;5;244m─+(?: [^\x1b]+ ─)?', top)
+            and re.fullmatch(r'\x1b\[38;5;244m─+', bottom)
+            and footer == ['\x1b[39m  \x1b[38;5;220m⏵⏵ auto mode on'
+                           '\x1b[38;5;248m (shift+tab to cycle) · ← for agents\x1b[39m'])
+
+
+def composer_empty(agent, screen, cursor, column=None, *, for_message=False):
     """Recognize a blank current composer, never a prompt quoted in scrollback."""
     if agent not in ('codex', 'claude') or not cursor.isdigit():
         return None
@@ -496,6 +520,8 @@ def composer_empty(agent, screen, cursor, column=None):
     line = ANSI.sub('', lines[row]).strip()
     if not line.startswith(marker):
         return None
+    if for_message and _bordered_input(agent, lines, row, column):
+        return True
     if agent == 'codex' and lines[row] == CODEX_IDLE_PROMPT and column == '2':
         footer = [raw for raw in lines[row + 1:] if ANSI.sub('', raw).strip()]
         if (len(footer) >= 2 and footer[-1] == CODEX_IDLE_KEYS

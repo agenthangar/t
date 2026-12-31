@@ -53,6 +53,15 @@ _dev_origin_base() {
 
 # Strict fresh allocation never reclaims parked branches or waits for a host.
 # The counter claim is short; the existing workspace claim covers create+launch.
+_t_mcp_create() {
+  local _t_mcp_request=$3
+  [[ ${DEV_REPOS[$1]:-} == "$4" && $DEV_WORKTREE_ROOT == "$5" && -d $_t_mcp_request ]] || {
+    print -u2 't mcp: repository or workspace configuration changed'; return 1
+  }
+  _dev_worktree_enabled "$1" || { print -u2 't mcp: fresh allocation requires isolated worktrees'; return 1; }
+  _dev_fresh_open "$1" "$2" mcp
+}
+
 _dev_fresh_open() {
   local repo=$1 agent=$2 mode=${3:-tmux} fresh_slot fresh_dir fresh_rc
   _dev_agent_check "$agent" || return 1
@@ -72,6 +81,8 @@ _dev_fresh_open() {
 _dev_fresh_open_claimed() {
   local repo=$1 fresh_slot=$2 agent=$3 mode=$4 fresh_rc=0 fresh_output
   local -a fresh_fields
+  # A live name can exist without a checkout (including in a different cwd).
+  if [[ $mode == mcp ]] && _dev_local_slot_live "$repo" "$fresh_slot"; then return 3; fi
   fresh_output=$(python3 "$T_HOME/libexec/t_fresh.py" prepare-shell "${DEV_REPOS[$repo]}" "$DEV_WORKTREE_ROOT" "$fresh_slot") || fresh_rc=$?
   (( fresh_rc == 0 )) || return $fresh_rc
   fresh_fields=("${(@f)fresh_output}")
@@ -80,7 +91,13 @@ _dev_fresh_open_claimed() {
   local fresh_dir=${fresh_fields[2]} fresh_identity=${fresh_fields[3]} session="dev-$repo-$fresh_slot"
   python3 "$T_HOME/libexec/t_fresh.py" schedule "${DEV_REPOS[$repo]}" >/dev/null 2>&1 || true
   _T_FRESH_SESSION=$session
-  if [[ $mode == foreground ]]; then
+  if [[ $mode == mcp ]]; then
+    print -r -- "$T_LAUNCH_CONTEXT" > "$_t_mcp_request/workspace" || return 1
+    # Only allocator collisions are retryable. A launch error may have left a
+    # running client, even when the controller lost its receipt.
+    _dev_new_session_claimed "$session" "$fresh_dir" "$(_dev_branch_for "$repo")" 1 "$agent" \
+      "$_t_mcp_request/brief" '' mcp "$fresh_identity" || return 1
+  elif [[ $mode == foreground ]]; then
     _dev_launch_preflight "$session" "$fresh_dir" '' || return 1
     python3 "$T_HOME/libexec/t_lifecycle.py" preflight "$agent" '' "$fresh_dir" "$fresh_identity" || return 1
     _dev_auto_trust "$fresh_dir" "$agent"

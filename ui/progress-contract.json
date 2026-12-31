@@ -321,6 +321,10 @@
       "kind": "protocol",
       "reason": "MCP goal delivery preserves machine response output."
     },
+    "libexec/t_mcp_controls.py:fresh_client:time.sleep": {
+      "kind": "protocol",
+      "reason": "MCP waits up to ten seconds for the new client to register its conversation ID. The client owns progress; the launch receipt must remain plain JSON."
+    },
     "libexec/t_mcp_controls.py:shell_run:subprocess.run": {
       "kind": "protocol",
       "reason": "MCP shell gateway preserves wire output."

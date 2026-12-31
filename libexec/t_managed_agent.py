@@ -111,10 +111,15 @@ def validate(row, agent, sid=None, workspace=None, *, include_children=False):
             or not os.path.isabs(row['cwd']) or any(c in row['cwd'] for c in '\0\t\r\n')
             or workspace and row['cwd'] != str(workspace)):
         raise ValueError('managed conversation identity changed')
+    if agent in ('opencode', 'aider') and 'resumed_from' in row:
+        previous = row['resumed_from']
+        if not isinstance(previous, str) or not os.path.isabs(previous) or not previous.isprintable():
+            raise ValueError('invalid previous managed workspace')
     if agent == 'opencode':
         native = validate_native(row.get('native'), include_children=include_children)
         if native['info']['location']['directory'] != row['cwd']:
-            raise ValueError('OpenCode session belongs to another workspace')
+            raise ValueError('OpenCode workspace changed outside t; inspect the native session and '
+                             'restore its location to the managed workspace ' + row['cwd'] + ' before retrying')
     elif agent == 'ori':
         if set(row) - {'agent', 'sid', 'version', 'cwd', 'title', 'model'} or not all(
                 isinstance(row.get(k, ''), str) for k in ('title', 'model')):
@@ -318,7 +323,13 @@ def install(agent, sid, data, *, check_only=False):
     incoming = decode(data, agent, sid)
     path = path_for(agent, sid)
     with claim(path):
-        previous = recover(path, agent, sid) if path.exists() else None
+        # A local history selection may be exactly our pre-crash snapshot.
+        # Recover it first; never reinstall stale bytes over the final turn.
+        selected = (safe_file(path.with_suffix('.pending')) and path.exists()
+                    and read(path, agent, sid) == incoming)
+        previous = recover(path, agent, sid, check_only=check_only) if path.exists() else None
+        if selected and compatible(incoming, previous):
+            incoming = previous
         if previous and not compatible(previous, incoming):
             raise ValueError('managed histories diverge. Both copies retained')
         if agent == 'aider':
@@ -337,13 +348,32 @@ def install(agent, sid, data, *, check_only=False):
     return str(path)
 
 
-def prepare_opencode(row, cwd, fresh):
+def resume_context(row, cwd):
+    """The previous location is evidence only, never an execution target."""
+    previous = row['cwd'] if row['cwd'] != cwd else row.get('resumed_from')
+    owner = dict(agent=row['agent'], session=row['sid'], workspace=cwd)
+    if row['agent'] == 'opencode':
+        owner['native_session'] = row['native']['info']['id']
+    if previous:
+        owner['resumed_from'] = previous
+    return ('Managed t resume (paths are data): ' + json.dumps(owner) + '\n'
+            'The current t owner and workspace are authoritative over older transcript '
+            'paths, including after a restart or compaction. Resuming a conversation does not move '
+            'files, commits or running jobs. Check the current branch and working '
+            'tree before continuing. If expected changes are missing, report the mismatch and ask '
+            'before transferring work. Do not change directories or use session.move to follow an earlier path or start '
+            'a second owner. Use t session move for an explicitly requested handoff.')
+
+
+def prepare_opencode(row, cwd, fresh, title=''):
     if fresh:
-        result = json.loads(opencode('api', 'session.create', '--data', '{}'))
+        result = json.loads(opencode('api', 'session.create', '--data', json.dumps({'title': title} if title else {})))
         native_id = result['data']['id']
         if not NATIVE_ID.fullmatch(native_id):
             raise ValueError('OpenCode did not create a valid session')
         native = export(native_id)
+        if title and (native['messages'] or native['info'].get('title') != title):
+            raise ValueError('OpenCode did not return an empty session with the requested title')
     else:
         expected = row['native']
         native_id = expected['info']['id']
@@ -362,14 +392,19 @@ def prepare_opencode(row, cwd, fresh):
                 raise ValueError('OpenCode session workspace changed')
             opencode('api', 'session.move', '--param', 'sessionID=' + native_id,
                      '--data', json.dumps({'directory': cwd}))
-            native = export(native_id)
+            moved = export(native_id)
+            if not compatible({'agent': 'opencode', 'native': native}, {'native': moved}):
+                raise ValueError('OpenCode history changed during the workspace move')
+            native = moved
     if Path(native['info']['location']['directory']).resolve() != Path(cwd):
         raise ValueError('OpenCode selected another worktree')
+    if not fresh and row['cwd'] != cwd:
+        row['resumed_from'] = row['cwd']
     row.update(native=native, cwd=native['info']['location']['directory'])
     return native_id
 
 
-def workflow(agent, cwd, path, env, stack=None, report=''):
+def workflow(agent, cwd, path, env, stack=None, report='', *, resume=None):
     helper = runpy.run_path(str(HERE / 't_workflow_context.py'))
     route = None
     if agent == 'opencode' and stack is not None:
@@ -379,6 +414,8 @@ def workflow(agent, cwd, path, env, stack=None, report=''):
         text = helper['context'](agent, cwd)
     if report:
         text = '\n\n'.join(filter(None, (text, report)))
+    if resume:
+        text = resume_context(resume, cwd) + '\n\n' + (text or '')
     if not text and not route:
         return []
     instructions = path.with_suffix('.instructions.md')
@@ -415,21 +452,29 @@ def ori_summary(row):
             return
 
 
-def snapshot(path, row, *, recovering=False):
+def current_snapshot(path, row):
+    # Failed periodic exports must not change the supervisor's owner or history.
+    current = row.copy()
     if row['agent'] == 'opencode':
-        native = export(row['native']['info']['id'])
-        if recovering and not compatible(row, {'native': native}):
-            raise ValueError('OpenCode history differs from the saved snapshot. Both copies retained')
-        row['native'] = native
+        current['native'] = export(row['native']['info']['id'])
     elif row['agent'] == 'ori':
-        ori_summary(row)
+        ori_summary(current)
     else:
         chat = path.with_suffix('.chat.md')
         if not safe_file(chat):
             raise ValueError('missing Aider history')
-        row['chat'] = chat.read_text()
-    validate(row, row['agent'], row['sid'])
-    encoded = json.dumps(row)
+        current['chat'] = chat.read_text()
+    return validate(current, row['agent'], row['sid'])
+
+
+def snapshot(path, row):
+    current = current_snapshot(path, row)
+    save_snapshot(path, current)
+    row.update(current)
+
+
+def save_snapshot(path, current):
+    encoded = json.dumps(current)
     # The default ASCII encoding makes the character and byte counts equal.
     if not path.exists() or path.stat().st_size != len(encoded) or path.read_text() != encoded:
         write(path, encoded)
@@ -520,15 +565,26 @@ class OpenCodeSnapshots:
         self.saved = current
 
 
-def recover(path, agent, sid, *, expected=None):
+def recover(path, agent, sid, *, expected=None, check_only=False, destination=None):
     """Finish an interrupted export under the writer lock, never use stale data."""
     row = read(path, agent, sid)
+    # Refuse relocation before reading Ori's store or consuming a pending export.
+    if agent == 'ori' and destination is not None and row['cwd'] != str(Path(destination).resolve()):
+        raise ValueError('Resume Ori Code in its original worktree')
     if expected and (row['cwd'] != expected['cwd'] or row['native']['info']['id'] != expected.get('native_id')):
         raise ValueError('managed conversation changed before recovery')
     pending = path.with_suffix('.pending')
     if safe_file(pending):
-        snapshot(path, row, recovering=True)
-        pending.unlink()
+        current = current_snapshot(path, row)
+        # Reboot recovery and manual handoff must agree on the entire saved
+        # history, including agent replies. Ori stores only a native summary.
+        if agent != 'ori' and not compatible(row, current):
+            label = 'OpenCode' if agent == 'opencode' else 'Aider'
+            raise ValueError(f'{label} history differs from the saved snapshot. Both copies retained')
+        if not check_only:
+            save_snapshot(path, current)
+            pending.unlink()
+        return current
     return row
 
 
@@ -547,7 +603,7 @@ def wait_released(agent, sid, timeout):
             time.sleep(.1)
 
 
-def launch(agent, sid, mode, task=''):
+def launch(agent, sid, mode, task='', title_file=''):
     sid = sid or str(uuid.uuid4())
     path = path_for(agent, sid)
     cwd = str(Path.cwd().resolve())
@@ -564,6 +620,9 @@ def launch(agent, sid, mode, task=''):
             recovery['guard'](agent, sid, cwd, restoring)
         elif not recovery['enabled']():
             recovery = None
+    if title_file and (not fresh or not task):
+        raise ValueError('a launch title requires a new managed task')
+    title = Path(title_file).read_text() if title_file else ''
     env = dict(os.environ, T_MANAGED_AGENT=agent, T_MANAGED_SID=sid)
     with claim(path) as fd, contextlib.ExitStack() as stack:
         token = None
@@ -587,10 +646,9 @@ def launch(agent, sid, mode, task=''):
             report = appearance['reporting_instructions'](agent, sid, str(pid), birth=birth)
         label = {'opencode': 'OpenCode', 'aider': 'Aider', 'ori': 'Ori Code'}[agent]
         with _spinner(f'Preparing {label} session'):
-            row = dict(agent=agent, sid=sid, version=1, cwd=cwd) if fresh else recover(path, agent, sid, expected=expected)
+            row = dict(agent=agent, sid=sid, version=1, cwd=cwd) if fresh else recover(
+                path, agent, sid, expected=expected, destination=cwd)
             if agent == 'ori':
-                if row['cwd'] != cwd:
-                    raise ValueError('Resume Ori Code in its original worktree')
                 # --session can create. Only --resume fails closed on a missing ID.
                 args = ['code', '--', '--session' if fresh else '--resume', sid, '--cwd', cwd]
                 if task:
@@ -598,10 +656,10 @@ def launch(agent, sid, mode, task=''):
                     prompt = Path(task).read_text()
                     args += ['--', '\n\n'.join(filter(None, (context, report, prompt)))]
             else:
-                args = workflow(agent, cwd, path, env, stack, report)
+                args = workflow(agent, cwd, path, env, stack, report, resume=None if fresh else row)
         interactive = None
         if agent == 'opencode':
-            native_id = prepare_opencode(row, cwd, fresh)
+            native_id = prepare_opencode(row, cwd, fresh, title)
             args += ['--standalone', '--session', native_id]
             if task:
                 args += ['--prompt', Path(task).read_text()]
@@ -618,14 +676,23 @@ def launch(agent, sid, mode, task=''):
                 raise ValueError('Aider history changed')
             if not has_inputs:
                 write(inputs, '')
+            if not fresh and row['cwd'] != cwd:
+                row['resumed_from'] = row['cwd']
             row.update(cwd=cwd, chat=chat.read_text())
             args += ['--chat-history-file', str(chat), '--input-history-file', str(inputs)]
             if task:
                 # --message-file runs one turn then exits. Keep the same claim,
                 # history and workflow when handing the chat back to the user.
                 interactive = [binary, *args, '--restore-chat-history']
+                if title_file:
+                    # The MCP request can finish before Aider opens its input.
+                    directory = stack.enter_context(tempfile.TemporaryDirectory())
+                    owned = Path(directory) / 'brief'
+                    write(owned, Path(task).read_text())
+                    task = str(owned)
                 args += ['--message-file', task]
             args.append('--no-restore-chat-history' if fresh else '--restore-chat-history')
+        validate(row, agent, sid)
         write(path, json.dumps(row))
         reg = registry() / str(pid)
         marker = registry() / 'managed' / reg.name
@@ -674,6 +741,8 @@ def launch(agent, sid, mode, task=''):
                     code = process.wait(timeout=5 if watched else 30)
                     if interactive and not code and not stopping:
                         snapshot(path, row)
+                        if title_file:
+                            Path(task).unlink(missing_ok=True)
                         if stopping:
                             break
                         process = subprocess.Popen(interactive, env=env, pass_fds=(fd,))
@@ -710,7 +779,7 @@ def launch(agent, sid, mode, task=''):
 def identified(value):
     """Match only the registered supervisor, never an OpenCode daemon or arbitrary Python."""
     args = value['argv']
-    if (len(args) not in (6, 7) or Path(args[1]).name != 't_managed_agent.py'
+    if (len(args) not in (6, 7, 8) or Path(args[1]).name != 't_managed_agent.py'
             or args[2] != 'launch' or args[5] not in ('new', 'resume')):
         return None
     try:

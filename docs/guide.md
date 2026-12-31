@@ -746,13 +746,14 @@ queueing, memory caching, cancellation and read-only status commands.
 | `t agent install` / `t agent status` / `t agent trust <dir>` | Install agents, inspect their status, or trust a folder |
 | `t system integrate` / `t system update` / `t system diagnose` | Link t into this account, update it, or diagnose the installation |
 | `t config onboard` | Repeat guided setup and discover agents, repositories, and hosts |
-| `t help [noun [verb]]` / `t help agents` / `t help aliases` | Read command help, agent support, and compatibility aliases |
+| `t help [noun [verb]]` / `t help aliases` | Read command help and compatibility aliases |
 
-The sessions MCP entry point (`t mcp`) is used for registration and tool serving;
-it is not part of the everyday interactive command set. Agent capabilities vary:
-see [Agent support](#agents) or `t help agents`.
+Run `t mcp --list-tools` to find a session tool by task. See the
+[support matrix](#support-matrix) to compare agents. `create_session` always starts a
+fresh slot, while `open_session` takes a slot number and can reuse it.
+Bare `t mcp` serves the protocol for agent clients.
 
-Send a new objective to a live local Claude or Codex terminal slot with:
+To ask Claude or Codex to change tasks in a running local slot, send a message:
 
 ```sh
 t session goal api 3 'Finish the login tests, then report the remaining failures'
@@ -761,17 +762,45 @@ t session goal api 3 'Investigate the timeout before making further changes' --j
 
 Both repository and slot are required. This submits an instruction to the exact
 current conversation; it does not claim the agent has adopted or completed it.
-Inspect the session's composer for drafts or dialogs before sending input.
+The message goes into the agent's input box. If you have a draft or an open
+dialog, resolve it there first. The message does not interrupt the current reply.
 Desktop, foreground, and remote instruction delivery are not supported.
+
+For a **new assignment**, call the sessions MCP tool `create_session` once:
+
+```json
+{"repo":"api","agent":"opencode","title":"Login regression","instructions":"Reproduce the login failure and add a failing test first."}
+```
+
+All four fields are required. `title` is one printable line (up to 160 characters);
+`instructions` accepts up to 32,000 characters. Use `claude`, `codex`, `opencode`,
+`aider` or `ori`. This reserves a fresh local worktree and launches detached.
+There is no slot argument, reattachment or fallback to the shared checkout.
+The brief goes to the new client at startup. Aider runs one turn from a private
+file before returning to the same chat. The title is saved for sessions MCP
+discovery and also supplied to Claude and OpenCode at launch.
+
+The receipt gives the allocated `slot`, `worktree`, `branch`, `tmux_id`,
+`pane_id`, `session_id` and `open_command`. Use `session_id` for discovery.
+OpenCode's separate `native_session_id` is its `ses_…` ID. Aider identifies its
+chat by private history rather than a native UUID. `delivery: "submitted"`
+means the brief was passed at launch; `"observed"` means it was also found
+in the new conversation. Neither means the model accepted the task:
+`acknowledged` stays false. Inspect `session_detail` and the agent's reply.
+If verification fails after allocation, inspect the reported worktree and
+slot before retrying. Another creation request allocates another workspace.
 
 The sessions MCP server exposes `open_session`, `resume_session`, `kill_session`,
 `restart_session`, `send_instructions`, `pause_session`, and `set_session_goal`,
-alongside its three discovery tools. Lifecycle tools take explicit `repo` and
+alongside its three discovery tools. These tools take explicit `repo` and
 numeric `slot`; close also requires `confirm: true`. Open and resume use the
 existing ownership/worktree checks and leave the CLI slot detached, with an
 attachment command in the result. Resume restores the newest saved conversation;
-to continue a paused live turn, send an instruction such as "Continue the current
-objective". Instruction, pause, and goal tools require the full current
+restart relaunches the same conversation. Only Claude and Codex support
+`send_instructions` (send another message), `set_session_goal` (ask the agent
+to change tasks) and `pause_session` (send Escape to interrupt the current
+reply). Check the session to see whether the agent stopped. To continue, send
+a message such as "Continue the current task". These three tools require the full current
 `session_id` and refuse stale owners or the calling agent. Use
 `session_command` with `{"command":"list"}` to retrieve current IDs for both agents.
 
@@ -789,6 +818,9 @@ literal CLI `arguments`. For example:
 ```json
 {"command":"goal","arguments":["api","3","Finish the login tests"]}
 ```
+
+Use `{"command":"watch"}` for one read-only snapshot of local session activity.
+For continuous updates, run `t session watch` in a terminal.
 
 To read recent terminal output, use `{"command":"read","arguments":["api","3","--tail","20"]}`.
 Like `t session read api 3 --tail 20`, this returns up to 20 nonempty rows
@@ -2087,6 +2119,13 @@ shows the last observed model or `-` when unknown. To start a different
 conversation, open a fresh slot. Only conversations started by t appear in
 OpenCode and Aider history in the resume picker and session discovery.
 
+When OpenCode or Aider resumes, private instructions identify the current
+owner and the previous workspace, including after an interruption or restart.
+`session_detail` reports the previous path as `resumed_from` when recorded.
+Check the destination branch and working tree: resuming alone does not transfer
+uncommitted changes. If OpenCode's native location changed outside `t`, inspect
+the mismatch before retrying. Ori Code requires its original host and worktree.
+
 For remote work, install the same CLI and configure its provider on each host.
 Use `t session open api --host build --new --opencode` to start on a host
 named `build`. Move the selected slot with `t session move api 1 --host local`.
@@ -2096,7 +2135,7 @@ The source and destination retain their histories.
 
 ### Support matrix
 
-The same table appears in `t help agents`.
+The table covers setup, session controls, permissions and defaults.
 
 ```text
   surface                                                     ✱ claude                                   ⬡ codex                                                       ◆ cursor                                           OC opencode    AD aider       OR ori
@@ -2106,6 +2145,13 @@ The same table appears in `t help agents`.
   t session push / pop                                        ✓                                          ✓                                                             ✗ no slot                                          pop only       pop only       pop only
   t session resume (saved conversations)                      ✓                                          ✓ (rollouts and thread index)                                 → t cursor resume                                  ✓ managed      ✓ managed      ✓ same workspace
   t session move / --from                                     ✓ (t)                                      ✓ (t)                                                         → t cursor send [id] --host / --from               ✓ managed      ✓ managed      ✗ same host only
+  MCP discovery                                               ✓ transcript                               ✓ rollout                                                     ✗ t cursor list                                    ✓ managed      ✓ managed      ✓ metadata
+  MCP create_session (fresh, title, brief)                    ✓ prompt                                   ✓ prompt                                                      ✗ no slot                                          ✓ --prompt     ✓ file         ✓ prompt
+  MCP send_instructions (live)                                ✓ paste                                    ✓ paste                                                       ✗ no slot                                          ✗ standalone   ✗ no adapter   ✗ no adapter
+  MCP set_session_goal / t session goal                       ✓ instruction                              ✓ instruction                                                 ✗ no slot                                          ✗ standalone   ✗ no adapter   ✗ no adapter
+  MCP pause_session (request)                                 ✓ Escape                                   ✓ Escape                                                      ✗ no slot                                          ✗ standalone   ✗ no adapter   ✗ no adapter
+  MCP restart_session                                         ✓                                          ✓                                                             ✗ no slot                                          ✓ managed      ✓ managed      ✓ original
+  MCP resume_session                                          ✓                                          ✓                                                             ✗ t cursor resume                                  ✓ managed      ✓ managed      ✓ same workspace
   SessionStart stamps (registry, opened, origin)              ✓ settings.json hook                       ✓ hooks.json (trust once at startup)                          ✗ no hook wired                                    t supervisor   t supervisor   t supervisor
   Slot work status (Ctrl-P)                                   ✓ hook                                     ✓ hook                                                        ✗ no slot                                          ✓ directives   ✓ --read       task or context
   t session view-plan                                         ✓                                          ✗ codex keeps no plan files (says so)                         ✗                                                  ✗              ✗              ✗

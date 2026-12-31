@@ -19,6 +19,7 @@ import tempfile
 import sys
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
 import pytest
@@ -65,8 +66,9 @@ def lifecycle(tmp_path):
                     shlex.quote(str(socket)) + " -f /dev/null \"$@\"\n")
     tmux.chmod(0o755)
     env = {key: value for key, value in os.environ.items()
-           if key not in ("TMUX", "TMUX_PANE", "T_LOCAL_RC", "CLAUDE_RESUME_ID",
-                       "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID")}
+           if not key.startswith("COV_CORE_") and key not in (
+               "TMUX", "TMUX_PANE", "T_LOCAL_RC", "CLAUDE_RESUME_ID", "T_MANAGED_SID",
+               "T_MANAGED_AGENT", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID")}
     env.update(HOME=str(home), ZDOTDIR=str(home), SHELL=shutil.which("zsh"),
                XDG_CONFIG_HOME=str(base / "config"),
                XDG_CACHE_HOME=str(base / "cache"),
@@ -75,7 +77,7 @@ def lifecycle(tmp_path):
                CODEX_HOME=str(base / "codex"), TMUX_TMPDIR=str(runtime),
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                T_NO_AUTORELOAD="1", T_NO_UPDATE_CHECK="1",
-               T_RECOVERY_DISABLE="1", T_AUTO_TRUST="0",
+               T_RECOVERY_DISABLE="1", T_AUTO_TRUST="0", T_FRESH_REFRESH_DISABLE="1",
                T_TEST_BIN=str(bindir), T_TEST_WT=str(base / "worktrees" / "repo" / "repo-1"),
                T_TEST_AGENT_LOG=str(base / "agents.log"),
                T_TEST_APP_LOG=str(base / "app.log"),
@@ -89,6 +91,8 @@ def lifecycle(tmp_path):
         "DEV_REPOS[repo]=" + shlex.quote(str(repo)) + "\n" +
         "DEV_WORKTREE_ROOT=" + shlex.quote(str(base / "worktrees")) + "\n" +
         "DEV_AGENT_DEFAULT=codex\n")
+    # Direct MCP starts from the Python mirror before the first interactive shell.
+    shutil.copyfile(config / "local.zsh", config / "config.sh")
     source = ROOT / "tests/ssh/session_agent.c"
     for agent in ("codex", "claude"):
         compiled = _run(["cc", str(source), "-o", str(bindir / agent)], env=env, cwd=base)
@@ -731,9 +735,10 @@ if args == ['debug', 'paths', 'db']:
     sys.exit(0)
 if args[:2] == ['api','session.create']:
     sid = 'ses_' + uuid.uuid4().hex
+    title = json.loads(args[args.index('--data') + 1]).get('title')
     (root / sid).write_text(json.dumps(dict(
-        info=dict(id=sid, location=dict(directory=os.getcwd()),title='A managed conversation'),
-        messages=[dict(type='user', text='review the sample', time=1770000000000),
+        info=dict(id=sid, location=dict(directory=os.getcwd()),title=title or 'A managed conversation'),
+        messages=[] if title and not os.environ.get('T_TEST_EXISTING_NATIVE') else [dict(type='user', text='review the sample', time=1770000000000),
                   dict(type='assistant', model=dict(providerID='openrouter', id='qwen/demo'))])))
     print(json.dumps(dict(data=dict(id=sid))))
     sys.exit(0)
@@ -769,11 +774,19 @@ if args[:2] == ['code', '--']:
 elif '--chat-history-file' in args:
     chat = Path(args[args.index('--chat-history-file')+1])
     if '--restore-chat-history' in args:
-        assert 'review the sample' in chat.read_text()
+        assert '#### ' in chat.read_text()
     else:
-        with chat.open('a') as stream: stream.write('#### review the sample' + chr(10))
+        prompt = Path(args[args.index('--message-file')+1]).read_text() if '--message-file' in args else 'review the sample'
+        with chat.open('a') as stream: stream.write('#### ' + prompt + chr(10))
 else:
-    assert (root / args[args.index('--session')+1]).exists()
+    dest = root / args[args.index('--session')+1]
+    assert dest.exists()
+    if '--prompt' in args:
+        native = json.loads(dest.read_text())
+        native['messages'].append(dict(type='user', text=args[args.index('--prompt')+1]))
+        dest.write_text(json.dumps(native))
+    if 'OPENCODE_CONFIG_CONTENT' in os.environ:
+        (root / 'launch-settings').write_text(os.environ['OPENCODE_CONFIG_CONTENT'])
 if os.environ.get('T_TEST_REPORT'):
     if '--chat-history-file' in args:
         text = Path(args[args.index('--read')+1]).read_text() if '--read' in args else ''
@@ -791,10 +804,295 @@ if os.environ.get('T_TEST_REPORT'):
     Path(os.environ['T_TEST_REPORT']).write_text(text)
 with open(os.environ['T_TEST_AGENT_LOG'],'a') as stream:
     print(json.dumps([os.environ['T_MANAGED_AGENT'],os.environ['T_MANAGED_SID'],args]),file=stream)
-if not os.environ.get('T_TEST_AGENT_SECONDS'):
+if not os.environ.get('T_TEST_AGENT_SECONDS') and '--message-file' not in args:
     signal.pause()
 """)
     exe.chmod(0o755)
+
+
+def _mcp(base, env, name, **args):
+    return _run([str(ROOT / 'bin/t'), 'mcp', '--call', name, json.dumps(args)],
+                env=env, cwd=base, timeout=60)
+
+
+@pytest.mark.parametrize('agent', ('claude', 'codex', 'opencode', 'aider', 'ori'))
+def test_mcp_fresh_one_request_per_agent(lifecycle, agent):
+    base, env = lifecycle
+    if agent in ('opencode', 'aider', 'ori'):
+        _managed_client(base, agent)
+    else:
+        env.update(T_TEST_AGENT_INPUT=str(base / 'input'), T_TEST_AGENT_SCREEN='› ' if agent == 'codex' else '❯ ')
+    env['T_TEST_FRESH_SID'] = SID
+    title = 'Review $PATH · snow 雪'
+    instructions = 'Review $(touch never) `whoami` and $PATH.\nThen check tests.'
+    result = _mcp(base, env, 'create_session', repo='repo', agent=agent, title=title, instructions=instructions)
+    assert result.returncode == 0, result.stderr
+    response = json.loads(result.stdout)
+    cwd = Path(env['T_TEST_WT'])
+    assert response['slot'] == 1 and response['worktree'] == str(cwd)
+    assert response['agent'] == agent and response['title'] == title
+    assert response['branch'] == 'dev/repo-1'
+    assert response['acknowledged'] is False and response['delivery'] in ('submitted', 'observed')
+    assert 'whoami' not in result.stdout and not (cwd / 'never').exists()
+    sid = response['session_id']
+    assert str(uuid.UUID(sid)) == sid
+    assert sid in _shell(base, env, '_dev_session_rows --ownership').stdout
+    assert _run(['tmux', 'display-message', '-p', '-t', '=dev-repo-1:',
+                 '#{session_id}:#{pane_id}:#{session_attached}'], env=env, cwd=base).stdout.strip() == (
+                     f"{response['tmux_id']}:{response['pane_id']}:0")
+    log = base / 'agents.log'
+    if agent in ('claude', 'codex'):
+        assert log.read_text().count(instructions) == 1
+        assert (sid in log.read_text() if agent == 'claude' else sid == SID)
+        assert response['native_session_id'] == sid
+    else:
+        _until(lambda: len(log.read_text().splitlines()) == (2 if agent == 'aider' else 1))
+        name, actual, argv = json.loads(log.read_text().splitlines()[0])
+        assert (name, actual) == (agent, sid)
+        if agent == 'opencode':
+            native = response['native_session_id']
+            assert native == argv[argv.index('--session')+1] and native != sid
+            archive = json.loads((base / 'home' / native).read_text())
+            assert archive['info']['title'] == title and archive['info']['location']['directory'] == str(cwd)
+            assert [m['text'] for m in archive['messages']] == [instructions]
+        elif agent == 'aider':
+            chat = Path(argv[argv.index('--chat-history-file')+1])
+            assert chat.read_text().count(instructions) == 1 and 'native_session_id' not in response
+        else:
+            assert response['native_session_id'] == sid and argv[-1].endswith(instructions)
+    # Discovery must find even a metadata-only Ori launch; no synthetic chat.
+    detail = _mcp(base, dict(env, T_DISCOVERY_COLLECTOR='1'), 'session_detail', session=sid)
+    assert detail.returncode == 0, detail.stderr
+    assert json.loads(detail.stdout)['title'] == title
+    found = _mcp(base, dict(env, T_DISCOVERY_COLLECTOR='1'), 'find_sessions', query='snow', repo='repo')
+    assert [r['sid'] for r in json.loads(found.stdout)['results']] == [sid]
+    for tool, extra in [('send_instructions', {'instructions': 'followup'}),
+                        ('set_session_goal', {'goal': 'changed'}), ('pause_session', {})]:
+        if agent in ('opencode', 'aider', 'ori'):
+            refused = _mcp(base, env, tool, repo='repo', slot=1, session_id=sid, **extra)
+            assert refused.returncode and agent in refused.stderr and 'unsupported' in refused.stderr
+            continue
+        stale = _mcp(base, env, tool, repo='repo', slot=1, session_id=UNINDEXED[0], **extra)
+        assert stale.returncode and 'expected live' in stale.stderr
+        sent = _mcp(base, env, tool, repo='repo', slot=1, session_id=sid, **extra)
+        assert sent.returncode == 0, sent.stderr
+        receipt = json.loads(sent.stdout)
+        assert receipt['session_id'] == sid and receipt['acknowledged'] is False
+    if agent in ('claude', 'codex'):
+        expected = b'\x1b[200~Instruction: followup\x1b[201~\r\x1b[200~New goal: changed\x1b[201~\r\x1b'
+        _until(lambda: (base / 'input').stat().st_size >= len(expected))
+        assert (base / 'input').read_bytes() == expected
+
+
+def test_mcp_concurrent_creates_skip_an_occupied_name(lifecycle):
+    base, env = lifecycle
+    _managed_client(base, 'opencode')
+    occupied = _run(['tmux', 'new-session', '-d', '-P', '-F', '#{session_id}:#{pane_id}',
+                     '-s', 'dev-repo-1', 'sleep', '90'], env=env, cwd=base)
+    assert occupied.returncode == 0
+    def create(i):
+        return _mcp(base, env, 'create_session', repo='repo', agent='opencode',
+                    title=f'Task {i}', instructions=f'Brief {i}')
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(create, (1, 2)))
+    assert all(r.returncode == 0 for r in results), [r.stderr for r in results]
+    rows = [json.loads(r.stdout) for r in results]
+    assert {r['slot'] for r in rows} == {2, 3}
+    for field in ('session_id', 'native_session_id', 'worktree', 'pane_id'):
+        assert len({r[field] for r in rows}) == 2
+    assert not Path(env['T_TEST_WT']).exists()
+    for i, row in enumerate(rows, 1):
+        data = json.loads((base / 'home' / row['native_session_id']).read_text())
+        assert data['info']['title'] == f'Task {i}' and data['messages'][0]['text'] == f'Brief {i}'
+    assert _run(['tmux', 'display-message', '-p', '-t', '=dev-repo-1:',
+                 '#{session_id}:#{pane_id}'], env=env, cwd=base).stdout == occupied.stdout
+
+
+def test_mcp_fresh_rejects_existing_native_before_brief_and_preserves_checkout(lifecycle):
+    base, env = lifecycle
+    _managed_client(base, 'opencode')
+    env['T_TEST_EXISTING_NATIVE'] = '1'
+    result = _mcp(base, env, 'create_session', repo='repo', agent='opencode',
+                  title='New task', instructions='Must never reach a reused conversation')
+    assert result.returncode and 'repo-1' in result.stderr and 'inspect' in result.stderr.lower()
+    assert 'Must never' not in result.stderr and not (base / 'agents.log').exists()
+    assert Path(env['T_TEST_WT']).is_dir()
+    assert not Path(env['T_TEST_WT']).with_name('repo-2').exists()
+    assert len(list((base / 'home').glob('ses_*'))) == 1
+
+
+def test_mcp_fresh_refuses_sibling_writer_as_codex_identity(lifecycle):
+    base, env = lifecycle
+    env.update(T_TEST_FRESH_SID=SID, T_TEST_REGISTRY_SID=UNINDEXED[0])
+    with _unindexed_writers(base, env):
+        result = _mcp(base, env, 'create_session', repo='repo', agent='codex',
+                      title='Separate task', instructions='Never claim the other thread')
+        assert result.returncode and 'repo-1' in result.stderr and 'writer' in result.stderr
+        assert 'other thread' not in result.stderr
+        assert not list((base / 'state/t/session-titles').glob('*.json'))
+        assert len((base / 'agents.log').read_text().splitlines()) == 1
+
+
+@pytest.mark.parametrize('relocated', [False, True])
+def test_mcp_discovers_resumed_codex_without_a_second_start_hook(lifecycle, relocated):
+    base, env = lifecycle
+    env['T_DISCOVERY_COLLECTOR'] = '1'
+    cwd = Path(env['T_TEST_WT'])
+    cwd.mkdir(parents=True)
+    home = base / 'codex/sessions'
+    home.mkdir()
+    for sid in (SID, UNINDEXED[0]):
+        (home / f'rollout-2026-10-11T00-00-00-{sid}.jsonl').write_text(json.dumps({
+            'type': 'session_meta', 'payload': {'id': sid, 'source': 'cli',
+                'cwd': str(base / 'previous' if relocated else cwd)}}) + '\n')
+
+    def tmux(*args):
+        result = _run(['tmux', *args], env=env, cwd=base)
+        assert result.returncode == 0, result.stderr
+
+    def detail(sid):
+        result = _mcp(base, env, 'session_detail', session=sid)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    destination = ['--cd', str(cwd)] if relocated else []
+    tmux('new-session', '-d', '-s', 'dev-repo-1', '-c', str(cwd),
+         str(base / 'bin/codex'), 'resume', SID, *destination, '--no-daemon')
+    tmux('set-environment', '-t', '=dev-repo-1', 'DEV_AGENT', 'codex')
+    tmux('set-environment', '-t', '=dev-repo-1', 'CLAUDE_RESUME_ID', SID)
+    # Codex can restore its TUI and writer without firing SessionStart again.
+    record = _until(lambda: next((base / 'cache/claude-sessions').glob('[0-9]*'), None))
+    record.unlink()
+    row = detail(SID)
+    assert row['live'] and row['slot'] == 'repo-1' and row['cwd'] == str(cwd)
+    assert not record.exists()
+    tmux('set-environment', '-t', '=dev-repo-1', 'CLAUDE_RESUME_ID', UNINDEXED[0])
+    with _unindexed_writers(base, env, UNINDEXED[:1]):
+        assert not detail(UNINDEXED[0])['live']
+
+
+def test_mcp_discovery_before_first_rollout(lifecycle, discovery_servers):
+    base, env = lifecycle
+    _, _, _, _, serve, _ = discovery_servers
+    env['T_TEST_FRESH_SID'] = SID
+    serve(env)
+    result = _mcp(base, env, 'create_session', repo='repo', agent='codex',
+                  title='Before indexing', instructions='Inspect the changed files')
+    assert result.returncode == 0, result.stderr
+    # A cold service initially returns a loading view. Wait for collection,
+    # without seeding the cache with an owner or a synthetic transcript.
+    def collected():
+        listed = _mcp(base, env, 'list_sessions', repo='repo')
+        assert listed.returncode == 0, listed.stderr
+        view = json.loads(listed.stdout)
+        freshness = view['freshness']
+        if freshness.get('loading') or any(host.get('refreshing') for host in freshness.get('hosts', [])):
+            return None
+        assert view['sessions'], freshness
+        return view['sessions']
+    [live] = _until(collected, seconds=15)
+    assert live['sid'] == SID and live['title'] == 'Before indexing' and live['agent'] == 'codex'
+    assert live['live'] and live['prompts_total'] == 0
+    detail = _mcp(base, env, 'session_detail', session='repo-1')
+    assert detail.returncode == 0, detail.stderr
+    assert json.loads(detail.stdout)['title'] == live['title']
+    watch = _mcp(base, env, 'session_command', command='watch')
+    assert watch.returncode == 0, watch.stderr
+    snapshot = json.loads(watch.stdout)['output']
+    assert snapshot.startswith('Sessions\n') and 'repo-1' in snapshot and '\x1b' not in snapshot
+    assert 'Inspect the changed files' not in snapshot
+
+
+@pytest.mark.parametrize('agent', ('opencode', 'aider', 'ori'))
+def test_mcp_managed_restart_resume_never_replays_the_brief(lifecycle, agent):
+    base, env = lifecycle
+    _managed_client(base, agent)
+    created = _mcp(base, env, 'create_session', repo='repo', agent=agent,
+                   title='Review lifecycle', instructions='Work on the regression')
+    assert created.returncode == 0, created.stderr
+    sid = json.loads(created.stdout)['session_id']
+    log = base / 'agents.log'
+    before = 2 if agent == 'aider' else 1
+    _until(lambda: log.exists() and len(log.read_text().splitlines()) == before)
+    for name in ('restart_session', 'kill_session', 'resume_session'):
+        result = _mcp(base, env, name, repo='repo', slot=1, **({'confirm': True} if name == 'kill_session' else {}))
+        assert result.returncode == 0, (name, result.stderr)
+        if name == 'kill_session':
+            continue
+        before += 1
+        _until(lambda: len(log.read_text().splitlines()) == before)
+        actual, identity, argv = json.loads(log.read_text().splitlines()[-1])
+        assert (actual, identity) == (agent, sid)
+        assert '--prompt' not in argv and '--message-file' not in argv and 'Work on the regression' not in argv
+        assert _shell(base, env, '_dev_session_rows --ownership').stdout.count(sid) == 1
+        detail = _mcp(base, env, 'session_detail', session=sid)
+        assert detail.returncode == 0, detail.stderr
+        row = json.loads(detail.stdout)
+        assert row['live'] and row['title'] == 'Review lifecycle' and row['cwd'] == env['T_TEST_WT']
+    closed = _mcp(base, env, 'kill_session', repo='repo', slot=1, confirm=True)
+    assert closed.returncode == 0, closed.stderr
+
+
+@pytest.mark.parametrize('agent', ('opencode', 'aider', 'ori'))
+def test_interrupted_managed_worktree_handoff(lifecycle, agent):
+    base, env = lifecycle
+    _managed_client(base, agent)
+    def command(script):
+        result = _shell(base, env, script)
+        assert result.returncode == 0, (script, result.stdout, result.stderr)
+        return result.stdout
+    command('t session open repo --new --' + agent)
+    log = base / 'agents.log'
+    _until(lambda: log.exists() and log.stat().st_size)
+    _, sid, initial = json.loads(log.read_text().splitlines()[0])
+    source = Path(env['T_TEST_WT'])
+    dest = source.parent / 'repo-2'
+    (source / 'unsaved').write_text('old owner')
+    command('t session close repo 1 -y')
+    command('git -C repo worktree add -qb dev/repo-2 ' + shlex.quote(str(dest)))
+    (dest / 'unsaved').write_text('new owner')
+    path = base / 'state/t/agents' / agent / (sid + '.json')
+    # Simulate power loss after a native write, before the final supervisor export.
+    path.with_suffix('.pending').touch(mode=0o600)
+    if agent == 'opencode':
+        native = initial[initial.index('--session') + 1]
+        store = base / 'home' / native
+        data = json.loads(store.read_text())
+        data['messages'].append(dict(type='user', text='Continue in ' + str(source)))
+        store.write_text(json.dumps(data))
+    elif agent == 'aider':
+        with path.with_suffix('.chat.md').open('a') as stream:
+            stream.write('#### Continue in ' + str(source) + '\n')
+    resume = shlex.join(['_dev_resume_session', 'dev-repo-2', str(dest), sid, agent, 'history'])
+    if agent == 'ori':
+        before = path.read_bytes()
+        refused = _shell(base, env, resume)
+        assert refused.returncode and 'original worktree' in refused.stderr
+        assert path.with_suffix('.pending').exists() and path.read_bytes() == before
+        assert len(log.read_text().splitlines()) == 1
+    else:
+        for attempt in (2, 3):
+            command(resume)
+            _until(lambda: len(log.read_text().splitlines()) == attempt)
+            _, actual, argv = json.loads(log.read_text().splitlines()[-1])
+            saved = json.loads(path.read_text())
+            assert actual == sid and saved['cwd'] == str(dest) and saved['resumed_from'] == str(source)
+            assert 'Continue in ' + str(source) in json.dumps(saved)
+            if agent == 'opencode':
+                assert argv[argv.index('--session') + 1] == native
+                instructions = Path(json.loads((base / 'home/launch-settings').read_text())['instructions'][-1])
+                assert json.loads(store.read_text())['info']['location']['directory'] == str(dest)
+                assert native in instructions.read_text() and 'session.move' in instructions.read_text()
+            else:
+                instructions = Path(argv[argv.index('--read')+1])
+                assert '--restore-chat-history' in argv
+            text = instructions.read_text()
+            assert all(word in text for word in (str(source), str(dest), sid, 'authoritative', 'files'))
+            assert instructions.stat().st_mode & 0o777 == 0o600
+            assert command('_dev_session_rows --ownership').count(sid) == 1
+            command('t session close repo 2 -y')
+    assert (source / 'unsaved').read_text() == 'old owner'
+    assert (dest / 'unsaved').read_text() == 'new owner'
 
 
 @pytest.mark.parametrize('agent', ('claude', 'codex', 'opencode', 'aider', 'ori'))
@@ -856,6 +1154,8 @@ def test_slot_work_reporting(lifecycle, agent, monkeypatch, t_mod):
             text = report.read_text()
             if agent == 'ori' and mode == 'new':
                 assert text.endswith('Review the sample')
+            if agent in ('opencode', 'aider') and mode == 'resume':
+                assert 'authoritative' in text and str(cwd) in text and SID in text
             context = ['t', 'workflow', 'context', '--tool', agent]
             client = dict(env, T_MANAGED_AGENT=agent, T_MANAGED_SID=SID, TMUX=socket + ',0,0', TMUX_PANE=pane)
             assert 'Session work status:' in _run(context, env=client, cwd=cwd).stdout

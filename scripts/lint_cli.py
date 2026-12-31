@@ -795,7 +795,6 @@ def help_surfaces(module, parser, *, detailed=False, tty=False):
         if path[-1] == "list":
             paths.add((*path[:-1], "ls"))
     if detailed:
-        yield ("help", "agents"), module._wrap_help("AGENT SUPPORT\n" + "\n".join(module._agent_parity_render())), None
         yield ("help", "aliases"), module._aliases_help(), None
     for path in sorted(paths):
         if not path:
@@ -904,7 +903,7 @@ def check_help_style(module, parser, contract):
                     surfaces = {path: (body, target) for path, body, target in
                                 help_surfaces(module, parser, detailed=detailed)}
                 for path, (body, target) in surfaces.items():
-                    if path not in (("help", "agents"), ("help", "aliases")):
+                    if path != ("help", "aliases"):
                         errors.extend(check_help_page(" ".join(path), body, target, policy,
                                                       width=width, detailed=detailed))
                     if not detailed and width == 80 and len(path) > 1 and path[-1] not in ("ls", "delete", "rm") and path not in (("session", "history"), ("remote", "session", "history")):
@@ -977,6 +976,43 @@ def check_work_reporting(agents, nodes):
     return []
 
 
+def check_agent_implementation(module, root=ROOT):
+    """Each agent must participate in the relevant isolated behavior tests."""
+    installed, slots, managed = map(set, (module.INSTALL_AGENTS, module.AGENTS, module.MANAGED_AGENTS))
+    live = set(module.CONFIGURABLE_AGENTS)
+    errors = []
+    if set(module._MCP_CAPABILITIES) != installed or set(module._mcp_controls()['SLOT_AGENTS']) != slots:
+        errors.append('agent capabilities and MCP allocation must match the agent registry')
+    cases = {
+        'test_session_lifecycle': {
+            'test_mcp_fresh_one_request_per_agent': slots,
+            'test_mcp_managed_restart_resume_never_replays_the_brief': managed,
+            'test_interrupted_managed_worktree_handoff': managed,
+            'test_public_managed_slot_exact_resume': managed,
+            'test_public_resume_revives_saved_thread_once': slots - managed,
+        },
+        'test_restart': {'test_restart_real_tmux_preserves_pane_thread_and_worktree': slots - managed},
+        'test_mcp_controls': {
+            'test_real_tmux_literal_bracketed_paste_and_pause': live,
+            'test_unimplemented_live_modes_are_explicit': installed - live,
+        },
+    }
+    for filename, cases_by_name in cases.items():
+        tree = ast.parse((root / 'tests' / (filename + '.py')).read_text())
+        functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+        for name, required in cases_by_name.items():
+            agents = set()
+            for mark in getattr(functions.get(name), 'decorator_list', ()):
+                if (isinstance(mark, ast.Call) and isinstance(mark.func, ast.Attribute)
+                        and mark.func.attr == 'parametrize' and len(mark.args) >= 2
+                        and isinstance(mark.args[0], ast.Constant) and mark.args[0].value == 'agent'
+                        and isinstance(mark.args[1], (ast.Tuple, ast.List))):
+                    agents.update(item.value for item in mark.args[1].elts if isinstance(item, ast.Constant))
+            if required - agents:
+                errors.append(f"{name} needs implementation checks for: {', '.join(sorted(required - agents))}")
+    return errors
+
+
 def main():
     loader = SourceFileLoader("t_cli_lint", str(ROOT / "bin/t"))
     spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -990,6 +1026,7 @@ def main():
             not set(module.AGENTS) <= set(clients) or
             clients != {k: spec['bin'] if k != 'aider' else None for k, spec in module._INSTALL_AGENTS.items()}):
         errors.append("every installable agent must register sessions MCP or have a reviewed discovery fallback")
+    errors.extend(check_agent_implementation(module))
     errors.extend(check_listing_aliases(module))
     errors.extend(check_issue_help(module._group_help("issue")))
     errors.extend(check_group_help(module._group_help, module.COMMAND_GROUPS))

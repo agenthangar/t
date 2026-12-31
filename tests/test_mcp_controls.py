@@ -38,10 +38,116 @@ def recovery():
     target = dict(socket='/tmp/test-only', session='dev-api-1', pane='%1', pid='123456789',
                   sid=SID, agent='codex', pane_dead='0')
     calls = []
+    def tmux(socket, *words):
+        if words[0] == 'display-message':
+            return result('0|2|0|0')
+        if words[0] == 'capture-pane':
+            return result(target.get('composer', '› '))
+        calls.append(words)
+        return result()
     return {'run': lambda a: result('/tmp/test-only'), 'panes': lambda s: [target],
             'owner': lambda s, p: target, 'descendant': lambda a, b: False,
-            'current': lambda t: True, 'tmux': lambda s, *a: calls.append(a) or result(),
+            'current': lambda t: True, 'tmux': tmux,
             'target': target, 'calls': calls}
+
+
+@pytest.mark.parametrize('name', ['send_instructions', 'set_session_goal'])
+@pytest.mark.parametrize('composer', ['› draft', '› \nsecond line', 'Confirm? [y/n]', ''])
+def test_live_input_preserves_drafts_and_unknown_dialogs(controls, recovery, monkeypatch, name, composer):
+    recovery['target']['composer'] = composer
+    monkeypatch.setattr(controls.subprocess, 'run', lambda *a, **kw: pytest.fail('draft received input'))
+    with pytest.raises(ValueError, match='draft|composer'):
+        controls.deliver(name, dict(session_id=SID, instructions='task', goal='task'), 'dev-api-1', recovery)
+    assert not recovery['calls']
+
+
+@pytest.mark.parametrize('agent', ['claude', 'codex'])
+def test_mcp_recognizes_bordered_input_without_accepting_drafts(controls, recovery, agent):
+    # Sanitized tmux capture-pane -e rows. Colors carry over across line breaks.
+    if agent == 'codex':
+        top = bottom = '\x1b[38;2;128;128;128m' + '─' * 80
+        prompt = '\x1b[1m\x1b[39m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m'
+        status = ('\x1b[39m  \x1b[38;2;246;226;183mgpt-5.4 default\x1b[39m · '
+                  '\x1b[38;2;171;223;167m/worktrees/repo-1\x1b[39m ·\n'
+                  '  \x1b[38;2;245;194;231mCheck the regression\x1b[39m\n'
+                  '  \x1b[1m←\x1b[0m for agents · \x1b[1m?\x1b[0m for shortcuts')
+        typed = prompt.replace('\x1b[2m', '')
+    else:
+        top = '\x1b[38;5;244m' + '─' * 62 + ' Sandbox receipt ─'
+        bottom = '\x1b[38;5;244m' + '─' * 80
+        prompt = '\x1b[39m❯\xa0\x1b[7m \x1b[0m'
+        status = ('\x1b[39m  \x1b[38;5;220m⏵⏵ auto mode on'
+                  '\x1b[38;5;248m (shift+tab to cycle) · ← for agents\x1b[39m')
+        typed = prompt + 'draft'
+    target = recovery['target']
+    target['agent'] = agent
+
+    def inspect(box, column):
+        recovery['tmux'] = lambda socket, *args: result(
+            f'1|{column}|0|0' if args[0] == 'display-message' else '\n'.join(box))
+        controls.empty_composer(target, recovery)
+
+    for box, column in [([top, typed, bottom, status], 2), ([top, prompt, bottom, status], 3),
+                        ([top, prompt, 'draft', bottom, status], 2), (['draft', prompt, bottom, status], 2),
+                        ([top, prompt, bottom, 'Confirm?'], 2)]:
+        with pytest.raises(ValueError, match='no message sent'):
+            inspect(box, column)
+    inspect([top, prompt, bottom, status], 2)
+    if agent == 'codex':
+        warning = '    ⚠ \x1b[38;2;196;167;103m1 warning\x1b[39m · \x1b[1mf2\x1b[0m to view'
+        inspect([top, prompt, bottom, status + warning], 2)
+        with pytest.raises(ValueError, match='no message sent'):
+            inspect([top, prompt, bottom, status + warning + ' draft'], 2)
+
+
+def test_every_onboarded_agent_has_mcp_implementation_checks(t_mod, controls):
+    capabilities = t_mod._MCP_CAPABILITIES
+    assert set(capabilities) == set(t_mod.INSTALL_AGENTS)
+    spec = next(s for s in controls.tool_specs() if s['name'] == 'create_session')
+    assert not spec['annotations']['readOnlyHint']
+    assert set(spec['inputSchema']['required']) == {'repo', 'agent', 'title', 'instructions'}
+    assert 'slot' not in spec['inputSchema']['properties']
+    assert set(spec['inputSchema']['properties']['agent']['enum']) == {
+        'claude', 'codex', 'opencode', 'aider', 'ori'}
+    for agent, caps in capabilities.items():
+        assert set(caps) == {'discovery', 'fresh', 'instructions', 'goal', 'pause', 'restart', 'resume'}
+        assert all(caps[key] for key in caps)
+        assert all(caps[key].startswith('✗') == (agent not in ('codex', 'claude'))
+                   for key in ('instructions', 'goal', 'pause'))
+        assert all(caps[key].startswith('✗') == (agent == 'cursor') for key in ('fresh', 'resume', 'restart'))
+
+
+def test_mcp_title_keeps_current_live_projection(controls, tmp_path, monkeypatch):
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path))
+    folder = controls.titles()
+    folder.mkdir(parents=True)
+    (folder / (SID + '.json')).write_text(json.dumps(dict(agent='aider', title='Named task', cwd='/old')))
+    cached = dict(sid=SID, agent='aider', title='Prompt', cwd='/live', slot='api-2', model='active')
+    # list_sessions receives a compact record, not a full transcript.
+    ctx = dict(recs=[dict(sid=SID, _cached_row=cached)], live={SID: dict(cwd='/live')})
+    controls.named_records(ctx)
+    assert ctx['recs'][0]['_cached_row'] == dict(cached, title='Named task')
+    assert cached['title'] == 'Prompt'
+    # A title alone cannot become a ghost conversation after deletion.
+    missing = dict(recs=[], live={})
+    controls.named_records(missing)
+    assert not missing['recs']
+
+
+def test_cursor_has_no_creatable_slot(controls, cfg, monkeypatch):
+    monkeypatch.setattr(controls, 'shell_run', lambda *a: pytest.fail('started a session'))
+    for name, options in [('open_session', dict(slot=1)), ('create_session', dict(title='Test', instructions='Work'))]:
+        with pytest.raises(ValueError, match='Cursor.*slot'):
+            controls.call(cfg, name, dict(repo='api', agent='cursor', **options))
+
+
+@pytest.mark.parametrize('agent', ('opencode', 'aider', 'ori', 'cursor'))
+@pytest.mark.parametrize('name', ('send_instructions', 'pause_session', 'set_session_goal'))
+def test_unimplemented_live_modes_are_explicit(controls, recovery, agent, name):
+    recovery['target']['agent'] = agent
+    with pytest.raises(ValueError, match=agent + '.*unsupported'):
+        controls.deliver(name, dict(session_id=SID, goal='objective', instructions='brief'), 'dev-api-1', recovery)
+    assert not recovery['calls']
 
 
 @pytest.mark.parametrize('name,args', [
@@ -52,6 +158,9 @@ def recovery():
     ('open_session', {'repo': 'missing', 'slot': 1}),
     ('open_session', {'repo': 'api', 'slot': 1, 'agent': 'shell'}),
     ('open_session', {'repo': 'api', 'slot': 1, 'extra': True}),
+    *[('create_session', dict({'repo': 'api', 'agent': 'opencode', 'title': 'title', 'instructions': 'work'}, **bad))
+      for bad in ({'slot': 1}, {'title': '\n'}, {'title': 'x' * 161}, {'title': 'title\x00'},
+                  {'agent': 'cursor'}, {'instructions': ' '}, {'agent': []})],
     ('resume_session', {'repo': 'api', 'slot': 1, 'new_window': 'true'}),
     ('resume_session', {'repo': 'api', 'slot': 1, 'new_window': 1}),
     ('open_session', {'repo': 'api', 'slot': 1, 'new_window': True}),
@@ -173,7 +282,8 @@ def test_goal_command_and_contract(t_mod, cfg, monkeypatch, capsys):
     assert calls[0][2]['goal'] == 'Fix tests' and calls[0][2]['session_id'] == SID
     args.json = False
     assert t_mod.cmd_session_goal(cfg, args) == 0
-    assert 'acknowledgement' in capsys.readouterr().out
+    sent = capsys.readouterr().out
+    assert 'Message sent to api-1' in sent and 'Check the reply' in sent
     monkeypatch.setattr(t_mod, 'zsh_capture', lambda s: '')
     assert t_mod.cmd_session_goal(cfg, args) == 1
     assert 't session goal' in capsys.readouterr().err
@@ -216,7 +326,7 @@ def test_session_dispatch_invalid_arguments(controls, cfg, t_mod, args):
 
 def test_all_public_session_verbs_are_exposed(controls, t_mod):
     assert set(controls.SESSION_VERBS) == set(t_mod.COMMAND_GROUPS['session'])
-    assert len(t_mod._mcp_tools()) == 11
+    assert len(t_mod._mcp_tools()) == 12
 
 
 def test_read_without_local_log_preserves_remote_hint(controls, cfg, t_mod, monkeypatch, tmp_path):
@@ -368,7 +478,8 @@ print -r -- "ROWS=$rows RC=$?"
     assert 'RC=0' in response.stdout
 
 
-def test_real_tmux_literal_bracketed_paste_and_pause(controls, tmp_path, monkeypatch):
+@pytest.mark.parametrize('agent', ('claude', 'codex'))
+def test_real_tmux_literal_bracketed_paste_and_pause(controls, tmp_path, monkeypatch, agent):
     if not shutil.which('tmux'):
         pytest.skip('tmux unavailable')
     for name in list(os.environ):
@@ -380,7 +491,8 @@ def test_real_tmux_literal_bracketed_paste_and_pause(controls, tmp_path, monkeyp
     monkeypatch.delenv('TMUX', raising=False)
     captured = tmp_path / 'bytes'
     ready = tmp_path / 'ready'
-    program = ("import os,tty,pathlib; tty.setraw(0); os.write(1,b'\\x1b[?2004h'); "
+    marker = '❯' if agent == 'claude' else '›'
+    program = (f"import os,tty,pathlib; tty.setraw(0); os.write(1,'\\x1b[?2004h{marker} '.encode()); "
                f"pathlib.Path({str(ready)!r}).touch(); f=open({str(captured)!r},'ab',buffering=0); "
                "exec('while True: f.write(os.read(0,4096))')")
     with tempfile.TemporaryDirectory(prefix='t188-', dir='/tmp') as directory:
@@ -396,7 +508,7 @@ def test_real_tmux_literal_bracketed_paste_and_pause(controls, tmp_path, monkeyp
             assert ready.exists()
             pane = tmux('display-message', '-p', '-t', '=dev-api-1:', '#{pane_id}').stdout.strip()
             target = dict(socket=socket, session='dev-api-1', pane=pane, pid='99999999',
-                          sid=SID, agent='claude', pane_dead='0')
+                          sid=SID, agent=agent, pane_dead='0')
             recovery = dict(run=lambda a: result(socket), panes=lambda s: [target],
                             owner=lambda s, p: target, descendant=lambda a, b: False,
                             current=lambda t: True, tmux=lambda s, *a: tmux(*a))
@@ -404,6 +516,8 @@ def test_real_tmux_literal_bracketed_paste_and_pause(controls, tmp_path, monkeyp
             controls.deliver('send_instructions', {'session_id': SID, 'instructions': text}, 'dev-api-1', recovery)
             controls.deliver('pause_session', {'session_id': SID}, 'dev-api-1', recovery)
             expected = b'\x1b[200~' + ('Instruction: ' + text).encode() + b'\x1b[201~\r\x1b'
+            controls.deliver('set_session_goal', {'session_id': SID, 'goal': text}, 'dev-api-1', recovery)
+            expected += b'\x1b[200~' + ('New goal: ' + text).encode() + b'\x1b[201~\r'
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline and (not captured.exists() or captured.stat().st_size < len(expected)):
                 time.sleep(.02)
