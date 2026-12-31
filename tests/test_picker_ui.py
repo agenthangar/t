@@ -1836,6 +1836,45 @@ def test_shared_resume_reference_real_picker_spacing_and_marks(picker):
 
 
 @pytest.mark.fzf_compat
+def test_unified_arrows_move_natively_and_accept_the_last_highlight(picker):
+    start, wait, keys, finish = picker
+    start(profile='unified', mode='resume', width=120, height=36)
+    wait('expand', focused='Fix token refresh')
+    keys('Down')
+    wait('Enter resume', focused='Restore keyboard navigation', absent=('Ctrl-K Close session',))
+    keys('Down', 'Down', 'Down', 'Up')
+    wait('Enter open', focused='Measure upload latency', absent=('expand',))
+    # The steady-state path must not serialize each movement behind an
+    # inventory check. Time-based assertions would be flaky on shared runners.
+    assert not keys.has_pan_barrier()
+    keys('Up', 'Up', 'Down')
+    assert [row.split('\t')[2] for row in finish()] == ['empty']
+
+
+@pytest.mark.fzf_compat
+def test_unified_arrow_after_expansion_marks_the_intended_child(picker):
+    start, wait, keys, finish = picker
+    start(profile='unified', mode='resume', width=120, height=36)
+    wait('expand', focused='Fix token refresh')
+    keys('Right', 'Down', 'Tab', 'Up')
+    wait('1 marked', focused='Trace slow requests')
+    assert [row.split('\t')[2] for row in finish()] == ['trace']
+
+
+@pytest.mark.fzf_compat
+def test_unified_arrow_then_search_restores_the_highlight(picker):
+    start, wait, keys, finish = picker
+    start(profile='unified', mode='resume', width=120, height=36)
+    wait('expand', focused='Fix token refresh')
+    # Send both common encodings and a query together, before a header repaint.
+    keys('-H', '1b', '5b', '42', '1b', '4f', '42', '1b', '5b', '41', '7a')
+    wait('No matching conversations')
+    keys('Escape')
+    wait('Enter resume', focused='Restore keyboard navigation')
+    assert [row.split('\t')[2] for row in finish()] == ['navigation']
+
+
+@pytest.mark.fzf_compat
 def test_unified_picker_searches_titles_only_and_keeps_saved_parent(picker):
     start, wait, keys, finish = picker
     start(profile='unified', mode='resume', width=120, height=36)
@@ -2529,7 +2568,7 @@ def test_public_open_observer_preserves_repository_sort_and_focus(picker):
     wait('Saved conversation', focused='Saved conversation')
     keys.release_collector()
     wait('SORT  Repository ↑', focused='Saved conversation',
-         ordered=('Hydrated token refresh', 'Earlier live work', 'Saved conversation'),
+         ordered=('Enter resume', 'Hydrated token refresh', 'Earlier live work', 'Saved conversation'),
          absent=('… local',), row_pattern=r'\bREPO ?↑')
     assert finish('Escape', status=130) == []
 

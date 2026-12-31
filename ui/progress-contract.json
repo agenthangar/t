@@ -189,6 +189,10 @@
       "kind": "protocol",
       "reason": "The active fzf screen owns the terminal. Five-millisecond polls confirm the cursor position during a reload or mark repair within the existing picker request deadline."
     },
+    "libexec/t_picker_viewport.py:relay.restore_focus:time.sleep": {
+      "kind": "protocol",
+      "reason": "After a reload or mark repair, the relay checks fzf's acknowledgement every five milliseconds until the caller's deadline. The PTY keeps draining and fzf owns the screen throughout."
+    },
     "libexec/t_picker_viewport.py:relay.synchronize:time.sleep": {
       "kind": "protocol",
       "reason": "Five-millisecond polls await the native input acknowledgement and settled canonical rows under the input and picker API deadlines. The active fzf screen supplies the interaction; an added spinner would overwrite it."
@@ -203,7 +207,7 @@
     },
     "libexec/t_picker_viewport.py:relay:select.select": {
       "kind": "passthrough",
-      "reason": "The live picker event loop polls terminal input and PTY output in forty-millisecond steps, forwarding fzf rendering and handling resize/paste events. A second progress renderer would corrupt the picker screen."
+      "reason": "The live picker waits up to forty milliseconds for terminal input and PTY output, or eight milliseconds when a shortcut refresh is pending. A second progress renderer would corrupt the picker screen."
     },
     "bin/t:cmd_read:subprocess.Popen": {
       "kind": "passthrough",
