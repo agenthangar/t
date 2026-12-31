@@ -85,7 +85,7 @@ def claim(path):
         yield lock.fileno()
 
 
-def validate_native(native, native_id=None):
+def validate_native(native, native_id=None, *, include_children=False):
     info = native.get('info') if isinstance(native, dict) else None
     if (not isinstance(info, dict) or not isinstance(info.get('id'), str)
             or not NATIVE_ID.fullmatch(info['id']) or native_id and info['id'] != native_id
@@ -95,6 +95,8 @@ def validate_native(native, native_id=None):
             or not isinstance(native.get('messages'), list)
             or not all(isinstance(m, dict) for m in native['messages'])):
         raise ValueError('OpenCode returned a different or invalid conversation')
+    if info.get('parentID') and not include_children:
+        raise ValueError('Resume the top-level OpenCode conversation instead of its subagent')
     return native
 
 
@@ -102,7 +104,7 @@ def decode(data, agent, sid=None, workspace=None):
     return validate(json.loads(data), agent, sid, workspace)
 
 
-def validate(row, agent, sid=None, workspace=None):
+def validate(row, agent, sid=None, workspace=None, *, include_children=False):
     if (not isinstance(row, dict) or row.get('version') != 1 or row.get('agent') != agent
             or not isinstance(row.get('sid'), str) or not SID.fullmatch(row['sid'])
             or sid is not None and row['sid'] != sid or not isinstance(row.get('cwd'), str)
@@ -110,7 +112,7 @@ def validate(row, agent, sid=None, workspace=None):
             or workspace and row['cwd'] != str(workspace)):
         raise ValueError('managed conversation identity changed')
     if agent == 'opencode':
-        native = validate_native(row.get('native'))
+        native = validate_native(row.get('native'), include_children=include_children)
         if native['info']['location']['directory'] != row['cwd']:
             raise ValueError('OpenCode session belongs to another workspace')
     elif agent == 'ori':
@@ -122,10 +124,10 @@ def validate(row, agent, sid=None, workspace=None):
     return row
 
 
-def read(path, agent, sid=None):
+def read(path, agent, sid=None, *, include_children=False):
     if path.parent.is_symlink() or not safe_file(path):
         raise ValueError('missing or unsafe managed conversation')
-    return decode(path.read_bytes(), agent, sid)
+    return validate(json.loads(path.read_bytes()), agent, sid, include_children=include_children)
 
 
 def clean(text):
@@ -167,14 +169,82 @@ def fields(row):
     return title[:160], model, last, prompts
 
 
-def metadata(path, agent, sid=None):
-    row = read(path, agent, sid)
+def opencode_shell(block):
+    """Accept only a final successful shell result, not a background start."""
+    if not isinstance(block, dict) or block.get('type') != 'tool' or block.get('name') != 'shell':
+        return None
+    state = block.get('state')
+    if not isinstance(state, dict) or state.get('status') != 'completed':
+        return None
+    meta = state.get('metadata')
+    if (isinstance(state.get('input'), dict) and isinstance(meta, dict)
+            and type(meta.get('exit')) is int and meta['exit'] == 0
+            and meta.get('status', 'completed') == 'completed' and not meta.get('truncated')):
+        return state
+
+
+def opencode_turn(native):
+    """A native execution can prove unfinished work, never task completion."""
+    info = native['info']
+    times = info.get('time') if isinstance(info.get('time'), dict) else {}
+    now = time.time() * 1000
+
+    def stamp(value):
+        return value if type(value) in (int, float) and 0 < value <= now else 0
+
+    busy, idle = stamp(times.get('busy')), stamp(times.get('idle'))
+    end = None
+    for message in reversed(native['messages']):
+        if message.get('type') == 'idle' and end is None:
+            end = message
+        if message.get('type') != 'user' or not isinstance(message.get('text'), str):
+            continue
+        start = message.get('time')
+        start = stamp(start.get('created') if isinstance(start, dict) else start)
+        if not start:
+            return
+        # A location switch on recovery isn't a new request. Conversely,
+        # info.outcome can still describe the previous turn while busy.
+        # Even an incomplete export with a verified newer user message
+        # invalidates a previous turn's report.
+        state = 'unknown'
+        if end is None and busy > idle and start > idle:
+            state = 'unfinished'
+        elif end is not None:
+            finished = end.get('time')
+            outcome = end.get('outcome')
+            if (isinstance(finished, dict) and start <= idle and busy <= idle
+                    and stamp(finished.get('created')) == idle and outcome == info.get('outcome')
+                    and outcome in ('failed', 'interrupted')):
+                state = 'unfinished'
+        # A verified work report within this request takes precedence, even
+        # when the client records the execution outcome a moment later.
+        return dict(at=start / 1000, state=state)
+
+
+def metadata(path, agent, sid=None, *, shell_receipt=None, include_children=False):
+    row = read(path, agent, sid, include_children=include_children)
     title, model, last, _ = fields(row)
     at = path.stat().st_mtime
-    return dict(agent=agent, sid=row['sid'], title=title, title_kind='name' if agent == 'opencode' and title else 'prompt',
-                summary=title, summary_source='transcript', model=model, model_source='transcript',
-                interface='cli', updated=at, last_turn=last, prs=[], mentions=[],
-                associations=[dict(workspace=row['cwd'], branch='', commit='', evidence='transcript', observed=at)])
+    record = dict(agent=agent, sid=row['sid'], title=title, title_kind='name' if agent == 'opencode' and title else 'prompt',
+                  summary=title, summary_source='transcript', model=model, model_source='transcript',
+                  interface='cli', updated=at, last_turn=last, prs=[], mentions=[],
+                  associations=[dict(workspace=row['cwd'], branch='', commit='', evidence='transcript', observed=at)])
+    if agent == 'opencode':
+        # The history scan must also invalidate old rows that predate parentID
+        # filtering. Launch, export and transfer still reject these sessions.
+        if row['native']['info'].get('parentID'):
+            record['subagent'] = True
+            return record
+        record['native_turn'] = opencode_turn(row['native'])
+    if agent == 'opencode' and shell_receipt:
+        for message in row['native']['messages']:
+            if message.get('type') != 'assistant' or not isinstance(message.get('content'), list):
+                continue
+            for block in message['content']:
+                if state := opencode_shell(block):
+                    shell_receipt(record, row['cwd'], state['input'], state.get('content'))
+    return record
 
 
 def records(selected=None):
@@ -299,7 +369,7 @@ def prepare_opencode(row, cwd, fresh):
     return native_id
 
 
-def workflow(agent, cwd, path, env, stack=None):
+def workflow(agent, cwd, path, env, stack=None, report=''):
     helper = runpy.run_path(str(HERE / 't_workflow_context.py'))
     route = None
     if agent == 'opencode' and stack is not None:
@@ -307,6 +377,8 @@ def workflow(agent, cwd, path, env, stack=None):
         route = (policy or {}).get('opencode_inference')
     else:
         text = helper['context'](agent, cwd)
+    if report:
+        text = '\n\n'.join(filter(None, (text, report)))
     if not text and not route:
         return []
     instructions = path.with_suffix('.instructions.md')
@@ -506,6 +578,13 @@ def launch(agent, sid, mode, task=''):
         binary = executable(agent)
         if fresh and path.exists():
             raise ValueError('managed conversation already exists')
+        pid = os.getpid()
+        birth = runpy.run_path(str(HERE / 't_terminal_close.py'))['process_detail'](pid)['birth']
+        foreground = not os.environ.get('TMUX_PANE') or os.environ.get('CLAUDE_RESUME_ID') != sid
+        report = ''
+        if not foreground:
+            appearance = runpy.run_path(str(HERE / 't_session_appearance.py'))
+            report = appearance['reporting_instructions'](agent, sid, str(pid), birth=birth)
         label = {'opencode': 'OpenCode', 'aider': 'Aider', 'ori': 'Ori Code'}[agent]
         with _spinner(f'Preparing {label} session'):
             row = dict(agent=agent, sid=sid, version=1, cwd=cwd) if fresh else recover(path, agent, sid, expected=expected)
@@ -517,9 +596,9 @@ def launch(agent, sid, mode, task=''):
                 if task:
                     context = runpy.run_path(str(HERE / 't_workflow_context.py'))['context'](agent, cwd)
                     prompt = Path(task).read_text()
-                    args += ['--', context + '\n\n' + prompt if context else prompt]
+                    args += ['--', '\n\n'.join(filter(None, (context, report, prompt)))]
             else:
-                args = workflow(agent, cwd, path, env, stack)
+                args = workflow(agent, cwd, path, env, stack, report)
         interactive = None
         if agent == 'opencode':
             native_id = prepare_opencode(row, cwd, fresh)
@@ -548,10 +627,8 @@ def launch(agent, sid, mode, task=''):
                 args += ['--message-file', task]
             args.append('--no-restore-chat-history' if fresh else '--restore-chat-history')
         write(path, json.dumps(row))
-        reg = registry() / str(os.getpid())
+        reg = registry() / str(pid)
         marker = registry() / 'managed' / reg.name
-        native = runpy.run_path(str(HERE / 't_terminal_close.py'))['process_detail']
-        birth = native(os.getpid())['birth']
         pending = path.with_suffix('.pending')
         watched = [] if agent == 'ori' else change_source(path, agent, binary)
         sync = OpenCodeSnapshots(watched, native_id) if agent == 'opencode' else None
@@ -564,6 +641,15 @@ def launch(agent, sid, mode, task=''):
             if token:
                 stack.callback(lambda: recovery['finish_launch'](agent, token, code, False, sid))
         write(pending, '')
+        # Even a first-turn tool call must see the same birth-bound owner.
+        write(reg, sid + '\t' + cwd + '\n')
+        stack.callback(reg.unlink, missing_ok=True)
+        owner = dict(agent=agent, sid=sid, cwd=cwd, birth=birth)
+        if agent == 'ori' and report:
+            # Ori's shared tool server need not inherit this client's environment.
+            owner.update(socket=env['TMUX'].rsplit(',', 2)[0], pane=env['TMUX_PANE'])
+        write(marker, json.dumps(owner))
+        stack.callback(marker.unlink, missing_ok=True)
         process = subprocess.Popen([binary, *args], env=env, pass_fds=(fd,))
         stopping = False
 
@@ -577,11 +663,8 @@ def launch(agent, sid, mode, task=''):
             signal.signal(sig, forward)
         signal.signal(signal.SIGINT, lambda *_: None)  # terminal also delivers Ctrl-C to the client
         try:
-            write(reg, sid + '\t' + cwd + '\n')
-            write(marker, json.dumps(dict(agent=agent, sid=sid, cwd=cwd, birth=birth)))
             # The lifecycle controller records verified tmux owners. Foreground
             # launches have no controller and must finish their own writes.
-            foreground = not os.environ.get('TMUX_PANE') or os.environ.get('CLAUDE_RESUME_ID') != sid
             if foreground:
                 history = runpy.run_path(str(HERE / 't_history.py'))
                 history['record_association'](sid, agent, cwd, str(path), 'launch' if fresh else 'resume', 'foreground')
@@ -622,8 +705,6 @@ def launch(agent, sid, mode, task=''):
             if process.poll() is None:
                 process.terminate()
                 process.wait()
-            marker.unlink(missing_ok=True)
-            reg.unlink(missing_ok=True)
 
 
 def identified(value):

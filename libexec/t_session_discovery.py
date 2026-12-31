@@ -118,6 +118,115 @@ def _include_retained_rollouts(cfg, value, fields):
             value.setdefault('resume', []).append(history['resume_candidate'](retained, alias, association, 'local'))
 
 
+@lru_cache(maxsize=1)
+def _old_resume_projection(installed):
+    """A linked worktree uses the installed broker, even for a manual refresh."""
+    try:
+        with (installed / 'libexec/t_history.py').open() as stream:
+            return bool(re.search(r'^PARSER_VERSION = 10$', stream.read(4096), re.M))
+    except OSError:
+        return False
+
+
+def _include_indexed_sessions(cfg, value, catalog, options):
+    """Bridge the v10 collector using retained metadata only. Never scan on picker startup."""
+    history = _history_helpers()
+    aliases = {r['repo']: r['alias'] for r in catalog.get('repositories', [])}
+    lines = value.get('resume', [])
+    directory = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 't/history/v1'
+    manifest_key = history['catalog_manifest_key'](cfg, directory)
+    manifest = history['_CACHE_REQUEST']('artifact', {'key': manifest_key}, **options).get('value') or {}
+    original = {(r['repo'], r['agent'], r['sid']): r for r in catalog.get('conversations', [])}
+    def independent(row):
+        if not history['top_level'](row):
+            return False
+        # Older installed brokers do not classify SDK transcripts. Only use
+        # the linked index for the very same file generation and identity.
+        for source in row.get('sources', []):
+            name = source['path']
+            if source['host'] != 'local' or manifest.get('subagents', {}).get(name) != row['sid']:
+                continue
+            stamp = manifest.get('files', {}).get(name, [])
+            try:
+                info = Path(name).stat()
+            except OSError:
+                continue
+            if stamp[:4] == [info.st_ino, info.st_size, info.st_mtime_ns, row['agent']]:
+                return False
+        return True
+    excluded = {key for key, row in original.items() if not independent(row)}
+    if excluded and value.get('mcp'):
+        identities = {(agent, sid) for _, agent, sid in excluded}
+        value['mcp']['recs'] = [r for r in value['mcp'].get('recs', [])
+                                if (r.get('agent', 'claude'), r.get('sid')) not in identities]
+    records = history['merge_repository_renames']([r for k, r in original.items() if k not in excluded], directory, **options)
+    catalog['conversations'] = records
+    folded = original.keys() - {(r['repo'], r['agent'], r['sid']) for r in records}
+    if folded:
+        lines[:] = [line for line in lines if len(f := line.split('\t')) < 12 or (f[10], f[8], f[3]) not in folded]
+    positions = {(f[10], f[8], f[3]): i for i, line in enumerate(lines) if len(f := line.split('\t')) >= 12}
+    scans = history['Store'].indexed_opencode_scans(**options)
+    for position, record in enumerate(records):
+        key = record['repo'], record['agent'], record['sid']
+        index = positions.get(key)
+        scan = None
+        if record['agent'] == 'opencode':
+            for source in record.get('sources', []):
+                if source['host'] == 'local' and (scan := scans.get((record['sid'], source['path']))):
+                    break
+            # The older broker can retain a now-stale field from a previous scan.
+            if scan or record.get('native_turn'):
+                record = records[position] = dict(record, native_turn=(scan or {}).get('native_turn'))
+        if scan:
+            record = dict(record, prs=history['Store'].scan_prs(record['repo'], scan, record.get('prs', [])))
+        if 'resume' not in value or (original[key] is record and (index is not None or record.get('title'))):
+            continue
+        history['validate'](record)
+        if not history['resumable_record'](record):
+            continue
+        alias = aliases.get(record['repo']) or record['repo']
+        worktree = getattr(cfg, 'worktree', {}).get(alias) or getattr(cfg, 'worktree_default', '1')
+        if worktree in ('0', 'no', 'off', 'false'):
+            continue
+        association = max(record['associations'], key=lambda a: a.get('observed', 0))
+        line = history['resume_candidate'](record, alias, association, 'local')
+        if index is None:
+            lines.append(line)
+        else:
+            lines[index] = line
+
+
+def _linked_work_metadata(cfg, view, payload, options, installed):
+    """Use the installed v10 broker's matching generation while previewing a worktree."""
+    if not view or not installed or not _old_resume_projection(installed):
+        return
+    for entry in view.get('hosts', []):
+        value = entry.get('value') or {}
+        history = entry['host'] == 'local' and ('resume' in value or 'catalog' in value)
+        tools = 'mcp' in value or ('work_reports' in payload['fields'] and entry['host'] != 'local' and value.get('rows'))
+        if not (history or tools):
+            continue
+        catalog = value.get('catalog')
+        if catalog is None:
+            specs = [spec for spec in payload['hosts'] if spec['host'] == entry['host']]
+            retained = _picker_cache_request('discover', dict(hosts=specs, fields=['catalog'], observe=True), **options)
+            if retained.get('instance') != view.get('instance'):
+                continue
+            generation = ('host', 'checked', 'refresh_revision', 'work_revision')
+            catalog = next(((h.get('value') or {}).get('catalog') for h in retained.get('hosts', [])
+                            if all(h.get(k) == entry.get(k) for k in generation)), None)
+        if catalog:
+            if history or (entry['host'] == 'local' and tools and any(
+                    r.get('sources') for r in catalog.get('conversations', []))):
+                # The linked projection belongs only to this response.
+                catalog = dict(catalog)
+                if 'catalog' in value:
+                    value['catalog'] = catalog
+                _include_indexed_sessions(cfg, value, catalog, options)
+            if tools:
+                _CACHE['project_work'](value, catalog)
+
+
 def _legacy_row_catalogs(view, specs, options):
     """Use scope indexes from brokers that ignore the optional row catalog field."""
     for host in view.get('hosts', []):
@@ -255,8 +364,8 @@ def discover(cfg, *, local=False, host=None, fields=('rows', 'resume'), deadline
         payload['recheck'] = True
     if observe:
         payload['observe'] = True
-    installed = _CACHE['_canonical_source']() if 'resume' in fields or 'catalog' in fields else None
-    legacy = installed and not (installed / 'libexec/t_transcript_io.py').exists()
+    installed = _CACHE['_canonical_source']() if set(fields) & {'resume', 'catalog', 'mcp', 'work_reports'} else None
+    legacy = installed and ('resume' in fields or 'catalog' in fields) and not (installed / 'libexec/t_transcript_io.py').exists()
     if legacy and refresh and live_wait and payload.get('row_projection') == 'resume' and 'local' in targets:
         # Older agents give a live wait exclusively to tmux. Start the local
         # history refresh first, then let the combined request join it.
@@ -266,7 +375,9 @@ def discover(cfg, *, local=False, host=None, fields=('rows', 'resume'), deadline
         payload.pop('row_projection', None)
         payload['fields'] = [field for field in fields if field != 'rows']
     if local and list(fields) == ['mcp'] and list(targets) == ['local']:
-        return _mcp_snapshot(dict(payload, mcp_live=mcp_live), options)
+        view = _mcp_snapshot(dict(payload, mcp_live=mcp_live), options)
+        _linked_work_metadata(cfg, view, payload, options, installed)
+        return view
     view = _picker_cache_request('discover', payload, **options)
     if (row_projection == 'list' and view.get('unavailable') and
             view.get('message') == _TOO_LARGE):
@@ -294,6 +405,7 @@ def discover(cfg, *, local=False, host=None, fields=('rows', 'resume'), deadline
         for entry in view.get('hosts', []):
             if entry['host'] == 'local' and entry.get('value') is not None:
                 _include_retained_rollouts(cfg, entry['value'], fields)
+    _linked_work_metadata(cfg, view, payload, options, installed)
     if payload.get('row_projection') == 'resume' and view:
         # Older running services ignore the optional projection.
         _CACHE['compact_owner_rows'](view.get('hosts', []))
@@ -837,11 +949,14 @@ def candidates(view, aliases, slot=None):
     all_repos = not aliases or aliases == ['--all']
     hosts = view.get('hosts', [])
     reports = {}
+    excluded = set()
     for host in hosts:
         value = host.get('value') or {}
         for row in value.get('catalog', {}).get('conversations', []):
-            if report := row.get('work_report'):
-                key = (row['repo'], row['agent'], row['sid'])
+            key = (row['repo'], row['agent'], row['sid'])
+            if row.get('subagent') or row.get('worker_parent'):
+                excluded.add(key)
+            elif report := _CACHE['work_evidence'](row):
                 if report['at'] >= reports.get(key, {}).get('at', 0):
                     reports[key] = report
     for host in hosts:
@@ -856,9 +971,11 @@ def candidates(view, aliases, slot=None):
                       if row.get('priority') is True}
         for raw in value.get('resume', []):
             fields = raw.split('\t')
-            if len(fields) not in (12, 13, 14, 15, 16, 17) or (not all_repos and fields[1] not in aliases and fields[10] not in aliases):
+            if not 12 <= len(fields) <= 17 or (not all_repos and fields[1] not in aliases and fields[10] not in aliases):
                 continue
             key = (fields[10], fields[8], fields[3])
+            if key in excluded:
+                continue
             if slot is not None and fields[2] != slot:
                 if key not in associations:
                     continue
@@ -888,7 +1005,7 @@ def _catalog_candidates(catalog, history, host):
         alias = history.repository_alias(row['repo']) or row['repo']
         if not history.worktree_enabled(alias if alias in history.cfg.repos else None):
             continue
-        if not row.get('title') or not row.get('sources') or not row.get('associations'):
+        if not helper['resumable_record'](row):
             continue
         if host != 'local':
             history.pr_states([row])
@@ -951,6 +1068,7 @@ def collect(spec, api):
                 return dict(rows=row_text, resume=[], _timings=timings)
             stage = time.monotonic()
             phase = 'saved history'
+            history.reconcile_repositories = bool(spec.get('reconcile'))
             catalog = history.local_catalog()
             auth = request('artifact', {'key': 'resume-pr-auth'}).get('value') or []
             if spec.get('reconcile') and any(row.get('prs') for row in catalog.get('conversations', [])):
@@ -962,7 +1080,8 @@ def collect(spec, api):
             timings['history_seconds'] = round(time.monotonic() - stage, 4)
             stage = time.monotonic()
             phase = 'display metadata'
-            cache_key = 'display-v6:' + _CACHE['_digest'](spec.get('context', {}))
+            # Previous projections could offer provider-internal transcripts.
+            cache_key = 'display-v8:' + _CACHE['_digest'](spec.get('context', {}))
             previous = request('artifact', {'key': cache_key}).get('value') or {}
             state = {}
             old_context = previous.get('mcp', {})
@@ -1123,7 +1242,7 @@ def collect(spec, api):
             kept = []
             for candidate in previous.get('resume', []):
                 f = candidate.split('\t')
-                if len(f) in (12, 13, 14, 15, 16, 17) and _CACHE['record_key']({'repo': f[10], 'agent': f[8], 'sid': f[3]}) not in removed:
+                if 12 <= len(f) <= 17 and _CACHE['record_key']({'repo': f[10], 'agent': f[8], 'sid': f[3]}) not in removed:
                     kept.append(candidate)
             value['resume'] = kept + list(_catalog_candidates({**catalog, 'conversations': changed}, history, spec['target']))
         timings['import_seconds'] = round(time.monotonic() - stage, 4)
@@ -1165,6 +1284,8 @@ class SnapshotStore:
             if host['host'] == 'local':
                 self.identities.update({r['alias']: r['repo'] for r in (host.get('value') or {}).get('catalog', {}).get('repositories', [])})
             for raw in (host.get('value') or {}).get('catalog', {}).get('conversations', []):
+                if raw.get('subagent') or raw.get('worker_parent'):
+                    continue
                 row = json.loads(json.dumps(raw))
                 for field in ('sources', 'associations'):
                     row[field] = [{**v, 'host': host['host']} for v in row.get(field, [])]
@@ -1176,6 +1297,8 @@ class SnapshotStore:
                     row.update(_verified_title(row, old))
                     if old.get('work_report', {}).get('at', 0) > row.get('work_report', {}).get('at', 0):
                         row['work_report'] = old['work_report']
+                    if (old.get('native_turn') or {}).get('at', 0) > (row.get('native_turn') or {}).get('at', 0):
+                        row['native_turn'] = old['native_turn']
                     for field in ('sources', 'associations'):
                         row[field] += old.get(field, [])
                 merged[key] = row

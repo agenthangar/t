@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,6 +12,7 @@ import pytest
 
 from test_session_cache import cache, engine, spec, discover, drain  # noqa: F401
 from test_session_discovery import adapter, collector, view  # noqa: F401
+from test_session_appearance import appearance  # noqa: F401
 from test_history_data import history, store, app, codex_rows, transcript_file  # noqa: F401
 
 
@@ -44,6 +46,55 @@ def test_local_activity_observes_once_without_periodic_refresh(engine):
         assert not jobs
     discover(memory)
     assert len(jobs) == 1
+
+
+def test_close_and_report_wake_open_picker_without_another_discover(engine, history, store, adapter, appearance, monkeypatch):
+    memory, now, jobs, _ = engine
+    monkeypatch.delenv('T_DISCOVERY_COLLECTOR', raising=False)
+    assoc = dict(workspace='/repo/repo-1', host='local', slot='1')
+    saved = dict(repo='org/repo', agent='opencode', sid='deadbeef-1111-4222-8333-abcdef123456',
+                 title='', associations=[assoc], sources=[dict(host='local', path='/saved.json')])
+    store.merge(saved)
+    app = SimpleNamespace(cfg=SimpleNamespace(repos={'repo': '/repo'}), repository_alias=lambda _: 'repo',
+                          worktree_enabled=lambda _: True)
+
+    def collect(spec):
+        catalog = dict(conversations=store.records())
+        return dict(rows='', resume=list(adapter._catalog_candidates(catalog, app, 'local')), catalog=catalog)
+
+    def observe():
+        return memory.handle('discover', dict(hosts=[spec()], observe=True, fields=['resume']))
+
+    memory.collect = collect
+    monkeypatch.setattr(history, '_CACHE_REQUEST', memory.handle)
+    discover(memory)
+    drain(jobs)
+    assert not list(adapter.candidates(observe(), ['repo']))
+    now[0] += 1
+    history.publish_association(dict(saved, associations=[dict(assoc, evidence='close', observed=now[0])]))
+    memory.tick()
+    assert len(jobs) == 1
+    drain(jobs)
+    closed = adapter.last_closed_candidate(observe(), ['repo']).split('\t')
+    assert closed[3] == saved['sid'] and closed[6] == '(untitled conversation)' and closed[14] == 'unknown'
+    now[0] += 1
+    monkeypatch.setattr(appearance, 'helper', {'t_session_discovery': {'request': memory.handle},
+                                              't_history': vars(history)}.__getitem__)
+    appearance.report_work(saved, 'unfinished')
+    appearance.refresh_work_reports()
+    memory.tick()
+    drain(jobs)
+    updated = observe()
+    assert adapter.resume_work_revisions(updated) == {'local': 1}
+    assert adapter.last_closed_candidate(updated, ['repo']).split('\t')[14] == 'unfinished'
+    now[0] += 1
+    history.publish_association(dict(saved, associations=[dict(assoc, evidence='resume', observed=now[0])]))
+    memory.tick()
+    drain(jobs)
+    active, = adapter.candidates(observe(), ['repo'])
+    assert active.split('\t')[12:15] == ['-', '-', 'unfinished']
+    with pytest.raises(ValueError, match='no unique'):
+        adapter.last_closed_candidate(observe(), ['repo'])
 
 
 def test_collector_bug_has_short_retry_and_cannot_stick_worker(engine, cache):
@@ -167,6 +218,202 @@ def test_incremental_catalog_parses_only_changed_file(app, history, store, monke
     assert len(app.local_catalog()['conversations']) == 2
 
 
+def test_only_top_level_conversations_are_resumable(app, history, store, adapter, monkeypatch):
+    from test_managed_agents import SID, archive
+    app.cache_discovery = True
+    root = Path(app.cfg.worktree_root) / 'repo'
+    prompt = 'You are a subagent spawned by another session.\nCheck the report.'
+
+    def worker(sid, **overrides):
+        event = dict(type='user', sessionId=sid, entrypoint='opencode', promptSource='sdk',
+                     turnOrigin='sdk', isSidechain=False, parentUuid=None, timestamp=1798235719379,
+                     cwd=str(root / 'repo-7'), message=dict(role='user', content=[dict(type='text', text=prompt)]))
+        return transcript_file(Path.home() / '.claude/projects/repo' / f'{sid}.jsonl', [{**event, **overrides}])
+
+    path = worker('worker')
+    worker('mirror', message=dict(role='user', content='Check the report.'))
+    worker('sidechain', entrypoint='cli', isSidechain=True)
+    worker('human', entrypoint='cli')  # Same exact text is not evidence.
+    store.report_work('claude', 'worker', 'complete')
+    rows = codex_rows(root / 'repo-7', sid='codex-worker')
+    rows[0]['payload']['source'] = {'subagent': {'thread_spawn': {'parent_thread_id': 'lead'}}}
+    rollout = transcript_file(Path(os.environ['CODEX_HOME']) / 'sessions/rollout-worker.jsonl', rows)
+    child_sid = 'abcdabcd-1111-4222-8333-abcdef123456'
+    child = archive('opencode', str(root / 'repo-7'))
+    child['sid'] = child_sid
+    child['native']['info']['parentID'] = 'ses_lead'
+    snapshot = history.MANAGED['path_for']('opencode', child_sid)
+    history.MANAGED['write'](snapshot, json.dumps(child))
+    for agent, sid, source in [('opencode', child_sid, snapshot), ('codex', 'codex-worker', rollout)]:
+        # Stale pre-upgrade records with titles and verified closes cannot
+        # become selectable by bypassing the next scan.
+        store.merge(dict(repo='org/repo', agent=agent, sid=sid, title='Worker',
+                         sources=[dict(path=str(source), host='local')],
+                         associations=[dict(host='local', workspace=str(root / 'repo-7'), slot='7',
+                                            evidence='close', observed=1700000001)]))
+
+    def choices():
+        catalog = app.local_catalog()
+        value = dict(catalog=catalog, resume=list(adapter._catalog_candidates(catalog, app, 'local')))
+        candidates = adapter.candidates(dict(hosts=[dict(host='local', value=value)]), ['repo'])
+        return {f[3]: f[14] for line in candidates if (f := line.split('\t'))}
+
+    assert choices() == {'human': 'unknown'}  # No parent archive required.
+    assert [r['sid'] for r in app.records('repo', '7')] == ['human']
+    saved = next(r for r in store.records() if r['sid'] == 'worker')
+    assert not history.resumable_record(saved)
+    with pytest.raises(history.HistoryError, match='top-level'):
+        app.resume('repo', saved)
+    # A stale selection still has to pass fresh transcript verification.
+    stale = dict(saved, title='Old provider title')
+    stale.pop('subagent')
+    with pytest.raises(history.HistoryError, match='top-level'):
+        app.source(stale)
+    with pytest.raises(history.HistoryError, match='top-level'):
+        app.verify_source(history.transcript(rollout, 'codex'), dict(sid='codex-worker', agent='codex'))
+    with pytest.raises(ValueError, match='top-level'):
+        history.MANAGED['read'](snapshot, 'opencode', child_sid)
+
+    lead = archive('opencode', str(root / 'repo-1'))
+    history.MANAGED['write'](history.MANAGED['path_for']('opencode', SID), json.dumps(lead))
+    with path.open('a') as stream:
+        stream.write(json.dumps(dict(type='user', sessionId='worker', entrypoint='opencode',
+                                     message=dict(role='user', content='[Request interrupted by user]'))) + '\n')
+    assert choices() == {'human': 'unknown', SID: 'unknown'}
+    with monkeypatch.context() as patch:
+        patch.setattr(store, 'scan', lambda *a, **kw: pytest.fail('rescanned an unchanged worker or lead'))
+        assert choices() == {'human': 'unknown', SID: 'unknown'}
+    legacy = app.local_catalog()
+    legacy['conversations'].append(stale)
+    def preview():
+        catalog = copy.deepcopy(legacy)
+        value = dict(resume=list(adapter._catalog_candidates(catalog, app, 'local')),
+                     mcp=dict(recs=[dict(agent=r['agent'], sid=r['sid']) for r in catalog['conversations']]))
+        adapter._include_indexed_sessions(app.cfg, value, catalog, {})
+        result = {line.split('\t')[3] for line in value['resume']}
+        assert {r['sid'] for r in value['mcp']['recs']} == result
+        return result
+    assert preview() == {'human', SID}
+    with path.open('a') as stream:
+        stream.write(json.dumps(dict(type='user', sessionId='worker', entrypoint='cli',
+                                     message=dict(role='user', content='Continue on my own'))) + '\n')
+    assert preview() == {'human', 'worker', SID}
+    assert choices() == {'human': 'unknown', SID: 'unknown', 'worker': 'complete'}
+
+
+def test_retained_repository_name_cannot_restore_a_worker(app, store):
+    app.cache_discovery = True
+    cwd = app.cfg.repos['repo']
+    row = dict(type='user', sessionId='worker', cwd=cwd, entrypoint='opencode',
+               promptSource='sdk', turnOrigin='sdk', message=dict(role='user', content='Check this'))
+    path = transcript_file(Path.home() / '.claude/projects/repo/worker.jsonl', [row])
+    # The pre-transfer record predates origin tracking. The scan only writes
+    # to the current repository, but both entries point to this same file.
+    store.merge(dict(repo='old/repo', agent='claude', sid='worker', title='Retained title',
+                     associations=[dict(host='local', workspace=cwd, evidence='close', observed=1)],
+                     sources=[dict(host='local', path=str(path))]))
+    assert not app.local_catalog()['conversations']
+    assert not app.records('old/repo')
+    assert not app.local_catalog()['conversations']
+    with path.open('a') as stream:
+        stream.write(json.dumps(dict(row, entrypoint='cli', message=dict(role='user', content='Continue'))) + '\n')
+    # Without GitHub evidence the two repository names remain distinct.
+    assert {r['repo'] for r in app.local_catalog()['conversations']} == {'old/repo', 'org/repo'}
+
+
+@pytest.mark.parametrize('outcome', ['failed', 'interrupted'])
+def test_recovered_opencode_work_is_bound_to_latest_user_turn(app, history, store, adapter, cache, outcome):
+    from test_managed_agents import SID, archive
+    app.cache_discovery = True
+    cwd = str(Path(app.cfg.worktree_root) / 'repo/repo-1')
+    path = history.MANAGED['path_for']('opencode', SID)
+    row = archive('opencode', cwd)
+    native = row['native']
+    start = 1700000000000
+    native['messages'][0]['time']['created'] = start
+    native['info'].update(outcome=outcome, time=dict(busy=start - 1, idle=start + 500))
+    end = dict(type='idle', outcome=outcome, time=dict(created=start + 500))
+    native['messages'].extend([end, dict(type='location-switched', time=dict(created=start + 800))])
+
+    def check(expected):
+        history.MANAGED['write'](path, json.dumps(row))
+        catalog = app.local_catalog()
+        line, = adapter._catalog_candidates(catalog, app, 'local')
+        assert line.split('\t')[14] == expected
+        record = dict(sid=SID, _cached_row=dict(agent='opencode', sid=SID, repo='repo'))
+        cache.project_work(dict(mcp=dict(recs=[record])), catalog)
+        assert record['_cached_row']['work_status'] == expected
+        live = dict(rows=f'{SID}\t{cwd}\trepo-1\tdetached\tactive\tTitle\topencode\n')
+        cache.project_work(live, catalog)
+        assert (live['work_reports'] or [[None, None, None, 'unknown']])[0][-1] == expected
+
+    check('unfinished')
+    assert not store.db.execute('select * from work_reports').fetchall()
+    native['info']['outcome'] = 'succeeded'  # Inconsistent snapshot.
+    check('unknown')
+    end['outcome'] = 'succeeded'
+    check('unknown')  # A successful execution is not a work report.
+    store.report_work('opencode', SID, 'complete')
+    check('complete')
+    later = int(time.time() * 1000) + 60000
+    native['messages'].append(dict(type='user', text='Follow-up', time=dict(created=later)))
+    native['info']['time']['busy'] = later - 1
+    check('complete')  # Future events are not evidence.
+    with store.db:
+        store.db.execute('update work_reports set at=?', ((start + 600) / 1000,))
+    native['messages'][-1]['time']['created'] = start + 1000
+    check('unknown')  # New user turn without a consistent busy or idle receipt.
+    native['info']['time']['busy'] = start + 999
+    check('unfinished')  # Currently executing; previous outcome still present.
+    native['info'].update(outcome=outcome, time=dict(busy=start + 999, idle=start + 2000))
+    native['messages'].append(dict(type='idle', outcome=outcome, time=dict(created=start + 2000)))
+    check('unfinished')
+    native['messages'][-1]['time']['created'] += 1
+    check('unknown')
+    native['messages'][-1]['time']['created'] -= 1
+    store.report_work('opencode', SID, 'complete')
+    check('complete')
+
+
+def test_picker_coalesces_only_proven_repository_renames(app, history, store, isolate_discovery_artifacts, monkeypatch):
+    app.cache_discovery = True
+    workspace = app.cfg.repos['repo']
+    path = transcript_file(Path(os.environ['CODEX_HOME']) / 'sessions/rollout-existing.jsonl',
+                           codex_rows(workspace, sid='existing'))
+    current, = app.local_catalog()['conversations']
+    assert current['sources'][0]['path'] == str(path)
+    old = dict(current, repo='old/repo', associations=[dict(
+        host='local', workspace=workspace, slot='7', evidence='launch', observed=1)])
+    store.merge(old)
+    calls = []
+    def github(argv, **kwargs):
+        assert 0 < kwargs['timeout'] <= 8
+        calls.append(argv[3])
+        return json.dumps(dict(id='R_same', nameWithOwner='org/repo'))
+    monkeypatch.setattr(history, 'run', github)
+    assert len(app.local_catalog()['conversations']) == 2 and not calls
+    app.reconcile_repositories = True
+    merged, = app.local_catalog()['conversations']
+    assert calls == ['old/repo', 'org/repo']
+    app.reconcile_repositories = False
+    proofs = isolate_discovery_artifacts[str(store.directory / 'repository-proofs.json')]
+    assert merged['repo'] == 'org/repo'
+    assert any(a.get('slot') == '7' for a in merged['associations'])
+    assert {r['repo'] for r in store.records()} == {'org/repo', 'old/repo'}
+    # A later close of an old copy isn't a newer user turn or work report.
+    from test_managed_agents import SID
+    prior = dict(repo='old/repo', agent='opencode', sid=SID, updated=100,
+                 work_report=dict(state='complete', at=60), native_turn=dict(at=50, state='unknown'))
+    recovered = dict(repo='org/repo', agent='opencode', sid=SID, updated=90,
+                     native_turn=dict(at=80, state='unfinished'))
+    for copies in ([prior, recovered], [recovered, prior]):
+        combined, = history.merge_repository_renames(copies, store.directory)
+        assert history._CACHE['work_evidence'](combined) == recovered['native_turn']
+    for bad in (dict(id='R_reused'), dict(verified=time.time() - 90000), dict(canonical='unrelated/repo')):
+        proofs['old/repo'] = dict(dict(id='R_same', canonical='org/repo', verified=time.time()), **bad)
+        assert len(app.local_catalog()['conversations']) == 2
+
+
 @pytest.mark.parametrize('incremental', [False, True])
 def test_catalog_retains_compressed_close_without_full_rescan(app, history, store, monkeypatch, incremental):
     if not shutil.which('zstd'):
@@ -224,6 +471,60 @@ def test_worktree_can_browse_retained_rollout_with_older_installed_cache(app, st
         assert rows[0].split('\t')[12] == '1970-01-01T00:30:00+00:00'
         assert len(value['catalog']['conversations']) == 1
         assert not path.exists()
+
+
+def test_worktree_uses_exact_indexed_receipts_and_untitled_closes_with_v10_collector(
+        app, history, store, adapter, engine, monkeypatch, tmp_path):
+    from test_managed_agents import SID, archive
+    memory, *_ = engine
+    installed = tmp_path / 'installed'
+    (installed / 'libexec').mkdir(parents=True)
+    (installed / 'libexec/t_history.py').write_text('PARSER_VERSION = 10\n')
+    monkeypatch.setitem(adapter._CACHE, '_canonical_source', lambda: installed)
+    monkeypatch.setattr(adapter, '_history_helpers', lambda: vars(history))
+    monkeypatch.setattr(history, '_CACHE_REQUEST', memory.handle)
+    monkeypatch.delenv('T_SESSION_SOURCE', raising=False)
+    cwd = app.cfg.repos['repo']
+    path = history.MANAGED['path_for']('opencode', SID)
+    native = archive('opencode', cwd)
+    native['native']['messages'][0]['time']['created'] = 1700000000000
+    native['native']['info'].update(outcome='interrupted', time=dict(idle=1700000001000))
+    native['native']['messages'].append(dict(type='assistant', content=[
+        dict(type='tool', name='shell', state=dict(status='completed', metadata=dict(exit=0),
+             input=dict(command=command), content=[dict(type='text', text=output)]))
+        for command, output in [('gh pr create', 'https://github.com/org/repo/pull/25'),
+                                ('gh pr merge 26 --auto', '(no output, exit code 0)')]]))
+    native['native']['messages'].append(dict(type='idle', outcome='interrupted', time=dict(created=1700000001000)))
+    history.MANAGED['write'](path, json.dumps(native))
+    scan = store.scan(path, 'opencode', metadata_only=True)
+    # A v10 background refresh writes both of its old scan keys. It cannot
+    # interpret shell receipts, even when the underlying file is unchanged.
+    for suffix in ('', '#resume'):
+        memory.handle('artifact', dict(key=f'{store.directory}:scan:{path}{suffix}',
+                                       value=dict(record=dict(scan, _scan=dict(parser=10), prs=[], pr_numbers=[]))))
+    assoc = dict(workspace=cwd, host='local', evidence='close', observed=1800)
+    row = dict(agent='opencode', repo='org/repo', sid=SID, title=scan['title'], associations=[assoc],
+               sources=[dict(path=str(path), host='local')])
+    untitled = dict(row, sid='untitled', agent='claude', title='', sources=[dict(path='/saved.jsonl', host='local')])
+    row['associations'] = [dict(assoc, evidence='resume')]
+    catalog = dict(repositories=[dict(repo='org/repo', alias='repo')], conversations=[row, untitled])
+    old = history.resume_candidate(row, 'repo', row['associations'][0], 'local')
+
+    def request(operation, payload):
+        assert operation == 'discover'
+        data = {'resume': [old], 'catalog': catalog}
+        value = {key: data[key] for key in payload['fields']}
+        return dict(hosts=[dict(host='local', value=value, checked=1)])
+
+    monkeypatch.setattr(adapter, 'request', request)
+    monkeypatch.setattr(history, 'transcript', lambda *a, **kw: pytest.fail('picker scanned a transcript'))
+    view = adapter.discover(app.cfg, local=True, fields=['resume'])
+    assert adapter.last_closed_candidate(view, ['repo']).split('\t')[3] == 'untitled'
+    assert list(adapter.candidates(view, ['repo']))[0].split('\t')[13:15] == [
+        'org/repo#25:UNKNOWN org/repo#26:UNKNOWN', 'unfinished']
+    history.MANAGED['write'](path, json.dumps(archive('opencode', cwd)))
+    view = adapter.discover(app.cfg, local=True, fields=['resume', 'catalog'])
+    assert list(adapter.candidates(view, ['repo']))[0] == old
 
 
 def test_cold_compressed_catalog_reads_title_and_turn_once(app, history, store, monkeypatch):
@@ -469,7 +770,7 @@ def test_cold_live_first_finishes_catalog_without_another_request(engine):
     memory, now, jobs, _ = engine
     calls = []
     def collect(spec):
-        calls.append(spec['live_only'])
+        calls.append((spec['live_only'], spec['reconcile']))
         return dict(rows='live', resume=[]) if spec['live_only'] else dict(rows='live', resume=['saved'], catalog={})
     memory.collect = collect
     discover(memory); drain(jobs)
@@ -477,7 +778,8 @@ def test_cold_live_first_finishes_catalog_without_another_request(engine):
     drain(jobs)
     now[0] += 60
     memory.tick()
-    assert calls == [True, False] and not jobs
+    # The provisional live list has no saved records to check for renames.
+    assert calls == [(True, True), (False, True)] and not jobs
 
 
 def test_local_pending_and_invalidated_workers_finish_original_demand(engine):

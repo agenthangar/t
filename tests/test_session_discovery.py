@@ -367,13 +367,15 @@ def test_local_snapshot_includes_unindexed_live_sessions_and_repo_scopes(adapter
     assert row['title'] == '(no transcript yet)' and row['url'].endswith(':5201')
 
 
-@pytest.mark.parametrize('fields_count', [12, 13, 14, 15, 16])
+@pytest.mark.parametrize('fields_count', [12, 13, 14, 15, 16, 17, 18])
 def test_remote_delta_retains_unchanged_closed_resume_rows(adapter, collector, monkeypatch, fields_count):
+    agent = 'claude' if fields_count == 18 else 'codex'
     def candidate(sid):
         fields = ['api', 'local', '1', sid, '/sample', 'date', 'Title', 'mini',
-                  'codex', '-', 'org/repo', 'OPEN', '2026-11-16T10:00:00Z', 'org/repo#1:OPEN', 'yes', 'name']
+                  agent, '-', 'org/repo', 'OPEN', '2026-11-16T10:00:00Z', 'org/repo#1:OPEN', 'yes', 'name',
+                  'local', 'parent=abcdabcd-1111-4222-8333-abcdef123456']
         return '\t'.join(fields[:fields_count])
-    records = [dict(repo='org/repo', agent='codex', sid=sid) for sid in ('keep', 'remove')]
+    records = [dict(repo='org/repo', agent=agent, sid=sid) for sid in ('keep', 'remove')]
     previous = dict(rows='', catalog={'conversations': records}, _remote_generation='before',
                     resume=[candidate('keep'), candidate('remove')])
     wire = dict(protocol=2, generation='after', delta=dict(
@@ -381,8 +383,10 @@ def test_remote_delta_retains_unchanged_closed_resume_rows(adapter, collector, m
     monkeypatch.setattr(adapter.subprocess, 'run', lambda *a, **k: SimpleNamespace(
         returncode=0, stdout=json.dumps(wire), stderr=''))
     result = adapter.collect({'target': 'mini', 'previous': previous}, collector)
-    assert result['resume'] == [candidate('keep')]
+    assert result['resume'] == ([] if fields_count == 18 else [candidate('keep')])
     assert result['_remote_generation'] == 'after'
+    if fields_count == 18:
+        assert not list(adapter.candidates(dict(hosts=[dict(host='mini', value=previous)]), ['--all']))
 
 
 def live_detail_view(rows, *, terminal='tty-new', checked=None):
@@ -484,3 +488,30 @@ def test_mcp_pages_never_mix_generations_or_return_a_partial_search(adapter, mon
     data = adapter.discover(cfg, local=True, fields=['mcp'])
     assert [r['sid'] for r in data['hosts'][0]['value']['mcp']['recs']] == ['4-0', '4-1']
     assert '_next_offset' not in data['hosts'][0]['value']['mcp']
+
+
+@pytest.mark.parametrize('changed', [None, 'instance', 'refresh_revision', 'work_revision'])
+def test_linked_mcp_uses_only_same_generation_reports(adapter, monkeypatch, tmp_path, changed):
+    (tmp_path / 'libexec').mkdir()
+    (tmp_path / 'libexec/t_history.py').write_text('PARSER_VERSION = 10\n')
+    monkeypatch.setitem(adapter._CACHE, '_canonical_source', lambda: tmp_path)
+    monkeypatch.delenv('T_SESSION_SOURCE', raising=False)
+    def request(operation, payload):
+        host = dict(host='local', checked=1, refresh_revision=2, work_revision=3)
+        view = dict(instance='one', hosts=[host])
+        if payload['fields'] == ['mcp']:
+            row = dict(sid='saved', agent='opencode', repo='api', slot='api-2')
+            host['value'] = dict(mcp=dict(recs=[dict(sid='saved', _cached_row=row)]))
+        else:
+            assert payload['fields'] == ['catalog'] and payload['observe']
+            if changed == 'instance':
+                view['instance'] = 'two'
+            elif changed:
+                host[changed] += 1
+            report = dict(sid='saved', agent='opencode', repo='org/api', work_report=dict(state='unfinished', at=1))
+            host['value'] = dict(catalog=dict(repositories=[dict(repo='org/api', alias='api')], conversations=[report]))
+        return view
+    monkeypatch.setattr(adapter, 'request', request)
+    data = adapter.discover(SimpleNamespace(hosts={}), local=True, fields=['mcp'])
+    rec, = data['hosts'][0]['value']['mcp']['recs']
+    assert rec['_cached_row'].get('work_status') == (None if changed else 'unfinished')

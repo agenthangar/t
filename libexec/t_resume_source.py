@@ -42,12 +42,13 @@ def merge_records(rows):
         key = row['repo'], row['agent'], row['sid']
         if key in merged:
             previous = merged[key]
-            newer = row if row.get('updated', 0) >= previous.get('updated', 0) else previous
-            combined = {**previous, **newer, **verified_title(row, previous)}
-            report = max((row.get('work_report', {}), previous.get('work_report', {})),
-                         key=lambda value: value.get('at', 0))
-            if report:
-                combined['work_report'] = report
+            older, newer = sorted((previous, row), key=lambda item: item.get('updated', 0))
+            combined = {**older, **newer, **verified_title(row, previous)}
+            # A lifecycle update can be newer than the last user turn. Each
+            # kind of work evidence has its own clock, independent of the slot.
+            for field in ('work_report', 'native_turn'):
+                if (older.get(field) or {}).get('at', 0) > (newer.get(field) or {}).get('at', 0):
+                    combined[field] = older[field]
             for field in ('associations', 'sources', 'prs', 'mentions'):
                 combined[field] = list({json.dumps(value, sort_keys=True): value
                     for value in previous.get(field, []) + row.get(field, [])}.values())

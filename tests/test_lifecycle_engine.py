@@ -487,6 +487,19 @@ def test_native_writer_or_unidentified_writer_blocks_publication(engine, tmp_pat
     assert not list(Path(os.environ['CODEX_HOME']).glob('sessions/**/*.jsonl'))
 
 
+def test_transfer_rejects_subagents_but_preserves_independent_continuations(engine):
+    user = dict(type='user', sessionId=SID, message=dict(content='Review the change'))
+    sdk = dict(user, entrypoint='opencode', promptSource='sdk', turnOrigin='sdk')
+    for agent, row in [
+        ('codex', dict(type='session_meta', payload=dict(id=SID, cwd='/source', thread_source='subagent'))),
+        ('claude', dict(user, isSidechain=True)), ('claude', sdk),
+    ]:
+        with pytest.raises(engine.LifecycleError, match='top-level'):
+            engine.verify_transcript(agent, SID, '/source', json.dumps(row).encode())
+    data = '\n'.join(map(json.dumps, [sdk, user, dict(user, isSidechain=True)]))
+    engine.verify_transcript('claude', SID, '/source', data.encode())
+
+
 def test_claude_transfer_and_invalid_manifest(engine, tmp_path):
     value = manifest(engine, tmp_path, 'claude')
     staged = Path(engine.stage_import(TOKEN, value))

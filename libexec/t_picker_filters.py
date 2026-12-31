@@ -1068,26 +1068,27 @@ def resume_legend(width, short, color, *, attached=True, unified=False):
     close = '↶ close' if short else '↶ last closed'
     work = '↻ WIP' if width < 64 or short else '↻ work in progress'
     status = (['● attached', '○ unattached'] if unified else ['● attached'] if attached else []) + [close, work]
-    prs = ['↴ merged', '○ open', '◌ draft', '! conflict', '× closed']
-    if not unified:
-        status += ['✓ complete', '? work unknown', '↗ preview']
-        prs += ['? unknown', '- no PR']
-    else:
+    prs = ['↴ merged', '○ open', '◌ draft', '! conflict', '× closed', '? unknown']
+    if unified:
         status[-1] = '↻ in progress'
+    else:
+        prs.append('- no PR')
+    status += ['✓ complete', '? work unknown', '↗ preview']
     agents = {glyph: ('OpenCode' if name == 'opencode' else name.capitalize(), role) for name, (glyph, role) in RESUME_AGENTS.items()}
     if short:
         return [line for line in pack(status, width, '  ')] if not color else [
             '  '.join(resume_mark(part) for part in line.split('  ')) for line in pack(status, width, '  ')]
-    groups = [('Status', status, resume_mark),
-              ('Agent', [f'{glyph} {name}' for glyph, (name, _) in agents.items()],
-               lambda entry: paint(entry, agents[entry.split(' ', 1)[0]][1])),
-              ('PRs', prs, lambda entry: pr_color(entry, entry[0]))]
+    agent_group = ('Agent', [f'{glyph} {name}' for glyph, (name, _) in agents.items()],
+                   lambda entry: paint(entry, agents[entry.split(' ', 1)[0]][1]))
+    pr_group = ('PRs', prs, lambda entry: pr_color(entry, entry[0]))
+    groups = [('Status', status, resume_mark), pr_group, agent_group] if unified else [
+        ('Status', status, resume_mark), agent_group, pr_group]
     lines = []
     for label, entries, style in groups:
         prefix = f'{label:<6}  '
         # When the sixth agent wraps, save a line in the saved-only status
         # legend so legacy fzf still has a focused row above the details pane.
-        if label == 'Status' and not attached and width < 64:
+        if label == 'Status' and not unified and not attached and width < 64:
             compact = [close, work, '✓ complete', '? unknown', '↗ preview']
             if display_width(prefix + ' '.join(compact)) > width:
                 compact[0] = '↶ close'
@@ -1102,8 +1103,7 @@ def resume_legend(width, short, color, *, attached=True, unified=False):
             formatted = '  '.join(style(part) for part in line.split('  ')) if color else line
             lines.append((prefix if not i else ' ' * len(prefix)) + formatted)
     if unified:
-        lines += ['Rows    ' + unified_picker.resume_swatch(color) + ' resume conversation',
-                  resume_mark('? unknown') if color else '? unknown']
+        lines.append('Rows    ' + unified_picker.resume_swatch(color) + ' resume conversation')
     return lines
 
 
@@ -1305,15 +1305,9 @@ def mark_resume(source, records=None, *, unified=False, latest=..., columns=''):
             presence = {'attached': '●', 'detached': '○'}.get(unified_picker.session_state(fields), ' ')
         else:
             presence = '●' if len(fields) >= 10 and fields[6] != '-' else ' '
-        marks = (presence, '↶' if key == latest else ' ',
-                 WORK_STATUS[record.get('work', 'unknown')][0], '↗' if record.get('preview') else ' ')
-        if unified:
-            work = ' '
-            if record.get('wip'):
-                work = '↻'
-            elif fields[6] == '-' and record.get('work', 'unknown') == 'unknown':
-                work = '?'
-            marks = marks[:2] + (work,)
+        # Work evidence is independent of attachment and running previews.
+        work = WORK_STATUS[record.get('work', 'unknown')][0]
+        marks = (presence, '↶' if key == latest else ' ', work, '↗' if record.get('preview') else ' ')
         prefix = ' '.join(resume_mark(mark) if color and mark != ' ' else mark for mark in marks)
         display = fields[-1]
         if color:

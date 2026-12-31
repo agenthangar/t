@@ -140,6 +140,19 @@ def test_cli_lint_passes_and_detects_contract_regressions(t_mod):
                                                             t_mod.COMMAND_GROUPS, ""))
 
 
+def test_cli_lint_requires_slot_reporting_in_smoke_and_guidance(t_mod):
+    from scripts.smoke import NODES
+    lint = lint_module()
+    assert not lint.check_work_reporting(t_mod.AGENTS, NODES)
+    for agent in t_mod.AGENTS:
+        missing = [n for n in NODES if not n.endswith(f"::test_slot_work_reporting[{agent}]")]
+        assert agent in lint.check_work_reporting(t_mod.AGENTS, missing)[0]
+    assert lint.check_work_reporting((*t_mod.AGENTS, "future"), NODES)
+    instructions = (ROOT / "AGENTS.md").read_text().replace("test_slot_work_reporting", "mocked_test")
+    assert any("test_slot_work_reporting" in error for error in
+               lint.check(t_mod.build_parser(), t_mod.COMMAND_GROUPS, instructions))
+
+
 def test_cli_lint_detects_shared_picker_regressions():
     lint = lint_module()
     source = (ROOT / "libexec/t_issue.py").read_text()

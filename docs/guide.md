@@ -307,6 +307,37 @@ refresh running. Redirected waits stay silent and prompt-free.
 Plain `t open` shows discovery status and cached session details in the picker.
 Local titles, models and last turns update in the background.
 
+In the shared `t open` and `t resume` picker, `↻` means unfinished (including
+waiting for input) and `✓` means the agent reported completion. The report
+follows the conversation if it resumes in a different slot. OpenCode also
+shows `↻` for an active, interrupted or failed turn unless the agent reported
+a status for that request. A successful reply alone doesn't mean the task
+is done. Live and saved sessions both show `?` when work is unverified.
+**Ctrl-P** shows unfinished tasks and verified running previews (`↗`). A
+preview has its own mark and can stay visible after the task is complete.
+A follow-up can put the task back in progress. **Ctrl-]** shows the single
+verified last close (`↶`), even when the conversation has no title. Reopening
+it invalidates that close. **Ctrl-D** filters associated PRs. A PR link pasted
+into chat is not an association.
+
+Only top-level conversations are resumable. Subagents and internal copies
+saved by OpenCode's Claude provider don't appear in the picker or its search
+results. **Right** on a live session still reveals earlier independent
+conversations in the same worktree. **Left** collapses them.
+
+After a GitHub transfer or rename, the picker shows one row for the same
+conversation when both repository names have fresh, matching GitHub IDs and
+canonical names. **Ctrl-U** refreshes that evidence. The original history
+records keep their repository names.
+
+Claude and Codex receive reporting commands through their startup hooks.
+OpenCode loads them with its session instructions. Aider reads them via
+`--read`; approve the suggested command or use `/run` to execute it. Ori gets
+them with an initial task. On a taskless launch or resume, ask Ori to run
+`t workflow context --tool ori` in the slot and follow the current commands.
+Opening Ori alone does not submit a prompt. A closed pane, idle agent or
+finished turn never proves that a task is complete.
+
 Saved Codex candidates use the managed session cache.
 Repeated `t resume` calls reuse unchanged metadata; each invocation checks for new,
 changed, removed, or replaced rollouts and index/WAL changes. One discovery snapshot
@@ -343,10 +374,11 @@ search and removes hidden marks. Choices use the current snapshot without
 expanding repository scope or fetching new sessions.
 
 `●` means a CLI terminal is attached or a desktop conversation is loaded;
-`○` means unattached/unloaded. A `✓` **inside** the row means an agent has loaded
-conversation context, independently of terminal attachment. It does not mean the
-agent is generating. `↻` means work continued after a merged PR (edits or commits
-not known to have landed); “not marked” is not proof that work is finished.
+`○` means unattached/unloaded. In the list and close views, `✓` means an agent
+has loaded conversation context, independently of terminal attachment. In
+the shared open/resume picker it means work is complete. In the close picker
+`↻` can mean work continued after a merged PR (edits or commits not known to
+have landed). An unmarked row is not proof that work is finished.
 The separate `✓` in the left selection gutter means you marked that row to open.
 
 Resume never invents a historical interface. Resume and close use the same
@@ -789,6 +821,10 @@ with `t mcp install`. Existing custom or disabled entries are preserved.
 Set `T_NO_MCP=1` to skip automatic registration. Stock Aider has no native MCP
 client: t supplies its read-only lookup instructions through `--read`. In Aider
 use `/run t mcp --call list_sessions '{"all_hosts":true}'` to list sessions.
+For conversations, `list_sessions`, `find_sessions` and `session_detail` return
+`work_status` (`unfinished`, `complete` or `unknown`) and `in_progress` (`true`,
+`false` or `null`, respectively). A PR summary or an attached terminal alone
+does not establish a work report.
 Search includes saved Claude transcripts, Codex active/archived rollouts under
 `CODEX_HOME` (default `~/.codex`), and OpenCode and Aider conversations started
 by t. Standalone OpenCode and Aider history stays outside the index.
@@ -2056,6 +2092,7 @@ The same table appears in `t help agents`.
   t session resume (saved conversations)                      ✓                                          ✓ (rollouts and thread index)                                 → t cursor resume                                  ✓ managed      ✓ managed      ✓ same workspace
   t session move / --from                                     ✓ (t)                                      ✓ (t)                                                         → t cursor send [id] --host / --from               ✓ managed      ✓ managed      ✗ same host only
   SessionStart stamps (registry, opened, origin)              ✓ settings.json hook                       ✓ hooks.json (trust once at startup)                          ✗ no hook wired                                    t supervisor   t supervisor   t supervisor
+  Slot work status (Ctrl-P)                                   ✓ hook                                     ✓ hook                                                        ✗ no slot                                          ✓ directives   ✓ --read       task or context
   t session view-plan                                         ✓                                          ✗ codex keeps no plan files (says so)                         ✗                                                  ✗              ✗              ✗
   /tpush, /tpop slash commands                                ✓ ~/.claude/commands                       ✓ ~/.codex/prompts                                            ✗                                                  ✗              ✗              ✗
   t session search (transcript search)                        ✓                                          ✗ claude transcripts only                                     ✗                                                  ✗              ✗              ✗

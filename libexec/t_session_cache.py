@@ -878,6 +878,43 @@ def mcp_page(context, payload):
     return page
 
 
+def work_evidence(row):
+    """Keep native turn evidence separate from durable, owner-verified reports."""
+    report = row.get('work_report')
+    turn = row.get('native_turn')
+    if (row.get('agent') == 'opencode' and isinstance(turn, dict)
+            and turn.get('state') in ('unfinished', 'unknown')
+            and type(turn.get('at')) in (int, float)
+            and (report or {}).get('at', 0) < turn['at'] <= time.time()):
+        return turn
+    return report
+
+
+def project_work(value, catalog):
+    """Join reports to the returned page or live owners, never by reusable slot."""
+    aliases = {r['repo']: r['alias'] for r in catalog.get('repositories', [])}
+    reports = {(aliases.get(r['repo'], r['repo']), r['agent'], r['sid']): report['state']
+               for r in catalog.get('conversations', []) if (report := work_evidence(r))}
+    if 'mcp' in value:
+        for rec in (value['mcp'] or {}).get('recs', []):
+            row = rec.get('_cached_row')
+            if row and row.get('agent') and row.get('sid') == rec.get('sid'):
+                key = row.get('repo'), row['agent'], rec.get('sid')
+                row['work_status'] = reports.get(key, 'unknown')
+    else:
+        # Only send work evidence for this host's returned live conversations.
+        value['work_reports'] = []
+        for line in value.get('rows', '').splitlines():
+            fields = line.split('\t', 7)
+            if len(fields) < 7 or fields[0] in ('', '-'):
+                continue
+            slot = fields[2]
+            alias = slot.partition(':')[0] if ':' in slot else slot.rpartition('-')[0]
+            state = reports.get((alias, fields[6], fields[0]))
+            if state:
+                value['work_reports'].append([slot, fields[6], fields[0], state])
+
+
 def row_catalog(source, host):
     """Project registry identity and legacy membership for the returned live rows."""
     catalog = source.get('catalog') or {}
@@ -1167,6 +1204,7 @@ class _Memory:
             row_scope = payload.get('row_scope') is True
             hosts = []
             row_sources = []
+            work_sources = []
             for spec in payload.get('hosts', []):
                 if not isinstance(spec, dict) or not isinstance(spec.get('target'), str):
                     raise ValueError('invalid discovery host')
@@ -1244,6 +1282,9 @@ class _Memory:
                                              if k in payload.get('fields', entry['value'])} if 'value' in entry else None))
                     if 'row_catalog' in payload.get('fields', []) and 'catalog' not in payload['fields'] and 'value' in entry:
                         row_sources.append((hosts[-1], entry['value']))
+                    if 'value' in entry and ('mcp_offset' in payload or
+                            spec['target'] != 'local' and 'work_reports' in payload.get('fields', [])):
+                        work_sources.append((hosts[-1], entry['value']))
                 else:
                     hosts.append(dict(host=spec.get('host', spec['target']), target=spec['target'],
                                       checked=0, stale=True, refreshing=False, error='', retry_at=0, value=None,
@@ -1257,6 +1298,8 @@ class _Memory:
                         host['refreshing'] |= host.get('live_pending', False)
             for host, source in row_sources:
                 host['value']['catalog'] = row_catalog(source, host)
+            for host, source in work_sources:
+                project_work(host['value'], source.get('catalog') or {})
             if payload.get('row_projection') == 'resume':
                 compact_owner_rows(hosts)
             elif payload.get('row_projection') == 'list':
@@ -1429,12 +1472,13 @@ class _Memory:
                         entry['pending'] = False
                         entry['dirty'] = entry.pop('catalog_changed', False)
                         entry['requested'] = entry['dirty']
-                        if spec['reconcile']:
-                            entry['reconciled'] = self.clock()
                         if spec.get('live_only') and 'catalog' not in value:
                             entry['next_poll'] = self.clock()
                             entry['pending'] = True
                             entry['requested'] = True
+                        elif spec['reconcile']:
+                            # The live-first response hasn't checked any saved history.
+                            entry['reconciled'] = self.clock()
                         if value.get('_legacy_remote'):
                             entry['next_poll'] = self.clock() + FAILURE_TTL
                         self.overlays.pop(spec['target'], None)
@@ -1451,8 +1495,8 @@ def record_key(row):
 
 
 def work_reports(value):
-    return {record_key(row): row['work_report'] for row in value.get('catalog', {}).get('conversations', [])
-            if row.get('work_report')}
+    return {record_key(row): report for row in value.get('catalog', {}).get('conversations', [])
+            if (report := work_evidence(row))}
 
 
 def _legacy_artifacts():

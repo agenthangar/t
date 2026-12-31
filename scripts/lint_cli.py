@@ -10,6 +10,7 @@ import json
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 import re
+import runpy
 import sys
 
 
@@ -333,7 +334,9 @@ def check(parser, command_groups, instructions):
     valid, args = accepts(["config", "workflow", "list", "--json"])
     if not valid or not getattr(args, "json", False):
         errors.append("workflow list must expose --json")
-    for phrase in ("nested resources before verbs", "flags select scope or format", "t workflow list", "t workflow edit"):
+    for phrase in ("nested resources before verbs", "flags select scope or format", "t workflow list", "t workflow edit",
+                   "verified work-status reporting for every slot agent",
+                   "`test_slot_work_reporting` in required PR smoke"):
         if phrase not in instructions:
             errors.append("AGENTS.md must document " + phrase)
     for words in (["issue", "list"], ["issue", "list", "--all", "--json"],
@@ -965,6 +968,15 @@ def check_standalone_commands(contract, root=ROOT):
     return errors
 
 
+def check_work_reporting(agents, nodes):
+    prefix = "tests/test_session_lifecycle.py::test_slot_work_reporting"
+    expected = {f"{prefix}[{agent}]" for agent in agents}
+    actual = {node for node in nodes if node.startswith(prefix)}
+    if expected != actual:
+        return ["PR smoke must cover work reporting for every slot agent: " + ", ".join(sorted(expected ^ actual))]
+    return []
+
+
 def main():
     loader = SourceFileLoader("t_cli_lint", str(ROOT / "bin/t"))
     spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -972,6 +984,7 @@ def main():
     loader.exec_module(module)
     errors = check(module.build_parser(), module.COMMAND_GROUPS,
                    (ROOT / "AGENTS.md").read_text())
+    errors.extend(check_work_reporting(module.AGENTS, runpy.run_path(str(ROOT / "scripts/smoke.py"))["NODES"]))
     clients = module._mcp_policy()['SESSION_CLIENTS']
     if (not set(clients) == set(module.INSTALL_AGENTS) == set(module.WORKFLOW_TOOLS) == set(module._workflow()['TOOLS']) or
             not set(module.AGENTS) <= set(clients) or

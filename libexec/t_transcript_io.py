@@ -3,12 +3,47 @@ from contextlib import contextmanager
 from functools import lru_cache
 import io
 from pathlib import Path
+import re
 import subprocess
 
 try:
     from compression import zstd
 except ImportError:
     zstd = None
+
+
+def codex_subagent(payload):
+    source = payload.get('source')
+    return payload.get('thread_source') == 'subagent' or isinstance(source, dict) and 'subagent' in source
+
+
+def claude_prompt(row, state):
+    """Classify the transcript incrementally and return only independent user input."""
+    message = row.get('message')
+    if (not isinstance(message, dict) or row.get('type', message.get('role')) != 'user'
+            or row.get('isMeta') or row.get('isCompactSummary')):
+        return
+    content = message.get('content')
+    if isinstance(content, list):
+        blocks = [b for b in content if isinstance(b, dict)]
+        if any(b.get('type') == 'tool_result' for b in blocks):
+            return
+        content = ' '.join(b['text'] for b in blocks if isinstance(b.get('text'), str))
+    if not isinstance(content, str) or not content.strip() or re.match(
+            r'<(?:command-name|local-command-stdout|local-command-stderr|local-command-caveat|system-reminder)(?:>|\s)',
+            content.lstrip()):
+        return
+    # OpenCode's Claude provider saves its own SDK transcripts, even when
+    # the originating session no longer exists. They aren't independent chats.
+    sdk = row.get('entrypoint') == 'opencode' and row.get('promptSource') == row.get('turnOrigin') == 'sdk'
+    if row.get('entrypoint') == 'opencode' and not row.get('promptSource') and content == '[Request interrupted by user]':
+        return
+    # An independent turn promotes an SDK transcript and remains independent
+    # even if it has sidechain messages later. Tool receipts never promote it.
+    internal = bool(row.get('isSidechain') or sdk)
+    state['subagent'] = state.get('subagent', True) and internal
+    if not internal:
+        return content
 
 
 def resolve_transcript(path):

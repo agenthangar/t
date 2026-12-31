@@ -1557,6 +1557,19 @@ def test_index_all_one_level_only(t_mod, tmp_path):
     assert [r["prompts"][0]["text"] for r in recs] == ["top"]
 
 
+def test_index_excludes_provider_copies_until_an_independent_turn(t_mod, tmp_path):
+    projects, cache = tmp_path / 'projects', str(tmp_path / 'index')
+    path = projects / 'repo' / 'sdk.jsonl'
+    sdk = dict(_user('Internal review'), entrypoint='opencode', promptSource='sdk', turnOrigin='sdk')
+    _tx_file(path, sdk, dict(_user('[Request interrupted by user]'), entrypoint='opencode'))
+    _tx_file(path.with_name('child.jsonl'), dict(_user('Child review'), isSidechain=True))
+    assert not t_mod._index_all(str(projects), cache)
+    with path.open('ab') as stream:
+        stream.write(_jl(_user('Continue independently')))
+    row, = t_mod._index_all(str(projects), cache)
+    assert [p['text'] for p in row['prompts']] == ['Continue independently']
+
+
 def test_index_dedupe_keeps_larger_copy(t_mod):
     a = {"sid": "s", "cwd": "/wt/ff/5", "size": 10}
     b = {"sid": "s", "cwd": "/wt/ff/7", "size": 20}
@@ -1911,7 +1924,8 @@ def test_tool_list_live_idle_and_remote(t_mod, tmp_path, monkeypatch):
                         "local\tff170000\t/wt/financial-forecast/17\tff-17\tattached\tactive\tledger · #52 merged, still in progress\tcodex\n"
                         "mini\t-\t/wt/financial-forecast/3\tff-3\tdetached\tidle\tchange · #53 open\tcodex\n")
     display = t_mod._tool_list(cfg, ctx, {"all_hosts": True})
-    assert display["sessions"][1]["in_progress"] is True
+    assert display["sessions"][1]["work_status"] == "unknown"
+    assert display["sessions"][1]["in_progress"] is None  # A PR summary isn't a session report.
     assert display["remote"][0]["agent"] == "codex"
     assert display["remote"][0]["pr"] == {"number": 53, "state": "open"}
     assert display["remote"][0]["title"] == "change · #53 open"

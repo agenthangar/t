@@ -722,7 +722,7 @@ def _managed_client(base, agent):
     """Only the provider is fake. Exercise the real managed supervisor."""
     exe = base / 'bin' / agent
     exe.write_text("""#!/usr/bin/env python3
-import json, os, signal, sys, uuid
+import json, os, signal, subprocess, sys, uuid
 from pathlib import Path
 args = sys.argv[1:]
 root = Path(os.environ['HOME'])
@@ -774,12 +774,182 @@ elif '--chat-history-file' in args:
         with chat.open('a') as stream: stream.write('#### review the sample' + chr(10))
 else:
     assert (root / args[args.index('--session')+1]).exists()
+if os.environ.get('T_TEST_REPORT'):
+    if '--chat-history-file' in args:
+        text = Path(args[args.index('--read')+1]).read_text() if '--read' in args else ''
+    elif args[:2] == ['code', '--']:
+        if args[-2] == '--':
+            text = args[-1]
+        else:
+            assert len(args) == 6  # Opening Ori must not submit a synthetic prompt.
+            # Ori may execute tools in a long-lived server unrelated to the TUI.
+            server = {k: v for k, v in os.environ.items() if not k.startswith(('T_MANAGED_', 'TMUX', 'CLAUDE_RESUME_ID'))}
+            text = subprocess.check_output(['t', 'workflow', 'context', '--tool', 'ori'], env=server, text=True)
+    else:
+        paths = json.loads(os.environ.get('OPENCODE_CONFIG_CONTENT', '{}')).get('instructions', [])
+        text = Path(paths[-1]).read_text() if paths else ''
+    Path(os.environ['T_TEST_REPORT']).write_text(text)
 with open(os.environ['T_TEST_AGENT_LOG'],'a') as stream:
     print(json.dumps([os.environ['T_MANAGED_AGENT'],os.environ['T_MANAGED_SID'],args]),file=stream)
 if not os.environ.get('T_TEST_AGENT_SECONDS'):
     signal.pause()
 """)
     exe.chmod(0o755)
+
+
+@pytest.mark.parametrize('agent', ('claude', 'codex', 'opencode', 'aider', 'ori'))
+def test_slot_work_reporting(lifecycle, agent, monkeypatch, t_mod):
+    """Exercise the delivered commands against real pane owners, history and Ctrl-P."""
+    base, env = lifecycle
+    cwd = base / 'repo'
+    # Use the installed layout: a development helper only owns panes inside its worktree.
+    shutil.copytree(ROOT / 'libexec', base / 'libexec', ignore=shutil.ignore_patterns('__pycache__'))
+    (base / 'bin/t').unlink()
+    shutil.copy2(ROOT / 'bin/t', base / 'bin/t')
+    env = {k: v for k, v in env.items() if not k.startswith('COV_CORE_')}
+    report = base / 'instructions'
+    env.update(T_HOME=str(ROOT), T_TEST_REPORT=str(report), T_TEST_FRESH_SID=SID,
+               T_DISCOVERY_COLLECTOR='1', CLAUDE_CONFIG_DIR=str(base / 'home/.claude'),
+               OPENCODE_CONFIG_CONTENT='{}', T_PICKER_UNIFIED='1', NO_COLOR='')
+    for key, value in env.items():
+        if os.environ.get(key) != value:
+            monkeypatch.setenv(key, value)
+    monkeypatch.syspath_prepend(str(ROOT / 'libexec'))
+    import t_picker_filters as filters
+    history = runpy.run_path(str(ROOT / 'libexec/t_history.py'))
+    discovery = runpy.run_path(str(ROOT / 'libexec/t_session_discovery.py'))
+    managed = agent in history['MANAGED']['AGENTS']
+    if managed:
+        _managed_client(base, agent)
+        path = history['MANAGED']['path_for'](agent, SID)
+    elif agent == 'claude':
+        path = Path(env['CLAUDE_CONFIG_DIR']) / 'projects' / re.sub('[^A-Za-z0-9]', '-', str(cwd)) / (SID + '.jsonl')
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(dict(sessionId=SID, cwd=str(cwd))) + '\n')
+    else:
+        path = base / 'codex/sessions' / ('rollout-' + SID + '.jsonl')
+        path.parent.mkdir()
+        path.write_text(json.dumps(dict(type='session_meta', payload=dict(id=SID, cwd=str(cwd)))) + '\n')
+
+    def tmux(*args):
+        result = _run(['tmux', *args], env=env, cwd=cwd)
+        assert result.returncode == 0, result.stderr
+        return result.stdout.strip()
+
+    def launch(mode):
+        if managed:
+            argv = [sys.executable, str(base / 'libexec/t_managed_agent.py'), 'launch', agent, SID, mode]
+            if agent == 'ori' and mode == 'new':
+                task = base / 'task'
+                task.write_text('Review the sample')
+                argv.append(str(task))
+        else:
+            argv = [agent, *(['resume' if agent == 'codex' else '-r', SID] if mode == 'resume' else [])]
+        log = base / 'agents.log'
+        log.unlink(missing_ok=True)
+        report.unlink(missing_ok=True)
+        pane, pid, socket = tmux('new-session', '-d', '-s', 'dev-' + slot, '-c', str(cwd),
+                                 '-e', 'DEV_AGENT=' + agent, '-e', 'CLAUDE_RESUME_ID=' + SID,
+                                 '-P', '-F', '#{pane_id} #{pane_pid} #{socket_path}', *argv).split(' ', 2)
+        _until(lambda: log.exists() and log.stat().st_size)
+        if managed:
+            text = report.read_text()
+            if agent == 'ori' and mode == 'new':
+                assert text.endswith('Review the sample')
+            context = ['t', 'workflow', 'context', '--tool', agent]
+            client = dict(env, T_MANAGED_AGENT=agent, T_MANAGED_SID=SID, TMUX=socket + ',0,0', TMUX_PANE=pane)
+            assert 'Session work status:' in _run(context, env=client, cwd=cwd).stdout
+            assert 'Session work status:' not in _run(context, env=client, cwd=base).stdout
+        else:
+            registry = base / 'cache/claude-sessions' / pid
+            registry.parent.mkdir(parents=True, exist_ok=True)
+            registry.write_text(f'{SID}\t{cwd}\n')
+            hook = _run([sys.executable, str(base / 'libexec/t_workflow_context.py'), agent, str(cwd), SID, pid],
+                        env=dict(env, TMUX=socket + ',0,0', TMUX_PANE=pane), cwd=cwd)
+            assert hook.stdout, hook.stderr
+            text = json.loads(hook.stdout)['hookSpecificOutput']['additionalContext']
+        assert 'Session work status:' in text
+        return {words[-1]: words for cmd in re.findall(r'`([^`]+)`', text.split('Session work status:')[-1])
+                if 't_session_appearance.py' in cmd and (words := shlex.split(cmd))}
+
+    def status(expected, *, live=False):
+        store = history['Store']()
+        try:
+            rows = store.records()
+        finally:
+            store.close()
+        row = next(r for r in rows if r['agent'] == agent and r['sid'] == SID)
+        assert history['resumable_record'](row)
+        raw = history['resume_candidate'](row, 'repo', row['associations'][0], 'local')
+        # After recovery the original saved association can still be the only
+        # indexed one. The picker must follow the actual owner, not the old slot.
+        owners = ''
+        if live:
+            owner = tmux('display-message', '-p', '-t', 'dev-' + slot, '#{session_name} #{pane_current_path}')
+            assert owner == f'dev-{slot} {cwd}'
+            owners = f'{SID}\t{cwd}\t{slot}\tdetached\tactive\tReview\t{agent}\tmodel\t-\n'
+        view = dict(hosts=[dict(host='local', value=dict(rows=owners, resume=[raw], catalog=dict(conversations=[row])))])
+        candidate, = discovery['candidates'](view, ['repo'])
+        assert candidate.split('\t')[14] == expected
+        snapshot = base / 'picker'
+        snapshot.mkdir(exist_ok=True)
+        with monkeypatch.context() as picker:
+            picker.delenv('T_DISCOVERY_COLLECTOR', raising=False)
+            t_mod._resume_picker_stage(snapshot, discovery, view, ['repo'], None, ['repo'])
+        filters.render(snapshot, 'resume', 'current', 120)
+        line, = (snapshot / 'current').read_text().splitlines()
+        fields = line.split('\t')
+        assert fields[2] == SID and fields[15] == expected, fields
+        assert fields[-1][4] == {'complete': '✓', 'unfinished': '↻', 'unknown': '?'}[expected], fields
+        if live:
+            assert (fields[1], fields[3], fields[6], fields[-1][0]) == (slot.split('-')[1], str(cwd), 'here', '○')
+            if agent == 'opencode':
+                assert 'org/repo#25:' in fields[14] and '↶' not in fields[-1][:8]
+        filters.render(snapshot, 'resume', 'wip', 120)
+        assert (SID in (snapshot / 'current').read_text()) == (expected == 'unfinished')
+        filters.render(snapshot, 'resume', 'wip', 120)
+        return row.get('work_report', {}).get('at', 0)
+
+    slot = 'repo-1'
+    commands = launch('new')
+    store = history['Store']()
+    try:
+        store.merge(dict(repo='org/repo', agent=agent, sid=SID, title='Review the sample', updated=time.time(),
+                         sources=[dict(path=str(path), host='local')],
+                         prs=[dict(repo='org/repo', number=25)] if agent == 'opencode' else [],
+                         associations=[dict(workspace=str(cwd), host='local', slot='1')]))
+    finally:
+        store.close()
+    if managed:
+        stale = commands['complete'].copy()
+        stale[-2] += '-wrong-birth'
+        assert _run(stale, env=env, cwd=cwd).returncode != 0
+        tmux('set-environment', '-t', '=dev-repo-1', 'CLAUDE_RESUME_ID', UNINDEXED[0])
+        assert _run(commands['complete'], env=env, cwd=cwd).returncode != 0
+        tmux('set-environment', '-t', '=dev-repo-1', 'CLAUDE_RESUME_ID', SID)
+    last = status('unknown')
+    for event, expected in [('resume', 'unfinished'), ('waiting', 'unfinished'), ('complete', 'complete')]:
+        result = _run(commands[event], env=env, cwd=cwd)
+        assert result.returncode == 0, result.stderr
+        observed = status(expected)
+        assert observed > last
+        last = observed
+    tmux('new-session', '-d', '-s', 'keepalive', 'sleep 60')
+    tmux('kill-session', '-t', 'dev-repo-1')
+    if managed:
+        _until(lambda: not (base / f'state/t/agents/{agent}/{SID}.pending').exists())
+    if agent == 'opencode':
+        slot = 'repo-2'
+        destination = base / 'worktrees/repo' / slot
+        moved = _run(['git', 'worktree', 'add', '-b', 'dev/' + slot, str(destination)], env=env, cwd=cwd)
+        assert moved.returncode == 0, moved.stderr
+        cwd = destination
+    resumed = launch('resume')
+    assert _run(commands['resume'], env=env, cwd=cwd).returncode != 0
+    assert status('complete', live=True) == last
+    result = _run(resumed['resume'], env=env, cwd=cwd)
+    assert result.returncode == 0, result.stderr
+    status('unfinished', live=True)
 
 
 @pytest.mark.parametrize('agent', ('opencode', 'aider', 'ori'))

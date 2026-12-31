@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 STORE = runpy.run_path(str(ROOT / 'libexec/t_codex_store.py'))
 OWNERSHIP = runpy.run_path(str(ROOT / 'libexec/t_codex_ownership.py'))
 SOURCE = runpy.run_path(str(ROOT / 'libexec/t_resume_source.py'))
+TRANSCRIPTS = runpy.run_path(str(ROOT / 'libexec/t_transcript_io.py'))
 TERMINAL = frozenset(('complete', 'cancelled'))
 
 
@@ -1022,6 +1023,8 @@ def verify_transcript(agent, sid, workspace, data):
         metadata = record.get('payload', {})
         if record.get('type') != 'session_meta' or metadata.get('id') != sid:
             raise LifecycleError('transcript conversation identity changed')
+        if TRANSCRIPTS['codex_subagent'](metadata):
+            raise LifecycleError('select the top-level Codex conversation')
         # Creation cwd can legitimately differ after an earlier relocation.
         if not isinstance(metadata.get('cwd'), str) or not os.path.isabs(metadata['cwd']):
             raise LifecycleError('transcript workspace identity is invalid')
@@ -1032,6 +1035,11 @@ def verify_transcript(agent, sid, workspace, data):
         identities = {r.get('sessionId') for r in records if r.get('sessionId')}
         if identities != {sid}:
             raise LifecycleError('transcript conversation identity changed')
+        origin = {}
+        for row in records:
+            TRANSCRIPTS['claude_prompt'](row, origin)
+        if origin.get('subagent'):
+            raise LifecycleError('select the top-level Claude conversation')
     else:
         raise LifecycleError('unsupported conversation agent')
 

@@ -81,6 +81,64 @@ def test_plain_outcomes_and_turn_completion_supply_no_status(migration, history_
     assert migration['_report'](io.BytesIO(as_lines(rows).encode()), 'codex', 'saved', history_api) is None
 
 
+@pytest.mark.parametrize('case', ['complete', 'waiting', 'wrong-session', 'wrong-owner', 'failed', 'follow-up', 'prose'])
+def test_upgrade_recovers_only_last_verified_opencode_report(migration, history_api, tmp_path, monkeypatch, case):
+    from test_managed_agents import SID, archive
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path))
+    managed = history_api['MANAGED']
+    stamp = int(history_api['timestamp'](STAMP) * 1000)
+    session = archive('opencode')
+    sid = 'another' if case == 'wrong-session' else SID
+    agent = 'aider' if case == 'wrong-owner' else 'opencode'
+    event = 'waiting' if case == 'waiting' else 'complete'
+    cmd = f"python3 /t/libexec/t_session_appearance.py signal /tmp/tmux %1 {sid} 'managed:123:{agent}:[10,25]' {event}"
+    state = dict(input=dict(command=cmd), metadata=dict(exit=int(case == 'failed')), status='completed')
+    block = dict(type='tool', name='shell', state=state, time=dict(completed=stamp))
+    messages = [dict(type='user', text='Do work', time=dict(created=stamp - 1000)),
+                dict(type='assistant', content=[dict(type='text', text=cmd) if case == 'prose' else block])]
+    if case == 'follow-up':
+        messages.append(dict(type='user', text='More work', time=dict(created=stamp + 1)))
+    session['native']['messages'] = messages
+    path = managed['path_for']('opencode', SID)
+    managed['write'](path, json.dumps(session))
+    store = history_api['Store']()
+    try:
+        store.merge(dict(repo='org/repo', agent='opencode', sid=SID,
+                         associations=[dict(workspace=session['cwd'], host='local')],
+                         sources=[dict(path=str(path), host='local')]))
+        store.db.execute('create table data_migrations (migration text, key text, provenance text, primary key(migration,key))')
+        store.db.execute("insert into data_migrations values ('work-reports-v1','','')")
+        store.db.commit()
+        published = []
+        migration['_pass'](store, migration['MIGRATIONS'][0], history_api, {}, published.append)
+        report = store.records()[0].get('work_report')
+        if case in ('complete', 'waiting'):
+            assert report == dict(state='complete' if case == 'complete' else 'unfinished', at=stamp / 1000)
+            assert published == ['catalog-changed']
+        else:
+            assert report is None and not published
+    finally:
+        store.close()
+
+
+def test_claude_mcp_work_report_requires_a_successful_matching_reply(migration, history_api):
+    command = "python3 /t/libexec/t_session_appearance.py signal /tmp/tmux %1 saved 'owner start' resume"
+    call = dict(type='tool_use', name='mcp__opencode__shell', id='work', input=dict(command=command))
+    reply = dict(type='tool_result', tool_use_id='work', content=[dict(type='text', text='(no output, exit code 0)')])
+    rows = [dict(type='user', sessionId='saved', message=dict(content='Fix it')),
+            dict(type='assistant', sessionId='saved', uuid='assistant', message=dict(content=[call])),
+            dict(type='user', sessionId='saved', timestamp=STAMP, parentUuid='assistant', message=dict(content=[reply]),
+                 sourceToolAssistantUUID='assistant', toolUseResult=reply['content'])]
+    def report():
+        return migration['_report'](io.BytesIO(as_lines(rows).encode()), 'claude', 'saved', history_api)
+    assert report() == (dict(state='unfinished', at=history_api['timestamp'](STAMP)), 'signal')
+    rows[-1]['sourceToolAssistantUUID'] = 'unrelated'
+    assert report() is None
+    rows[-1]['sourceToolAssistantUUID'] = 'assistant'
+    reply['is_error'] = True
+    assert report() is None
+
+
 @pytest.mark.parametrize(('sid', 'code', 'expected'), [('saved', 0, 'complete'), ('other', 0, None), ('saved', 1, None)])
 def test_explicit_signal_requires_exact_identity_and_success(migration, history_api, sid, code, expected):
     command = f"python3 /t/libexec/t_session_appearance.py signal /tmp/tmux %1 {sid} 'owner start' complete"

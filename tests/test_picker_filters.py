@@ -78,7 +78,7 @@ def test_unified_wip_uses_the_same_evidence_as_the_status_icon(filters, monkeypa
         (tmp_path / name).write_text('\n'.join(rows))
     filters.render(tmp_path, 'resume', 'wip', 120)
     visible = (tmp_path / 'current').read_text().splitlines()
-    assert all('↻' in row.split('\t')[-1][:8] for row in visible)
+    assert all(set('↻↗').intersection(row.split('\t')[-1][:8]) for row in visible)
     assert any(row.split('\t')[2] == preview_row[2] for row in visible)
     assert 'Polish empty states' not in '\n'.join(visible)
     filters.render(tmp_path, 'resume', 'reset-filters', 120)
@@ -250,6 +250,24 @@ def test_period_scope_composes_with_repo_state_and_wip(filters, tmp_path, dated_
     filters.render(tmp_path, 'resume', 'wip', 120)
     assert visible_sids(tmp_path) == {'navigation', 'empty'}
     assert (tmp_path / 'period').read_text() == '14'
+
+
+def test_unified_work_and_preview_are_independent(filters, tmp_path, dated_unified_snapshot):
+    rows = []
+    for sid, row in dated_unified_snapshot.items():
+        fields = row.split('\t')
+        if sid in ('empty', 'mini-api', 'live-web'):
+            fields[16] = 'yes'
+        rows.append('\t'.join(fields))
+    for name in ('all', 'source'):
+        (tmp_path / name).write_text('\n'.join(rows) + '\n')
+    filters.render(tmp_path, 'resume', 'wip', 120)
+    marks = {f[2]: f[-1][:8] for f in (line.split('\t') for line in (tmp_path / 'current').read_text().splitlines())}
+    assert marks['empty'][4:] == '✓ ↗ '
+    assert marks['mini-api'] == '○   ? ↗ '
+    assert marks['live-web'] == '○   ↻ ↗ '
+    assert marks['live-api'] == '●   ↻   '
+    assert 'navigation' not in marks
 
 
 def test_clear_filters_and_compatibility_reset_preserve_custom_period(filters, tmp_path, dated_unified_snapshot):

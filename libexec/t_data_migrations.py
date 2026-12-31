@@ -3,6 +3,7 @@ from contextlib import closing
 from collections import deque
 from dataclasses import dataclass
 import fcntl
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -82,9 +83,9 @@ def _plan(args, *, claude):
     return None
 
 
-def _signal_state(args, sid):
+def _signal_state(args, sid, *, managed=None):
     command = args.get('cmd') or args.get('command')
-    if not isinstance(command, str):
+    if not isinstance(command, str) or 't_session_appearance.py' not in command:
         return None
     try:
         words = shlex.split(command)
@@ -93,6 +94,9 @@ def _signal_state(args, sid):
     if (len(words) not in (8, 10) or not re.fullmatch(r'python(?:3(?:\.\d+)?)?', Path(words[0]).name)
             or Path(words[1]).parts[-2:] != ('libexec', 't_session_appearance.py')
             or words[2] != 'signal' or not re.fullmatch(r'%[0-9]+', words[4]) or words[5] != sid):
+        return None
+    if managed and (len(words) != 8 or not re.fullmatch(
+            rf'managed:[1-9][0-9]*:{managed}:(?:"[0-9]+"|\[[0-9]+,[0-9]+\])', words[6])):
         return None
     event = words[7]
     if len(words) == 10:
@@ -128,7 +132,7 @@ def _call_state(call, sid, claude):
     name = call.get('name')
     if name == ('TodoWrite' if claude else 'update_plan'):
         return 'plan', _plan(args, claude=claude)
-    if name == ('Bash' if claude else 'exec_command'):
+    if name in (('Bash', 'mcp__opencode__shell') if claude else ('exec_command',)):
         state = _signal_state(args, sid)
         if state:
             return 'signal', state
@@ -167,7 +171,32 @@ def _claude_event(row):
     return reset, blocks, row.get('sessionId', '')
 
 
+def _opencode_report(stream, sid, history):
+    """A later user turn supersedes any earlier signal, even if the new turn has ended."""
+    managed = history['MANAGED']
+    session = managed['validate'](json.load(stream), 'opencode', sid)
+    report, started = None, 0
+    for message in session['native']['messages']:
+        if message.get('type') == 'user':
+            stamp = message.get('time')
+            started = history['timestamp'](stamp.get('created') if isinstance(stamp, dict) else stamp)
+            report = None
+        if not started or message.get('type') != 'assistant' or not isinstance(message.get('content'), list):
+            continue
+        for block in message['content']:
+            if not (receipt := managed['opencode_shell'](block)):
+                continue
+            state = _signal_state(receipt['input'], sid, managed='opencode')
+            stamp = block.get('time')
+            if state and isinstance(stamp, dict):
+                at = history['timestamp'](stamp.get('completed'))
+                report = (dict(state=state, at=at), 'signal') if 0 < started <= at <= time.time() else None
+    return report
+
+
 def _report(stream, agent, sid, history):
+    if agent == 'opencode':
+        return _opencode_report(stream, sid, history)
     claude = agent == 'claude'
     event = _claude_event if claude else _codex_event
     pending, latest, report, verified, task = {}, None, None, False, False
@@ -194,7 +223,7 @@ def _report(stream, agent, sid, history):
             continue
         for call in calls:
             kind = call.get('type')
-            if kind == ('tool_use' if claude else 'function_call'):
+            if kind == ('tool_use' if claude else 'function_call') and (not claude or row['type'] == 'assistant'):
                 call_id = call.get('id' if claude else 'call_id')
                 tool, state = _call_state(call, sid, claude)
                 if not tool or not isinstance(call_id, str) or not call_id:
@@ -211,7 +240,8 @@ def _report(stream, agent, sid, history):
                     continue
                 at = history['timestamp'](row.get('timestamp'))
                 if (state and 0 < at <= time.time() and _receipt(call, tool, claude, history)
-                        and (not claude or parent and row.get('parentUuid') == parent)):
+                        and (not claude or row['type'] == 'user' and parent and row.get('parentUuid') == parent
+                             and row.get('sourceToolAssistantUUID', parent) == parent)):
                     report = dict(state=state, at=at), tool
                 else:
                     report = None
@@ -220,6 +250,11 @@ def _report(stream, agent, sid, history):
 
 def _stamp(info):
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
+
+
+@lru_cache(maxsize=1)
+def _managed():
+    return runpy.run_path(str(Path(__file__).with_name('t_managed_agent.py')))
 
 
 def _native_source(row):
@@ -231,6 +266,11 @@ def _native_source(row):
     if len(paths) != 1:
         return None
     path = Path(paths.pop())
+    if row['agent'] == 'opencode':
+        managed = _managed()
+        return path if path == managed['path_for']('opencode', row['sid']) and managed['safe_file'](path) else None
+    if row['agent'] not in ('codex', 'claude'):
+        return None
     codex = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex').resolve()
     claude = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude').resolve()
     roots = (codex / 'sessions', codex / 'archived_sessions') if row['agent'] == 'codex' else (claude / 'projects',)
@@ -254,7 +294,7 @@ def _work_status(row, history):
         if _stamp(path.stat()) != stamp:
             return None, None
         return (path, stamp), report
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         return None, None
 
 
@@ -271,7 +311,7 @@ def _save_work_status(db, key, row, inspected):
     path, stamp = source
     try:
         stable = _stamp(path.stat()) == stamp and _native_source(current) == path
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         return None
     if not stable:
         return None
@@ -293,6 +333,9 @@ class Migration:
 
 
 def _work_candidates(store):
+    # v1 already inspected Codex. Only the Claude and OpenCode receipt formats changed.
+    upgraded = store.db.execute("select 1 from data_migrations where migration='work-reports-v1' and key=''").fetchone()
+    agents = ('claude', 'opencode') if upgraded else ('claude', 'codex', 'opencode')
     rows = store.records()
     identities = {}
     for row in rows:
@@ -300,11 +343,11 @@ def _work_candidates(store):
         identities[identity] = identities.get(identity, 0) + 1
     for row in rows:
         identity = (row['agent'], row['sid'])
-        if not row.get('work_report') and identities[identity] == 1:
+        if row['agent'] in agents and not row.get('work_report') and identities[identity] == 1:
             yield json.dumps([row['repo'], *identity]), row
 
 
-MIGRATIONS = (Migration('work-reports-v1', _work_candidates, _work_status, _save_work_status, 'catalog-changed'),)
+MIGRATIONS = (Migration('work-reports-v2', _work_candidates, _work_status, _save_work_status, 'catalog-changed'),)
 
 
 def _batch(db, migration, rows, history, *, final):

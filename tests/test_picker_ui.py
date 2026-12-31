@@ -371,7 +371,7 @@ def picker(t_mod):
                         prefix += ('_dev_window_program() { print Terminal; }\n'
                                    '_dev_open_window() { print -r -- "WINDOW $*" >> "$HOME/selected"; }\n')
                     picker_cmd = 't session resume repo --days 1'
-            if profile in ('public-unified-open', 'public-unified-resume', 'public-unified-all', 'public-unified-invalidated',
+            if profile in ('public-unified-open', 'public-unified-resume', 'public-unified-all', 'public-unified-invalidated', 'public-unified-workers',
                            'public-unified-invalidated-resume', 'public-unified-facets', 'public-unified-pr-details', 'public-unified-offline'):
                 shell = 'zsh -f'
                 env.update(T_NO_UPDATE_CHECK='1', T_NO_AUTORELOAD='1', T_DISCOVERY_COLLECTOR='1',
@@ -422,6 +422,18 @@ def picker(t_mod):
             _t_open_new_local() { print -r -- "NEW $1" >> "$HOME/selected"; }
             : > "$HOME/selected"
             ''')
+                if profile == 'public-unified-workers':
+                    prefix += r'''
+            lead=deadbeef-1111-4222-8333-abcdef123456
+            _dev_session_rows() {
+              printf '%s\t%s/new\tapi-1\tattached\tactive\tRecover indexing\topencode\t-\t2026-11-27T12:00:00Z\n' "$lead" "$HOME"
+            }
+            _t_resume_history_candidates() {
+              printf '%s\tapi\t1\t%s\t%s/new\tNov 27 12:00\tRecover indexing\tlocal\topencode\t2026-11-27T12:00:00Z\tlocal:api\tNONE\t-\t-\tunfinished\tname\tlocal\n' "$EPOCHSECONDS" "$lead" "$HOME"
+              printf '%s\tapi\t7\tworker\t%s/old\tNov 26 12:00\tInspect rollback\tlocal\tclaude\t2026-11-26T12:00:00Z\tlocal:api\tNONE\t-\t-\tunknown\tname\tlocal\tparent=%s\n' "$EPOCHSECONDS" "$HOME" "$lead"
+              printf '%s\tapi\t7\tindependent\t%s/old\tNov 25 12:00\tIndependent task\tlocal\tclaude\t2026-11-25T12:00:00Z\tlocal:api\tNONE\t-\t-\tunknown\tname\tlocal\n' "$EPOCHSECONDS" "$HOME"
+            }
+            '''
                 if separate_window:
                     prefix += r'''
             _dev_session_rows() { :; }
@@ -472,6 +484,7 @@ _t_resume_history_candidates() {
                               'public-unified-resume': 't session resume api',
                               'public-unified-all': 't session open api --local --days all',
                               'public-unified-facets': 't session open api --local',
+                              'public-unified-workers': 't session resume api',
                               'public-unified-pr-details': 't session open api --local',
                               'public-unified-invalidated': 't session open api --local',
                               'public-unified-invalidated-resume': 't session resume api'}[profile]
@@ -1714,13 +1727,16 @@ def test_resume_pan_excludes_details_preview_and_survives_resize_cancel(picker):
     assert '<' not in next(line for line in frame.splitlines() if '▸' in line and 'filters ▸' not in line)
     keys('-l', '\x1f')
     wait('[OPEN]', absent=(detail,))
+    # Both rows can be clipped to "[OPEN]    ··" while fzf resizes. Establish
+    # the second row's identity while its slot is visible, then require that
+    # same row to retain focus through resize and horizontal scrolling.
+    keys('Down')
+    wait('[OPEN]', row_pattern=r'▸.*\[OPEN\] +2\b')
     keys.resize(32, 12)
     frame = wait('Edit filters', focused='[OPEN]', columns=32)
-    focus = next(line for line in frame.splitlines() if '▸' in line and 'filters ▸' not in line)
-    ending = 'FAR-RIGHT' if re.search(r'\[OPEN\]\s+2', focus) else 'END-OF-TITLE'
     row = next(i for i, line in enumerate(frame.splitlines(), 1) if '▸' in line and 'filters ▸' not in line)
     keys('-l', f'\x1b[<65;12;{row}M' * 10)
-    wait(ending[-5:], focused=ending[-5:], columns=32)
+    wait('RIGHT', focused='RIGHT', columns=32)
     assert finish('Escape', 130) == []
 
 
@@ -1955,15 +1971,17 @@ def test_unified_picker_matches_approved_mockup(picker):
     assert 'Rotate signing keys' not in frame and 'Trace slow requests' not in frame, frame
     assert re.search(r'STATUS +PRS +REPO +SLOT +AGENT +HOST +LAST TURN ↓ +TITLE', frame), frame
     assert '● attached  ○ unattached' in frame and '↻ in progress' in frame, frame
+    assert '✓ complete' in frame and '? work unknown' in frame and '↗ preview' in frame, frame
     assert 'Past' not in frame and 'no PR' not in frame, frame
     lines = frame.splitlines()
     heading = next(line for line in lines if 'STATUS' in line)
     lines = lines[lines.index(heading) + 1:]
     assert next(line for line in lines if 'Measure upload latency' in line)[heading.index('STATUS')] == '○'
-    assert '?' not in next(line for line in lines if 'Measure upload latency' in line), frame
+    assert next(line for line in lines if 'Measure upload latency' in line)[heading.index('STATUS') + 4] == '?'
     assert '?' in next(line for line in lines if 'Restore keyboard navigation' in line), frame
     assert '?' not in next(line for line in lines if 'Polish empty states' in line), frame
     assert '↶' in next(line for line in lines if 'Polish empty states' in line), frame
+    assert next(line for line in lines if 'Polish empty states' in line)[heading.index('STATUS') + 4] == '✓'
     assert {line.index(title) for title in ('Fix token refresh', 'Restore keyboard navigation', 'Polish empty states')
             for line in lines if title in line} == {heading.index('TITLE')}, frame
     styled = keys.styled()
@@ -2244,6 +2262,34 @@ def test_escape_then_filter_in_one_read_uses_the_cleared_search(picker):
     wait('Revisit closed child', focused='Revisit closed child', ordered=('1/1 (0)',),
          absent=('open api> missing', 'Fix token refresh', 'Review sibling', 'No matching conversations'))
     assert finish('Enter', status=99) == ['RESUME api closed-child']
+
+
+@pytest.mark.fzf_compat
+def test_public_resume_excludes_workers_after_recovery(picker):
+    start, wait, keys, finish = picker
+    start(profile='public-unified-workers', mode='resume', width=126, height=36)
+    frame = wait('2/2 (0)', focused='Recover indexing', ordered=('Recover indexing', 'Independent task'),
+                 absent_rows=('Inspect rollback', '1 more'))
+    assert '↻' in next(line for line in frame.splitlines() if 'Recover indexing' in line)
+    assert '?' in next(line for line in frame.splitlines() if 'Independent task' in line)
+    keys('C-p')
+    wait('1/1 (0)', focused='Recover indexing', absent_rows=('Inspect rollback', 'Independent task', '1 more'))
+    keys('C-p')
+    wait('2/2 (0)', focused='Recover indexing')
+    keys('Right')
+    keys('-l', 'rollback')
+    wait('open api> rollback', ordered=('0/0 (0)', 'No matching conversations'), absent=('Inspect rollback',))
+    keys('Escape')
+    wait('2/2 (0)', focused='Recover indexing')
+    keys('-l', 'independent')
+    wait('1/1 (0)', focused='Independent task')
+    keys.resize(100, 32)
+    wait('Independent task', focused='Independent task', columns=100)
+    keys('Tab')
+    wait('open 1 marked')
+    keys('Escape')
+    wait('2/2 (1)', absent_rows=('Inspect rollback',))
+    assert finish('Enter', status=99) == ['RESUME api independent']
 
 
 @pytest.mark.fzf_compat

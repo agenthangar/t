@@ -289,12 +289,13 @@ CACHE = os.path.join(os.environ.get('XDG_CACHE_HOME') or os.path.expanduser('~/.
                      'claude-sessions', 'meta')
 PR = re.compile(r'github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+')
 SOFT = (ValueError, AttributeError, TypeError, KeyError)
-VERSION = 2  # Rescan old caches: arbitrary tool-output links were treated as PRs.
+VERSION = 3  # Older title caches didn't distinguish provider-internal transcripts.
 
 
 import runpy
 from pathlib import Path
 _cache = runpy.run_path(str(Path(os.environ['T_CACHE_SOURCE']) / 'libexec/t_session_cache.py'))['request']
+transcripts = runpy.run_path(str(Path(os.environ['T_CACHE_SOURCE']) / 'libexec/t_transcript_io.py'))
 
 
 def load(key):
@@ -367,6 +368,13 @@ def scan_codex(st, text):
     # <environment_context> notices (the `<` filter) and the `# AGENTS.md
     # instructions for <dir>` message it fronts a session with (verified on 0.154).
     for line in text.splitlines():
+        if '"session_meta"' in line:
+            try:
+                row = json.loads(line)
+                if row.get('type') == 'session_meta' and transcripts['codex_subagent'](row['payload']):
+                    st['subagent'] = True
+                    return
+            except SOFT: pass
         if st['msg'] is None and '"response_item"' in line and '"role":"user"' in line.replace(' ', ''):
             try:
                 pl = json.loads(line).get('payload', {})
@@ -396,14 +404,10 @@ def scan(st, text):
                 t = json.loads(line).get('aiTitle')
                 if t: st['at'] = t                      # keep the most recent
             except SOFT: pass
-        if st['msg'] is None and '"type":"user"' in line:   # first real prompt
+        if st['msg'] is None and '"user"' in line:
             try:
-                c = json.loads(line).get('message', {}).get('content')
-                txt = c if isinstance(c, str) else (
-                    ' '.join(x.get('text', '') for x in c if isinstance(x, dict))
-                    if isinstance(c, list) else '')
-                txt = txt.strip()
-                if txt and not txt.startswith('<'): st['msg'] = txt
+                txt = transcripts['claude_prompt'](json.loads(line), st)
+                if txt and not txt.lstrip().startswith('<'): st['msg'] = txt
             except SOFT: pass
         message_pr(st, line)
 
@@ -451,6 +455,8 @@ for path in paths:
             save(key, st)
     # codex's own name wins over the rollout's first prompt, as claude's does
     title = ' '.join((names.get(path) or st['ct'] or st['at'] or st['msg'] or '').split())[:50]
+    if st.get('subagent'):
+        title = ''
     sys.stdout.write('%s\t%s\t%s\n' % (path, title, st['pr'] or ''))
 PY
 }

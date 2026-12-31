@@ -701,11 +701,13 @@ _t_resume() {
   done
   for history_row in "${(@f)history_rows}"; do
     history_fields=("${(@ps:\t:)history_row}")
-    (( $#history_fields >= 9 && $#history_fields <= 18 )) || continue
+    (( $#history_fields >= 9 && $#history_fields <= 19 )) || continue
     history_key=${DEV_REPOS[$history_fields[2]]:-$history_fields[2]}/$history_fields[9]/$history_fields[4]
     [[ -z ${history_emitted[$history_key]:-} ]] || continue
     history_emitted[$history_key]=1
     resume_hosts[$history_fields[2]/$history_fields[9]/$history_fields[4]/$history_fields[5]]=${history_fields[17]:--}
+    # Discard an older collector's worker, including its local layout copy.
+    [[ ${history_fields[18]:-} == parent=* ]] && continue
     # Keep reopened-stamp eligibility when history takes over, without scanning
     # every pending transcript again for each history row.
     (( ${history_seen[$history_key]:-0} > history_fields[1] )) && history_fields[1]=$history_seen[$history_key]

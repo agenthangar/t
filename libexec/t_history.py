@@ -33,10 +33,11 @@ _TRANSCRIPT_IO = runpy.run_path(str(Path(__file__).with_name('t_transcript_io.py
 
 MANAGED = _LIFECYCLE['MANAGED']
 VERSION = 1
-PARSER_VERSION = 10
+PARSER_VERSION = 16
 _DISPLAY = runpy.run_path(str(Path(__file__).with_name('t_session_details.py')))
 _TRANSCRIPT_PRIORITY = runpy.run_path(str(Path(__file__).with_name('t_session_appearance.py')))['transcript_priority']
-_CACHE_REQUEST = runpy.run_path(str(Path(__file__).with_name('t_session_cache.py')))['request']
+_CACHE = runpy.run_path(str(Path(__file__).with_name('t_session_cache.py')))
+_CACHE_REQUEST = _CACHE['request']
 _RESUME_SOURCE = runpy.run_path(str(Path(__file__).with_name('t_resume_source.py')))
 display_width = _DISPLAY['display_width']
 clip_columns = _DISPLAY['clip_columns']
@@ -170,6 +171,16 @@ def validate(record):
         raise HistoryError('invalid conversation identity')
     if record['agent'] in MANAGED['AGENTS'] and not MANAGED['SID'].fullmatch(record['sid']):
         raise HistoryError('invalid managed session identity')
+    if 'worker_parent' in record and (record['agent'] != 'claude' or not isinstance(record['worker_parent'], str)
+                                      or not MANAGED['SID'].fullmatch(record['worker_parent'])):
+        raise HistoryError('invalid worker parent')
+    if 'subagent' in record and type(record['subagent']) is not bool:
+        raise HistoryError('invalid conversation origin')
+    turn = record.get('native_turn')
+    if turn is not None and (record['agent'] != 'opencode' or not isinstance(turn, dict)
+                             or set(turn) != {'state', 'at'} or turn['state'] not in ('unfinished', 'unknown')
+                             or type(turn['at']) not in (int, float) or not 0 < turn['at'] <= 253402300799):
+        raise HistoryError('invalid native turn')
     if not isinstance(record.get('updated', 0), (int, float)) or not math.isfinite(record.get('updated', 0)) or not 0 <= record.get('updated', 0) <= 253402300799:
         raise HistoryError('invalid history timestamp')
     if 'last_turn' in record:
@@ -248,6 +259,29 @@ def same_generation(row, association, path):
 
 class Store:
     @staticmethod
+    def indexed_opencode_scans(**options):
+        """Reuse only PR and turn evidence from a current, matching native scan."""
+        state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
+        prefix = str(state / 't/history/v1') + ':scan:' + str(MANAGED['root']() / 'opencode') + '/'
+        scans = _CACHE_REQUEST('artifacts', {'prefix': prefix}, **options).get('values', {})
+        result = {}
+        for key, cached in scans.items():
+            row = (cached or {}).get('record') or {}
+            if (row.get('agent') != 'opencode' or not (row.get('prs') or row.get('pr_numbers') or row.get('native_turn'))
+                    or row.get('_scan', {}).get('parser') != PARSER_VERSION):
+                continue
+            try:
+                path = MANAGED['path_for']('opencode', row.get('sid'))
+                if key != prefix + path.name + '#managed' or not MANAGED['safe_file'](path):
+                    continue
+                info = path.stat()
+                if cached.get('stamp') == json.dumps([info.st_ino, info.st_size, info.st_mtime_ns]):
+                    result[row['sid'], str(path)] = row
+            except (OSError, ValueError):
+                continue
+        return result
+
+    @staticmethod
     def retained_compressed_rollouts(known):
         """Read indexed Codex conversations omitted by a pre-compression collector."""
         state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
@@ -263,7 +297,7 @@ class Store:
             return
         for (raw,) in rows:
             record = json.loads(raw)
-            if (record['repo'], record['agent'], record['sid']) in known or not record.get('title'):
+            if not top_level(record) or (record['repo'], record['agent'], record['sid']) in known or not record.get('title'):
                 continue
             associations = [a for a in record.get('associations', []) if a.get('host') == 'local']
             sources = [s for s in record.get('sources', []) if s.get('host') == 'local'
@@ -301,6 +335,11 @@ class Store:
         found = self.db.execute('select record from conversations where key=?',
                                 (json.dumps([repo, agent, sid]),)).fetchone()
         stored = json.loads(found[0]).get('prs', []) if found else []
+        return self.scan_prs(repo, scan, stored)
+
+    @staticmethod
+    def scan_prs(repo, scan, stored=()):
+        """Resolve numeric targets only against the conversation's known repository."""
         numbered = [{**p, 'repo': p.get('repo') or repo} for p in scan.get('pr_numbers', [])]
         refs = {}
         for pr in [*stored, *scan['prs'], *numbered]:
@@ -315,7 +354,15 @@ class Store:
         rows = [json.loads(row[0]) for row in self.db.execute('select record from conversations')]
         reports = {(agent, sid): dict(state=state, at=at) for agent, sid, state, at in
                    self.db.execute('select agent, sid, state, at from work_reports')}
+        # A rename can leave a pre-upgrade row for the very same local file.
+        # Project its origin without changing either repository's stored history.
+        worker_files = {(row['agent'], row['sid'], source['path']) for row in rows if not top_level(row)
+                        for source in row.get('sources', []) if source['host'] == 'local'}
         for row in rows:
+            if worker_files and 'subagent' not in row and any(
+                    (row['agent'], row['sid'], source['path']) in worker_files
+                    for source in row.get('sources', []) if source['host'] == 'local'):
+                row['subagent'] = True
             if local_reports_only:
                 row.pop('work_report', None)
             report = reports.get((row['agent'], row['sid']))
@@ -363,7 +410,8 @@ class Store:
                 for source in row.get('sources', []):
                     if source.get('host') != 'local' or not source.get('path'):
                         continue
-                    for suffix in ('', '#resume'):
+                    suffixes = ('', '#resume', '#managed') if row['agent'] in MANAGED['AGENTS'] else ('', '#resume')
+                    for suffix in suffixes:
                         key = source['path'] + suffix
                         self.db.execute('delete from scans where path=?', (key,))
                         _CACHE_REQUEST('artifact', {'key': str(self.directory) + ':scan:' + key, 'value': None})
@@ -419,7 +467,10 @@ class Store:
         path = _TRANSCRIPT_IO['resolve_transcript'](path)
         info = path.stat()
         stamp = json.dumps([info.st_ino, info.st_size, info.st_mtime_ns])
-        key = str(path) + ('#resume' if metadata_only else '')
+        # Managed JSON has one projection for both scan modes. Keep it separate
+        # from legacy collectors that still write scans without PR receipts.
+        suffix = '#managed' if agent in MANAGED['AGENTS'] else '#resume' if metadata_only else ''
+        key = str(path) + suffix
         key = str(self.directory) + ':scan:' + key
         old = _CACHE_REQUEST('artifact', {'key': key}).get('value') or {}
         cached = old.get('record')
@@ -431,7 +482,7 @@ class Store:
         if path.suffix == '.zst' or previous and previous.get('_scan', {}).get('inode') != info.st_ino:
             previous = None
         value = transcript(path, agent, previous, metadata_only=True) if metadata_only else transcript(path, agent, previous)
-        if path.suffix != '.zst':
+        if path.suffix != '.zst' and agent not in MANAGED['AGENTS']:
             value['last_turn'] = _DISPLAY['transcript_last_turn'](path, agent)
         _CACHE_REQUEST('artifact', {'key': key, 'value': {'stamp': stamp, 'record': value}})
         return value
@@ -668,6 +719,10 @@ def process_output(value, first_only=False):
                           and isinstance(block.get('text'), str))
     if not isinstance(value, str):
         return '', [], []
+    # OpenCode's MCP shell returns a single status marker for a silent command.
+    silent = re.fullmatch(r'\(no output, exit code (-?[0-9]+)\)', value.strip())
+    if silent:
+        return '', [int(silent[1])], []
     stdout, statuses, running, results = [], [], running_keys(value), []
     for line in value.splitlines():
         if line.lstrip().startswith('{'):
@@ -734,6 +789,14 @@ def tool_pr_command(command):
     if not isinstance(command, str):
         return []
     first, separator, rest = command.partition('\n')
+    # `gh pr create --body-file -` also accepts a literal, quoted stdin body.
+    # Only strip it if the delimiter ends the entire command.
+    body = re.fullmatch(r"""(gh pr create .*(?:--body-file|-F) -)\s+<<\s*(['"])(\w+)\2\s*""", first)
+    if body:
+        lines = rest.split('\n')
+        if body[3] not in lines or any(line.strip() for line in lines[lines.index(body[3]) + 1:]):
+            return []
+        command = body[1]
     # A Python heredoc is used to write a PR body before the final create.
     # Only the final create can determine the shell's exit, and explicit
     # process success and its terminal URL are required for that shape.
@@ -800,10 +863,14 @@ def tool_pr_command(command):
                 repo = words[index + 1].lower()
             elif word.startswith('--repo='):
                 repo = word.split('=', 1)[1].lower()
+        if repo is not None and not REPO_IDENTITY.fullmatch(repo):
+            continue
         refs, numbers = [], []
         if words[2] != 'create' and len(words) > 3:
             target = words[3]
             refs = pr_refs(target) if PR_URL.fullmatch(target) else []
+            if refs and repo and refs[0]['repo'] != repo:
+                continue
             if re.fullmatch(r'[1-9][0-9]*', target):
                 numbers = [dict(number=int(target), repo=repo)]
         out.append(dict(refs=refs, numbers=numbers, action=words[2], repo=repo,
@@ -837,10 +904,47 @@ def created_pr_refs(line, item):
     return [ref for ref in pr_refs(line) if not item['repo'] or item['repo'] == ref['repo']]
 
 
+def pr_commands(commands, args, cwd):
+    evidence = [item for command in commands for item in tool_pr_command(command)]
+    for item in evidence:
+        if item['numbers'] and not item['repo'] and not uses_session_workspace(args, cwd):
+            item['numbers'] = []
+    return evidence
+
+
+def add_pr_evidence(record, item, line):
+    record['prs'].extend(item['refs'])
+    record.setdefault('pr_numbers', []).extend(item['numbers'])
+    if item['action'] == 'create':
+        record['prs'].extend(created_pr_refs(line, item))
+
+
+def opencode_shell_receipt(record, cwd, args, content):
+    command = args.get('command')
+    if not isinstance(command, str) or 'gh' not in command:
+        return
+    evidence = pr_commands([command], args, cwd)
+    if evidence:
+        output, statuses, running = process_output(content)
+        if not running and not any(statuses):
+            for item in evidence:
+                add_pr_evidence(record, item, pr_output_line(output))
+
+
+def claude_shell_result(row, call, source, statuses):
+    """Claude can omit is_error on successful MCP results. Require its native receipt then."""
+    if (row.get('type') != 'user' or row.get('isSidechain') or row.get('isMeta') or call.get('type') != 'tool_result'
+            or call.get('is_error') or row.get('sourceToolAssistantUUID', source) != source):
+        return False
+    return bool(statuses or call.get('is_error') is False or
+                (source and row.get('sourceToolAssistantUUID') == source
+                 and isinstance(call.get('content'), list) and row.get('toolUseResult') == call['content']))
+
+
 def transcript(path, agent, previous=None, *, metadata_only=False):
     if agent in MANAGED['AGENTS']:
         try:
-            record = MANAGED['metadata'](path, agent, path.stem)
+            record = MANAGED['metadata'](path, agent, path.stem, shell_receipt=opencode_shell_receipt, include_children=True)
         except (ValueError, OSError) as exc:
             raise HistoryError('invalid managed conversation snapshot') from exc
         record['_scan'] = dict(parser=PARSER_VERSION, inode=path.stat().st_ino)
@@ -889,6 +993,8 @@ def transcript(path, agent, previous=None, *, metadata_only=False):
                     elif event in ('task_complete', 'turn_aborted'):
                         turn_active = False
                 if row.get('type') == 'session_meta':
+                    if _TRANSCRIPT_IO['codex_subagent'](payload):
+                        record['subagent'] = True
                     incoming_sid = payload.get('id', '')
                     if record['sid'] and record['sid'] != incoming_sid:
                         raise HistoryError('transcript contains conflicting conversation identities')
@@ -924,11 +1030,10 @@ def transcript(path, agent, previous=None, *, metadata_only=False):
                 content = message.get('content', [])
                 blocks = content if isinstance(content, list) else [{'text': content}]
                 text = ' '.join(str(b.get('text', '')) for b in blocks if isinstance(b, dict))
-                if (agent == 'claude' and role == 'user' and not any(row.get(key) for key in
-                        ('isMeta', 'isSidechain', 'isCompactSummary')) and text.strip()
-                        and not any(b.get('type') == 'tool_result' for b in blocks if isinstance(b, dict))
-                        and not re.match(r'<(?:command-name|local-command-stdout|local-command-stderr|local-command-caveat|system-reminder)(?:>|\s)', text.lstrip())):
-                    record['last_turn'] = _DISPLAY['_turn_timestamp'](row.get('timestamp'))
+                if agent == 'claude' and role == 'user':
+                    text = _TRANSCRIPT_IO['claude_prompt'](row, record) or ''
+                    if text:
+                        record['last_turn'] = _DISPLAY['_turn_timestamp'](row.get('timestamp'))
                 if role == 'user' and not record['title'] and text.strip() and not text.lstrip().startswith(('<', '# AGENTS.md instructions')):
                     record.update(title=clean(text)[:200], title_kind='prompt', title_updated=record['updated'])
                 if role == 'user' and text.strip() and not text.lstrip().startswith(('<', '# AGENTS.md instructions')):
@@ -957,13 +1062,15 @@ def transcript(path, agent, previous=None, *, metadata_only=False):
                             commands = literal_commands(args)
                         else:
                             name = str(call.get('name') or '').split('.')[-1]
-                            executions[call_id] = name in ('', 'exec_command', 'shell_command', 'Bash')
+                            mcp_shell = (agent == 'claude' and row.get('type') == role == 'assistant' and call.get('type') == 'tool_use'
+                                         and call.get('name') == 'mcp__opencode__shell' and call_id != 'unknown'
+                                         and not row.get('isSidechain') and not row.get('isMeta'))
+                            executions[call_id] = name in ('', 'exec_command', 'shell_command', 'Bash') or mcp_shell
                             commands = [args.get('command') or args.get('cmd') or ''] if executions[call_id] and isinstance(args, dict) else []
-                        evidence = [item for command in commands for item in tool_pr_command(command)]
-                        if any(item['numbers'] and not item['repo'] for item in evidence) and not uses_session_workspace(args, cwd):
+                        evidence = pr_commands(commands, args, cwd)
+                        if call.get('name') == 'mcp__opencode__shell':
                             for item in evidence:
-                                if not item['repo']:
-                                    item['numbers'] = []
+                                item['mcp_source'] = row.get('uuid')
                         if evidence:
                             tools[call_id] = evidence
                     elif call.get('type') in ('function_call_output', 'custom_tool_call_output', 'tool_result'):
@@ -984,13 +1091,12 @@ def transcript(path, agent, previous=None, *, metadata_only=False):
                                 pending[identifier] = item
                         else:
                             for item in evidence:
+                                if 'mcp_source' in item and not claude_shell_result(row, call, item['mcp_source'], statuses):
+                                    continue
                                 if (key or item['explicit_exit']) and not statuses:
                                     continue
-                                record['prs'].extend(item['refs'])
-                                record.setdefault('pr_numbers', []).extend(item['numbers'])
-                                if item['action'] == 'create':
-                                    last_line = pr_output_line(output) if output else inherited.get('last_line', '').strip()
-                                    record['prs'].extend(created_pr_refs(last_line, item))
+                                last_line = pr_output_line(output) if output else inherited.get('last_line', '').strip()
+                                add_pr_evidence(record, item, last_line)
     except OSError:
         return record
     if not record['sid'] and agent == 'claude':
@@ -1060,6 +1166,8 @@ def _compressed_identity(path, signature, agent, sid, expected_size):
             return False
         with _TRANSCRIPT_IO['open_transcript'](path) as stream:
             first = json.loads(stream.readline())
+        if agent == 'codex' and _TRANSCRIPT_IO['codex_subagent'](first.get('payload') or {}):
+            return False
         actual = (first.get('payload') or {}).get('id') if agent == 'codex' else first.get('sessionId')
         return actual == sid
     except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
@@ -1068,6 +1176,8 @@ def _compressed_identity(path, signature, agent, sid, expected_size):
 
 def compressed_metadata(record, path=None):
     """Reuse indexed metadata after compression without decoding the full rollout."""
+    if record.get('agent') == 'claude' and 'subagent' not in record:
+        return None  # Legacy metadata can't establish an independent Claude turn.
     for source in record.get('sources', []):
         if source.get('host') != 'local':
             continue
@@ -1137,6 +1247,56 @@ def picker_columns(width, last_turn=True):
     return [('S', 1), ('#', 2), ('TURN', 5)]
 
 
+def top_level(row):
+    # Older collectors may have already attributed a worker to its parent.
+    return not (row.get('subagent') or row.get('worker_parent'))
+
+
+def resumable_record(row):
+    """A close or managed report can precede the first native title."""
+    if not top_level(row) or not row.get('sources') or not row.get('associations'):
+        return False
+    return bool(row.get('title') or _SORT['closed_time'](row) != '-' or
+                row['agent'] in MANAGED['AGENTS'] and (_CACHE['work_evidence'](row) or row.get('prs')))
+
+
+def catalog_manifest_key(cfg, directory):
+    codex = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
+    claude = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')
+    # A development projection must never suppress the installed collector's
+    # first pass over durable history after an upgrade.
+    return 'catalog-manifest-v2:' + json.dumps([PARSER_VERSION, str(Path(__file__).resolve()), str(directory), cfg.repos,
+                                               cfg.worktree_root, str(codex), str(claude)], sort_keys=True)
+
+
+def valid_repository_proof(value, now):
+    return (isinstance(value, dict) and isinstance(value.get('id'), str)
+            and bool(re.fullmatch(r'[A-Za-z0-9_=-]+', value['id']))
+            and isinstance(value.get('canonical'), str)
+            and REPO_IDENTITY.fullmatch(value['canonical'])
+            and type(value.get('verified')) in (int, float)
+            and 0 <= now - value['verified'] < REPOSITORY_PROOF_TTL)
+
+
+def merge_repository_renames(rows, directory, **options):
+    """Collapse only duplicate identities proven by both fresh GitHub lookups."""
+    saved = _CACHE_REQUEST('artifact', {'key': str(directory / 'repository-proofs.json')}, **options).get('value')
+    now = time.time()
+    proofs = {name: proof for name, proof in saved.items()
+              if valid_repository_proof(proof, now)} if isinstance(saved, dict) else {}
+    identities = {(r['repo'], r['agent'], r['sid']) for r in rows}
+    normalized = []
+    for row in rows:
+        proof = proofs.get(row['repo'])
+        if (proof and proof['canonical'] != row['repo']
+                and (proof['canonical'], row['agent'], row['sid']) in identities):
+            current = proofs.get(proof['canonical'])
+            if current and current['id'] == proof['id'] and current['canonical'] == proof['canonical']:
+                row = dict(row, repo=proof['canonical'])
+        normalized.append(row)
+    return _RESUME_SOURCE['merge_records'](normalized)
+
+
 def resume_candidate(row, alias, association, host):
     """Keep PR references and states separate from the conversation title."""
     updated = int(row.get('updated', 0))
@@ -1146,11 +1306,13 @@ def resume_candidate(row, alias, association, host):
     unique = set(states)
     state = next(iter(unique)) if len(unique) == 1 else 'MIXED' if unique else 'NONE'
     refs = ' '.join(f'{pr["repo"]}#{pr["number"]}:{status}' for pr, status in zip(prs, states))
+    work = _CACHE['work_evidence'](row) or {}
     return '\t'.join(map(str, [updated, alias, association.get('slot') or '-', row['sid'],
                               association['workspace'], datetime.datetime.fromtimestamp(updated).strftime('%b %d %H:%M'),
-                              clean(row['title']), host, row['agent'], row.get('last_turn', '-'), row['repo'],
+                              clean(row.get('title') or '(untitled conversation)'), host, row['agent'], row.get('last_turn', '-'), row['repo'],
                               state, _SORT['closed_time'](row), refs or '-',
-                              row.get('work_report', {}).get('state', 'unknown'), _RESUME_SOURCE['title_kind'](row), association.get('host') or '-']))
+                              work.get('state', 'unknown'), _RESUME_SOURCE['title_kind'](row),
+                              association.get('host') or '-']))
 
 
 def compact_model(model, width):
@@ -1346,12 +1508,12 @@ class HistoryCommand:
             if host == 'local' else self.cfg.hosts.get(host, host))[:120]
             for host in self.diagnostics))
 
-    def repository_proof(self, identity):
+    def repository_proof(self, identity, *, deadline=None):
         """Only authenticated GitHub evidence may equate different repository names."""
         if not REPO_IDENTITY.fullmatch(identity):
             return None
         identity = identity.lower()
-        if identity in self.repository_proofs and (not self.strict_identity or identity in self.fresh_repository_proofs):
+        if deadline is None and identity in self.repository_proofs and (not self.strict_identity or identity in self.fresh_repository_proofs):
             return self.repository_proofs[identity]
         path = self.store.directory / 'repository-proofs.json'
         try:
@@ -1362,24 +1524,21 @@ class HistoryCommand:
             saved = {}
         proof = saved.get(identity)
         now = time.time()
-        def valid(value):
-            return (isinstance(value, dict) and isinstance(value.get('id'), str)
-                    and bool(re.fullmatch(r'[A-Za-z0-9_=-]+', value['id']))
-                    and isinstance(value.get('canonical'), str)
-                    and REPO_IDENTITY.fullmatch(value['canonical'])
-                    and type(value.get('verified')) in (int, float)
-                    and 0 <= now - value['verified'] < REPOSITORY_PROOF_TTL)
-        if self.strict_identity or not valid(proof):
+        if self.strict_identity or not valid_repository_proof(proof, now):
             proof = None
-            if getattr(self, 'cache_discovery', False) and not self.strict_identity:
+            if deadline is None and getattr(self, 'cache_discovery', False) and not self.strict_identity:
                 self.repository_proofs[identity] = None
                 return None  # Display collection must never wait for GitHub.
             if self.strict_identity:
                 self.fresh_repository_proofs.add(identity)
             try:
-                value = json.loads(run(['gh', 'repo', 'view', identity, '--json', 'id,nameWithOwner'], timeout=8, optional=True))
+                remaining = 8 if deadline is None else deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                value = json.loads(run(['gh', 'repo', 'view', identity, '--json', 'id,nameWithOwner'],
+                                       timeout=remaining, optional=True))
                 candidate = dict(id=value.get('id'), canonical=value.get('nameWithOwner', '').lower(), verified=now)
-                if valid(candidate):
+                if valid_repository_proof(candidate, now):
                     proof = candidate
                     saved[identity] = proof
                     _CACHE_REQUEST('artifact', {'key': str(path), 'value': saved})
@@ -1387,6 +1546,17 @@ class HistoryCommand:
                 pass
         self.repository_proofs[identity] = proof
         return proof
+
+    def refresh_rename_proofs(self, rows):
+        """Bound GitHub work to collisions during background reconciliation only."""
+        slugs = {}
+        for row in rows:
+            slugs.setdefault((row['agent'], row['sid']), set()).add(row['repo'])
+        deadline = time.monotonic() + 8
+        for repo in sorted({repo for names in slugs.values() if len(names) > 1 for repo in names}):
+            if time.monotonic() >= deadline:
+                break
+            self.repository_proof(repo, deadline=deadline)
 
     def canonical_identity(self, identity):
         proof = self.repository_proof(identity)
@@ -1430,7 +1600,7 @@ class HistoryCommand:
                     with _TRANSCRIPT_IO['open_transcript'](path) as stream:
                         first = json.loads(stream.readline())
                     payload = first.get('payload', {})
-                    if payload.get('thread_source') == 'subagent' or isinstance(payload.get('source'), dict) and 'subagent' in payload['source']:
+                    if self.codex_worker(payload, path, known):
                         continue
                     raw_identity = slug((payload.get('git') or {}).get('repository_url', ''))
                     if not raw_identity:
@@ -1457,7 +1627,7 @@ class HistoryCommand:
             row['sources'] = [source for source in row.get('sources', []) if source.get('host') == 'local']
             row.pop('owners', None)
             row.pop('display', None)
-            if row['associations'] and row['sources']:
+            if top_level(row) and row['associations'] and row['sources']:
                 identity = self.canonical_identity(row['repo'])
                 row['repo'] = identity
                 repositories.setdefault(identity, dict(repo=identity, alias=identity, path=''))
@@ -1466,6 +1636,15 @@ class HistoryCommand:
         if self.diagnostics_enabled:
             payload['diagnostics'] = self.diagnostic_rows()
         return payload
+
+    def codex_worker(self, payload, path, known):
+        """Skip worker rollouts at their header, including any pre-upgrade history."""
+        if not _TRANSCRIPT_IO['codex_subagent'](payload):
+            return False
+        row = known.get(str(path).removesuffix('.zst'))
+        if row and row['agent'] == 'codex' and row['sid'] == payload.get('id') and top_level(row):
+            self.store.merge(dict(repo=row['repo'], agent='codex', sid=row['sid'], subagent=True))
+        return True
 
     def incremental_catalog(self):
         """One manifest walk per host, one parse/merge per changed transcript.
@@ -1476,8 +1655,7 @@ class HistoryCommand:
         """
         codex = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
         claude = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')
-        key = 'catalog-manifest-v2:' + json.dumps([PARSER_VERSION, str(self.store.directory), self.cfg.repos,
-                                                 self.cfg.worktree_root, str(codex), str(claude)], sort_keys=True)
+        key = catalog_manifest_key(self.cfg, self.store.directory)
         old = _CACHE_REQUEST('artifact', {'key': key}).get('value') or {}
         # Codex names and relocated workspaces can change without appending a
         # rollout. Read its index once, independently of transcript file stamps.
@@ -1521,6 +1699,8 @@ class HistoryCommand:
         self.catalog_changed_paths = {name for name in set(paths) | set(old.get('files', {}))
                                       if paths.get(name) != old.get('files', {}).get(name)}
         self.catalog_paths = set(paths)
+        subagents = {name: sid for name, sid in old.get('subagents', {}).items()
+                     if name not in self.catalog_changed_paths}
         known = {source['path'].removesuffix('.zst'): record for record in self.store.records()
                  for source in record.get('sources', []) if source.get('host') == 'local'}
         for name, stamp in paths.items():
@@ -1535,7 +1715,9 @@ class HistoryCommand:
                 except (OSError, ValueError, TypeError, AttributeError):
                     # Half-written new headers are reconsidered next time.
                     continue
-                if payload.get('thread_source') == 'subagent' or isinstance(payload.get('source'), dict) and 'subagent' in payload['source']:
+                if self.codex_worker(payload, path, known):
+                    if isinstance(payload.get('id'), str):
+                        subagents[name] = payload['id']
                     continue
                 identity = slug((payload.get('git') or {}).get('repository_url', ''))
                 if identity:
@@ -1556,6 +1738,8 @@ class HistoryCommand:
             if not identity:
                 continue
             value.pop('_scan', None)
+            if value.get('subagent'):
+                subagents[name] = value['sid']
             value.update(repo=identity, archived=archived)
             value['associations'] = [{**a, 'host': 'local', 'slot': a.get('slot') or recorded_slot(a['workspace'])}
                                      for a in value.get('associations', [])]
@@ -1606,17 +1790,22 @@ class HistoryCommand:
                               if source.get('host') == 'local' and source.get('path') in paths]
             row.pop('owners', None)
             row.pop('display', None)
-            if not row['sources'] or not row['associations']:
+            if not top_level(row) or not row['sources'] or not row['associations']:
                 continue
             source = max(row['sources'], key=lambda value: (value.get('updated', 0), value.get('size', 0)))
             if _TRANSCRIPT_PRIORITY(source['path'], row['sid'], row['agent']):
                 row['priority'] = True
             else:
                 row.pop('priority', None)
-            repositories.setdefault(row['repo'], dict(repo=row['repo'], alias=row['repo'], path=''))
             rows.append(row)
+        manifest = dict(files=paths, index=indexed, subagents=subagents)
+        if getattr(self, 'reconcile_repositories', False):
+            self.refresh_rename_proofs(rows)
+        rows = merge_repository_renames(rows, self.store.directory)
+        for row in rows:
+            repositories.setdefault(row['repo'], dict(repo=row['repo'], alias=row['repo'], path=''))
         if self.catalog_changed_paths or not old:
-            _CACHE_REQUEST('artifact', {'key': key, 'value': {'files': paths, 'index': indexed}})
+            _CACHE_REQUEST('artifact', {'key': key, 'value': manifest})
         return dict(version=1, repositories=list(repositories.values()), conversations=rows)
 
     def import_catalog(self, payload, host):
@@ -1642,7 +1831,7 @@ class HistoryCommand:
         for row in rows:
             row = dict(row)
             validate(row)
-            if row['repo'] not in allowed:
+            if row['repo'] not in allowed or not top_level(row):
                 continue
             row['repo'] = allowed[row['repo']]
             row.pop('owners', None)
@@ -1850,7 +2039,7 @@ class HistoryCommand:
                         with _TRANSCRIPT_IO['open_transcript'](path) as stream:
                             first = json.loads(stream.readline())
                         payload = first.get('payload', {})
-                        if payload.get('thread_source') == 'subagent' or isinstance(payload.get('source'), dict) and 'subagent' in payload['source']:
+                        if self.codex_worker(payload, path, known):
                             continue
                         cwd = payload.get('cwd', '')
                         git = first.get('payload', {}).get('git') or {}
@@ -1954,7 +2143,7 @@ class HistoryCommand:
             cutoff = time.time() - 30 * 86400
             workspace = os.path.realpath(path)
             eligible = {(row['sid'], row['agent']) for row in records
-                        if row['repo'] == identity and row.get('title')
+                        if top_level(row) and row['repo'] == identity and row.get('title')
                         and row.get('updated', 0) >= cutoff and row.get('sources')
                         and any(a.get('host') == 'local' and a.get('slot') == slot
                                 and os.path.realpath(a['workspace']) == workspace
@@ -2012,7 +2201,7 @@ class HistoryCommand:
         identity = self.record_identity(alias) if alias in self.cfg.repos else alias
         rows = []
         for value in self.store.records():
-            if not self.same_repository(value['repo'], identity):
+            if not top_level(value) or not self.same_repository(value['repo'], identity):
                 continue
             row = dict(value)
             row['repo'] = identity
@@ -2223,6 +2412,8 @@ class HistoryCommand:
         return None
 
     def verify_source(self, value, row):
+        if not top_level(value) or not top_level(row):
+            raise HistoryError('subagents cannot be resumed separately; select the top-level conversation')
         if value['sid'] != row['sid'] or value.get('agent') != row['agent']:
             return False
         if value.get('recorded_repo') and not self.same_repository(value['recorded_repo'], row['repo']):
@@ -2738,6 +2929,8 @@ class HistoryCommand:
             raise HistoryError('Could not verify the selected writer. ' + clean(error)) from error
 
     def resume(self, alias, row, *, detached=False, prepare_only=False, return_owner=False, fresh=None):
+        if not top_level(row):
+            raise HistoryError('subagents cannot be resumed separately; select the top-level conversation')
         expected_close = os.environ.get('T_RESUME_LAST_CLOSED')
         picker_close = bool(expected_close and os.environ.get('T_RESUME_PICKER_CLOSE') == '1')
         if expected_close:
@@ -2948,7 +3141,7 @@ class HistoryCommand:
             self.pr_states(records)  # Cache only; picker reloads never fetch PR state.
             for row in records:
                 key = (identity, row['agent'], row['sid'])
-                if key in seen or not row.get('title') or not row.get('sources') or not row.get('associations'):
+                if key in seen or not resumable_record(row):
                     continue
                 seen.add(key)
                 associations = [a for a in row['associations'] if slot is None or a.get('slot') == slot]
@@ -3190,7 +3383,10 @@ def publish_association(value):
         if saved and saved['sid'] != value['sid']:
             return
         if saved:
-            value.update({key: saved[key] for key in ('title', 'summary', 'summary_source', 'model', 'model_source', 'model_updated', 'summary_updated') if key in saved})
+            value.update({key: saved[key] for key in ('title', 'summary', 'summary_source', 'model', 'model_source',
+                          'model_updated', 'summary_updated', 'subagent', 'native_turn') if key in saved})
+            if saved.get('prs') or saved.get('pr_numbers'):
+                value['prs'] = store.conversation_prs(value['repo'], value['agent'], value['sid'], saved)
         store.merge(value)
     finally:
         store.close()
@@ -3203,9 +3399,7 @@ def publish_association(value):
         except (OSError, ValueError, KeyError, TypeError):
             pass  # Optional native observations cannot prevent history publication.
     if os.environ.get('T_DISCOVERY_COLLECTOR') != '1':
-        operation = ('catalog-changed' if any(a.get('evidence') in ('resume', 'launch')
-                     for a in value.get('associations', [])) else 'event')
-        _CACHE_REQUEST(operation, {'targets': ['local']})
+        _CACHE_REQUEST('catalog-changed', {'refresh_active': True})
 
 
 def record_association(sid, agent, workspace, transcript_path='', event='launch', interface='unknown'):
