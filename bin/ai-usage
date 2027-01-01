@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""Standalone read-only local usage monitor."""
+from pathlib import Path
+import runpy
+import sys
+
+
+if __name__ == "__main__":
+    source = Path(__file__).resolve().parents[1]
+    root = runpy.run_path(str(source / "libexec/t_dev.py"))["select_root"](source, explicit=True)
+    if not (root / "libexec/ai_usage.py").is_file():
+        root = source
+    try:
+        sys.exit(runpy.run_path(str(root / "libexec/ai_usage.py"))["main"]())
+    except KeyboardInterrupt:
+        sys.exit(130)

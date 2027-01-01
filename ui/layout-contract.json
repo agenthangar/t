@@ -4,6 +4,8 @@
   "profiles": {
     "rail": {
       "tests": [
+        "tests/test_ai_usage.py::test_usage_layout",
+        "tests/test_ai_usage.py::test_watch_keyboard",
         "tests/test_channel.py::test_beta_setup_uses_account_registry",
         "tests/test_config.py::test_config_mcp_narrow_navigation",
         "tests/test_onboarding_pty.py::test_real_setup_review_is_required_before_install_and_registration",

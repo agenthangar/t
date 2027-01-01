@@ -29,6 +29,10 @@
       "kind": "protocol",
       "reason": "One bounded read-only SSH request when the local inference forward is unavailable; runs off the live input thread."
     },
+    "libexec/ai_usage.py:watch:select.select": {
+      "kind": "passthrough",
+      "reason": "The live usage report owns the terminal and waits up to 250 ms for keyboard input between repaints."
+    },
     "libexec/t_dashboard.py:run:select.select": {
       "kind": "passthrough",
       "reason": "The live dashboard owns the terminal and checks input between refreshes."

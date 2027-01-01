@@ -15059,6 +15059,71 @@
     "theme": "libexec/t_picker_theme.py"
   },
   "standalone_commands": {
+    "ai-usage": {
+      "patterns": [
+        "detail"
+      ],
+      "renderer": "rail",
+      "layout": "rail",
+      "scope": "local recorded usage",
+      "modes": {
+        "default": {
+          "argv": [
+            "ai-usage"
+          ],
+          "read_only": true,
+          "patterns": [
+            "detail"
+          ],
+          "layout": "plain",
+          "tests": [
+            "tests/test_ai_usage.py::test_usage_layout"
+          ]
+        },
+        "watch": {
+          "argv": [
+            "ai-usage",
+            "--watch"
+          ],
+          "read_only": true,
+          "patterns": [
+            "detail"
+          ],
+          "layout": "inherit",
+          "tests": [
+            "tests/test_ai_usage.py::test_usage_layout"
+          ]
+        },
+        "redirected": {
+          "argv": [
+            "ai-usage",
+            "--watch"
+          ],
+          "read_only": true,
+          "patterns": [
+            "detail"
+          ],
+          "layout": "plain",
+          "tests": [
+            "tests/test_ai_usage.py::test_usage_layout"
+          ]
+        },
+        "help": {
+          "argv": [
+            "ai-usage",
+            "--help"
+          ],
+          "read_only": true,
+          "patterns": [
+            "detail"
+          ],
+          "layout": "plain",
+          "tests": [
+            "tests/test_ai_usage.py::test_usage_layout"
+          ]
+        }
+      }
+    },
     "nosleep": {
       "patterns": [
         "action",

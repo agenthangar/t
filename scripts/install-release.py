@@ -28,6 +28,7 @@ SHA256 = re.compile(r"([0-9a-fA-F]{64})[ \t]+\*?t\.tar\.gz\Z")
 OWNED_LINKS = (
     ("bin/t", "bin/t"),
     ("bin/nosleep", "bin/nosleep"),
+    ("bin/ai-usage", "bin/ai-usage"),
     ("bin/t-session-start", "bin/t-session-start"),
     ("bin/t-workflow-hook", "bin/t-workflow-hook"),
     ("bin/claude-stamp-tmux", "bin/claude-stamp-tmux"),

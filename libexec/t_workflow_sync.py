@@ -191,15 +191,10 @@ def boundary_context(tool, cwd, sid, *, boundary='turn'):
         w = workflow()
         document, stored = w['load']()
         activated = stored is not None
-        if not acquired:
-            # A concurrent save owns publication. Supply freshly read context
-            # without acknowledging any revision that may still be in flight.
-            return (w['resolve_context'](document, cwd, tool, git_timeout=0.1)['text'] if activated
-                    else w['unactivated_context']())
+        # Parallel hooks can read the last published snapshot even while
+        # another hook holds the lock. Only the lock owner may update it.
         state = status()
-        # Loading defaults does not require creating an authoritative config.
-        state.setdefault('sessions', {})
-        session = state['sessions'].setdefault(key, {})
+        session = state.get('sessions', {}).get(key, {})
         document_hash, source = digest({'document': document, 'activated': activated}), _context_source()
         if (boundary != 'start' and (boundary != 'turn' or session.get('status') == 'current') and
                 session.get('live_refresh') and
@@ -209,6 +204,10 @@ def boundary_context(tool, cwd, sid, *, boundary='turn'):
                 not session.get('expectation_pending') and session.get('delivery_token') and
                 session.get('delivered_hash') and session.get('delivered_hash') == session.get('expected_hash')):
             return ''
+        if not acquired:
+            return (w['resolve_context'](document, cwd, tool, git_timeout=0.1)['text'] if activated
+                    else w['unactivated_context']())
+        state.setdefault('sessions', {})[key] = session
         previous_hash, previous_cwd = session.get('delivered_hash'), session.get('cwd')
         previous_generation = session.get('delivered_generation')
         session.update(tool=tool, sid=sid, cwd=os.path.abspath(cwd), boundary=boundary)

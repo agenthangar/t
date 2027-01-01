@@ -3130,3 +3130,11 @@ workers and keeps already started sessions available through their exact receipt
 
 `t version` and `t --version` share one read-only detail report. Show the
 active source and caller's worktree without configuration or update checks.
+
+## Standalone companion ai-usage
+
+Install alongside t. Run `ai-usage` for a read-only snapshot or `ai-usage --watch`
+for a five-second RailUI monitor. Redirecting either command prints one snapshot.
+Up and Down select a session, p cycles providers, Esc resets, Page Up and Page Down
+scroll small terminals and q exits. Keep tokens, USD and credits visible together
+for the same four rolling windows. Account balances stay separate from session charges.
