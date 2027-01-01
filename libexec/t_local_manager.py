@@ -328,6 +328,20 @@ def owner_identity(pid, tmux='', pane=''):
     return uuid.uuid4().hex, False
 
 
+def client_origin(data):
+    """Record the submitting session for display. The manager derives it from
+    the client's process; a client can add only its own worker ID. Fairness
+    stays with owner_identity."""
+    if type(data.get('pid')) is not int:
+        return None
+    try:
+        helper = module('t_origin')
+        origin = helper['resolve'](data['pid'], data.get('tmux', ''), data.get('pane', ''))
+        return helper['clean'](helper['with_worker'](origin, data.get('worker')))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 class Scheduler:
     """One whole request per turn, FIFO within each owner and round-robin between owners."""
     def __init__(self):
@@ -432,7 +446,8 @@ class Engine:
                 queued.append(item)
             positions = {j['id']: i + 1 for i, j in enumerate(queued)}
             requests = [dict({k: j.get(k) for k in ('id', 'client', 'owner', 'owner_label', 'model', 'provider', 'kind', 'state',
-                                                   'created', 'started', 'execution_started', 'finished', 'error', 'timeout_phase', 'tokens', 'revision', 'deadline', 'memory')},
+                                                   'created', 'started', 'execution_started', 'finished', 'error', 'timeout_phase', 'tokens', 'revision', 'deadline', 'memory',
+                                                   'origin', 'input_tokens', 'output_tokens', 'cached_tokens')},
                              queue_position=positions.get(j['id']),
                              queue_seconds=round((j.get('started') or j.get('finished') or now) - j['created'], 2),
                              loading_seconds=round((j.get('execution_started') or j.get('finished') or now) - j['started'], 2) if j.get('started') else 0,
@@ -444,7 +459,7 @@ class Engine:
                            last_used=x['last_used'], pinned=x['alias'] in self.pins(),
                            active=bool(self.active and self.active.get('alias') == x['alias']))
                       for x in list(self.providers.instances.values())]
-            return dict(protocol=VERSION, test_preflight=True, generation=self.generation, pid=os.getpid(), manager='blocked' if self.blocked else 'running',
+            return dict(protocol=VERSION, test_preflight=True, records_origin=True, generation=self.generation, pid=os.getpid(), manager='blocked' if self.blocked else 'running',
                         error=self.blocked, updated=now, requests=requests[-200:], clients=clients,
                         models=models + self.providers.external, released_models=getattr(self.providers, 'released', []), settings=self.config,
                         endpoints={'lmstudio': self.config['providers']['lmstudio']['url'],
@@ -487,7 +502,7 @@ class Engine:
                     request_id=current['id'] if current else None, identity_verified=client.get('identity_verified', False),
                     revision=client.get('revision'), runtime_model=client.get('runtime_model'),
                     owner_verified=client['owner_verified'], owner_label=client['owner_label'],
-                    interrupted=client.get('interrupted', False),
+                    origin=client.get('origin'), interrupted=client.get('interrupted', False),
                     failed=any(j['state'] in ('failed', 'timed_out') for j in jobs))
 
     def test_owners(self):
@@ -606,6 +621,8 @@ class Engine:
 
     def control(self, data):
         action = data.get('action')
+        # Process inspection stays outside the lock that heartbeats and status wait on.
+        origin = client_origin(data) if action == 'register' else None
         with self.condition:
             if isinstance(action, str) and action.startswith('test-'):
                 return self.test_control(data)
@@ -646,7 +663,7 @@ class Engine:
                 token = secrets.token_urlsafe(32)
                 client = dict(id=uuid.uuid4().hex, token=token, chosen=chosen, pid=pid, identity=identity, owner=owner,
                               fail_fast=fail_fast, owner_verified=verified, owner_label=('Terminal pane ' + data.get('pane', '') if verified and data.get('pane') else 'Process ' + str(pid)), heartbeat=time.time(), kind=data.get('kind', 'session')[:32],
-                              tmux=data.get('tmux', ''), pane=data.get('pane', ''))
+                              tmux=data.get('tmux', ''), pane=data.get('pane', ''), origin=origin)
                 if data.get('test_token'):
                     lease = self.test_lease
                     if (not lease or not hmac.compare_digest(lease['token'], data['test_token'])
@@ -752,7 +769,7 @@ class Engine:
                        provider=client['chosen']['provider'], kind=client['kind'], owner_label=client['owner_label'], state='queued', created=now,
                        deadline=now + client['chosen'].get('queue_timeout_seconds', 300), cancel=threading.Event(),
                        done=threading.Event(), payload=payload, handler=handler, path=path, chosen=client['chosen'],
-                       method=handler.command)
+                       method=handler.command, origin=client.get('origin'))
             self.jobs[job['id']] = job
             self.scheduler.add(job)
             self.condition.notify_all()
@@ -1066,6 +1083,11 @@ class ResponseTracker:
             incoming = usage.get('input_tokens', usage.get('prompt_tokens'))
             if all(type(v) is int and v >= 0 for v in (incoming, tokens)):
                 self.job.update(input_tokens=incoming, output_tokens=tokens, total_tokens=incoming + tokens)
+                # Both usage formats count cached tokens as part of the input.
+                details = usage.get('input_tokens_details', usage.get('prompt_tokens_details'))
+                cached = details.get('cached_tokens') if isinstance(details, dict) else None
+                if type(cached) is int and 0 <= cached <= incoming:
+                    self.job['cached_tokens'] = cached
 
     def feed(self, chunk):
         self.buffer += chunk
@@ -1201,8 +1223,8 @@ def serve():
 
 
 class Client:
-    def __init__(self, chosen, kind='session', activity=None, cancel=None):
-        self.chosen, self.kind, self.activity = chosen, kind, activity
+    def __init__(self, chosen, kind='session', activity=None, cancel=None, worker=None):
+        self.chosen, self.kind, self.activity, self.worker = chosen, kind, activity, worker
         self.cancel_event = cancel or threading.Event()
         self.closed = threading.Event()
         self.info = {}
@@ -1216,7 +1238,7 @@ class Client:
         ensure()
         self.info = rpc('register', chosen=self.chosen, pid=os.getpid(), kind=self.kind,
                         tmux=os.environ.get('TMUX', '').rsplit(',', 2)[0], pane=os.environ.get('TMUX_PANE', ''),
-                        test_token=getattr(self.cancel_event, 'test_token', ''))
+                        test_token=getattr(self.cancel_event, 'test_token', ''), worker=self.worker)
         if self.info.get('admitted') is False:
             admission = self.info['availability']
             self.info = {}

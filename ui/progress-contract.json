@@ -21,6 +21,10 @@
     ["libexec/t_session_discovery.py", "bounded_snapshot", "discover"]
   ],
   "exceptions": {
+    "libexec/t_watch_activity.py:assignment_parent:subprocess.check_output": {
+      "kind": "background",
+      "reason": "One bounded, read-only lookup of a live legacy assignment's private database writer on the watch sampling thread."
+    },
     "libexec/t_inference_activity.py:studio_status:subprocess.check_output": {
       "kind": "protocol",
       "reason": "One bounded read-only SSH request when the local inference forward is unavailable; runs off the live input thread."

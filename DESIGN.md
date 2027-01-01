@@ -193,6 +193,73 @@ values while keeping group breaks if there is room. On short terminals, reduce
 these gaps first so the focused row, its context and primary shortcuts remain
 visible together.
 
+## Live watch skeletons
+
+Design `t models watch`, `t runners watch` and `t session watch` as a
+fixed grid. **A refresh fills cells. Only resizing the terminal or explicitly
+changing views can change the layout.** Plan the rows, column starts, widths,
+gaps and footer from the watch, view and terminal dimensions before reading
+the sample. Use the [shared watch states and controls](ui/README.md#interface-copy).
+
+- Reserve the title and freshness indicator, table header, full page of rows,
+  **Current work**, readings, **Recent activity**, legend and keyboard hints.
+  Keep these anchors through loading, empty results, partial data, errors,
+  reconnects, selection changes and a short last page. Keep focus by identity.
+- Give each cell one meaning. Leave missing values blank, including optional
+  rows and their spacing. Show a measured zero as zero. Mark stale observations
+  explicitly. Do not replace an idle session's context meter with host capacity,
+  a rate with a different unit, or a missing task with a diagnostic.
+- Measure the output terminal on each repaint, ahead of inherited `COLUMNS`
+  and `LINES`. Keep navigation, pagination and Details on that same size.
+  Under the session action, align **Live reply**, **Turn tokens** and **Last
+  tool** on one label track. Keep **Last reply** in its own column when it fits.
+- Separate discovery health from the state of each session. A partial refresh
+  can contain both a current reply and a retained row. Mark only the latter
+  **Unknown**. If the entire frame expires, mark all its rows as last known.
+- Put location next to the destination: **⌂ Local**, **↗ Remote**, **☁ Cloud**.
+  Name the provider separately. **≡ Placement queue** has no host or provider.
+  Keep these marks separate from the selection gutter and state glyphs.
+- Give the model watch's **Current work** three rows: heading and queue,
+  session and safe task title with total turn time, then operation or named
+  wait with its own duration. Distinguish an observed session from a recorded
+  submitter. Keep identity, activity and usage together. Put full IDs, extra
+  model metadata, per-tool counts and diagnostic explanations in **Enter → Details**.
+- Put session and server readings on separate, aligned rows immediately below
+  the work. Keep input, output, cached and uncached tokens distinct from
+  completed throughput (tok/s) and decode activity (calls/s). Keep host
+  capacity and model VRAM in their own sections below usage.
+- Use **Session**, **Command**, **Scope** in that order for activity across
+  watches and for active and waiting runner receipts. Show a safe invocation
+  and its target separately. Keep the session, command and scope attached to
+  the same record across state changes. Use **Not recorded** for missing
+  runner provenance; a checkout belongs in Details.
+- Give **Recent activity** the remaining height above the footer. Use one row
+  per event. Include time, task and model on wide model views, time and
+  result for sessions, and result, ID, run and total for runners. Clip long
+  text within its column; preserve the identifiable
+  part of a slot or run ID. More height buys more rows, not more lines per
+  item. If history runs out, leave the unused rows empty.
+  At compact sizes drop secondary columns or sections in a fixed order and
+  keep the full information in scrollable details.
+
+For example, the model watch at **80×24** has 15 rows between table and
+footer: three for work, three for tokens, one for reply context, one for
+host RAM and seven for recent activity including its headings. Keep meter
+labels when their values are missing. At **32×12**, use the five available
+rows for work plus two compact rows of input and output counts. Keep
+session and server separate. Leave history and capacity to Details there.
+
+Review the same size side by side with no data, a long task, multiple jobs,
+a queued request, stale data and recovery. Compare the starting row and
+column of every group, meter, time, unit and footer. Repeat at 155×118,
+97×37, 80×24 and 32×12. A change in content alone must never move an anchor.
+
+Useful references: [btop's panel sizing](https://github.com/aristocratos/btop/blob/main/src/btop_draw.cpp#L2248),
+[htop's header budget](https://github.com/htop-dev/htop/blob/main/Header.c#L275),
+[bottom's layout tracks](https://github.com/ClementTsang/bottom/blob/main/docs/content/configuration/config-file/layout.md),
+[nvtop's minimum panel sizes](https://github.com/Syllo/nvtop/blob/master/src/interface_layout_selection.c)
+and [K9s' custom columns and details](https://github.com/derailed/k9s#custom-views).
+
 ## Picker design reference
 
 Use the running `t open` for the session picker and the

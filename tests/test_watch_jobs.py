@@ -10,6 +10,48 @@ jobs = runpy.run_path(str(Path(__file__).parents[1] / 'libexec/t_watch_jobs.py')
 describe, results = jobs['describe'], jobs['results']
 
 
+def test_safe_invocation_recognizes_wrapper_plans_without_reporting_arguments():
+    source = """
+import subprocess, sys
+def check(title, *args):
+    return subprocess.call(args)
+check('PRIVATE', sys.executable, '-m', 'pytest', 'tests/test_feature.py')
+check('PRIVATE', 'shellcheck', 'scripts/check.sh')
+"""
+    plan = jobs['invocation'](['env', 'TOKEN=PRIVATE', 'python3', '-c', source, 'PRIVATE'])
+    assert plan['command'] == 'python3 -c'
+    assert 'pytest' in plan['scope'] and 'ShellCheck' in plan['scope']
+    assert 'test_feature.py' in str(plan['steps']) and 'PRIVATE' not in str(plan)
+    for opaque in (source.split("check('PRIVATE'")[0], source.replace('call(args)', 'call(args, shell=True)'),
+                   'print("pytest PRIVATE")', 'import subprocess; subprocess.run([tool, "pytest"])'):
+        result = jobs['invocation'](['python3', '-c', opaque])
+        assert result['scope'] == 'Inline Python' and not result['steps']
+    batch = """
+import subprocess, sys
+commands = [[sys.executable, '-m', 'pytest', 'test_feature.py'], [sys.executable, 'scripts/lint_progress.py']]
+for argv in commands:
+    code = subprocess.call(argv)
+"""
+    result = jobs['invocation'](['python3', '-c', batch])
+    assert 'pytest' in result['scope'] and 'Progress lint' in result['scope']
+    assert 'PRIVATE' not in str(jobs['invocation'](['env', 'KEY=PRIVATE', '/private/PRIVATE', 'pytest']))
+
+
+@pytest.mark.parametrize('binding', ['check = print', 'def check(value): pass', 'from builtins import print as check'])
+def test_wrapper_scope_excludes_script_arguments_and_rebound_helpers(binding):
+    code = """
+import subprocess
+def check(*args):
+    subprocess.run(args)
+subprocess.run(['bash', '-n', 'check.sh', 'customer_name.py'])
+check = print
+check('pytest', 'test_example.py')
+"""
+    plan = jobs['invocation'](['python3', '-c', code.replace('check = print', binding)])
+    assert 'check.sh' in str(plan['steps'])
+    assert 'customer_name' not in str(plan) and 'pytest' not in str(plan)
+
+
 def test_selected_scope_counts_arguments_and_distinct_files_not_test_cases():
     files = ['auto_recovery', 'discovery_incremental', *(f'example_{i}' for i in range(9))]
     selectors = [f'tests/test_{files[i % 11]}.py::TestDemo::test_case[example/{i}]' for i in range(20)]
@@ -78,6 +120,32 @@ def test_wrapper_identifies_pinned_design_leg():
     assert describe(['python3', '-c', source]) == ('Design adherence', 'fzf 0.74.5')
     source = "import os; os.execv('scripts/check_design.sh', ['scripts/check_design.sh', '0.44.1'])"
     assert describe(['python3', '-c', source]) == ('Design adherence', 'fzf 0.44.1')
+
+
+def test_wrapper_identifies_planned_checks_from_literal_command_batch():
+    source = """
+import subprocess as sp, sys
+commands = [
+    [sys.executable, 'scripts/lint_cli.py'],
+    [sys.executable, 'scripts/lint_progress.py'],
+    [sys.executable, '-m', 'pytest', '-q', '/private/tests/test_example.py'],
+    ['pytest', 'test_example.py::test_case[PRIVATE]'],
+    [sys.executable, '-c', 'print("PRIVATE")'],
+]
+results = [sp.call(argv) for argv in commands]
+"""
+    assert describe(['python3', '-c', source]) == (
+        'CLI and pytest checks', 'Planned: CLI lint, Progress lint, pytest ×2, Inline Python')
+    mixed = source.replace('commands = [', "sp.run([sys.executable, 'scripts/smoke.py'])\ncommands = [")
+    assert describe(['python3', '-c', mixed]) == (
+        'Combined checks', 'Planned: Pre-push smoke suite, CLI lint, Progress lint, pytest ×2, Inline Python')
+    for dynamic in (
+        source.replace("'pytest', 'test_example.py::test_case[PRIVATE]'", "'pytest', *selectors"),
+        source.replace('sp.call(argv)', 'sp.call(argv, shell=True)'),
+        source.replace('for argv in commands]', 'for argv in commands if run_tests]'),
+        source.replace('results = [sp.call(argv) for argv in commands]', 'print(commands)'),
+    ):
+        assert describe(['python3', '-c', dynamic]) == ('Python command', '')
 
 
 @pytest.mark.parametrize('source', [
