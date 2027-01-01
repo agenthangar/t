@@ -55,7 +55,7 @@ def _entry(argv):
     return _SCRIPTS.get(path.removeprefix('./'), ''), args
 
 
-def _pytest(args):
+def _pytest(args, files_out=None):
     # Only positional selectors count. An unknown option may consume a filename.
     paths = []
     positional = has_node = False
@@ -81,10 +81,12 @@ def _pytest(args):
         return 'pytest', ''
     files = set(paths)
     names = {path.rsplit('/', 1)[-1] for path in files}
+    if files_out is not None:
+        files_out.extend(name for name in sorted(names) if len(name) <= 64 and not _SENSITIVE.search(name))
     label = 'Selected tests'
     if len(files) == 1:
         name, = names
-        if len(name) <= 64 and not re.search(r'secret|credential|password|token|private|api_key', name, re.I):
+        if len(name) <= 64 and not _SENSITIVE.search(name):
             label = name
     elif names <= {'test_dashboard.py', 'test_watch_jobs.py', 'test_release_install.py'} and 'test_dashboard.py' in names:
         label = 'Watch dashboards' + (' and packaging' if 'test_release_install.py' in names else '')
@@ -97,12 +99,28 @@ def _pytest(args):
     return label, scope
 
 
+_SENSITIVE = re.compile(r'secret|credential|password|token|private|api[-_]?key|(?:^|/)\.(?:ssh|aws|gnupg)/', re.I)
+
+
+def _script(value):
+    if not isinstance(value, str) or _SENSITIVE.search(value):
+        return ''
+    if re.fullmatch(r'(?:\./)?(?:[\w-]+/)*[A-Za-z0-9_][\w.-]{0,62}\.(?:py|sh|zsh)', value):
+        return value.rsplit('/', 1)[-1]
+    return ''
+
+
+def _blocks(body):
+    yield body
+    for stmt in body:
+        if isinstance(stmt, (ast.With, ast.For, ast.Try)):
+            yield from _blocks(stmt.body)
+
+
 def _calls(body):
     # Include looped checks, but not dormant function definitions or quoted examples.
     for stmt in body:
-        if isinstance(stmt, (ast.For, ast.With)):
-            yield from _calls(stmt.body)
-        elif isinstance(stmt, (ast.Expr, ast.Assign)) and isinstance(stmt.value, ast.Call):
+        if isinstance(stmt, (ast.Expr, ast.Assign, ast.Return)) and isinstance(stmt.value, ast.Call):
             yield stmt.value
         elif (isinstance(stmt, ast.Raise) and isinstance(stmt.exc, ast.Call)
               and isinstance(stmt.exc.func, ast.Name) and stmt.exc.func.id == 'SystemExit'
@@ -116,8 +134,15 @@ def _command_batches(body):
         if (not isinstance(assignment, ast.Assign) or len(assignment.targets) != 1
                 or not isinstance(assignment.targets[0], ast.Name)
                 or not isinstance(assignment.value, (ast.List, ast.Tuple))
-                or not 0 < len(assignment.value.elts) <= 32
-                or not isinstance(use, (ast.Assign, ast.Expr)) or not isinstance(use.value, ast.ListComp)):
+                or not 0 < len(assignment.value.elts) <= 32):
+            continue
+        if isinstance(use, ast.For) and isinstance(use.iter, ast.Name) and use.iter.id == assignment.targets[0].id:
+            if isinstance(use.target, ast.Name) and len(use.body) == 1:
+                for call in _calls(use.body):
+                    if len(call.args) == 1 and isinstance(call.args[0], ast.Name) and call.args[0].id == use.target.id:
+                        yield call, assignment.value.elts
+            continue
+        if not isinstance(use, (ast.Assign, ast.Expr)) or not isinstance(use.value, ast.ListComp):
             continue
         expression = use.value
         if len(expression.generators) != 1 or not isinstance(expression.elt, ast.Call):
@@ -129,10 +154,10 @@ def _command_batches(body):
             yield call, assignment.value.elts
 
 
-def _wrapper(source):
+def _wrapper(source, steps=None):
     """Read only imported calls and literal argv prefixes. Never evaluate the wrapper."""
     unknown = 'Python command', ''
-    if len(source) > 8192:
+    if len(source) > (16384 if steps is not None else 8192):
         return unknown
     try:
         with warnings.catch_warnings():
@@ -148,13 +173,16 @@ def _wrapper(source):
             return modules.get(node.value.id, '') + '.' + node.attr
         return ''
 
-    def command(call, argv, *, literal=False):
-        if (symbol(call.func) not in ('subprocess.run', 'subprocess.call', 'subprocess.check_call')
+    def subprocess_call(call):
+        return symbol(call.func) in ('subprocess.run', 'subprocess.call', 'subprocess.check_call')
+
+    def command(call, argv, *, literal=False, forwarded=False):
+        if (not forwarded and not subprocess_call(call)
                 or any(k.arg in (None, 'executable', 'shell') for k in call.keywords)
                 or not isinstance(argv, (ast.List, ast.Tuple))):
             return None
         prefix = []
-        arguments = argv.elts if literal else argv.elts[:5]
+        arguments = argv.elts if literal else argv.elts[:64]
         for arg in arguments:
             if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
                 prefix.append(arg.value)
@@ -164,15 +192,80 @@ def _wrapper(source):
                 return None
             else:
                 break
-        return _entry(prefix) if prefix else None
+        if not prefix:
+            return None
+        label, args = _entry(prefix)
+        if steps is not None:
+            script = _script(prefix[1]) if prefix[0] in ('python', 'python3') and len(prefix) > 1 else ''
+            label = label or script
+            if label and label != 'Python command':
+                files = []
+                if label == 'pytest':
+                    _pytest(args, files)
+                elif label == 'Shell syntax':
+                    # After the script, every remaining word is a positional argument.
+                    files = list(filter(None, map(_script, args[:1])))
+                elif label == 'ShellCheck' and not any(arg.startswith('-') for arg in args):
+                    files = list(filter(None, map(_script, args)))
+                steps.append((call.lineno, label, ', '.join(files[:4])))
+        return label, args
+
+    bindings = Counter()
+    for node in ast.walk(ast.Module(body=body, type_ignores=[])):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bindings[node.name] += 1
+        elif isinstance(node, ast.alias):
+            bindings[node.asname or node.name.split('.')[0]] += 1
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            bindings[node.id] += 1
+    modules = {name: module for name, module in modules.items() if bindings[name] == 1}
+
+    def entries(block, helpers):
+        # Follow only eager calls, not quoted examples or dormant definitions.
+        # A local helper must pass its *argv directly to subprocess.
+        previous = None
+        for stmt in block:
+            if (isinstance(stmt, ast.FunctionDef) and stmt.args.vararg and not stmt.decorator_list
+                    and bindings[stmt.name] == 1):
+                for nested in _blocks(stmt.body):
+                    for call in _calls(nested):
+                        if (subprocess_call(call) and len(call.args) == 1 and isinstance(call.args[0], ast.Name)
+                                and call.args[0].id == stmt.args.vararg.arg
+                                and all(k.arg not in ('shell', 'executable') and
+                                        (k.arg or (stmt.args.kwarg and isinstance(k.value, ast.Name)
+                                                   and k.value.id == stmt.args.kwarg.arg)) for k in call.keywords)):
+                            helpers[stmt.name] = len(stmt.args.posonlyargs)+len(stmt.args.args)
+            for call in _calls([stmt]):
+                if isinstance(call.func, ast.Name) and call.func.id in helpers:
+                    args = call.args[helpers[call.func.id]:]
+                    yield call, command(call, ast.List(elts=args), forwarded=True)
+                elif call.args:
+                    argv = call.args[0]
+                    if (isinstance(argv, ast.Name) and isinstance(previous, ast.Assign)
+                            and len(previous.targets) == 1 and isinstance(previous.targets[0], ast.Name)
+                            and previous.targets[0].id == argv.id):
+                        argv = previous.value
+                    yield call, command(call, argv)
+            previous = stmt
 
     observed, has_batch = [], False
-    for call, commands in _command_batches(body):
-        entries = [command(call, argv, literal=True) for argv in commands]
-        if all(entry is not None for entry in entries):
-            has_batch = True
-            observed.extend((call, label, args) for label, args in entries)
-    for call in _calls(body):
+    blocks = list(_blocks(body))
+    for block in blocks:
+        for call, commands in _command_batches(block):
+            start = len(steps) if steps is not None else 0
+            batch = [command(call, argv, literal=True) for argv in commands]
+            if all(entry is not None for entry in batch):
+                has_batch = True
+                observed.extend((call, label, args) for label, args in batch)
+            elif steps is not None:
+                del steps[start:]
+    helpers = {}
+    for call, entry in (pair for block in blocks for pair in entries(block, helpers)):
+        if steps is not None and symbol(call.func) == 'runpy.run_path' and call.args:
+            path = call.args[0]
+            script = _script(path.value) if isinstance(path, ast.Constant) else ''
+            if script:
+                steps.append((call.lineno, script, ''))
         if symbol(call.func) == 'py_compile.compile':
             observed.append((call, 'Python compilation', []))
             continue
@@ -185,10 +278,21 @@ def _wrapper(source):
                 version = [args.elts[1].value]
             observed.append((call, 'Design adherence', version))
             continue
-        entry = command(call, call.args[0]) if call.args else None
         if entry:
             observed.append((call, *entry))
 
+    if steps is not None:
+        # An invocation inside a branch is a possible step, not evidence it ran.
+        for block in blocks:
+            for branch in block:
+                if isinstance(branch, ast.If):
+                    for call in _calls(branch.body):
+                        if (isinstance(call.func, ast.Name) and call.func.id in helpers
+                                and all(k.arg not in (None, 'shell', 'executable') for k in call.keywords)):
+                            args = call.args[helpers[call.func.id]:]
+                            if (len(args) >= 2 and all(isinstance(a, ast.Constant) for a in args[:2])
+                                    and args[0].value in ('python', 'python3') and _script(args[1].value)):
+                                steps.append((call.lineno, _script(args[1].value), 'conditional'))
     checks = {label for _, label, _ in observed} - {'', 'Python command'}
     if not checks:
         return unknown
@@ -236,6 +340,78 @@ def describe(command):
             return 'macOS smoke suite', args[1]
         return 'Smoke suite', ''
     return label or 'Runner job', ''
+
+
+def invocation(argv):
+    """The only command fields exported to watches. Never retain arbitrary argv."""
+    unknown = dict(command='Unrecognized', scope='Runner job', steps=[])
+    if (not isinstance(argv, (list, tuple)) or not 0 < len(argv) <= 1024
+            or not all(isinstance(word, str) for word in argv) or sum(map(len, argv)) > 65536):
+        return unknown
+    argv = list(argv)
+    if argv[0].rsplit('/', 1)[-1] == 'env':
+        argv = argv[1:]
+        while argv and re.match(r'[A-Za-z_]\w*=', argv[0]):
+            argv.pop(0)
+        if not argv:
+            return unknown
+    exe = argv[0].rsplit('/', 1)[-1]
+    label, args = _entry(argv)
+    steps = []
+    command = exe
+    if re.fullmatch(r'python(?:3(?:\.[0-9]+)?)?', exe):
+        rest = argv[1:]
+        while rest and re.fullmatch(r'-[BIuEsq]+', rest[0]):
+            rest.pop(0)
+        if rest[:1] == ['-c']:
+            command += ' -c'
+            planned = []
+            label, extra = _wrapper(rest[1], planned) if len(rest) > 1 else ('Python command', '')
+            ordered = sorted(planned, key=lambda step: step[0])
+            names = list(dict.fromkeys(name for _, name, _ in ordered))
+            steps = list(dict.fromkeys(' · '.join(filter(None, (name, files)))
+                                       for _, name, files in ordered))[:16]
+            scope = ', '.join(names) or ('Inline Python' if label == 'Python command' else label)
+            if {'benchmark_open.py', 'build-release.py'} <= set(names):
+                scope = 'Release build and open benchmark'
+            elif any('verify_candidate.sh' in step for step in steps) and 'pytest' in names:
+                scope = 'Candidate checks and pytest'
+            if extra.startswith('fzf '):
+                scope += ' · '+extra
+            if not planned and len(rest) == 3 and rest[2] in ('python', 'native', 'web', 'smoke', 'lint',
+                                                              'test', 'build', 'typecheck'):
+                scope = 'Python wrapper · '+rest[2]
+            return dict(command=command, scope=scope, steps=steps)
+        if rest[:1] == ['-m']:
+            command += ' -m'
+            if len(rest) > 1 and rest[1] in (*_MODULES, 'ruff'):
+                command += ' '+rest[1]
+        elif rest and _script(rest[0]):
+            parts = [_script(rest[0])]
+            if label:
+                parts.extend(describe(argv))
+            return dict(command=command, scope=' · '.join(filter(None, parts)), steps=[])
+    elif exe in ('bash', 'zsh', 'sh'):
+        if argv[1:2] in (['-n'], ['-c']):
+            command += ' '+argv[1]
+        if not label:
+            return dict(command=command, scope=(_script(argv[1]) if len(argv) > 1 else '') or 'Shell script', steps=[])
+    elif not label:
+        return unknown
+    elif exe in ('npm', 'pnpm', 'yarn', 'make', 'cargo', 'go', 'swift'):
+        return dict(command=exe, scope=label.split(' ', 1)[1], steps=[])
+    elif exe not in ('pytest', 'py.test', 'shellcheck', 'ruff'):
+        command = _script(argv[0]) or 'Script'
+    if label == 'pytest':
+        suite, scope = _pytest(args, steps)
+        if suite.startswith('test_'):
+            scope = suite + (' · '+scope.split(' in ')[0] if ' in ' in scope else '')
+        elif suite not in ('pytest', 'Selected tests'):
+            scope = suite+' · '+scope
+        elif scope and 'selection' not in scope and len(steps) > 1:
+            scope += ' · '+', '.join(steps[:2])+(' …' if len(steps) > 2 else '')
+        return dict(command=command, scope=scope or 'Tests', steps=steps[:16])
+    return dict(command=command, scope=' · '.join(filter(None, describe(argv))), steps=steps)
 
 
 _LOG_LIMIT = 256 * 1024

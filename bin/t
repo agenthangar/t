@@ -7705,15 +7705,14 @@ class _RailUI:
         self.painted = [0]   # screen ROWS of the block currently on screen (0 = nothing to erase)
 
     def terminal_size(self):
-        # Saved resume captures stdout for its receipt and paints on stderr.
-        # shutil consults the original stdout even under redirect_stdout.
-        if self.out is not sys.__stdout__:
-            try:
-                size = os.get_terminal_size(self.out.fileno())
-                if size.columns and size.lines:
-                    return size
-            except (AttributeError, OSError, ValueError):
-                pass
+        # The active pane can resize while inherited COLUMNS/LINES stay fixed.
+        # Saved resume paints on stderr, so measure the actual output descriptor.
+        try:
+            size = os.get_terminal_size(self.out.fileno())
+            if size.columns and size.lines:
+                return size
+        except (AttributeError, OSError, ValueError):
+            pass
         return shutil.get_terminal_size((100, 24))
 
     def cols(self):
@@ -16055,7 +16054,7 @@ LEARN MORE
 
 COMMANDS
   list   Show runners and workflows
-  watch  Follow jobs and capacity
+  watch  Follow jobs, load, idle CPU and capacity
   setup  Add SSH, EC2 Linux or EC2 Mac
   edit   Edit settings as JSON
   runs   Run tests or view results
@@ -16515,6 +16514,7 @@ def build_parser():
                  'runners': ' Queued jobs show their planned checks when recognized.'}
         leaf = parent.add_parser('watch', help=description,
             description=description + '. Read-only. No repository argument or picker. '
+                        'Activity shows the session, recognized command and scope. '
                         'Arrows or j/k select, Enter opens details, Esc returns, and q closes. '
                         'Resize to reflow. Status icons have text labels. Redirect for a snapshot.' + extra.get(family, ''),
             epilog=f'EXAMPLES\n  t {family} watch\n  t {family} watch > snapshot.txt')
@@ -17760,7 +17760,7 @@ EXAMPLES
 
     runners = sub.add_parser("runners", help="configure SSH and on-demand EC2 test runners")
     runner_sub = runners.add_subparsers(dest="runner_action")
-    add_watch(runner_sub, 'runners', 'Watch jobs, results and capacity for this checkout or global defaults').add_argument(
+    add_watch(runner_sub, 'runners', 'Watch jobs, results, load, idle CPU and capacity for this checkout or global defaults').add_argument(
         '--tool', dest='workflow_tool', choices=WORKFLOW_TOOLS, help='workflow tool; defaults to repository or account tool')
     for verb in ("list", "edit", "setup"):
         leaf = runner_sub.add_parser(verb, help={"list": "list configured test targets", "edit": "edit runner JSON in VISUAL/EDITOR",

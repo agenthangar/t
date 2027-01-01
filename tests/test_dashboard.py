@@ -24,6 +24,106 @@ def screen(view, width=80, height=24):
     return '\n'.join(lines)
 
 
+@pytest.mark.parametrize('family', ['runners', 'models', 'session'])
+def test_watch_command_and_scope_contract(t_mod, tmp_path, monkeypatch, family):
+    """The same work, projected from native events and a submitted receipt."""
+    sid = '11111111-2222-4333-8444-555555555555'
+    ref = 'abcdef12-2222-4333-8444-555555555555'
+    argv = ['python3', '-m', 'pytest', '-q', '-k', 'PRIVATE', 'tests/test_jobs.py::test_a[PRIVATE]',
+            'tests/test_jobs.py::test_b']
+    now = time.time()
+    path = tmp_path/'native.db'
+    with sqlite3.connect(path) as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,title,model,time_busy,time_idle,time_updated,time_archived,idle_outcome);
+            CREATE TABLE session_message(id,session_id,type,seq,time_created,data);
+            CREATE TABLE session_part(message_id,session_id,type,time_created,time_updated,data);
+        """)
+        model = dict(providerID='device', id='nano-128k')
+        db.execute("INSERT INTO session_v2 VALUES('s','/work','Review',?,1000,8000,8000,NULL,'succeeded')",
+                   (json.dumps(model),))
+        db.execute("INSERT INTO session_message VALUES(1,'s','assistant',1,1100,?)",
+                   (json.dumps(dict(model=model, time=dict(completed=2000))),))
+        tool = dict(name='shell', time=dict(ran=3000, completed=7000),
+                    state=dict(status='completed', input=dict(command=shlex.join(
+                        ['t', 'runners', 'runs', 'start', '--', *argv])), output='PRIVATE'))
+        db.execute("INSERT INTO session_part VALUES(1,'s','tool',3000,7000,?)", (json.dumps(tool),))
+        item = watch['row']('s', 'demo-7', 'idle', 'Review')
+        item['session_label'] = 'demo-7'
+        _, seconds, totals, _, events, _ = watch['timing'](db, 's', '/work', 10, turn=item)
+        item.update(seconds=seconds, totals=totals, events=events)
+    if family == 'models':
+        task, = activity['tasks'](path, ['device'], 10)
+        task.update(slot='demo-7', managed_sid=sid)
+        item, = watch['model_rows']([dict(name='Studio', models=[dict(id='nano-128k', state='sleeping')],
+                                         tasks=[task])])
+    runner = runpy.run_path(str(ROOT/'t_runners.py'))
+    runner['state_path'] = lambda: tmp_path
+    receipt = tmp_path/'jobs'/ref/'receipt.json'
+    receipt.parent.mkdir(parents=True)
+    workflow = dict(load=lambda: ({},), tool_document=lambda *_: {},
+                    runners=lambda *_: dict(targets={}, default_targets=[]))
+    api = dict(vars(t_mod), _workflow=lambda: workflow, _runners=lambda: runner,
+               _runner_scope=lambda *_: None, _infer_repo=lambda *_: None, _runner_tool=lambda *_: 'opencode')
+    monkeypatch.setitem(watch['runners'].__globals__, 'live_sessions', lambda *_: {})
+    def project(state, origin):
+        target = dict(type='ssh', host='studio', status=state, observed_at=now,
+                      scheduler=dict(position=1, weight=2, wait_seconds=12))
+        receipt.write_text(json.dumps(dict(id=ref, root='/private/other-9', command=argv, origin=origin,
+                                           created_at=now-20, updated_at=now, targets=dict(studio=target))))
+        return next(watch['runners'](SimpleNamespace(hosts={}), None, api, {}))
+    view = dashboard['View'](family, api, False)
+    origin = dict(v=1, session=sid, slot='demo-7', status='verified')
+    if family == 'session':
+        jobs = project('queued', origin)['jobs']
+        item['runs'] = list(watch['session_runs'](runner, jobs, sid, now, {}).values())
+    for state in (('queued', 'running', 'succeeded', 'failed') if family == 'runners' else ('done',)):
+        if family == 'runners':
+            item = project(state, origin)
+        view.update([item], now)
+        text = screen(view, 168, 88)
+        assert 'PRIVATE' not in str(item) and '/private/' not in text
+        section = {'queued': 'WAITING', 'running': 'CURRENT WORK'}.get(state, 'RECENT ACTIVITY')
+        block = text.split(section, 1)[1]
+        assert 'COMMAND' in block and 'SCOPE' in block
+        header = next(line for line in block.splitlines() if 'COMMAND' in line)
+        assert header.index('SESSION') < header.index('COMMAND') < header.index('SCOPE')
+        line = next(line for line in block.splitlines() if 'python3 -m pytest' in line)
+        assert 'demo-7' in line and 'test_jobs.py · 2 selections' in line
+        if family == 'runners':
+            assert ref[:8] in line
+        if family == 'session':
+            related = text.split('RELATED RUNS', 1)[1]
+            assert 'python3 -m pytest' in related and 'test_jobs.py' in related and ref[:8] in related
+        for width in (32, 52, 80, 118, 168):
+            resized = screen(view, width, 48)
+            if width >= 80:
+                work = next(line for line in resized.splitlines() if 'CURRENT WORK' in line or 'LAST WORK' in line)
+                assert work.startswith(('  CURRENT WORK', '  LAST WORK'))
+            if family == 'runners' and width >= 80:
+                headers = [line for line in resized.splitlines() if 'COMMAND' in line]
+                assert len(headers) == 3
+                for column in ('SESSION', 'COMMAND', 'SCOPE'):
+                    assert len({line.index(column) for line in headers}) == 1
+        view.key('enter', 88)
+        details = screen(view, 168, 88)
+        assert 'python3 -m pytest' in details and 'test_jobs.py' in details and 'PRIVATE' not in details
+        view.key('esc', 88)
+        plain = dashboard['View'](family, api, False, snapshot=True)
+        assert 'python3 -m pytest' in '\n'.join(plain.body(item, 72))
+    if family == 'runners':
+        for state in ('queued', 'running', 'failed'):
+            item = project(state, None)
+            view.update([item], now)
+            text = screen(view, 168, 88)
+            line = next(line for line in text.splitlines() if ref[:8] in line)
+            assert 'Not recorded' in line and 'other-9' not in line
+            view.key('enter', 88)
+            detail = screen(view, 168, 88)
+            assert 'Checkout' in detail and 'other-9' in detail and 'Origin not recorded' in detail
+            view.key('esc', 88)
+
+
 @pytest.mark.parametrize('family', ['models', 'session', 'runners'])
 def test_watch_commands(t_mod, monkeypatch, capsys, family, tmp_path):
     for key in ('HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME'):
@@ -124,6 +224,30 @@ def test_session_watch_prefers_claude_rename_over_verified_launch_title(t_mod, m
     assert item['work'] == 'Launch title'
 
 
+def test_session_work_readings_align_and_keep_their_rows_on_refresh(t_mod):
+    view = dashboard['View']('session', vars(t_mod), False)
+    row = watch['row']('s', 'demo-1', 'inference', 'Review', 152)
+    row.update(action='Thinking · reply #10', action_seconds=12, reply_tokens=(None, None),
+               last_reply_tokens=(737, 10), turn_usage=dict(input=4170000, output=4500, cached=4151500, uncached=18500),
+               previous_action='Edited test_config.py')
+    view.update([row], time.time())
+    for width, height in ((205, 60), (80, 24), (52, 42), (32, 48), (144, 70)):
+        lines = screen(view, width, height).splitlines()
+        start = next(i for i, line in enumerate(lines) if 'Thinking' in line)+1
+        live, totals, tool = lines[start:start+3]
+        assert live.startswith('  Live reply') and totals.startswith('  Turn tokens') and tool.startswith('  Last tool')
+        assert live.index('Not reported') == totals.index('4.17M') == tool.index('Edited')
+        if width >= 80:
+            assert 'Last reply' in live and '737 out' in live and '10 reasoning' in live
+            assert all(text in totals for text in ('4.5k out', '4.15M cached', '18.5k uncached'))
+        row.update(reply_tokens=(0, 0), previous_action=None)
+        updated = screen(view, width, height).splitlines()
+        assert '0 out' in updated[start] and 'Not reported' not in updated[start]
+        assert updated[start+1] == totals and not updated[start+2].strip()
+        assert updated[start+3:] == lines[start+3:]
+        row.update(reply_tokens=(None, None), previous_action='Edited test_config.py')
+
+
 def test_session_watch_live_reply_phase_and_measured_usage(t_mod):
     with sqlite3.connect(':memory:') as db:
         db.executescript("""
@@ -167,14 +291,14 @@ def test_session_watch_live_reply_phase_and_measured_usage(t_mod):
     view.update([row], time.time())
     wide = screen(view, 184, 59).splitlines()
     assert any('Writing reply #2' in line and line.endswith('for 00:03') for line in wide)
-    assert any('Live reply · 132 out · 32 reasoning' in line for line in wide)
+    assert any('Live reply 132 out · 32 reasoning' in ' '.join(line.split()) for line in wide)
     assert any('1 completed reply' in line and '3.8k out' in line for line in wide)
     tools = next(i for i, line in enumerate(wide) if 'TOOLS ·' in line)
     assert not wide[tools-1].strip()
     normal = screen(view, 80, 24).splitlines()
     tools = next(i for i, line in enumerate(normal) if 'TOOLS ·' in line)
-    assert not normal[tools-1].strip()
-    assert any('132 out' in line and 'Last reply · 3.8k out' in line for line in normal)
+    assert 'INFERENCE' in '\n'.join(normal[:tools])
+    assert any('132 out' in line and 'Last reply 3.8k out' in ' '.join(line.split()) for line in normal)
     compact_view = screen(view, 44, 20)
     assert 'Writing reply #2' in compact_view and 'WAITS THIS TURN' in compact_view
     view.key('enter', 37)
@@ -204,6 +328,62 @@ def test_discovery_health_and_selection_survive_failed_refresh(t_mod, capsys):
     assert 'Stale' in refresh() and 'Saved work' in refresh()
     ctx['freshness'] = dict(hosts=[dict(checked=2)])
     assert 'No live sessions' in refresh()
+
+
+def test_session_watch_stale_discovery_keeps_current_turns(t_mod, tmp_path, monkeypatch):
+    """The inventory can lag even while a local reply is streaming."""
+    for key in ('HOME', 'XDG_STATE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME'):
+        monkeypatch.setenv(key, str(tmp_path))
+    now = time.time()
+    ms = int(now*1000)
+    ctx = dict(freshness=dict(hosts=[dict(host='local', checked=now-90, stale=True)]))
+    sessions = []
+    (tmp_path/'opencode').mkdir()
+    with sqlite3.connect(tmp_path/'opencode/opencode.db') as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,time_busy,time_idle);
+            CREATE TABLE session_message(id,session_id,type,time_created,seq,data);
+            CREATE TABLE session_part(message_id,session_id,type,time_created,time_updated,data);
+        """)
+        for i, native in enumerate(('reply', 'wait', 'abandoned'), 1):
+            sid = f'11111111-2222-4333-8444-{i:012d}'
+            sessions.append(dict(sid=sid, slot=f'demo-{i}', agent='opencode', cwd='/work', state='attached'))
+            path = watch['managed']['path_for']('opencode', sid)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            info = dict(id=native, location=dict(directory='/work'))
+            path.write_text(json.dumps(dict(sid=sid, cwd='/work', native=dict(info=info))))
+            db.execute("INSERT INTO session_v2 VALUES(?,'/work',?,NULL)", (native, ms-600000))
+            start = ms-4000 if native == 'wait' else ms-500000
+            data = dict(model=dict(id='test', providerID='local'),
+                        time={} if native == 'wait' else dict(firstToken=start+1000))
+            db.execute("INSERT INTO session_message VALUES(?,?,'assistant',?,1,?)",
+                       (native, native, start, json.dumps(data)))
+        db.execute("""INSERT INTO session_part VALUES('reply','reply','text',?,?,'{}')""",
+                   (ms-490000, ms-1000))
+    sessions.append(dict(sid='cached', slot='demo-4', agent='claude', state='attached', index_retained=True))
+    api = dict(vars(t_mod), _mcp_context=lambda *_: ctx, _tool_list=lambda *_: dict(sessions=sessions))
+    view = dashboard['View']('session', api, False)
+    args = SimpleNamespace(dashboard='session')
+
+    def refresh():
+        rows, source = dashboard['snapshot'](None, args, api, {})
+        view.update(rows, time.time(), source)
+        return screen(view, 195, 118)
+
+    def states(text):
+        return [line.split()[-2] for line in text.splitlines() if line.lstrip(' ›').startswith('demo-')]
+
+    text = refresh()
+    assert states(text) == ['Active', 'Waiting', 'Unknown', 'Unknown']
+    assert 'Partial' in text and 'CURRENT WORK' in text and 'Writing reply' in text
+    view.update(None, time.time())
+    failed = screen(view, 195, 118)
+    assert states(failed) == ['Unknown']*4 and 'LAST KNOWN' in failed
+    with sqlite3.connect(tmp_path/'opencode/opencode.db') as db:
+        db.execute("UPDATE session_v2 SET time_idle=? WHERE id='abandoned'", (ms,))
+        db.execute("UPDATE session_message SET data=json_set(data,'$.time.completed',?) WHERE id='abandoned'", (ms,))
+    ctx['freshness'] = dict(hosts=[dict(host='local', checked=time.time())])
+    assert states(refresh()) == ['Active', 'Waiting', 'Idle', 'Unknown']
 
 
 def test_idle_session_has_historical_wait_totals(t_mod):
@@ -258,7 +438,7 @@ def test_session_wait_meters_explain_named_waits(t_mod, tmp_path, monkeypatch, c
         db.execute("""UPDATE session_part SET data='{"name":"question","time":{"ran":8000},"state":{"status":"running"}}'
                       WHERE time_created=8000""")
     assert dashboard['run'](None, args, api) == 0
-    assert 'demo-1 · User input' in capsys.readouterr().out
+    assert 'demo-1 · Waiting · User input' in capsys.readouterr().out
 
 
 def test_session_watch_distinguishes_routes_and_concurrent_waits(t_mod, monkeypatch, capsys):
@@ -640,6 +820,42 @@ def test_worker_already_busy_when_followup_starts(reply_start):
         assert watch['timing'](db, 's', '/work', 20)[2] == {'Tools': 10000}
 
 
+def test_worker_reply_completed_during_followup(t_mod):
+    with sqlite3.connect(':memory:') as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,time_busy,time_idle,parent_id);
+            INSERT INTO session_v2 VALUES('lead','/work',71000,130000,NULL);
+            INSERT INTO session_v2 VALUES('worker','/work',1000,119030,'lead');
+            CREATE TABLE session_message(session_id,type,time_created,seq,data);
+            CREATE TABLE session_part(session_id,type,time_created,data);
+            INSERT INTO session_message VALUES('worker','assistant',1100,1,
+                '{"model":{"id":"claude-opus-5-6","providerID":"claude-agent","variant":"max"},
+                  "time":{"streamed":119000,"completed":119020},"tokens":{"input":460,"cache":{"read":40},"output":702}}');
+        """)
+        def project():
+            item = watch['row']('lead', 'demo-1', 'idle', 'Review')
+            item['session_label'] = item['name']
+            phase, seconds, totals, _, events, _ = watch['timing'](db, 'lead', '/work', 150, turn=item)
+            item.update(state=phase, seconds=seconds, totals=totals, events=events)
+            return item
+
+        item = project()
+        assert item['totals']['Inference'] == 48000
+        view = dashboard['View']('session', vars(t_mod), False)
+        view.update([item], time.time())
+        overview = screen(view, 195, 118)
+        assert 'No completed reply' not in overview
+        assert '1 completed reply · 500 in · 702 out · started previous turn' in overview
+        assert item['turn_usage'] == dict(input=500, output=702, cached=40, uncached=460)
+        view.key('enter', 118)
+        assert '00:48 · 1 completed reply' in screen(view, 195, 118)
+        # The preceding turn gets the earlier wall time but not a future completion.
+        db.execute("UPDATE session_v2 SET time_busy=1000,time_idle=71000 WHERE id='lead'")
+        previous = project()
+        assert previous['totals']['Inference'] == 69900
+        assert 'turn_usage' not in previous and '702' not in str(previous['contributors'])
+
+
 @pytest.mark.parametrize('kind', ['Inference', 'Tools'])
 def test_worker_restart_preserves_overlapping_history(kind):
     with sqlite3.connect(':memory:') as db:
@@ -668,7 +884,7 @@ def test_worker_restart_preserves_overlapping_history(kind):
         assert turn['action_seconds'] == 2
         if kind == 'Inference':
             group, = turn['contributors']
-            assert (group['ms'], group['replies'], group['output']) == (5000, 1, 25)
+            assert (group['ms'], group['replies'], group['output']) == (5000, 2, 50)
 
 
 def test_metal_measurement_distinguishes_sleep_host_and_zero(t_mod):
@@ -898,6 +1114,30 @@ def test_foreground_vs_background_wait():
             db.execute("INSERT INTO session_part VALUES('s','tool',1000,?)", (json.dumps(data),))
             totals = timing(db, 's', '/work', 20)[2]
             assert totals['Dependencies'] == (0 if background else 8000)
+
+
+@pytest.mark.parametrize('status,exit_code,result', [('completed', 1, 'Failed'), ('cancelled', None, 'Cancelled')])
+def test_watching_a_receipt_keeps_observer_command_and_outcome(status, exit_code, result):
+    ref = '11111111-2222-4333-8444-555555555555'
+    receipt = dict(id=ref, command=['python3', '-m', 'pytest', 'test_other.py'],
+                   targets=dict(studio=dict(status='running', observed_at=6)))
+    runner = dict(_job_dir=lambda job: Path(job), _summary=lambda _: receipt)
+    with sqlite3.connect(':memory:') as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,time_busy,time_idle);
+            INSERT INTO session_v2 VALUES('s','/work',1000,10000);
+            CREATE TABLE session_message(session_id,type,time_created,seq,data);
+            CREATE TABLE session_part(session_id,type,time_created,data);
+        """)
+        tool = dict(name='shell', time=dict(ran=1000, completed=6000), state=dict(status=status,
+                    metadata=dict(exit=exit_code), input=dict(command=f"t runners runs watch {ref} --next-step 'retry; PRIVATE'")))
+        db.execute("INSERT INTO session_part VALUES('s','tool',1000,?)", (json.dumps(tool),))
+        turn = dict(session_label='demo-2')
+        _, _, _, _, [(_, event)], _ = watch['timing'](db, 's', '/work', 10, runner, turn=turn)
+    assert event['session'] == 'demo-2' and event['command'] == 't runners runs watch'
+    assert ref[:8] in event['scope'] and event['result'] == result and result.lower() in event['text'].lower()
+    assert 'PRIVATE' not in str(event)
+    assert turn['runs'][0]['command'] == 'python3 -m pytest'
 
 
 def test_background_watcher_is_an_observation_not_a_wait():
@@ -1131,24 +1371,25 @@ def test_slow_receipts_and_compact_queue_retain_job_identity(t_mod, tmp_path):
 def test_queued_python_checks_keep_plan_with_receipt(t_mod):
     now = time.time()
     suite = 'CLI and pytest checks'
-    plan = 'Planned: CLI lint, Progress lint, pytest ×2, Inline Python'
+    steps = ('CLI lint', 'Progress lint', 'pytest ×2', 'Inline Python')
     job = watch['Job']('studio', 'f0000001', 'demo-7 · '+suite, 'queued', now-30, now,
-                       dict(position=1, weight=2, wait_seconds=21), None, now+300, ('ssh', 'host'), scope=plan)
+                       dict(position=1, weight=2, wait_seconds=21), None, now+300, ('ssh', 'host'),
+                       command='python3 -c', scope=suite, steps=steps)
     item = watch['row']('studio', 'Studio', 'queued', '')
     item.update(jobs=[job], queued=1)
     view = dashboard['View']('runners', vars(t_mod), False)
     view.update([item], now)
-    lines = screen(view, 120, 28).splitlines()
+    lines = screen(view, 120, 42).splitlines()
     index = next(i for i, line in enumerate(lines) if job.id in line)
-    assert '◷ demo-7 · '+suite+' '+job.id in lines[index] and lines[index].endswith('Queued 00:21')
-    assert plan in lines[index+1] and 'Queue #1 · needs 2 slots' in lines[index+1]
-    assert 'CLI & pytest '+job.id in screen(view, 32, 12)
+    assert '◷ Not recorded python3 -c '+suite+' '+job.id+' 00:21' in ' '.join(lines[index].split())
+    assert 'Planned: '+', '.join(steps) in lines[index+1] and 'Queue #1 · needs 2 slots' in lines[index+1]
+    assert any('CLI' in line and job.id in line for line in screen(view, 32, 12).splitlines())
     view.key('enter', 24)
     detail = '\n'.join(view.body(watch['runner_focus'](item, job, now), 77))
-    assert suite in detail and plan in detail and 'Queue wait' in detail
+    assert suite in detail and ', '.join(steps) in detail and 'Queue wait' in detail
     plain = dashboard['View']('runners', vars(t_mod), False, snapshot=True)
     text = '\n'.join(plain.body(item, 72))
-    assert suite in text and plan in text and '◷' not in text
+    assert suite in text and ', '.join(steps) in text and '◷' not in text
 
 
 @pytest.mark.parametrize('width', [32, 120])
@@ -1195,32 +1436,35 @@ def test_resize_keeps_latest_result_on_a_busy_runner(t_mod):
     view.update([item, *[watch['row'](h, h, 'idle', '') for h in ('Mini', 'EC2', 'Local')]], now)
     for height in (23, 24, 25, 24):
         text = screen(view, 80, height)
-        assert 'UNCONFIRMED' in text and '39 passed' in text and 'abcd1234' in text
+        assert '? Unknown ·' in text and '39 passed' in text and 'abcd1234' in text
         assert all(j.id in text for j in jobs)
     item['jobs'] = [job._replace(id='12345677'), *jobs]
     item['unconfirmed'].append(job._replace(id='22222222', state='unknown'))
     for width in (32, 44, 80, 120):
         for height in range(12, 38):
             text = screen(view, width, height)
-            assert 'UNCONFIRMED' in text and 'abcd1234' in text and '✓' in text, (width, height)
+            assert '? Unknown ·' in text and 'abcd1234' in text and '✓' in text, (width, height)
 
 
 def test_recent_runner_results_keep_receipt_metadata_together(t_mod):
     now = time.time()
     job = watch['Job']('studio', '12345678', 'demo-7 · Selected tests', 'succeeded',
-                       now-75, now, {}, 19, now+300, ('ssh', 'host'), scope='4 files', total=30)
-    smoke = job._replace(id='abc12345', label='demo-8 · Pre-push smoke suite', scope='', execute=152, total=165)
+                       now-75, now, {}, 19, now+300, ('ssh', 'host'), command='python3 -m pytest',
+                       scope='4 files', total=30)
+    smoke = job._replace(id='abc12345', label='demo-8 · Pre-push smoke suite', command='python3',
+                         scope='smoke.py · Pre-push smoke suite', execute=152, total=165)
     final = job._replace(id='33333333', label='demo-9 · Selected tests', scope='3 files')
     item = watch['row']('studio', 'Studio', 'idle', '')
-    item.update(recent=[job, smoke, final], evidence={j.id: ('', '39 passed') for j in (job, smoke, final)})
+    item.update(recent=[job, smoke, final], job_sessions={job.id: 't-7', smoke.id: 't-8', final.id: 't-9'},
+                evidence={j.id: ('', '39 passed') for j in (job, smoke, final)})
     view = dashboard['View']('runners', vars(t_mod), False)
     view.update([item], now)
     lines = screen(view, 144, 80).splitlines()
-    middle = next(i for i, line in enumerate(lines) if 'demo-8 · Pre-push smoke suite' in line)
-    assert '4 files' in lines[middle-3] and '12345678' in lines[middle-2]
-    assert not lines[middle-1].strip()
-    assert 'abc12345' in lines[middle+1] and not lines[middle+2].strip()
-    assert 'demo-9' in lines[middle+3] and '33333333' in lines[middle+5]
+    middle = next(i for i, line in enumerate(lines) if 'abc12345' in line)
+    assert 't-7 python3 -m pytest 4 files 39 passed 12345678 00:19 00:30' in ' '.join(lines[middle-1].split())
+    assert 't-8 python3 smoke.py · Pre-push smoke suite 39 passed abc12345 02:32 02:45' in ' '.join(lines[middle].split())
+    assert 't-9 python3 -m pytest 3 files 39 passed 33333333' in ' '.join(lines[middle+1].split())
+    assert len({line.index('39 passed') for line in lines[middle-1:middle+2]}) == 1
     compact = screen(view, 80, 24)
     assert '12345678' in compact and '39 passed' in compact
 
@@ -1273,6 +1517,8 @@ def test_probe_counts_active_weight_and_waiters_but_not_abandoned_tickets(tmp_pa
         abandoned.write_bytes(b'1')
         sample = activity['memory'](None, 'runner')
         assert (sample['used'], sample['capacity'], sample['queued']) == (3, 4, 1)
+        assert len(sample['load']) == 3 and sample['logical_cpus'] > 0
+        assert 0 <= sample['cpu_idle'] <= 100
         assert abandoned.exists() and waiting.ticket.stat().st_size == 0
         running.close()
         assert waiting.scan()['position'] == 0
@@ -1281,6 +1527,87 @@ def test_probe_counts_active_weight_and_waiters_but_not_abandoned_tickets(tmp_pa
     finally:
         running.close()
         waiting.close()
+
+
+def test_runner_watch_load_idle_and_unavailable_hosts(t_mod, tmp_path, monkeypatch):
+    monkeypatch.delenv('T_RUNNERS_OFFLINE', raising=False)
+    runner = runpy.run_path(str(ROOT/'t_runners.py'))
+    runner['state_path'] = lambda: tmp_path
+    targets = dict(fast=dict(provider='ssh', host='alpha'), quiet=dict(provider='ssh', host='beta'),
+                   actions=dict(provider='github', repository='example/repo'))
+    workflow = dict(load=lambda: ({},), tool_document=lambda *_: {},
+                    runners=lambda *_: dict(targets=targets, default_targets=['fast']))
+    api = dict(vars(t_mod), _workflow=lambda: workflow, _runners=lambda: runner,
+               _runner_scope=lambda *_: None, _infer_repo=lambda *_: None, _runner_tool=lambda *_: 'opencode')
+    def probe(host, mode):
+        assert host in ('host-a', 'host-b') and mode == 'runner'
+        return dict(used=1, capacity=4, queued=0, load=[4.2, 3.15, 2.8] if host == 'host-a' else [0, 0, 0],
+                    logical_cpus=16, cpu_idle=78 if host == 'host-a' else 0)
+    monkeypatch.setitem(watch['inference'], 'memory', probe)
+    cfg = SimpleNamespace(hosts={'alpha': 'host-a', 'beta': 'host-b'})
+    view = dashboard['View']('runners', api, False)
+    view.update(list(watch['runners'](cfg, None, api, {})), time.time())
+    for width in (80, 120, 195):
+        header, busy, zero, missing = screen(view, width, 36).splitlines()[2:6]
+        start, stop = header.index('LOAD'), header.index('MEMORY')
+        assert 'CPU IDLE' in header[start:stop]
+        assert busy[start:stop].split() == ['4.20', '78%']
+        assert zero[start:stop].split() == ['0.00', '0%']
+        assert not missing[start:stop].strip()
+    view.key('enter', 36)
+    detail = screen(view, 80, 36)
+    assert '4.20 / 3.15 / 2.80' in detail and '16 logical CPUs' in detail and '78% idle' in detail
+
+
+def test_runner_watch_legacy_ec2_reads_only_active_pinned_host(t_mod, tmp_path, monkeypatch):
+    for key in ('T_RUNNERS_OFFLINE', 'T_REMOTE_QUERY_LOCAL'):
+        monkeypatch.delenv(key, raising=False)
+    runner = runpy.run_path(str(ROOT/'t_runners.py'))
+    runner['state_path'] = lambda: tmp_path
+    spec = dict(provider='ec2', account='1'*12, region='us-east-1', pool='t-runners-'+'1'*16,
+                profile='t-runners', role='t-runners-operator', config='a'*64, size='m7i.4xlarge',
+                os='linux', arch='x64', idle=10)
+    workflow = dict(load=lambda: ({},), tool_document=lambda *_: {},
+                    runners=lambda *_: dict(targets={'ec2': spec}, default_targets=['ec2']))
+    api = dict(vars(t_mod), _workflow=lambda: workflow, _runners=lambda: runner,
+               _runner_scope=lambda *_: None, _infer_repo=lambda *_: None, _runner_tool=lambda *_: 'opencode')
+    ref, now = '11111111-2222-4333-8444-555555555555', time.time()
+    path = tmp_path/'jobs'/ref/'receipt.json'
+    path.parent.mkdir(parents=True)
+    instance = 'i-'+'b'*17
+    target = dict(spec, instance=instance, host='tjob@'+instance, host_key='ssh-ed25519 '+'A'*68,
+                  status='running', observed_at=now, dispatched=True, type='ssh',
+                  scheduler=dict(used=2, capacity=8, waiting=1))
+    calls = []
+    def transport(argv, timeout):
+        assert argv[0] == 'ssh' and argv[-2] == 'tjob@'+instance
+        assert 'StrictHostKeyChecking=yes' in argv and any('AWS-StartSSHSession' in arg for arg in argv)
+        assert 'host_usage' in argv[-1] and 'zsh -lic' in argv[-1]
+        calls.append(argv[-2])
+        return json.dumps(dict(cpu_idle=0, load=[1.25, 2, 3], logical_cpus=16, used=999))
+    monkeypatch.setitem(runner['_ssh'].__globals__, '_run', transport)
+    cache = {}
+    def refresh():
+        path.write_text(json.dumps(dict(id=ref, created_at=now-60, updated_at=now, targets=dict(ec2=target))))
+        cache.pop('jobs', None)
+        return next(watch['runners'](SimpleNamespace(hosts={}), None, api, cache))
+    row = refresh()
+    assert row['sample'] == dict(cpu_idle=0, load=[1.25, 2, 3], logical_cpus=16, used=2, capacity=8, queued=1)
+    assert refresh()['sample'] == row['sample'] and len(calls) == 1
+    target['host_usage'] = dict(cpu_idle=83, load=[2, 3, 4])
+    assert refresh()['sample']['cpu_idle'] == 83
+    del target['host_usage']
+    monkeypatch.setenv('T_RUNNERS_OFFLINE', '1')
+    assert 'cpu_idle' not in refresh()['sample']
+    monkeypatch.delenv('T_RUNNERS_OFFLINE')
+    for change in (dict(observed_at=now-120), dict(status='succeeded'), dict(dispatched=False),
+                   dict(host='another-host'), dict(config='b'*64)):
+        cache.clear()
+        original = target.copy()
+        target.update(change)
+        assert 'cpu_idle' not in refresh()['sample']
+        target.update(original)
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize('automatic', [True, False])
@@ -1342,16 +1669,32 @@ def test_placement_is_one_wait_then_one_assigned_pool(t_mod, monkeypatch, tmp_pa
         return rows
     rows = refresh()
     assert not any(r['jobs'] for r in rows if r['name'] in ('Studio', 'Mini', 'EC2'))
-    assert 'Waiting for runner' in screen(view, 32, 12)
+    wide = screen(view, 120, 36)
+    assert '≡ Placement queue' in wide and 'Unassigned' not in wide and 'HOST CAPACITY' not in wide
+    assert '↗ Studio Remote SSH' in ' '.join(wide.split())
+    assert '☁ EC2 Cloud AWS EC2' in ' '.join(wide.split())
+    narrow = screen(view, 32, 12)
+    assert '≡ Queue' in narrow and 'Waiting for runner' in narrow
     job['placement'].update(state='requesting', selected='ec2')
     refresh()
     assert 'Waiting for EC2' in screen(view)
     view.key('enter', 24)
     job['placement'].update(state='assigned')
-    job['targets'] = dict(ec2=dict(options['ec2'], host='tjob@temporary', status='running'))
+    assigned = dict(options['ec2'], host='tjob@temporary', status='running', token='test', snapshot_id='snapshot')
+    job['targets'] = dict(ec2=assigned)
+    progress = dict(id='test', snapshot_id='snapshot', status='running',
+                    scheduler=dict(weight=2, capacity=8, used=2, position=0, running=1, waiting=0, wait_seconds=1),
+                    host_usage=dict(load=[1.25, 2, 3], logical_cpus=8, cpu_idle=65))
+    runner['_observe_ssh'](assigned, json.dumps(progress))
     rows = refresh()
     assert [r['name'] for r in rows] == ['Studio', 'Mini', 'EC2']
     assert view.detail and view.index == 2 and '12345678 · Running' in screen(view)
+    assert '☁ Cloud · AWS EC2' in screen(view)
+    assert '65% idle' in screen(view) and '1.25 / 2.00 / 3.00' in screen(view)
+    progress['host_usage'] = dict(cpu_idle=102, load=[-1, '2', 3], logical_cpus=False)
+    runner['_observe_ssh'](assigned, json.dumps(progress))
+    refresh()
+    assert '65% idle' not in screen(view) and '102% idle' not in screen(view)
     job['targets']['ec2'].update(config='former')
     rows = refresh()
     assert not rows[2]['jobs'] and 'prior' in rows[-1]['name']
@@ -1443,6 +1786,62 @@ def test_compact_runner_does_not_pair_host_state_with_job_age(t_mod, monkeypatch
             assert 'Waiting to upload' in text and 'Queue wait' not in text
 
 
+@pytest.mark.parametrize('family', ['models', 'runners', 'session'])
+def test_watch_horizontal_arrows_keep_selection_and_details_open(t_mod, monkeypatch, family):
+    import io
+    run = dashboard['run']
+    view = dashboard['View'](family, vars(t_mod), False)
+    rows = [watch['row'](i, f'demo-{i}', 'idle', 'Review') for i in range(2)]
+    rows[1]['details'] = [f'Entry {i}' for i in range(40)]
+    view.update(rows, time.time())
+    ui = object.__new__(t_mod._RailUI)
+    ui.out = io.StringIO()
+    ui.terminal_size = lambda: os.terminal_size((80, 24))
+    ui.raw = lambda **kwargs: None
+    ui.restore = lambda: None
+    terminal = SimpleNamespace(isatty=lambda: True)
+    monkeypatch.setitem(run.__globals__, 'sys', SimpleNamespace(stdin=terminal, stdout=terminal))
+    monkeypatch.setitem(run.__globals__, 'View', lambda *args, **kwargs: view)
+    monkeypatch.setitem(run.__globals__, 'observe', lambda *args: None)
+    ui.fd, writer = os.pipe()
+    try:
+        # Both normal and application cursor sequences, in both views.
+        arrows = b'\x1b[D\x1b[C\x1bOD\x1bOC'
+        with os.fdopen(writer, 'wb') as keys:
+            keys.write(b'j'+arrows+b'\rj'+arrows+b'q')
+        assert run(None, SimpleNamespace(dashboard=family), dict(vars(t_mod), _RailUI=lambda: ui)) == 0
+        assert view.index == 1 and view.detail and view.scroll == 1
+    finally:
+        os.close(ui.fd)
+
+
+@pytest.mark.parametrize('family', ['models', 'runners', 'session'])
+def test_watch_uses_live_window_size_over_stale_environment(t_mod, monkeypatch, family):
+    import fcntl
+    import struct
+    import termios
+    monkeypatch.setenv('COLUMNS', '90')
+    monkeypatch.setenv('LINES', '25')
+    master, slave = os.openpty()
+    try:
+        ui = object.__new__(t_mod._RailUI)
+        ui.out = SimpleNamespace(fileno=lambda: slave)
+        monkeypatch.setattr('sys.__stdout__', ui.out)
+        view = dashboard['View'](family, vars(t_mod), False)
+        view.update([watch['row'](i, f'demo-{i}', 'running', 'Review '*30) for i in range(25)], time.time())
+        for width, height, key in [(168, 56, 'down'), (80, 24, 'enter'), (32, 12, 'pagedown'),
+                                   (105, 38, 'esc'), (188, 76, 'up')]:
+            fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', height, width, 0, 0))
+            assert view.key(key, height)
+            frame = view.render(ui)
+            assert len(frame) == height and view.width(frame[0].rstrip()) == width-1
+            assert all(view.width(line) < width for line in frame)
+            assert view.index == (0 if key == 'up' else 1)
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
 @pytest.mark.parametrize('width,height', [(29, 6), (36, 9), (52, 14), (88, 24)])
 def test_keyboard_and_resize(t_mod, width, height):
     import os
@@ -1476,7 +1875,9 @@ def test_watch_expands_with_wide_terminal(t_mod, family, last_column):
         header = next(line for line in lines if line.endswith(last_column))
         selected = next(line for line in lines if line.startswith('› demo-2'))
         assert view.width(header) == view.width(selected.rstrip()) == width-1
-        if family == 'models':
+        if family == 'models' and height == 24:
+            assert any('Host RAM' in line for line in lines)
+        elif family == 'models':
             capacity = next(line for line in lines if 'HOST CAPACITY' in line)
             assert capacity.endswith('normal') and view.width(capacity) == width-1
     view.key('enter', 24)
@@ -1489,15 +1890,16 @@ def test_watch_expands_with_wide_terminal(t_mod, family, last_column):
 
 
 @pytest.mark.parametrize('family,states', [
-    ('models', [('running', '↻ Running'), ('sleeping', '○ Sleeping'), ('ready', '● Ready')]),
-    ('runners', [('running', '↻ Running'), ('queued', '◷ Queued'), ('idle', '○ Idle')]),
-    ('session', [('inference', '↻ Inference'), ('waiting: resources', '◷ Waiting'), ('attached', '✓ Complete')]),
+    ('models', [('running', '↻ Active'), ('sleeping', '○ Idle'), ('ready', '● Ready')]),
+    ('runners', [('running', '↻ Active'), ('queued', '◷ Waiting'), ('idle', '○ Idle')]),
+    ('session', [('inference', '↻ Active'), ('waiting: resources', '◷ Waiting'), ('attached', '✓ Done')]),
 ])
 def test_watch_state_icons_are_aligned_without_color(t_mod, monkeypatch, family, states):
     monkeypatch.setenv('NO_COLOR', '')
     view = dashboard['View'](family, vars(t_mod), True)
     rows = [watch['row'](i, f'demo-{i}', state, 'Check deployment') for i, (state, _) in enumerate(states)]
-    rows[-1]['work_status'] = 'complete'
+    if family == 'session':
+        rows[-1]['work_status'] = 'complete'
     view.update(rows, time.time())
     for width in (32, 44, 80, 184):
         text = screen(view, width, 24)
@@ -1508,8 +1910,8 @@ def test_watch_state_icons_are_aligned_without_color(t_mod, monkeypatch, family,
             offsets.add(line.index(label))
         assert len(offsets) == 1 and '\033' not in text
     view.update(None, time.time())
-    retained = [line for line in screen(view).splitlines() if '? Last known' in line]
-    assert len(retained) == len(rows) and '↻ Running' not in '\n'.join(retained)
+    retained = [line for line in screen(view).splitlines() if 'demo-' in line and '? Unknown' in line]
+    assert len(retained) == len(rows) and '↻ Active' not in '\n'.join(retained)
 
 
 def test_watch_session_pages_follow_selection_through_resize(t_mod):
@@ -1533,7 +1935,7 @@ def test_watch_session_pages_follow_selection_through_resize(t_mod):
     view.update(list(reversed(rows)), time.time())
     assert '› demo-21 ' in screen(view, 144, 80)
     view.update(rows[-6:], time.time())
-    assert 'of 26' not in screen(view, 144, 80) and 'PgUp/PgDn' not in screen(view, 144, 80)
+    assert 'of 26' not in screen(view, 144, 80) and 'PgUp/PgDn' in screen(view, 144, 80)
     assert not view.key('q', 80)
 
 
@@ -1556,11 +1958,11 @@ def test_paged_sessions_keep_named_waits_and_mark_stale_activity(t_mod):
         lines = screen(view, 97, height).split('WAITS THIS TURN', 1)[1]
         assert all(ref in lines for ref in ('11111111', '22222222', '33333333'))
     overview = screen(view, 120, 59)
-    assert all(label in overview for label in ('↻ Inference', '↻ INFERENCE', '3 edits', 'TIME BREAKDOWN'))
+    assert all(label in overview for label in ('↻ Active', '  INFERENCE', '3 edits', 'TIME BREAKDOWN'))
     view.update([item, *other], now, 'Stale')
     stale = screen(view, 120, 59)
-    assert '? Stale' in stale and 'LAST KNOWN' in stale and '? Last known' in stale
-    assert '↻ Inference' not in stale and '↻ INFERENCE' not in stale
+    assert '? Stale' in stale and 'LAST KNOWN' in stale and 'demo-1' in stale
+    assert '? Unknown' in next(line for line in stale.splitlines() if line.startswith('› demo-1'))
 
 
 def test_selection_follows_identity(t_mod):
@@ -1758,6 +2160,84 @@ def test_queued_model_keeps_focus_during_admission(t_mod, size, external):
     assert 'first' in next(line for line in screen(view, *size).splitlines() if line.startswith('› '))
 
 
+@pytest.mark.parametrize('role, label', [('code', 'Coding'), ('review', 'Reviewing'), ('tests', 'Testing'),
+                                         ('research', 'Researching'), ('debug', 'Debugging')])
+def test_model_work_shows_assignment_during_reply_and_tool_use(t_mod, role, label):
+    view = dashboard['View']('models', vars(t_mod), False)
+    task = dict(session='ses_child123456', assignment='work', slot='demo-2', active=True,
+                role=role, phase='generating', responses=2, phase_seconds=12,
+                last_operation=(10, dict(command='read', scope='app.py', text='Read app.py', result='Read')))
+    item = dict(watch['row']('model', 'Studio', 'running', 'Fix startup', 122), task=task)
+    for width in (29, 51, 77, 190):
+        header, subject, action = view.model_work(item, width)
+        assert label in action and '#3' in action and '00:12' in action
+        assert all(view.width(line) <= width for line in (header, subject, action))
+    assert 'Generating response #3' in action and 'Read app.py' in action
+    task.update(phase='tool: read', operation='Reading tests.py')
+    action = list(view.model_work(item, 190))[-1]
+    assert label in action and 'Reading tests.py' in action and 'app.py' not in action
+
+
+def test_model_work_general_worker_uses_only_current_turn_evidence(t_mod, tmp_path):
+    path = tmp_path/'native.db'
+    view = dashboard['View']('models', vars(t_mod), False)
+    with sqlite3.connect(path) as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,title,model,time_busy,time_idle,time_updated,time_archived,idle_outcome,
+                                    parent_id,agent);
+            CREATE TABLE session_message(id,session_id,type,seq,time_created,data);
+            CREATE TABLE session_part(message_id,session_id,type,time_created,time_updated,data);
+        """)
+        model = dict(providerID='device', id='nano')
+        db.execute("INSERT INTO session_v2 VALUES('child','/work','Preserve pauses',?,1000,NULL,9000,NULL,NULL,'p','general')",
+                   (json.dumps(model),))
+        db.execute("INSERT INTO session_message VALUES(1,'child','assistant',1,1000,?)",
+                   (json.dumps(dict(model=model, time=dict(completed=5000))),))
+        db.execute("INSERT INTO session_message VALUES(2,'child','assistant',2,6000,?)",
+                   (json.dumps(dict(model=model, time=dict(firstToken=7000))),))
+        for stamp, name, args in [(3000, 'read', dict(path='/PRIVATE/Controller.swift', offset=4, limit=8)),
+                                  (4000, 'grep', dict(pattern='PRIVATE'))]:
+            tool = dict(name=name, time=dict(completed=stamp), state=dict(status='completed', input=args))
+            db.execute("INSERT INTO session_part VALUES(1,'child','tool',?,?,?)", (stamp, stamp, json.dumps(tool)))
+        def current(width=177, now=10):
+            db.commit()
+            task, = activity['tasks'](path, ['device'], now)
+            item = dict(watch['row']('model', 'Studio', 'running', task['title'], task['elapsed']), task=task)
+            return list(view.model_work(item, width))[-1]
+        line = current()
+        assert 'Inspecting code' in line and 'Controller.swift' in line and 'Generating response #2' in line
+        assert 'Reviewing' not in line and 'PRIVATE' not in line
+        assert 'Read Controller.swift' in current(90)
+        db.execute("UPDATE session_v2 SET agent='review'")
+        assert 'Reviewing' in current()
+        db.execute("UPDATE session_v2 SET agent='general'")
+        db.execute("UPDATE session_v2 SET time_busy=5500, agent='PRIVATE'")
+        line = current()
+        assert 'Generating response #2' in line
+        assert all(s not in line for s in ('PRIVATE', 'Controller.swift', 'Inspecting', 'Reviewing'))
+        db.execute("UPDATE session_v2 SET time_busy=1000, agent='general'")
+        db.execute("UPDATE session_part SET data=json_set(data, '$.time.completed', 14000) WHERE time_created=4000")
+        db.execute("UPDATE session_message SET time_created=15000, data=json_set(data, '$.time.firstToken', 16000) WHERE id=2")
+        line = current(now=17)
+        assert 'Searched source files' in line and 'Controller.swift' not in line
+
+
+@pytest.mark.parametrize('tool, status, command, path, expected', [
+    ('edit', 'completed', None, '/PRIVATE/widget.py', 'Coding'),
+    ('edit', 'failed', None, '/PRIVATE/widget.py', ''),
+    ('edit', 'completed', None, '/PRIVATE/README.md', ''),
+    ('read', 'completed', None, '/PRIVATE/credentials.py', ''),
+    ('shell', 'completed', 'python3 -m pytest tests/test_example.py', None, 'Testing'),
+    ('shell', 'completed', """python3 -c 'import subprocess; subprocess.run(["pytest"])'""", None, ''),
+    ('shell', 'completed', 'git diff -- widget.py', None, 'Inspecting changes'),
+])
+def test_model_work_uses_successful_concrete_actions(tool, status, command, path, expected):
+    event = json.loads(activity['tool_event'](tool, status, None, command, path))
+    label, text = watch['work_context'](dict(last_operation=(10, event)))
+    assert label == expected and text == event['text']
+    assert 'PRIVATE' not in text and 'credentials' not in text
+
+
 def test_first_reply_and_completed_actions_identify_each_worker(t_mod, tmp_path):
     path = tmp_path / 'opencode.db'
     with sqlite3.connect(path) as db:
@@ -1783,7 +2263,7 @@ def test_first_reply_and_completed_actions_identify_each_worker(t_mod, tmp_path)
                 task.update(slot='demo-1', managed_sid='owner')
             host = dict(name='Studio', provider='studio', models=[dict(id='nano', state='loaded')], tasks=tasks)
             view.update(list(watch['model_rows']([host])), time.time())
-            return screen(view).split('RECENT ACTIVITY')[1]
+            return screen(view, 168, 36).split('RECENT ACTIVITY')[1]
         first = overview()
         assert '2 sessions' in first and first.count('First token') == 2
         for i in (1, 2):
@@ -1796,9 +2276,116 @@ def test_first_reply_and_completed_actions_identify_each_worker(t_mod, tmp_path)
         db.commit()
         finished = overview()
         for i in (1, 2):
-            assert any(f'Inspect job {i}' in line and f'Read job_{i}.py' in line for line in finished.splitlines())
+            assert any(f'Inspect job {i}' in line and f'demo-1:child{i} read job_{i}.py' in ' '.join(line.split())
+                       for line in finished.splitlines())
         view.key('enter', 24)
         assert 'Completed' in '\n'.join(view.body(view.rows[0], 77))
+
+
+@pytest.mark.parametrize('evidence', ['unique', 'different file', 'other submitter', 'ambiguous', 'missing log'])
+def test_finished_assignment_recovers_only_its_own_submission(t_mod, tmp_path, monkeypatch, evidence):
+    """Start a fresh watch after the private worker and its launcher have exited."""
+    for key in ('XDG_STATE_HOME', 'XDG_DATA_HOME'):
+        monkeypatch.setenv(key, str(tmp_path))
+    monkeypatch.delenv('T_ASSIGNMENT_ACTIVE', raising=False)
+    sid = '11111111-2222-4333-8444-555555555555'
+    ref = 'aaaaaaaa-2222-4333-8444-555555555555'
+    native, worker = 'ses_parent12345678', 'ses_worker12345678'
+    live = {sid: dict(slot='demo-7', cwd='/project')}
+    archive = watch['managed']['path_for']('opencode', sid)
+    archive.parent.mkdir(parents=True)
+    archive.write_text(json.dumps(dict(sid=sid, cwd='/project', native=dict(
+        info=dict(id=native, location=dict(directory='/project'))))))
+    root = tmp_path/'t/assignments'/ref
+    store = root/'data/opencode'
+    (store/'log').mkdir(parents=True)
+    model = dict(providerID='device', id='muse-128k')
+    record = dict(id=ref, model='device/muse-128k#high', role='code', tokens=1000, started=100, updated=110,
+                  status='completed', dispatched=True)
+    (root/'status.json').write_text(json.dumps(record))
+    brief = str(tmp_path/'opencode'/f'project-{native}.abcd1234'/'PRIVATE.md')
+    argv = ['run', '--server', 'http://localhost', '--agent', 'build', '--model', record['model'],
+            '--file', brief, 'PRIVATE instructions']
+    if evidence != 'missing log':
+        (store/'log/opencode.log').write_text(
+            'level=INFO message="cli starting" version=2.5 args='+json.dumps(json.dumps(argv))+' role=cli\n')
+    with sqlite3.connect(store/'opencode.db') as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,title,model,time_busy,time_idle,time_updated,time_archived,idle_outcome);
+            CREATE TABLE session_message(id,session_id,type,seq,time_created,data);
+            CREATE TABLE session_part(message_id,session_id,type,time_created,time_updated,data);
+        """)
+        db.execute("INSERT INTO session_v2 VALUES(?, '/project', 'Inspect chart', ?,101000,110000,110000,NULL,'succeeded')",
+                   (worker, json.dumps(model)))
+        db.execute("INSERT INTO session_message VALUES(1,?,'assistant',1,102000,?)",
+                   (worker, json.dumps(dict(model=model, time=dict(completed=109000)))))
+        tool = dict(name='read', time=dict(completed=108000),
+                    state=dict(status='completed', input=dict(path='/project/index.css')))
+        db.execute("INSERT INTO session_part VALUES(1,?,'tool',107000,108000,?)", (worker, json.dumps(tool)))
+    (tmp_path/'opencode').mkdir()
+    with sqlite3.connect(tmp_path/'opencode/opencode.db') as db:
+        db.executescript("""
+            CREATE TABLE session_message(id,session_id,type,time_created);
+            CREATE TABLE session_part(message_id,session_id,type,time_created,data);
+        """)
+        submitters = [native, 'ses_other'] if evidence == 'ambiguous' else [
+            'ses_other' if evidence == 'other submitter' else native]
+        for i, parent in enumerate(submitters):
+            file = brief+'.other' if evidence == 'different file' else brief
+            command = shlex.join(['/bin/t', 'models', 'assign', 'code', '--tokens', '1000', '--file', file])
+            tool = dict(name='shell', time=dict(ran=99000), state=dict(status='completed', output='PRIVATE',
+                        input=dict(command=command, workdir='/project', background=True)))
+            db.execute("INSERT INTO session_message VALUES(?,?,'assistant',90000)", (i, parent))
+            db.execute("INSERT INTO session_part VALUES(?,?,'tool',99000,?)", (i, parent, json.dumps(tool)))
+    tasks, partial = activity['recent'](['device'], 120, assignments_only=True)
+    assert not partial
+    task, = tasks
+    assert not task['active']
+    watch['link_sessions'](tasks, live, {})
+    view = dashboard['View']('models', vars(t_mod), False)
+    item = dict(name='Studio', feed=watch['host_events'](tasks))
+    text = '\n'.join(view.model_events(item, 160))
+    assert 'index.css' in text and 'PRIVATE' not in str(tasks)
+    if evidence == 'unique':
+        assert 'demo-7:345678' in text and task['managed_sid'] == sid
+        view.detail = True
+        assert 'Parent session · '+sid in '\n'.join(view.model_events(item, 160))
+    else:
+        assert 'managed_sid' not in task and 'demo-7' not in text
+        assert 'Worker:345678' in text
+        view.detail = True
+        assert 'Parent session · Not recorded' in '\n'.join(view.model_events(item, 160))
+
+
+@pytest.mark.parametrize('source', ['origin', 'owner', 'ancestry'])
+def test_assignment_parent_survives_completion_and_slot_move(monkeypatch, source):
+    sid = '11111111-2222-4333-8444-555555555555'
+    ref = 'aaaaaaaa-2222-4333-8444-555555555555'
+    task = dict(session='ses_worker12345678', assignment=ref, isolated=True)
+    cache = {}
+    if source == 'origin':
+        task['assignment_origin'] = dict(v=1, status='verified', session=sid, slot='demo-3')
+    elif source == 'owner':
+        task['assignment_owner'] = 'ses_parent'
+    def parent(_):
+        assert source == 'ancestry'
+        return sid
+    monkeypatch.setitem(watch['link_sessions'].__globals__, 'assignment_parent', parent)
+    monkeypatch.setitem(watch['link_sessions'].__globals__, 'native_id', lambda _: 'ses_parent')
+    live = {sid: dict(slot='demo-7', cwd='/work')}
+    running = dict(task, active=True, assignment_running=True)
+    watch['link_sessions']([running], live, cache)
+    assert watch['session_label'](running) == 'demo-7:345678'
+    finished = dict(task, active=False)
+    watch['link_sessions']([finished], {}, cache)
+    assert watch['session_label'](finished) == 'demo-7:345678'
+    live[sid]['slot'] = 'demo-9'
+    moved = dict(task, active=False)
+    watch['link_sessions']([moved], live, cache)
+    assert watch['session_label'](moved) == 'demo-9:345678'
+    other = dict(session=task['session'], active=False, assignment='bbbbbbbb-2222-4333-8444-555555555555')
+    watch['link_sessions']([other], live, cache)
+    assert 'managed_sid' not in other
 
 
 def test_two_profiles_have_independent_sessions_and_phase_timers(t_mod, monkeypatch):
@@ -1815,22 +2402,22 @@ def test_two_profiles_have_independent_sessions_and_phase_timers(t_mod, monkeypa
     api = dict(vars(t_mod), _live_rows=lambda *_: (), _live_index=lambda *_: (owners, []))
     monkeypatch.setitem(watch['link_sessions'].__globals__, 'native_id',
                         lambda entry: {'a': 'ses_parent0', 'b': 'ses_parent1'}[entry['sid']])
-    watch['link_sessions']([host], None, api)
+    watch['link_sessions'](tasks, owners, {})
     rows = list(watch['model_rows']([host]))
     assert len(rows) == 2 and rows[0]['key'] != rows[1]['key']
     view = dashboard['View']('models', api, False)
     view.update(rows, time.time())
-    text = screen(view)
-    assert 'Host GPU 83% · CPU 17% · Swap 0.5 GiB' in text
+    text = screen(view, 168, 34)
+    assert 'Host GPU 83% CPU 17% Swap 0.5 GiB' in ' '.join(text.split())
     assert 'RECENT ACTIVITY · Studio' in text and 'file1.py' in text and 'file0.py' in text
     work, feed = text.split('RECENT ACTIVITY')
-    assert 'demo-11' in feed and 'demo-12' in feed and 'Work 0' in feed and 'Work 1' in feed
+    assert 'demo-11:child0' in feed and 'demo-12:child1' in feed and 'Work 0' in feed and 'Work 1' in feed
     assert 'Work 0' in work and 'Work 1' not in work
     assert '00:04' in next(line for line in text.splitlines() if 'Waiting for first token' in line)
     assert 'Turn 14:02' in text
     view.key('j', 24)
     view.update(list(reversed(rows)), time.time())
-    text = screen(view)
+    text = screen(view, 168, 34)
     work = text.split('RECENT ACTIVITY')[0]
     assert 'Work 1' in work and 'Work 0' not in work and '26 tok/s' in text and '25 tok/s' not in text
     view.key('enter', 24)
@@ -1841,7 +2428,7 @@ def test_two_profiles_have_independent_sessions_and_phase_timers(t_mod, monkeypa
 def test_host_feed_has_multiple_sibling_sessions_without_mixing_usage(t_mod):
     model = dict(id='muse-128k', name='Muse Glimmer 1.5 · Q5 XL · 128K', state='sleeping',
                  params='30B', n_params=27854794240, quant='UD-Q5_K_XL')
-    tasks = [dict(session=f'ses_demo00000{i}', workspace='demo-1', slot='demo-1', managed_sid='owner',
+    tasks = [dict(session=f'ses_demo00000{i}', parent_session='ses_parent', workspace='demo-1', slot='demo-1', managed_sid='owner',
                   model=model['id'], title=f'Check {i}', phase='succeeded', updated=100-10*i, elapsed=3,
                   active=False, tools=3, responses=1, last_context=None, variant='xhigh',
                   input=None if i == 0 else 900, output=None, last_tokens_per_second=None,
@@ -1850,12 +2437,14 @@ def test_host_feed_has_multiple_sibling_sessions_without_mixing_usage(t_mod):
     item, = watch['model_rows']([host])
     v = dashboard['View']('models', vars(t_mod), False)
     v.update([item], time.time())
-    text = screen(v)
+    text = screen(v, 168, 36)
     feed = text.split('RECENT ACTIVITY')[1]
-    assert 'SESSION' in feed and 'TASK' in feed and 'LATEST ACTION' in feed
-    assert all(f'demo-1 #{i+1}' in feed and f'Check {i}' in feed and f'file{i}0.py' in feed for i in range(3))
-    assert '00000' not in feed and feed.count('Read') == 3
-    assert 'Muse Glimmer 1.5' in text and '30B · device' in text
+    assert all(name in feed for name in ('SESSION', 'TASK', 'COMMAND', 'SCOPE'))
+    for i in range(3):
+        assert any(f'demo-1:00000{i}' in line and f'Check {i}' in line and f'file{i}0.py' in line
+                   for line in feed.splitlines())
+    assert 'ses_demo' not in feed and feed.count('Read file') == 3
+    assert 'Muse Glimmer 1.5' in text and '30B' in text and 'device' in text
     v.detail = True
     detail = '\n'.join(v.body(item, 77))
     assert '27,854,794,240 in runtime' in detail and 'UD-Q5_K_XL' in detail
@@ -1912,17 +2501,20 @@ def test_model_positions_and_focus_survive_refresh(t_mod, size):
 
 def test_worker_labels_are_stable_across_events_and_narrow_columns(t_mod):
     view = dashboard['View']('models', vars(t_mod), False)
-    tasks = [dict(session=f'ses_{i}', slot='notification-12', title='Review snapshot', model='nano',
-                  events=[(100-i, f'Read test_{i}.py')]) for i in range(3)]
+    tasks = [dict(session=f'ses_workerabc00{i}', assignment=f'job-{i}', slot='notification-12',
+                  title='Review snapshot', model='nano',
+                  events=[(100-i, dict(command='read', scope=f'test_{i}.py'))]) for i in range(3)]
     def activity_lines(width):
         item = dict(name='Studio', feed=watch['host_events'](tasks))
         return '\n'.join(view.model_events(item, width, 10))
     for width in (86, 77, 51, 29):
         text = activity_lines(width)
-        assert all(f'-12 #{i+1}' in text for i in range(3))
-    tasks[-1]['events'] = [(200, 'Read new.py')]
+        for i in range(3):
+            line = next(line for line in text.splitlines() if f'test_{i}.py' in line)
+            assert f'-12:00{i}' in line
+    tasks[-1]['events'] = [(200, dict(command='read', scope='new.py'))]
     text = activity_lines(77)
-    assert '#3' in next(line for line in text.splitlines() if 'Read new.py' in line)
+    assert '-12:002' in next(line for line in text.splitlines() if 'new.py' in line)
 
 
 def test_model_projection_omits_private_paths_and_arguments():
@@ -2099,6 +2691,63 @@ def test_activity_summaries_omit_sensitive_or_ambiguous_input():
     assert summarize('edit', 'completed', None, None, 'bin/t') == 'Edited t'
 
 
+@pytest.mark.parametrize('filename', ['libexec--t_watch_activity.py.diff', 'bin--t.diff', 'fix.patch'])
+def test_watch_read_change_files_identifies_the_diff_without_its_contents(t_mod, filename):
+    with sqlite3.connect(':memory:') as db:
+        query = activity['activity_query'](db)
+        def read(name):
+            data = dict(name='read', state=dict(status='completed', input=dict(path='/private/review/'+name,
+                        offset=11, limit=20), content=[dict(text='PRIVATE DIFF')]))
+            return json.loads(db.execute(f'SELECT {query} FROM (SELECT ? AS data)', (json.dumps(data),)).fetchone()[0])
+        event = read(filename)
+        assert event['scope'] == filename+' · lines 11–30'
+        assert 'PRIVATE' not in str(event) and '/private/' not in str(event)
+        task = dict(active=True, phase='generating', responses=2, phase_seconds=12, last_operation=(10, event))
+        item = dict(watch['row']('model', 'Studio', 'running', 'Check changes', 122), task=task)
+        view = dashboard['View']('models', vars(t_mod), False)
+        line = list(view.model_work(item, 177))[-1]
+        assert 'Inspecting changes' in line and 'Read '+filename in line and 'Reviewing' not in line
+        compact = list(view.model_work(item, 77))[-1]
+        assert filename in compact and '#3' in compact and '00:12' in compact
+        for hidden in ('secrets.py.diff', 'auth.json.patch', 'config--settings.local.json.diff', 'app--.env.diff'):
+            assert hidden not in str(read(hidden))
+
+
+def test_watch_read_activity_names_images_and_requested_lines(t_mod):
+    with sqlite3.connect(':memory:') as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id,directory,time_busy,time_idle);
+            INSERT INTO session_v2 VALUES('s','/work',1000,11000);
+            CREATE TABLE session_message(session_id,type,time_created,seq,data);
+            CREATE TABLE session_part(session_id,type,time_created,data);
+        """)
+        reads = [dict(path='/work/secrets.png'), dict(path='/work/.ssh/key.png'),
+                 dict(path='/work/unsafe\nfile.png'), dict(path='/work/test.md', offset=0, limit=-1),
+                 dict(path='/work/lib/renderer.py', offset=51, limit=20),
+                 dict(path='/private/review/chart.png'), dict(filePath='/private/review/chart-1024.PNG'),
+                 dict(path='/private/review/catalog.webp')]
+        for i, params in enumerate(reads, 1):
+            tool = dict(name='read', time=dict(ran=i*1000, completed=i*1000+100),
+                        state=dict(status='completed', input=params, content=[dict(text='PRIVATE contents')]))
+            db.execute("INSERT INTO session_part VALUES('s','tool',?,?)", (i*1000, json.dumps(tool)))
+        item = watch['row']('s', 'demo-1', 'idle', 'Review')
+        item['session_label'] = 'demo-1'
+        _, seconds, totals, _, events, _ = watch['timing'](db, 's', '/work', 12, turn=item)
+    item.update(seconds=seconds, totals=totals, events=events)
+    view = dashboard['View']('session', vars(t_mod), False)
+    view.update([item], time.time())
+    overview = screen(view, 120, 60)
+    for name in ('chart.png', 'chart-1024.PNG', 'catalog.webp'):
+        assert any('read '+name+' Viewed' in ' '.join(line.split()) for line in overview.splitlines())
+    view.key('enter', 60)
+    text = screen(view, 120, 60)
+    for name in ('chart.png', 'chart-1024.PNG', 'catalog.webp'):
+        assert 'Viewed '+name in text
+    assert 'Read renderer.py · lines 51–70' in text
+    assert text.count('Read a file') == 3 and 'Read test.md · lines' not in text
+    assert not any(s in str(item) for s in ('PRIVATE', '/private/', '/work/', 'secrets', 'key.png', 'unsafe'))
+
+
 def test_session_activity_names_files_from_patch_metadata_without_diff(t_mod):
     with sqlite3.connect(':memory:') as db:
         db.executescript("""
@@ -2123,8 +2772,10 @@ def test_session_activity_names_files_from_patch_metadata_without_diff(t_mod):
     view = dashboard['View']('session', vars(t_mod), False)
     view.update([item], time.time())
     text = screen(view, 144, 80)
-    assert 'Edited dashboard.py, guide.md +1 more' in text and 'Edited test_dashboard.py' in text
-    assert any(line.endswith('Edited files') for line in text.splitlines())
+    rows = [' '.join(line.split()) for line in text.splitlines()]
+    assert any('apply_patch dashboard.py, guide.md +1 more Edited' in line for line in rows)
+    assert any('edit test_dashboard.py Edited' in line for line in rows)
+    assert any(line.endswith('apply_patch files Edited') for line in rows)
     assert not any(word in text for word in ('PRIVATE', '/work/', '.ssh', 'config.json', 'unverified.py'))
 
 

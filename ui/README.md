@@ -6,16 +6,22 @@ This is the repository's terminal design system, indexed by [DESIGN.md](../DESIG
 
 Operational watches (`t models watch`, `t runners watch`, `t session watch`)
 use `_RailUI` chrome and input with a single table above the selected item.
+Follow the [live watch skeleton](../DESIGN.md#live-watch-skeletons): choose
+the overview grid from the viewport, never from the values in a sample.
 Use the shared `inference` and `memory` roles for context and memory meters;
-retain units and labels without color. Align one status glyph next to its state
-label in each table. Use ↻ for active work (purple for inference), ◷ for waiting,
-● for ready or attached, ○ for idle or sleeping, ✓ for verified completion,
-✕ for failures or cancelled work, and ? for unknown or stale observations.
+retain units and labels without color. `STATES` in `libexec/t_dashboard.py` is
+the single source for the state column, work heading, details, job marks and
+legend. Use this order in all three watches: ↻ Active (purple), ◷ Waiting
+(amber), ● Ready (green), ○ Idle (dim), ✓ Done (green), ✕ Failed (red),
+⊘ Cancelled (amber), ? Unknown (amber). Never override a state color by
+watch family. Put the legend above the shared key hints. Keep specific
+operations and wait reasons in the work area, outside the state column.
 Keep state text and the focus gutter separate from the glyph. On resize, use the
 full width except for the two-cell focus gutter and one cell to prevent wrapping. Keep
 focus by identity. Enter toggles the scrollable detail view, Esc returns and q exits.
-Size session pages to leave room for current work. When more sessions are
-available, show the visible range and total with Page Up/Down in the key hints.
+Size pages to leave room for current work. Pad the last page and reserve
+section rows before readings arrive. When more rows are available, show
+the visible range and total with Page Up/Down in the key hints.
 Separate current host capacity from last-work metrics. Reply context belongs
 to a named session and model; when idle, show it only under details. Timelines
 name the session and observable actions, never prompts, raw command lines or
@@ -23,29 +29,61 @@ inferred intentions. Keep model-specific counters on separate selectable rows
 and label GPU and CPU readings as host-wide. Pair phase time with the operation
 and label total turn time separately. Preserve queue counts and run IDs in
 compact layouts; mark retained observations with their last known status.
-The selected profile shows its model name, version, parameter count and provider.
+Use ⌂ for local, ↗ for remote and ☁ for cloud beside the destination, with
+the configured or recorded provider in a separate column. The runner table
+uses **Runner**, not **Host**: **≡ Placement queue** is a queue, with blank
+provider, slots and memory. Never infer a provider from the runner name.
+Use **Load** for the host's one-minute load average and **CPU idle** for
+the measured percentage of idle CPU time. Leave missing readings blank.
+Details show all three load averages (1/5/15 minutes) and logical CPUs.
+Keep profile identity in the model table. Show parameter count, provider
+and context in dedicated columns when wide; include them in Details at all sizes.
 Choose initial focus once. Keep the selected profile and row positions stable
 through load, sleep, unload, missing samples and recovery. Size the table and
 the work, meter, usage and activity areas by terminal height. Show one recent
-action per session on the selected host, with a readable task title. Give
-workers sharing a slot stable numbers and show full IDs in details.
+action per session on the selected host, with a readable task title. Put the
+selected profile's observed sessions first. Use the same slot, worker suffix or
+short native session ID across watches and show full IDs in details.
+Use `slot:suffix` for isolated workers, or `Worker:suffix` when the parent
+slot is unknown. Preserve the suffix after the assignment finishes. A shared
+checkout, title or timestamp cannot establish a parent.
+Put token usage directly under the work it measures, above host capacity and
+VRAM: the session's input, output, cached and uncached counts, then the
+server's counters and rate. Leave a count blank until it is reported.
+Name the submitter of a run or managed request only from the origin recorded
+when t accepted it (`libexec/t_origin.py`). Show **Not recorded** in the
+session column and **Origin not recorded** in Details for older records.
+Never match one to a session by timing, checkout or output.
 
 Use **Model VRAM** only for measured, loaded Metal device buffers. Show host
 RAM separately and mark a sleeping profile's allocation as **last loaded**.
-Keep the action and its duration together. Identify a possible session match
-as such, even when its slot is known. Show runner suite and outcome before
-receipt identifiers, with **Run** distinct from end-to-end **Total**.
-Group each recent runner result with its metadata; omit an empty scope row.
+Keep the action and its duration together. Label native activity on a
+profile **Observed session**. Never infer a server request's owner or a
+session's queue state from aggregate counts. Use the shared **Session**,
+**Command**, **Scope** tracks in all three activity tables and on queued and
+active jobs. Command is a recognized invocation; scope is the safe target or
+plan. Related runs use the same fields with the runner in place of the session.
+Show outcome before receipt identifiers, with **Run** distinct from end-to-end
+**Total**. Use a single row per recent runner result. Keep the short receipt
+ID when collapsing secondary columns; expand the plan and timings in Details.
 Keep queued job names and plans next to their receipt and scheduler facts.
 Label recognized inline Python check batches **Planned**; the receipt supplies
 queue and execution state. Never show Python source or raw command arguments.
 Label completed server output rate and decode activity separately. In activity
-summaries, use safe basenames from structured edit metadata when available.
+summaries, use safe basenames from structured read or edit metadata. Use
+**Viewed** for images and include requested line ranges for source reads.
 Session details explain which models contributed, what tools ran and which
-jobs, workers or decisions blocked the turn. Count overlapping time once;
+jobs, workers or decisions blocked the turn. Count a worker reply and its
+tokens in the turn where it completed, even if it started in the previous
+turn. Label that earlier start. Count overlapping time once;
 show missing readings as a dash, never as measured zero.
 Keep named waits visible above optional detail such as the time chart when
 session rows take up more of the terminal.
+Sessions keep their table position during a watch; new ones join at the end.
+Show **Partial** when discovery is degraded but current evidence exists.
+An active stream update or a new operation can confirm an individual turn.
+An advancing clock on an open interval cannot. A failed or expired frame
+marks all retained states **Unknown** until another successful sample.
 Separate inference and tools by one blank row when height permits. Show
 thinking, writing or first-token waits only when supported by current reply
 metadata. Separate live token counts from completed reply counts. Do not

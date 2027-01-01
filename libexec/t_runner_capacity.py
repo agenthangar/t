@@ -73,6 +73,50 @@ def read(*args):
     return subprocess.check_output(args, text=True, timeout=2, env={'LC_ALL': 'C', 'PATH': '/usr/bin:/usr/sbin:/bin'})
 
 
+def host_usage(previous=None):
+    """Display-only host counters. Also sent as source to the read-only watch probe."""
+    import os
+    import sys
+
+    usage = {}
+    if cpus := os.cpu_count():
+        usage['logical_cpus'] = cpus
+    try:
+        usage['load'] = list(os.getloadavg())
+    except (AttributeError, OSError):
+        pass
+    try:
+        if sys.platform == 'darwin':
+            import ctypes
+            lib = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
+            ticks = (ctypes.c_uint32 * 4)()
+            count = ctypes.c_uint32(4)
+            host = lib.mach_host_self()
+            try:
+                # HOST_CPU_LOAD_INFO: user, system, idle, nice.
+                if lib.host_statistics(host, 3, ticks, ctypes.byref(count)) or count.value != 4:
+                    return usage, None
+            finally:
+                lib.mach_port_deallocate(ctypes.c_uint32.in_dll(lib, 'mach_task_self_'), host)
+            idle = ticks[2]
+        elif sys.platform.startswith('linux'):
+            with open('/proc/stat', encoding='ascii') as stats:
+                # Guest time is included in user/nice. I/O wait is not idle.
+                ticks = list(map(int, stats.readline().split()[1:9]))
+            idle = ticks[3]
+        else:
+            return usage, None
+    except (AttributeError, OSError, ValueError, IndexError):
+        return usage, None
+    total = sum(ticks)
+    if previous:
+        elapsed = total - previous[0]
+        unused = idle - previous[1]
+        if elapsed > 0 and 0 <= unused <= elapsed:
+            usage['cpu_idle'] = round(100 * unused / elapsed)
+    return usage, (total, idle)
+
+
 def resources(root):
     """Sample locally. Include pending loads, not a second charge for resident pages."""
     start = time.monotonic()

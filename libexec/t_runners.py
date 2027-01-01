@@ -745,6 +745,23 @@ def _download_ssh_result(target, name, directory):
         _record_result(target, value)
 
 
+def _host_usage(value):
+    """Accept only bounded numeric telemetry, independently of job status."""
+    if not isinstance(value, dict):
+        return {}
+    usage = {}
+    load = value.get('load')
+    if (isinstance(load, list) and len(load) == 3
+            and all(type(n) in (int, float) and 0 <= n < 1_000_000 for n in load)):
+        usage['load'] = load
+    idle, cpus = value.get('cpu_idle'), value.get('logical_cpus')
+    if type(idle) is int and 0 <= idle <= 100:
+        usage['cpu_idle'] = idle
+    if type(cpus) is int and 0 < cpus <= 65536:
+        usage['logical_cpus'] = cpus
+    return usage
+
+
 def _observe_ssh(target, raw):
     data = json.loads(raw)
     if (not isinstance(data, dict) or data.get('id') != target['token']
@@ -762,6 +779,11 @@ def _observe_ssh(target, raw):
     # and let the periodic freshness sample carry elapsed time between them.
     previous = target.get('scheduler') or {}
     changed = target['status'] != data['status'] or any(info[k] != previous.get(k) for k in fields)
+    usage = _host_usage(data.get('host_usage'))
+    if usage:
+        target['host_usage'] = usage
+    else:
+        target.pop('host_usage', None)
     target.update(status=data['status'], scheduler={k: info[k] for k in (*fields, 'wait_seconds')}, observed_at=time.time())
     return changed
 
@@ -1125,9 +1147,19 @@ def _local_target(receipt, name, target, directory, timeout):
     _result(target, result)
 
 
+def _origin(origin=None):
+    """Resolve here so direct callers are covered. A failed lookup never blocks a run."""
+    import runpy
+    try:
+        helper = runpy.run_path(str(Path(__file__).with_name('t_origin.py')))
+        return helper['clean'](helper['resolve']() if origin is None else origin)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def start(root, config, command, targets=None, os_filter=None, capabilities=None,
           include=None, artifacts=None, timeout=None, queue_timeout=None, state_dir=None, progress=None,
-          authorize=None):
+          authorize=None, origin=None):
     """Wait for concurrent targets, retaining a durable receipt even on failure."""
     section = config.get("runners", config)
     order = section.get('placement') if targets is None else None
@@ -1168,6 +1200,11 @@ def start(root, config, command, targets=None, os_filter=None, capabilities=None
     receipt = {"id": job_id, "protocol": PROTOCOL, "created_at": time.time(),
                "root": str(Path(root).resolve()), "command": list(command), "status": "preparing",
                "targets": {}, "timeout": timeout, "queue_timeout": queue_timeout, "resources": []}
+    # Record the submitting session before anything is queued. It stays in this
+    # local receipt and is never sent to a target.
+    origin = _origin(origin)
+    if origin:
+        receipt["origin"] = origin
     for name, spec in selected.items():
         receipt["targets"][name] = {**spec, "status": "preparing" if spec['type'] == 'ssh' else "queued", "token": str(uuid.uuid4()),
                                     "remote_path": f"/tmp/t-runner-{job_id}-{name}"}

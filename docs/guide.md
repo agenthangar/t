@@ -2044,10 +2044,24 @@ Run `t models watch` for configured inference hosts, `t runners watch` for
 test capacity and receipts, or `t session watch` for local agent activity.
 Use ↑/↓ or j/k to select, Enter for details, Esc to return and q to close.
 Resize the terminal to see more of a long name or task. The table and open
-details adjust automatically and keep your selection. When the session table
-shows a range, use Page Up/Down to see the next or previous page.
-Status icons sit beside their labels: ↻ active, ◷ waiting, ● ready or attached,
-○ idle or sleeping, ✓ complete, ✕ failed or cancelled, and ? unknown or stale.
+details adjust automatically and keep your selection. When a table shows a
+range, use Page Up/Down to see the next or previous page. New rows join at
+the end. The table reserves space for a full page, even on the last page.
+At a given window size the same readings stay in the same places. Empty cells
+mean no reading yet; zero means a measured zero. Enter shows the full text
+of clipped entries, identifiers, and diagnostics.
+
+All three watches use the same legend above the keyboard hints:
+↻ **Active** (purple), ◷ **Waiting** (amber), ● **Ready** (green),
+○ **Idle** (dim), ✓ **Done** (green), ✕ **Failed** (red),
+⊘ **Cancelled** (amber), ? **Unknown** (amber). The state describes the
+row: a model, runner host or session. For example, a host can be **Active**
+while a session is **Waiting** for a job on it. Look under **Current work**
+for the operation or reason. In the session watch, **Partial** means some
+discovery data is missing or stale. A recent reply, tool or wait still shows
+its own state. Rows with only stale evidence show **Unknown**. If the whole
+watch loses its data source, the header shows **Stale** and all rows are
+last known.
 Redirect output for one plain-text snapshot. These views never start a job,
 load a model or provision a host.
 
@@ -2061,11 +2075,11 @@ The model table gives each loaded or sleeping profile its own row. When two
 models run on one Mac, select each to see its own request, queue and output
 rate. The watch initially selects busy work, then keeps your selection as
 requests change. A profile seen during the watch stays selectable if it
-unloads or the connection drops. Its state changes to **Unloaded** or
-**No reading**. Managed models also have individual rows. Open details on a
+unloads or the connection drops. Its state changes to **Idle** or
+**Unknown**, respectively. Managed models also have individual rows. Open details on a
 queued request to follow it through loading and see its provider and revision.
-The selected model shows its name and version, parameter count and OpenCode
-provider. Enter shows the publisher and quantization when known, and distinguishes
+Wide model tables include provider, parameter count and context columns.
+Enter shows the model, provider, publisher and quantization when known, and distinguishes
 the release size from the exact parameter count reported by the running build.
 If OpenCode cannot connect through its local endpoint, the monitor checks
 Studio directly over SSH.
@@ -2080,59 +2094,104 @@ unified **Host RAM**. Don't add those figures together. A dash means no reading.
 Enter shows pressure, compressed memory, llama.cpp CPU use and the state of
 all configured profiles.
 
+In **Current work**, **Activity** shows the assigned role, such as **Coding**
+or **Reviewing**, beside the reply phase or current tool. For a general
+worker, the watch uses recent actions from this turn. Reading source files
+shows **Inspecting code**. Reading a `.diff` or `.patch` shows **Inspecting
+changes** and the safe filename. It takes an explicit review role to show
+**Reviewing**. When space allows, the row includes the last action, such as
+**Read app.py**, while the model generates its reply.
+
 The timer beside **Generating response** starts at the first token. Waiting
 for a first token starts when the reply was requested. A tool's timer starts
 when it ran. **Turn** covers all the operations in the turn. **Last work** shows
 the previous task and its finish time, or the last observed activity if no
-finish was recorded. **Session in** and **Session out** are totals for that
-session on the named model. Without a matching session, **Server in** and
-**Server out** are the model server's own counters.
+finish was recorded. Token usage sits directly under the work, above host
+capacity and VRAM. In the **Tokens** table, **Session** shows totals for
+the observed session on this model. **Request** applies to a single managed
+request. **Server** counts all sessions since the model loaded. **In** includes
+both **Cached** (read from cache) and **Uncached** (evaluated by the model).
+**Out** counts generated tokens. A count stays blank until it is reported.
 **Reply context** measures the last completed reply against that model's
 context window. Enter shows its input, cache and output token counts. It is
-not a progress estimate. **Last reply** is the output speed for that reply.
-**Last server rate** measures completed output against the server's reported
-generation time. During a request, **Decode activity** can show calls per
-second while an output measurement is pending. Decode calls are server
-activity, not tokens. **Inferred match** means one observed session matches
-the provider, profile and request activity. **Possible match** shows a
-candidate's operation separately from the server's counters. Neither proves
-that the session owns the request. An incomplete session scan can only supply
-possible matches.
+not a progress estimate. **Last rate** shows the last reply's output speed
+on the session row and completed output divided by the server's reported
+generation time on the server row. **Decode activity** shows calls per second, not
+tokens. **Observed session** identifies activity recorded on this profile.
+It does not identify the owner of an individual server request. Even a
+single queued request cannot tell you which session is waiting.
 
 **Recent activity** covers the selected Mac, including work on other profiles.
-Each row names a session, its task and the latest observed action. The overview
-shows up to three sessions. A slot name means the worker or its parent matched
-a live session. **#1**, **#2** and so on distinguish workers sharing a slot
-on that host for the life of this watch. Enter shows full IDs and the timeline.
+Each row names a session and its latest observed action. Wide screens include
+the task title. The selected
+profile's active sessions come first, followed by as many sessions as fit.
+Look for the same session tag in all three watches. A slot with a suffix
+identifies a worker under that slot, for example `demo-7:ab1234`. Live
+assignments also appear in `t session watch`. Both watches prefer the
+recorded parent. Older workers can be linked by live process ancestry or
+by a unique submission of the same session-specific assignment file.
+`Worker:ab1234` means the parent slot is unknown. **ses_** identifies a
+standalone native session without a known slot. Enter shows full IDs, the
+checkout and the timeline.
 First replies appear as soon as a request or first token is observed. A
 successful completion keeps the last observed operation from that turn visible.
-Activity names recognized operations and safe file basenames, including
-files recorded by a patch, without printing commands, search terms or output.
+Across the three watches, **Session** identifies the actor, **Command** shows
+a recognized invocation and **Scope** describes its target. For example,
+`python3 -m pytest` with `test_jobs.py · 2 selections` identifies both the
+test runner and what it was asked to check. `python3 -c` identifies inline
+Python. Press Enter for recognized steps and files. These are plans, not
+proof that each step ran. Activity omits source, environment values, raw
+arguments, search terms and output.
+For example, **Viewed chart.png** identifies an image and **Read renderer.py ·
+lines 51–70** shows the requested range. Private or unrecognized filenames
+keep the generic label.
 Available memory includes inactive and
 speculative pages.
 
+The icon beside each runner identifies the route: **⌂ Local** runs on this
+machine, **↗ Remote** uses SSH, and **☁ Cloud** uses AWS EC2 or GitHub
+Actions. The provider comes from the configured target or the run receipt.
+Model hosts use the same local and remote icons.
+
+**Load** is the host's one-minute load average. **CPU idle** is the percentage
+of CPU time spent idle across the host. Press Enter for the 1-, 5- and
+15-minute averages and the number of logical CPUs. These measurements are
+separate from the runner's available slots. Local and SSH hosts are sampled
+directly. EC2 readings come from ongoing jobs. If an older controller reports
+slots but no idle percentage, the watch samples the running instance through
+the job's pinned SSH connection. It never starts an instance. A missing
+reading leaves its cell blank.
+
 Runner slots are weighted. Queue counts come from the host when available;
 the listed jobs are those with matching receipts on this machine. During
-automatic placement, **Unassigned** shows each job once until a runner takes
-it. Open details there to follow the selected job through assignment and
+automatic placement, **≡ Placement queue** (**≡ Queue** on narrow screens)
+shows each job once until a runner takes it. It has no host capacity or
+provider. Open details there to follow the selected job through assignment and
 completion, even as other jobs arrive. EC2 results follow the configured pool
 across instance changes. **Waiting
 to upload** precedes the host queue. Unknown and stale receipts are marked
-**Unconfirmed**. Short run IDs
+**Unknown**. Short run IDs
 distinguish jobs with the same test name across checkouts. Receipts from a
 previous destination stay separate when a target name is reused. **Run** is
 measured execution time. **Total** includes setup, placement and queue time.
 Recognized Python wrappers show their **Planned** checks, such as CLI lint and
 two pytest runs. The runner receipt shows whether the job is waiting or running.
 Enter separates **Job age** from the measured **Queue wait** and host state.
-**Recent activity** identifies recognized suites and test scope. At narrow
-widths the suite name and short ID take priority; Enter shows the checkout
+**Recent activity** shows one row per result. At narrow widths the scope
+and short ID take priority; Enter shows the checkout, scope, timing breakdown
 and individual unconfirmed receipts. Two pytest
 summaries appear as, for example, **73 + 115 passed**. Test selections can
 produce multiple cases. Job status comes from the receipt, even if an earlier
 batch passed. Counts are omitted for missing, truncated or oversized logs.
-A checkout name alone does not identify a session. A session title requires
-a matching run ID in that session's runner submission result. Titles copied
+A checkout name alone does not identify a session. Each run records the
+session that submitted it in its local receipt before it is queued, and the
+watches read that record. **Session** names the session by the slot it
+runs in now. A run started outside a session shows **Outside a session**. A
+receipt written before this record existed shows **Not recorded** and expands
+to **Origin not recorded** in Details; the
+watches never match such a run to a session afterwards. The record stays on
+this machine and is not sent to a runner. Local inference requests through the
+manager carry the same record. Titles copied
 from the beginning of a prompt are suppressed across all three views.
 **Updated** is the receipt timestamp. **Finished** requires a recorded
 completion time. After 45 seconds without an update, an outstanding job
@@ -2151,11 +2210,16 @@ contributor use the same model, the differing provider or effort takes priority.
 Redirect `t session watch` to include all contributors, named waits and
 related runs in one snapshot, with up to three recent activities. Models can run
 concurrently, so their times need not add up to the turn's inference
-time. A live reply shows whether it is waiting for the first token, thinking,
-or writing when OpenCode records that state. It shows any reported output and
-reasoning token counts for that reply, separately from the last completed reply
-in the turn and the completed totals. When the provider reports counts only at
-completion, the live count is unavailable. Verified launch names remain visible;
+time. A worker reply marked **started previous turn** began before this turn
+and finished during it. Its duration shows only the overlap. Its full token
+counts appear once, in the turn where the reply finished.
+A live reply shows whether it is waiting for the first token, thinking,
+or writing when OpenCode records that state. **Live reply** shows reported
+output and reasoning tokens, with **Last reply** alongside it when space
+allows. **Not reported** means the provider has not supplied a count.
+**Turn tokens** counts only completed replies, including worker replies.
+**Last tool** names the preceding action by the same contributor.
+Verified launch names remain visible;
 a title copied from a prompt is suppressed. **Tools** breaks down calls by type.
 **Waits** names the runner job,
 PR checks, worker result, capacity or user input that blocked work. The detail

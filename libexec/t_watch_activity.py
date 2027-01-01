@@ -17,7 +17,8 @@ inference = runpy.run_path(str(HERE / 't_inference_activity.py'))
 clean = inference['clean']
 watchers = runpy.run_path(str(HERE / 't_watch.py'))
 managed = runpy.run_path(str(HERE / 't_managed_agent.py'))
-jobs_ui = runpy.run_path(str(HERE / 't_watch_jobs.py'))
+jobs_ui = inference['jobs_ui']
+origins = runpy.run_path(str(HERE / 't_origin.py'))
 
 
 def duration(seconds):
@@ -50,15 +51,20 @@ def resources(item, host):
         item['facts'].append(('llama.cpp', f"{host['cpu']}% CPU (100% per core)"))
 
 
-def link_sessions(hosts, cfg, api):
-    """Join an OpenCode worker or its parent to a verified live slot by native ID only."""
-    tasks = [task for host in hosts for task in host.get('tasks', []) if not task.get('assignment')]
-    if not tasks:
-        return
+def live_sessions(cfg, api):
+    """Live sessions by ID, for the slot a recorded session runs in now."""
     try:
-        live, _ = api['_live_index'](*api['_live_rows'](api['_cache_root'](), api['_projects_dir']()), cfg)
+        return api['_live_index'](*api['_live_rows'](api['_cache_root'](), api['_projects_dir']()), cfg)[0]
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-        return
+        return {}
+
+
+def live_slots(live):
+    return {sid: clean(entry['slot']) for sid, entry in live.items() if entry.get('slot')}
+
+
+def live_owners(live):
+    """Only a unique managed conversation can supply a live slot name."""
     owners = {}
     for sid, entry in live.items():
         try:
@@ -67,24 +73,117 @@ def link_sessions(hosts, cfg, api):
                 owners[native] = None if native in owners else (clean(entry['slot']), sid)
         except (OSError, ValueError, KeyError, TypeError, IndexError):
             continue
+    return owners
+
+
+def assignment_parent(ref):
+    """Older launchers omit the parent. Only a live, unique writer of this
+    assignment's private store can establish a process parent, never a checkout.
+    """
+    if os.environ.get('T_RECOVERY_DISABLE') == '1' or not JOB_ID.fullmatch(ref):
+        return
+    state = Path(os.environ.get('XDG_STATE_HOME') or Path.home()/'.local/state')
+    root = state/'t/assignments'/ref
+    db = root/'data/opencode/opencode.db'
+    try:
+        if db.resolve() != db or not managed['safe_file'](db):
+            return
+        result = subprocess.check_output(['lsof', '-nP', '-Fpcfa', '--', str(db)],
+                                         text=True, stderr=subprocess.DEVNULL, timeout=1)
+        writers = [pid for pid, fields in re.findall(r'(?m)^p(\d+)\n((?:[cfa].*\n)*)', result)
+                   if re.search(r'(?m)^a[uw]$', fields)]
+        if len(writers) != 1:
+            return
+        pid = int(writers[0])
+        inspect = origins['helper']('t_terminal_close')['process_detail']
+        before = inspect(pid, timeout=1)
+        if Path(before['executable']).name != 'opencode':
+            return
+        parent = origins['resolve'](pid)
+        if parent['status'] == 'verified' and inspect(pid, timeout=1)['birth'] == before['birth']:
+            return parent['session']
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return
+
+
+def assignment_identity(task, owners, slots, parents):
+    """Prefer the recorded parent, retaining a known slot across discovery gaps."""
+    ref = task['assignment']
+    origin = origins['clean'](task.get('assignment_origin'))
+    sid = origin['session'] if origin and origin['status'] != 'unavailable' else None
+    native = task.get('assignment_owner') if not sid else None
+    if native is not None and (not isinstance(native, str) or not re.fullmatch(r'ses_[a-zA-Z0-9_-]{1,128}', native)):
+        return
+    key = (ref, task.get('session'), sid, native)
+    if key not in parents:
+        if len(parents) >= 128:
+            parents.pop(next(iter(parents)))
+        parents[key] = {}
+    known = parents[key]
+    if sid:
+        if sid in slots:
+            known['slot'] = slots[sid]
+        tag = origins['tag']({k: v for k, v in origin.items() if k != 'worker'}, {sid: known.get('slot')})
+        task.update(managed_sid=sid, slot=tag)
+        return
+    if not native and not origin and JOB_ID.fullmatch(ref):
+        running = bool(task.get('active') and task.get('assignment_running'))
+        # Retry a miss only at a lifecycle transition, not on every refresh.
+        if not known.get('managed_sid') and not known.get('launcher') and known.get('running') != running:
+            known['running'] = running
+            if running:
+                known['managed_sid'] = assignment_parent(ref)
+            if not known.get('managed_sid'):
+                try:
+                    known['launcher'] = inference['legacy_launcher'](ref)
+                except (OSError, ValueError, KeyError, TypeError, RuntimeError, sqlite3.Error):
+                    pass
+    if launcher := native or known.get('launcher'):
+        task['launcher'] = launcher
+        if launcher in owners:
+            if not owners[launcher]:
+                return  # More than one managed session claims the native ID.
+            known['slot'], known['managed_sid'] = owners[launcher]
+    if sid := known.get('managed_sid'):
+        if sid in slots:
+            known['slot'] = slots[sid]
+        if known.get('slot'):
+            task.update(slot=known['slot'], managed_sid=sid, observed_parent=not native)
+
+
+def link_sessions(tasks, live, cache):
+    """Preserve worker identity separately from the t session it belongs to."""
+    if not tasks:
+        return
+    owners = live_owners(live)
+    slots = live_slots(live)
+    parents = cache.setdefault('assignment_parents', {})
     for task in tasks:
-        owner = owners.get(task.get('parent_session') or task['session'])
+        if task.get('assignment'):
+            assignment_identity(task, owners, slots, parents)
+            continue
+        if task.get('isolated'):
+            continue
+        owner = owners.get(task.get('parent_session') or task.get('session'))
         if owner:
             task['slot'], task['managed_sid'] = owner
 
 
 def models(cache, cfg, api):
     hosts = inference['snapshot'](cache)
-    link_sessions(hosts, cfg, api)
+    live = live_sessions(cfg, api) if any(host.get('tasks') for host in hosts) else None
+    link_sessions([task for host in hosts for task in host.get('tasks', [])], live or {}, cache)
     yield from model_rows(hosts, cache.setdefault('profiles', {}))
     manager = runpy.run_path(str(HERE / 't_local_manager.py'))
     view = manager['status']()
     pending = [request for request in view['requests'] if request['state'] not in manager['TERMINAL']]
     if view['manager'] in ('running', 'blocked') or pending or view['models']:
-        yield from managed_rows(view, pending)
+        if live is None and view['requests']:
+            live = live_sessions(cfg, api)
+        yield from managed_rows(view, pending, live_slots(live or {}))
 
 
-def managed_rows(view, pending):
+def managed_rows(view, pending, slots=None):
     """Attribute a request only to a unique matching runtime instance."""
     # Provider observations are not manager instances. A borrowed instance
     # is also unowned, but has a verified revision and manager activity flag.
@@ -107,16 +206,32 @@ def managed_rows(view, pending):
             key = request.get('provider'), request['model'], request.get('revision')
             unmatched.setdefault(key, []).append(request)
     for profile, requests in groups:
-        yield managed_row(view, requests, profile)
+        # Usage often arrives with completion. Keep it on that exact runtime
+        # only, and never carry it over to the next live request.
+        last = None
+        if not requests and profile.get('revision') and view.get('records_origin'):
+            identity = ('provider', 'model', 'revision')
+            if sum(all(p.get(k) == profile.get(k) for k in identity) for p, _ in groups) == 1:
+                last = max((req for req in view['requests'] if req.get('finished')
+                            and all(req.get(k) == profile.get(k) for k in identity)),
+                           key=lambda req: req['finished'], default=None)
+        yield managed_row(view, requests, profile, slots=slots, last=last)
     for requests in unmatched.values():
-        yield managed_row(view, requests)
+        yield managed_row(view, requests, slots=slots)
     for profile in external:
         yield managed_row(view, [], profile, external=True)
     if not pending and not view['models']:
         yield managed_row(view, [])
 
 
-def managed_row(view, pending, profile=None, external=False):
+def request_origin(view, request, slots=None):
+    """The session recorded by the manager when the client registered."""
+    if not view.get('records_origin'):
+        return 'Restart the manager to record origins'
+    return origins['tag'](origins['clean'](request.get('origin')), slots)
+
+
+def managed_row(view, pending, profile=None, external=False, slots=None, last=None):
     """The coordinator can be running even when no client has requested a model."""
     manager = view['manager']
     waiting = {'queued', 'waiting_for_memory', 'waiting_for_legacy'}
@@ -134,6 +249,8 @@ def managed_row(view, pending, profile=None, external=False):
         state = 'unconfirmed'
     if manager != 'running':
         state = manager
+    if state != 'ready':
+        last = None
     if state == 'stale':
         work = 'Manager unavailable · last known requests only'
     elif state == 'blocked':
@@ -142,10 +259,17 @@ def managed_row(view, pending, profile=None, external=False):
         work = 'Loaded outside the manager' if profile.get('alias') else 'Provider allocations unconfirmed'
     elif current:
         work = clean(current.get('owner_label')) or 'Local client'
+        if (origins['clean'](current.get('origin')) or {}).get('session') and view.get('records_origin'):
+            work = request_origin(view, current, slots)
+            if current.get('kind') in ('worker', 'opencode'):
+                work += ' · ' + {'worker': 'Local worker', 'opencode': 'OpenCode request'}[current['kind']]
         if state == 'waiting_for_memory' or state == 'queued' and current.get('memory'):
             reason = 'Waiting for memory'
         elif state == 'waiting_for_legacy':
             reason = 'Waiting for older worker'
+    elif last:
+        work = request_origin(view, last, slots)
+        reason = 'Last request · '+last['state'].replace('_', ' ')
     else:
         work = 'No active requests'
     if state in waiting:
@@ -157,23 +281,47 @@ def managed_row(view, pending, profile=None, external=False):
     context = model.get('context')
     if context:
         name += ' · ' + (f'{context//1024}K' if not context % 1024 else f'{context:,}')
-    item.update(managed=True, external=external, manager=manager, model=name, revision=revision, reason=reason,
+    measured = last or current
+    recorded = origins['clean'](measured.get('origin')) if view.get('records_origin') else None
+    if recorded and recorded.get('session') and manager == 'running':
+        item['submitter'] = request_origin(view, measured, slots)
+        item['origin_status'] = recorded['status']
+        item['request_kind'] = {'worker': 'Local worker', 'opencode': 'OpenCode request'}.get(
+            measured.get('kind'), 'Local request')
+    if last:
+        item['seconds'] = last.get('execution_seconds')
+    item.update(location='Local', provider=provider, managed=True, external=external,
+                manager=manager, model=name, revision=revision, reason=reason,
+                previous_request=bool(last), request_state=last['state'] if last else None,
                 awaiting_instance=profile is None and bool(pending),
                 request_ids={r['id'] for r in pending if r.get('id')},
                 position=current.get('queue_position') if state == 'queued' else None,
-                queued=sum(r['state'] in waiting for r in pending))
+                queued=sum(r['state'] in waiting for r in pending),
+                usage={k: measured.get(k) for k in ('input_tokens', 'output_tokens', 'cached_tokens')})
     if model:
         item['facts'] += [('Name', clean(model['model'])), ('Provider', provider or '—'), ('Revision', revision or '—')]
+        item['identity'] = (clean(model['model']), '', provider)
+        item['profile'] = {'context': context}
         if model.get('context'):
             item['facts'].append(('Window', f"{model['context']:,} tokens"))
         if model.get('alias') and model['alias'] != name:
             item['facts'].append(('Instance', clean(model['alias'])))
     if not external:
         item['facts'] += [('Manager', manager), ('Requests', f'{len(pending)} outstanding')]
-    for req in pending:
+    usage = item['usage']
+    incoming, cached = usage['input_tokens'], usage['cached_tokens']
+    if incoming is not None or usage['output_tokens'] is not None:
+        fresh = None if incoming is None or cached is None else incoming-cached
+        item['facts'].append(('Request tokens', f"{number(incoming)} in · {number(usage['output_tokens'])} out"
+                              f" · {number(cached)} cached · {number(fresh)} uncached"))
+    for req in [last] if last else pending:
         request = clean(req.get('id'))
         if request:
             item['details'].append('Request · '+request)
+        recorded = origins['clean'](req.get('origin')) or {}
+        item['details'].append(' · '.join(filter(None, (
+            'Origin', request_origin(view, req, slots), 'verified' if recorded.get('status') == 'verified' else '',
+            recorded.get('session'), recorded.get('worker')))))
         item['details'].append(f"{req['model']} · {req.get('owner_label') or 'Local client'} · {req['state'].replace('_', ' ')}"
                                f" · queued {duration(req.get('queue_seconds'))}"
                                f" · execution {duration(req.get('execution_seconds'))}")
@@ -209,13 +357,43 @@ def request_action(task):
     reply = task['responses']+1
     return {'generating': f'Generating response #{reply}',
             'awaiting first token': f'Waiting for first token · reply #{reply}',
-            'queued': f'Reply #{reply} requested · now queued'}.get(
+            'waiting': 'Waiting for a reply', 'queued': f'Reply #{reply} requested · now queued'}.get(
                 task['phase'], 'Running '+(task.get('last_tool') or 'a tool'))
 
 
+def work_context(task):
+    """Prefer an explicit role. Reads alone never establish a review assignment."""
+    role = inference['WORK_ROLES'].get(task.get('role'), '')
+    if task.get('operation') or not task.get('last_operation'):
+        return role, ''
+    action = task.get('nearby_read') or task['last_operation'][1]
+    if not isinstance(action, dict):
+        return role, action
+    result = action['result']
+    name = action['scope'].partition(' · ')[0].partition(', ')[0].partition(' +')[0]
+    if not role:
+        if result in ('Edited', 'Read') and (name == 't' or Path(name).suffix in (
+                '.py', '.sh', '.zsh', '.js', '.jsx', '.ts', '.tsx', '.rs', '.go', '.swift', '.css', '.html')):
+            role = 'Coding' if result == 'Edited' else 'Inspecting code'
+        elif result == 'Ran' and action['command'].rpartition(' ')[2] in ('pytest', 'py.test', 'unittest'):
+            role = 'Testing'
+        elif (result == 'Compared' and action['command'] == 'git diff'
+              or result == 'Read' and Path(name).suffix.lower() in inference['CHANGE_SUFFIXES']):
+            role = 'Inspecting changes'
+    return role, action['text']
+
+
 def session_label(task):
-    native = task.get('session') or ''
-    return f"{task['slot']}:{native[-6:]}" if task.get('slot') and native else native[:14]
+    """Keep the same short identity across watches, refreshes and worker order."""
+    native = clean(task.get('session'))
+    slot = clean(task.get('slot'))
+    if native and not slot:
+        if task.get('isolated') or task.get('assignment'):
+            return 'Worker:'+native[-6:]
+        return 'ses_'+native.removeprefix('ses_')[-8:]
+    if native and (task.get('parent_session') or task.get('assignment')):
+        return slot+':'+native[-6:]
+    return slot or 'Unknown session'
 
 
 def host_events(tasks):
@@ -225,7 +403,10 @@ def host_events(tasks):
         sid = task.get('session') or ''
         if not sid:
             continue
-        for stamp, action in task.get('events', []):
+        actions = task.get('events') or []
+        if not actions and task.get('updated'):
+            actions = [(task['updated'], task.get('operation') or 'Session observed')]
+        for stamp, action in actions:
             events.append((stamp, action, task))
     return sorted(events, key=lambda e: -e[0])
 
@@ -307,11 +488,8 @@ def model_rows(hosts, seen=None):
         tasks = [t for t in host.get('tasks', []) if not profile or t['model'] == model['id']]
         active = [t for t in tasks if t['active']]
         task = {}
-        if len(active) == 1 and profile and not partial_scan:
-            current = active[0]
-            if ((current.get('confirmed') and state in ('running', 'queued')) or
-                    (current['phase'].startswith('tool:') and state in ('ready', 'sleeping'))):
-                task = current
+        if len(active) == 1 and profile:
+            task = active[0]
         work = ('Processing inference' if running else 'Waiting for inference' if waiting
                 else 'Cannot read inference activity' if host.get('error') or state in ('metrics unknown', 'No reading')
                 else 'Loading model' if state == 'loading' else 'Unloading model' if state == 'unloading'
@@ -323,13 +501,18 @@ def model_rows(hosts, seen=None):
             work = task['title']
         provider = host.get('provider', host['name'])
         item = row((provider, model.get('id')), host['name'], state, work, task.get('elapsed'))
-        item.update(model=model_name(model.get('id')) or '—', task=task, profile=model,
+        item.update(location=host.get('location'), provider=clean(host.get('provider')),
+                    model=model_name(model.get('id')) or '—', task=task, profile=model,
                     connection=host.get('connection'), queued=waiting if loaded and not model.get('error') else None,
                     running=running, sampled_at=host.get('sampled_at'), partial_scan=partial_scan,
                     feed=host_events(host.get('tasks', [])))
         item['vram'], item['buffers'] = allocation(model)
         if active and not task:
             item['candidates'] = active
+            for candidate in active:
+                item['facts'].append(('Observed session', session_label(candidate)+' · '+candidate['title']))
+        if running or waiting:
+            item['facts'].append(('Request origin', origins['NOT_RECORDED']))
         if partial_scan:
             item['details'].append('Session scan incomplete. Request owner unconfirmed.' if running or waiting
                                    else 'Session scan incomplete. Showing observed activity only.')
@@ -348,20 +531,34 @@ def model_rows(hosts, seen=None):
             item['facts'].append(('Model', model['id'] + (f' · {rate} decode calls/s' if rate is not None else '')))
             if model.get('last_server_rate') is not None:
                 item['facts'].append(('Last server rate', f"{model['last_server_rate']:g} tok/s · completed output"))
+            if model.get('input') is not None:
+                fresh, cached = int(model['input']), model.get('cached')
+                cached = None if cached is None else int(cached)
+                item['facts'].append(('Server tokens', f"{number(None if cached is None else fresh+cached)} in"
+                                      f" · {number(cached)} cached · {number(fresh)} uncached"
+                                      f" · {number(None if model.get('output') is None else int(model['output']))} out"
+                                      ' · since the model loaded'))
         if task:
+            item['facts'].append(('Session tag', session_label(task)))
             if task.get('slot'):
-                item['facts'].append(('Owner', task['slot'] + ' · ' + task['managed_sid']))
+                item['facts'].append(('Parent session' if task.get('assignment') else 'Session owner',
+                                      task['slot'] + ' · ' + task['managed_sid']))
             if task.get('session'):
                 item['facts'].append(('Session', task['session']))
             if task.get('parent_session'):
                 item['facts'].append(('Parent', task['parent_session']))
-            item['facts'].append(('Activity', f"{task['workspace']} · {task['model']} · {task['phase']} · {task['tools']} tools"))
+            item['facts'].append(('Activity', f"{task['phase']} · {task['responses']} responses · {task['tools']} tools"))
+            if task.get('role') or task.get('variant'):
+                item['facts'].append(('Role / effort', ' · '.join(filter(None, (task.get('role'), task.get('variant'))))))
+            if task.get('workspace'):
+                item['facts'].append(('Checkout', task['workspace']))
             if task['active']:
                 action = request_action(task)
                 item['facts'].append(('Elapsed', f"{action} · {duration(task.get('phase_seconds'))} · turn {duration(task['elapsed'])}"))
                 if task.get('last_operation') and not task.get('operation'):
                     stamp, op = task['last_operation']
-                    item['facts'].append(('Last tool', op+' · '+time.strftime('%H:%M:%S', time.localtime(stamp))))
+                    text = op['text'] if isinstance(op, dict) else op
+                    item['facts'].append(('Last tool', text+' · '+time.strftime('%H:%M:%S', time.localtime(stamp))))
             limit = next((m.get('context') for m in host['models'] if m['id'] == task['model']), None)
             if limit and task['last_context'] is not None:
                 item['context_limit'] = limit
@@ -369,7 +566,10 @@ def model_rows(hosts, seen=None):
                     item['meters'].append(('Context', task['last_context'], limit, 'tokens', 'inference'))
             if task['responses']:
                 rate = task['last_tokens_per_second']
-                item['facts'].append(('Tokens', f"{number(task.get('input'))} in · {number(task.get('output'))} out"
+                fresh, cached = task.get('input'), task.get('cached')
+                total = None if fresh is None or cached is None else fresh+cached
+                item['facts'].append(('Session tokens', f"{number(total)} in · {number(cached)} cached"
+                                      f" · {number(fresh)} uncached · {number(task.get('output'))} out"
                                       + (f' · last reply {rate} tok/s' if rate is not None else '')))
         item['gpu'] = f"{host['gpu_percent']}%" if 'gpu_percent' in host else '—'
         item['cpu'] = f"{host['cpu_percent']}%" if 'cpu_percent' in host else '—'
@@ -382,8 +582,8 @@ def model_rows(hosts, seen=None):
             item['facts'].append(('Profiles', ' · '.join(f'{n} {s}' for s, n in sorted(counts.items()))))
         resources(item, host)
         if task:
-            if task['active'] and task.get('confirmed'):
-                item['details'].append('Provider, profile and activity match. Request ownership is inferred.')
+            if task['active']:
+                item['details'].append('Session activity on this profile · no server request ID')
             elif not task['active']:
                 item['details'].append('Previous session · usage is historical')
             if task['responses']:
@@ -401,10 +601,8 @@ def model_rows(hosts, seen=None):
                         item['details'].append(f"Last reply · first token after {reply['first_token_s']:.1f}s")
         for other in tasks:
             if other is not task and other['active']:
-                item['details'].append(f"Unconfirmed · {session_label(other)} · {other['workspace']} · {other['title']}")
+                item['details'].append(f"Observed session · {session_label(other)} · {other['workspace']} · {other['title']}")
         item['details'] += [m['id'] + ' · ' + m['state'] for m in host.get('models', [])]
-        if loaded and model.get('input') is not None and model.get('output') is not None:
-            item['details'].append(f"Server · {model['id']} · {model['input']:,.0f} in · {model['output']:,.0f} out")
         yield item
 
 
@@ -468,9 +666,15 @@ def host_label(name):
     return {'studio': 'Studio', 'mini': 'Mini', 'ec2': 'EC2', 'local': 'Local'}.get(name, clean(name))
 
 
+def runner_name(name, origin):
+    return 'Placement queue' if origin[0] == 'placement' else host_label(name)
+
+
 def runner_suite(command):
     """Use the same safe suite identity before and after the receipt arrives."""
     suite, scope = jobs_ui['describe'](command)
+    if suite in ('Runner job', 'Python command'):
+        return jobs_ui['invocation'](command)['scope']
     if scope.startswith('fzf ') or (suite == 'macOS smoke suite' and scope):
         return suite+' · '+scope
     return suite
@@ -493,8 +697,10 @@ def queue_span(runner, job_id, history, info, now):
         (name, target), = receipt['targets'].items()
         info['host'] = host_label(name)
         info['state'] = clean(target.get('status'))
+        info['submitter'] = origins['tag'](origins['clean'](receipt.get('origin')))
         if receipt.get('command'):
             info['suite'] = runner_suite(receipt['command'])
+            info.update(jobs_ui['invocation'](receipt['command']))
         if target.get('status') in runner.get('TERMINAL', ()):
             result = target.get('result') or {}
             info['counts'] = jobs_ui['results'](runner['_job_dir'](job_id), name, result)
@@ -509,10 +715,12 @@ def queue_span(runner, job_id, history, info, now):
                                  if isinstance(observed, (int, float)) and 0 < observed <= now else 'time unknown')
         info['weight'] = (target.get('scheduler') or {}).get('weight')
         if target['status'] == 'queued':
+            info['position'] = target['scheduler'].get('position')
+            info['elapsed'] = target['scheduler']['wait_seconds']
             end = target['observed_at'] * 1000
             span = end - target['scheduler']['wait_seconds']*1000, end
             if history is not None:
-                history[job_id] = span, {k: info[k] for k in ('host', 'weight', 'suite') if k in info}
+                history[job_id] = span, {k: info[k] for k in ('host', 'weight', 'suite', 'command', 'scope', 'steps') if k in info}
                 if len(history) > 512:
                     history.pop(next(iter(history)))
             return *span, 'stale' not in info
@@ -529,18 +737,8 @@ def runner_wait(command, background, result):
         return
     if not command.strip().startswith('t runners runs '):
         return
-    try:
-        # Newlines inside a quoted Python argv are common. Unquoted newlines
-        # and shell operators would make this a compound command.
-        operators = ';&|<>\r\n'
-        lexer = shlex.shlex(command.strip(), posix=True, punctuation_chars=operators)
-        lexer.whitespace = ' \t'
-        lexer.whitespace_split = True
-        lexer.commenters = ''
-        args = list(lexer)
-    except ValueError:
-        return
-    if len(args) < 5 or any(a and not a.strip(operators) for a in args):
+    args = inference['simple_argv'](command)
+    if len(args) < 5:
         return
     if args[3] == 'start' and '--' in args:
         split = args.index('--')
@@ -562,6 +760,37 @@ def runner_wait(command, background, result):
             return f'PR #{pr[2]} checks · {pr[1]} · {pr[3][:7]}'
 
 
+def run_subject(job, ref):
+    return ' · '.join(filter(None, (job.get('suite') or 'Runner result', job.get('host'), ref[:8])))
+
+
+def session_runs(runner, jobs, sid, now, cache):
+    """Project the same per-target receipts and freshness as the runner watch."""
+    found = {}
+    for job in jobs:
+        if (job.origin or {}).get('session') != sid or now-job.observed > 86400:
+            continue
+        info = dict(host=runner_name(job.host, job.route), suite=job.suite, state=job.state,
+                    command=job.command, scope=job.scope, steps=job.steps)
+        if job.state == 'queued':
+            info['position'] = job.scheduler.get('position')
+            info['elapsed'] = job.scheduler.get('wait_seconds')
+        elif job.state not in runner['TERMINAL']:
+            info['elapsed'] = now-job.created
+        else:
+            info['elapsed'] = job.total
+        if job.state in runner['TERMINAL']:
+            info['counts'] = job_results(runner, job, cache)
+            info['times'] = [(key, value) for key, value in (
+                ('Run', job.execute), ('Placement', job.placement), ('Total', job.total)) if value is not None]
+        elif not fresh_receipt(now, job.observed):
+            info['stale'] = duration(now-job.observed)+' ago'
+        found[job.id, info['host']] = dict(info, id=job.id, label=run_subject(info, job.id))
+        if len(found) >= 4:
+            break
+    return found
+
+
 def shell_category(command):
     command = str(command or '').lstrip()
     for prefix, group in [('git ', 'Git'), ('gh ', 'GitHub'), ('t runners ', 'runners')]:
@@ -581,15 +810,17 @@ def model_label(provider, model, variant):
 
 def reply_phase(db, owner, message, started, first, end):
     """Identify the current stream from part metadata, without fetching its contents."""
-    if message is not None and 'message_id' in {r[1] for r in db.execute('PRAGMA table_info(session_part)')}:
-        part = db.execute("""SELECT type, time_created, json_extract(data,'$.time.completed')
+    columns = {r[1] for r in db.execute('PRAGMA table_info(session_part)')}
+    if message is not None and 'message_id' in columns:
+        updated = 'time_updated' if 'time_updated' in columns else 'time_created'
+        part = db.execute(f"""SELECT type, time_created, json_extract(data,'$.time.completed'), {updated}
             FROM session_part WHERE session_id=? AND message_id=? AND time_created BETWEEN ? AND ?
             ORDER BY time_created DESC,
                      coalesce(json_extract(data,'$.time.completed'),time_created) DESC LIMIT 1""",
             (owner, message, started, end)).fetchone()
         if part and part[2] is None and part[0] in ('reasoning', 'text'):
-            return ('Thinking' if part[0] == 'reasoning' else 'Writing reply'), part[1]
-    return ('Generating reply' if first else 'Waiting for first token · reply'), first or started
+            return ('Thinking' if part[0] == 'reasoning' else 'Writing reply'), part[1], part[3] or part[1]
+    return ('Generating reply' if first else 'Waiting for first token · reply'), first or started, first or started
 
 
 def reply_counts(output, reasoning):
@@ -619,11 +850,20 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, pro
     end = int(now*1000) if live else idle
     if end < start:
         return
+    # Open intervals end at the watch clock. Only native timestamps can
+    # corroborate a turn independently of an out-of-date session inventory.
+    observed = start if live else idle
     # Only a native parent edge establishes worker contribution. A common
     # checkout, provider or matching session title is insufficient.
     # A worker can still be in an earlier turn when its parent follows up.
     # Include intersecting work, clipping wall time at both parent boundaries.
     participants = {sid: ('Lead', '', live, start)}
+    turn['native_session'] = sid
+
+    def actor(owner):
+        return session_label(dict(slot=turn.get('session_label'), session=owner,
+                                  parent_session=sid if owner != sid else None))
+
     if 'parent_id' in columns:
         for child, task, busy, stopped in db.execute(f"""
                 SELECT id,{title},time_busy,time_idle FROM session_v2
@@ -643,27 +883,36 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, pro
     spans, events, outputs = [], [], []
     ongoing, models, counts, waits, runs, shells = {}, {}, Counter(), Counter(), {}, Counter()
     message_id = 'id' if 'id' in {r[1] for r in db.execute('PRAGMA table_info(session_message)')} else 'NULL'
-    active_reply, last_replies = None, {}
-    for owner, a, first, streamed, done, provider, model, variant, inp, output, reasoning, message in db.execute(f"""
+    active_reply, last_replies, last_completed = None, {}, {}
+    for owner, a, first, streamed, done, provider, model, variant, inp, cached, output, reasoning, message in db.execute(f"""
         SELECT session_id,time_created,json_extract(data,'$.time.firstToken'),json_extract(data,'$.time.streamed'),
                json_extract(data,'$.time.completed'),json_extract(data,'$.model.providerID'),
                json_extract(data,'$.model.id'),json_extract(data,'$.model.variant'),
-               json_extract(data,'$.tokens.input'),json_extract(data,'$.tokens.output'),
+               json_extract(data,'$.tokens.input')+coalesce(json_extract(data,'$.tokens.cache.write'),0),
+               json_extract(data,'$.tokens.cache.read'),json_extract(data,'$.tokens.output'),
                json_extract(data,'$.tokens.reasoning'),{message_id} FROM session_message
         WHERE type='assistant' AND ({window})
         ORDER BY time_created,seq""", params):
         role, task, busy, since = participants[owner]
         running = busy and a >= since and not streamed and not done
-        if a < start and (owner == sid or (streamed or done or (end if running else 0)) <= start):
+        if a < start and (owner == sid or (done or streamed or (end if running else 0)) <= start):
             continue
+        observed = max(observed, done or streamed or first or a)
         key = (owner, clean(provider), clean(model), clean(variant))
         group = models.setdefault(key, dict(name=model_label(*key[1:]), role=role, task=task, owner=owner,
-                                            replies=0, input=0, output=0, intervals=[]))
-        complete = done and start <= a <= done <= end
+                                            replies=0, input=0, cached=0, uncached=0, output=0, intervals=[]))
+        # Charge a worker's whole reply once, when it completes. Only wall
+        # time is split between the turns it overlaps (in partition below).
+        complete = done and a <= done <= end and (a >= start or done > start)
         outputs.append(output if complete else None)
         if complete:
+            last_completed[owner] = (done/1000, dict(session=actor(owner), command='reply', scope=group['name'],
+                                                     result='Done', text='Reply completed · '+group['name']))
             group['replies'] += 1
-            for k, n in [('input', inp), ('output', output)]:
+            if a < start:
+                group['carried'] = group.get('carried', 0)+1
+            total = inp+cached if type(inp) is int and type(cached) is int else None
+            for k, n in [('input', total), ('cached', cached), ('uncached', inp), ('output', output)]:
                 group[k] = group[k]+n if group[k] is not None and type(n) is int and n >= 0 else None
             last_replies[key] = reply_counts(output, reasoning)
         if streamed or done or running:
@@ -675,7 +924,8 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, pro
     if active_reply:
         key, a, first, message, output, reasoning, reply = active_reply
         owner = key[0]
-        op, since = reply_phase(db, owner, message, a, first, end)
+        op, since, stamp = reply_phase(db, owner, message, a, first, end)
+        observed = max(observed, stamp)
         if a >= start:
             op += f' · reply #{reply}' if op == 'Thinking' else f' #{reply}'
         ongoing['Inference'] = ('inference', op, max(since, start), models[key]['name'], owner)
@@ -697,7 +947,7 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, pro
                          substr(json_extract(data,'$.state.content[0].text'),1,512)) END,
                CASE WHEN json_extract(data,'$.name')='wait_task' THEN json_extract(data,'$.state.input.task_id') END,
                CASE WHEN json_extract(data,'$.name')='shell'
-                    THEN shell_category(substr(json_extract(data,'$.state.input.command'),1,64)) END
+                     THEN shell_category(substr(json_extract(data,'$.state.input.command'),1,64)) END
         FROM session_part WHERE type='tool' AND ({window})
         ORDER BY time_created DESC""", params):
         if not a or a > end:
@@ -708,6 +958,8 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, pro
                 continue
             a = start
         counts[clean(name)] += 1
+        event = json.loads(action) if action else {}
+        action = event.get('text')
         if shell:
             shells[shell] += 1
         label, reason = {'question': ('Human', 'Answer to a question'),
@@ -717,15 +969,24 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, pro
             reason += ' · '+worker[:8]
         queued = None
         if watched:
-            label, reason = 'Dependencies', watched
+            subject = watched
             if JOB_ID.fullmatch(watched):
                 job = {}
                 queued = queue_span(runner, watched, queue_history, job, now)
-                reason = ' · '.join(filter(None, (job.get('suite') or 'Runner result', job.get('host'), watched[:8])))
+                subject = run_subject(job, watched)
                 if job.get('state'):
-                    runs[watched] = dict(job, label=reason)
+                    runs[watched] = dict(job, id=watched, label=subject)
+            label, reason = 'Dependencies', subject
             action = ('Waited for ' if b else 'Waiting for ') + reason
+            if not event:
+                event.update(command='wait', scope=reason)
+            # A watch is an observation. Only the related run owns the receipt's command.
+            if event.get('result') in ('Failed', 'Cancelled'):
+                action += ' · '+event['result'].lower()
+            else:
+                event['result'] = 'Waited' if b else 'Waiting'
         if b or running:
+            observed = max(observed, b or a)
             spans.append((a, b or end, label, reason))
             if queued:
                 capacity = f"Runner capacity · {job['host']} · {watched[:8]}"
@@ -735,18 +996,22 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, pro
                 if running and queued[2] and max(a, queued[0]) < queued[1] <= end:
                     queues[reason] = (queued[1], job['host'])
         if running and live:
-            state = (action or 'working') if label == 'Tools' else 'waiting: ' + label.lower()
+            state = 'working' if label == 'Tools' else 'waiting: ' + label.lower()
             op = ('Waiting for '+reason if reason else action or 'Running '+clean(name))
             ongoing.setdefault(label, (state, op, a, participants[owner][1], owner))
         if action and (running and live or b and a <= b <= end):
-            events.append(((b or a)/1000, action))
+            events.append(((b or a)/1000, dict(event, session=actor(owner), text=action)))
             if b and b <= end and b > last_tool.get(owner, (0,))[0]:
                 last_tool[owner] = (b, action)
     if not spans and not models:
         return
+    if not events and turn.get('session_label'):
+        events.extend(last_completed.values())
     priorities = ('Inference', 'Tools', 'Human', 'Resources', 'Dependencies')
     kind = next((k for k in priorities if k in ongoing), None)
     phase, action, since, source, owner = ongoing.get(kind, ('working' if live else 'idle', '', end, '', sid))
+    if kind:
+        turn['action_session'] = actor(owner)
     if kind in ('Human', 'Resources', 'Dependencies'):
         # A command running for ten minutes may only have blocked the session
         # since the most recent parallel tool or inference finished.
@@ -761,23 +1026,34 @@ def timing(db, sid, cwd, now, runner=None, queue_history=None, *, turn=None, pro
             turn['queue_observation'] = 'Queued on '+host+' at '+time.strftime('%H:%M:%S', time.localtime(observed/1000))
     if kind == 'Inference':
         turn['inference_owner'] = owner
+        if turn.get('session_label'):
+            events.append((since/1000, dict(session=actor(owner), command='reply', scope=action+' · '+source,
+                                             result='Active', text=action+' · '+source)))
         if participants[owner][1]:
             turn['worker_task'] = participants[owner][1]
         if owner in last_tool and last_tool[owner][0] <= since:
             turn['previous_action'] = last_tool[owner][1]
     tokens = sum(outputs) if outputs and all(type(n) is int and n >= 0 for n in outputs) else None
+    completed = [group for group in models.values() if group['replies']]
+    if completed:
+        turn['turn_usage'] = {key: sum(group[key] for group in completed)
+                              for key in ('input', 'output', 'cached', 'uncached')
+                              if all(group[key] is not None for group in completed)}
     totals = partition(start, end, spans, waits)
-    turn.update(contributors=list(models.values()), counts=counts, waits=waits, action=action, source=source,
+    turn.update(observed_at=observed/1000, contributors=list(models.values()), counts=counts, waits=waits,
+                action=action, source=source,
                 action_seconds=max(0, (end-since)/1000), started=start/1000, ended=None if live else end/1000,
                 runs=list(runs.values()), shells=shells)
-    return phase, (end-start)/1000, totals, tokens, sorted(events, reverse=True), sum(counts.values())
+    return phase, (end-start)/1000, totals, tokens, sorted(events, key=lambda e: -e[0]), sum(counts.values())
 
 
-def discovery_state(ctx):
+def discovery_state(ctx, host=None):
     if 'freshness' not in ctx:
         return
     source = ctx['freshness']
     hosts = source.get('hosts', [])
+    if host:
+        hosts = [h for h in hosts if h.get('host', 'local') == host]
     if (source.get('unavailable') or source.get('wait_unavailable') or source.get('wait_timed_out')
             or any(h.get('error') or h.get('live_error') for h in hosts)):
         return 'Unavailable'
@@ -821,6 +1097,25 @@ def observer_label(record):
     return record['id']
 
 
+def active_assignments():
+    """Include live isolated OpenCode workers even though they have no tmux slot."""
+    config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home()/'.config')/'t/assignments.json'
+    if not config.is_file() or os.environ.get('T_ASSIGNMENT_ACTIVE'):
+        return
+    try:
+        settings = json.loads(config.read_bytes())
+        providers = [settings[k]['provider'] for k in ('studio', 'local') if k in settings]
+        if not providers:
+            return
+        tasks, _ = inference['recent'](providers, time.time(), assignments_only=True)
+    except (OSError, KeyError, ValueError, TypeError):
+        return
+    for task in tasks:
+        ref = task.get('assignment')
+        if task['active'] and ref and JOB_ID.fullmatch(ref):
+            yield task
+
+
 def sessions(cfg, api, ctx, cache):
     launch_titles, native_titles = {}, {}
     if 'live' in ctx:
@@ -837,38 +1132,70 @@ def sessions(cfg, api, ctx, cache):
         launch_titles = {rec['sid']: clean(rec['ct']) for rec in ctx['recs'] if rec.get('launch_title')}
     rows = api['_tool_list'](cfg, ctx, {})['sessions']
     runner = api['_runners']()
+    submitted = [job for job in receipts(runner, cache) if job.origin]
     data = Path(os.environ.get('XDG_DATA_HOME') or Path.home()/'.local/share')
     path = data / 'opencode/opencode.db'
+    rows = list(rows)
+    assignments = list(active_assignments())
+    if assignments:
+        link_sessions(assignments, {s['sid']: s for s in rows if s.get('sid') and s.get('live')}, cache)
+    for task in assignments:
+        rows.append(dict(sid=task['session'], slot=session_label(task), agent='opencode',
+                         state='working', model=model_name(task['model']), activity_epoch=task['updated'],
+                         assignment_task=task))
     for s in sorted(rows, key=lambda r: (not r.get('this_session'), -(r.get('activity_epoch') or 0))):
         sid = s.get('sid')
+        isolated = s.get('assignment_task')
         launch_title = launch_titles.get(sid, '')
         discovery_title = native_titles.get(sid) if launch_title else s.get('title')
         title = session_title(dict(s, title=discovery_title))
         item = row(sid or s['slot'], s['slot'], s['state'],
                    launch_title if launch_title and title == 'Untitled session' else title)
         item['session_label'] = clean(s['slot'])
-        item['retained'] = bool(s.get('index_retained'))
-        item['work_status'] = s.get('work_status')
+        stale = discovery_state(ctx, s.get('host') or 'local') in ('Unavailable', 'Stale')
+        item['retained'] = not isolated and (stale or bool(s.get('index_retained')))
+        item['work_status'] = None if item['retained'] else s.get('work_status')
         pr = s.get('pr') or {}
         if type(pr.get('number')) is int and pr.get('state') in ('open', 'merged', 'closed'):
             item['pr'] = f"PR #{pr['number']} {pr['state']}"
             item['facts'].append(('Pull request', item['pr']+' · cached'))
         item['facts'].append(('Agent', (s.get('agent') or '—') + ' · ' + (s.get('model') or '—')))
-        item['details'] = [s.get('cwd') or '—', s.get('branch') or '—', sid or '—']
+        database = path
+        if isolated:
+            ref = isolated['assignment']
+            state = Path(os.environ.get('XDG_STATE_HOME') or Path.home()/'.local/state')
+            database = state/'t/assignments'/ref/'data/opencode/opencode.db'
+            item.update(key=('assignment', ref, sid), work=isolated['title'])
+            item['details'] = ['Assignment · '+ref, 'Checkout · '+isolated['workspace'], sid]
+            if isolated.get('managed_sid'):
+                item['facts'].append(('Parent session', isolated['slot']+' · '+isolated['managed_sid']))
+            elif isolated.get('launcher'):
+                item['facts'].append(('Parent session', isolated['launcher']))
+            else:
+                item['facts'].append(('Parent session', 'Not recorded'))
+        else:
+            item['details'] = [s.get('cwd') or '—', s.get('branch') or '—', sid or '—']
         sample = None
-        if sid and s.get('agent') == 'opencode' and path.is_file():
+        if sid and s.get('agent') == 'opencode' and database.is_file() and not database.is_symlink():
             try:
-                with closing(sqlite3.connect(path.as_uri()+'?mode=ro', uri=True, timeout=.1)) as db:
+                with closing(sqlite3.connect(database.as_uri()+'?mode=ro', uri=True, timeout=.1)) as db:
                     db.execute('PRAGMA trusted_schema=OFF')
+                    if isolated:
+                        native = sid
+                        cwd, = db.execute('SELECT directory FROM session_v2 WHERE id=?', (sid,)).fetchone()
+                    else:
+                        native, cwd = native_id(s), s['cwd']
                     prompts = [p.get('text') if isinstance(p, dict) else p
                                for field in ('first_prompts', 'last_prompts') for p in s.get(field) or ()]
-                    sample = timing(db, native_id(s), s['cwd'], time.time(), runner,
+                    sample = timing(db, native, cwd, time.time(), runner,
                                     cache.setdefault('queue_history', {}), turn=item, prompts=prompts,
                                     launch_title=launch_title, discovery_title=discovery_title)
             except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, IndexError):
                 pass
         if sample:
             phase, seconds, totals, tokens, events, tools = sample
+            if 0 <= time.time()-item['observed_at'] < inference['ACTIVE_AGE']:
+                item['retained'] = False
             item.update(state=phase, seconds=seconds, elapsed=duration(seconds), events=events, totals=totals)
             item['facts'].append(('Last turn' if phase == 'idle' else 'This turn',
                                    f'{number(tokens)} tokens out · {tools} tools'))
@@ -877,40 +1204,18 @@ def sessions(cfg, api, ctx, cache):
                                        else 'success' if name == 'Tools' else 'warning'))
         else:
             item['facts'].append(('Timing', 'No measured turn'))
-        for w in watchers['records'](sid, display=True) if sid else ():
+        if sid and not isolated and submitted:
+            # Every agent's submitted runs, by the session recorded in the receipt.
+            runs = session_runs(runner, submitted, sid, time.time(), cache)
+            for run in item.get('runs', []):
+                runs.setdefault((run['id'], run['host']), run)
+            if runs:
+                item['runs'] = list(runs.values())
+        for w in watchers['records'](sid, display=True) if sid and not isolated else ():
             item['details'].append(f"Observer · {w['state']} · {observer_label(w)} · {w['id']}")
             if w.get('active'):
                 item['facts'].append(('Observing', observer_label(w)))
         yield item
-
-
-def run_title(job):
-    """Require the full receipt ID in a runner start result, never just a matching worktree."""
-    data = Path(os.environ.get('XDG_DATA_HOME') or Path.home()/'.local/share')
-    path = data / 'opencode/opencode.db'
-    if not JOB_ID.fullmatch(job['id']) or not job.get('root') or not path.is_file():
-        return ''
-    try:
-        with closing(sqlite3.connect(path.as_uri()+'?mode=ro', uri=True, timeout=.05)) as db:
-            db.execute('PRAGMA trusted_schema=OFF')
-            until = time.monotonic() + .08
-            db.set_progress_handler(lambda: time.monotonic() > until, 1000)
-            at = job['created_at']*1000
-            db.create_function('runner_wait', 3, runner_wait)
-            db.create_function('prompt_copy', 2, inference['prompt_copy'])
-            rows = db.execute("""SELECT id,title FROM session_v2 WHERE id IN (
-                SELECT session_id FROM session_part WHERE session_id IN (
-                    SELECT id FROM session_v2 WHERE directory=?)
-                AND time_created BETWEEN ? AND ? AND type='tool' AND json_extract(data,'$.name')='shell'
-                AND trim(json_extract(data,'$.state.input.command')) GLOB 't runners runs start *'
-                AND runner_wait(substr(json_extract(data,'$.state.input.command'),1,16385),0,
-                                substr(json_extract(data,'$.state.content[0].text'),1,512))=?) LIMIT 2""",
-                (job['root'], at-120000, at+1000, job['id'])).fetchall()
-            if len(rows) == 1:
-                return inference['native_title'](db, *rows[0])
-    except (OSError, sqlite3.Error):
-        pass
-    return ''
 
 
 class Job(NamedTuple):
@@ -929,10 +1234,20 @@ class Job(NamedTuple):
     placement: Optional[float] = None
     queue: Optional[float] = None
     finished: Optional[float] = None
+    origin: Optional[dict] = None
+    host_usage: Optional[dict] = None
+    command: str = ''
+    steps: tuple = ()
+
+    @property
+    def suite(self):
+        return self.label.partition(' · ')[2] or self.label
 
 
 RUNNER_WAITS = {'upload_wait': 'Waiting to upload', 'placement_wait': 'Waiting for runner',
                 'ec2_wait': 'Waiting for EC2'}
+RUNNER_ROUTES = {'local': ('Local', 'Native'), 'ssh': ('Remote', 'SSH'),
+                 'ec2': ('Cloud', 'AWS EC2'), 'github': ('Cloud', 'GitHub Actions')}
 
 
 def route(spec, hosts=None):
@@ -995,7 +1310,11 @@ def receipts(runner, cache):
                     for name in detached:
                         job['targets'][name]['status'] = 'unknown'
             entries = []
-            suite, scope = jobs_ui['describe'](job.get('command') or [])
+            origin = origins['clean'](job.get('origin'))
+            plan = jobs_ui['invocation'](job.get('command'))
+            suite, _ = jobs_ui['describe'](job.get('command') or [])
+            if suite in ('Runner job', 'Python command', 'Selected tests'):
+                suite = plan['scope']
             label = clean(Path(job.get('root') or 'checkout').name) + ' · ' + suite
             timing = job.get('timings') or {}
             for name, target in receipt_targets(job, runner['TERMINAL']).items():
@@ -1010,9 +1329,11 @@ def receipts(runner, cache):
                 total = timing.get('total') if len(job['targets']) == 1 and terminal else None
                 entries.append(Job(name, job['id'], label, target['status'], job['created_at'],
                                    observed or job['created_at'], result.get('scheduler') or target.get('scheduler') or {},
-                                   measurements.get('execute'), deadline, route(target), scope, total,
+                                   measurements.get('execute'), deadline, route(target), plan['scope'], total,
                                    timing.get('placement'), measurements.get('queue'),
-                                   target.get('finished_at') if terminal else None))
+                                   target.get('finished_at') if terminal else None, origin,
+                                   runner['_host_usage'](target['host_usage']) if target.get('host_usage') else None,
+                                   plan['command'], tuple(plan['steps'])))
             jobs.extend(entries)
             if not detached:
                 cached[key] = entries
@@ -1022,11 +1343,11 @@ def receipts(runner, cache):
     return sorted(jobs, key=lambda e: -e.observed)
 
 
-def job_evidence(runner, job, cache):
-    """Bound additional log and title reads to visible, completed receipts."""
-    if (not JOB_ID.fullmatch(job.id) or job.host == 'Unassigned'
+def job_results(runner, job, cache):
+    """Bound additional log reads to visible, completed receipts."""
+    if (not JOB_ID.fullmatch(job.id) or job.state not in runner['TERMINAL'] or job.route[0] == 'placement'
             or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', job.host)):
-        return '', ''
+        return ''
     directory = runner['state_path']() / 'jobs' / job.id
 
     # The controller can replace the receipt or prune its retained output
@@ -1039,20 +1360,19 @@ def job_evidence(runner, job, cache):
             return None
 
     key = (job.id, job.host, revision(directory/'receipt.json'), revision(directory/job.host/'output.log'))
-    saved = cache.setdefault('evidence', {})
-    if key not in saved or (not saved[key][0] and time.time()-saved[key][2] > 30):
+    saved = cache.setdefault('results', {})
+    if key not in saved:
         try:
             receipt = runner['_summary'](directory/'receipt.json')
             if not receipt or receipt['id'] != job.id or job.host not in receipt['targets']:
-                return '', ''
+                return ''
             result = receipt['targets'][job.host].get('result') or {}
-            counts = jobs_ui['results'](directory, job.host, result)
-            saved[key] = run_title(receipt), counts, time.time()
+            saved[key] = jobs_ui['results'](directory, job.host, result)
             if len(saved) > 128:
                 saved.pop(next(iter(saved)))
         except (ValueError, KeyError, TypeError, OSError):
-            return '', ''
-    return saved[key][:2]
+            return ''
+    return saved[key]
 
 
 def runner_focus(item, job, now):
@@ -1075,14 +1395,83 @@ def runner_focus(item, job, now):
         facts.append(('Placement', duration(job.placement)))
     if job.total is not None:
         facts.append(('Total', duration(job.total)))
-    title, result = item.get('evidence', {}).get(job.id, ('', ''))
-    if title:
-        facts.append(('Session', title))
+    session, result = item.get('evidence', {}).get(job.id, (origins['NOT_RECORDED'], ''))
+    facts.append(('Session', session))
+    facts.append(('Checkout', job.label.partition(' · ')[0]))
+    if job.command:
+        facts.append(('Command', job.command))
     if job.scope:
         facts.append(('Scope', job.scope))
+    if job.steps:
+        facts.append(('Planned steps' if job.command.endswith(' -c') else 'Files', ', '.join(job.steps)))
     if result:
         facts.append(('Results', result))
     return dict(item, work=work, job_facts=facts)
+
+
+def ec2_usage(runner, spec, job, cache, now):
+    """Older controllers publish scheduler counters only. Use their pinned, live host."""
+    if (spec.get('provider') != 'ec2' or not JOB_ID.fullmatch(job.id)
+            or os.getenv('T_RUNNERS_OFFLINE') == '1' or os.getenv('T_REMOTE_QUERY_LOCAL') == '1'):
+        return {}
+    receipt = runner['_summary'](runner['state_path']()/'jobs'/job.id/'receipt.json')
+    if not receipt or receipt.get('id') != job.id:
+        return {}
+    target = receipt['targets'][job.host]
+    if (target.get('dispatched') is not True or target.get('status') not in ('running', 'queued')
+            or route(target) != route(spec) or not fresh_receipt(now, target.get('observed_at'))):
+        return {}
+    # The workflow supplies the account and profile. Only the per-instance pin
+    # comes from the receipt. Never call the dispatcher or allocate a runner.
+    remote = dict(spec, **{k: target[k] for k in ('instance', 'host', 'host_key')})
+    key = ('ec2_usage', job.route)
+    identity = remote['instance'], remote['host'], remote['host_key']
+    previous, at, sample = cache.get(key, (None, 0, {}))
+    if previous != identity or now-at >= 15:
+        sample = {}
+        try:
+            script = inference['usage_source']() + """
+import json, time
+_, before = host_usage()
+time.sleep(.1)
+print(json.dumps(host_usage(before)[0]))
+"""
+            with runner['_transport'](remote):
+                raw = runner['_ssh'](remote['host'], shlex.join(['exec', 'python3', '-IB', '-c', script]), timeout=5)
+            sample = runner['_host_usage'](json.loads(raw))
+        finally:
+            cache[key] = identity, now, sample
+    return sample
+
+
+def runner_sample(spec, origin, active, cache, now, runner):
+    """Prefer receipt telemetry for cloud runners; probe only known destinations."""
+    local = origin[0] == 'local'
+    host = origin[1] if spec.get('provider') == 'ssh' else None
+    if local or (host and re.fullmatch(r'(?:[\w.-]+@)?[\w][\w.-]*', host)
+                 and os.getenv('T_RUNNERS_OFFLINE') != '1'):
+        key = ('probe', host)
+        if now-cache.get(key, (0,))[0] >= 8:
+            try:
+                sample = inference['memory'](host, 'local' if local else 'runner')
+            except (ValueError, OSError, subprocess.SubprocessError):
+                sample = {}
+            cache[key] = now, sample
+        if cache[key][1]:
+            return cache[key][1]
+    latest = max((j for j in active if j.state in ('running', 'queued')), key=lambda j: j.observed, default=None)
+    if latest:
+        sample = dict(latest.host_usage or {})
+        if origin[0] == 'ec2' and 'cpu_idle' not in sample:
+            try:
+                sample.update(ec2_usage(runner, spec, latest, cache, now))
+            except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
+                pass
+        q = latest.scheduler
+        if all(key in q for key in ('used', 'capacity', 'waiting')):
+            sample.update(used=q['used'], capacity=q['capacity'], queued=q['waiting'])
+        return sample
+    return {}
 
 
 def runners(cfg, args, api, cache):
@@ -1096,6 +1485,7 @@ def runners(cfg, args, api, cache):
     configured.update(policy['targets'])
     targets = {(name, route(spec, cfg.hosts)): spec for name, spec in configured.items()}
     jobs = receipts(runner, cache)
+    slots = live_slots(live_sessions(cfg, api)) if any(job.origin for job in jobs) else {}
     now = time.time()
     for job in jobs:
         if now-job.observed < 86400 or now < job.deadline:
@@ -1109,19 +1499,10 @@ def runners(cfg, args, api, cache):
         active = sorted((j for j in pending if j.state != 'unknown' and fresh_receipt(now, j.observed)),
                         key=lambda j: (j.state != 'running', j.scheduler.get('position', 0)))
         unconfirmed = [j for j in pending if j.state == 'unknown' or not fresh_receipt(now, j.observed)]
-        sample = {}
-        if spec.get('provider') == 'ssh' and os.getenv('T_RUNNERS_OFFLINE') != '1':
-            host = cfg.hosts.get(spec['host'])
-            if host and re.fullmatch(r'(?:[\w.-]+@)?[\w][\w.-]*', host):
-                if now-cache.get(('probe', host), (0,))[0] >= 8:
-                    try:
-                        sample = inference['memory'](host, 'runner')
-                    except (ValueError, OSError, subprocess.SubprocessError):
-                        sample = {}
-                    cache['probe', host] = now, sample
-                sample = cache['probe', host][1]
+        sample = runner_sample(spec, origin, active, cache, now, runner)
         reported_queue = sum(j.state in ('queued', 'placement_wait', 'ec2_wait') for j in active)
-        status = 'idle' if sample else 'unobserved'
+        placement = origin[0] == 'placement'
+        status = 'idle' if sample or placement else 'unobserved'
         if sample.get('used') or any(j.state == 'running' for j in active):
             status = 'running'
         elif sample.get('queued') or reported_queue:
@@ -1131,23 +1512,39 @@ def runners(cfg, args, api, cache):
         elif unconfirmed:
             status = 'unconfirmed'
         focus = (active or unconfirmed or recent or [None])[0]
-        title = host_label(name)
-        if not spec and name in configured:
+        title = runner_name(name, origin)
+        if not spec and name in configured and not placement:
             alias = next((k for k, v in cfg.hosts.items() if origin == ('ssh', v)), None)
             title = f'{name} · {alias}' if alias else f"{name} · prior {previous.index((name, origin))+1}"
         item = row((name, origin), title, status, 'No recent jobs')
-        if origin[0] == 'placement':
+        if placement:
             item['placement_job'] = focus
+            item['facts'].append(('Placement', 'Automatic selection · no runner assigned'))
         else:
+            item['location'], item['provider'] = RUNNER_ROUTES.get(origin[0], ('', ''))
             item['facts'].append(('Host state', status.capitalize()))
         # A pinned receipt may finish outside the five most recent results.
         item.update(sample=sample, jobs=active, unconfirmed=unconfirmed, receipts=recent,
-                    queued=sample.get('queued', reported_queue or None),
+                    queued=reported_queue if placement else sample.get('queued', reported_queue or None),
                     recent=[j for j in recent if j.state in runner['TERMINAL']][:5])
-        item['evidence'] = {j.id: job_evidence(runner, j, cache) for j in item['recent']}
+        # The receipt names its submitter. A job with no record is never matched to one.
+        item['evidence'] = {}
+        item['job_sessions'] = {j.id: origins['tag'](j.origin, slots) if j.origin else 'Not recorded' for j in recent}
+        for j in active + unconfirmed + item['recent']:
+            item['evidence'][j.id] = origins['tag'](j.origin, slots), job_results(runner, j, cache)
         if sample:
-            item['meters'].append(('Slots', sample['used'], sample['capacity'], 'slots', 'success'))
-            item['facts'].append(('Queue', f"{sample['queued']} on host · {reported_queue} matching receipts"))
+            if 'capacity' in sample:
+                item['meters'].append(('Slots', sample['used'], sample['capacity'], 'slots', 'success'))
+                item['facts'].append(('Queue', f"{sample['queued']} on host · {reported_queue} matching receipts"))
+            if sample.get('load'):
+                item['facts'].append(('Load (1/5/15m)', ' / '.join(f'{n:.2f}' for n in sample['load'])))
+            cpu = []
+            if 'cpu_idle' in sample:
+                cpu.append(f"{sample['cpu_idle']}% idle")
+            if sample.get('logical_cpus'):
+                cpu.append(f"{sample['logical_cpus']} logical CPUs")
+            if cpu:
+                item['facts'].append(('Host CPU', ' · '.join(cpu)))
             resources(item, sample)
         elif spec:
             item['facts'].append(('Capacity', 'No current sample'))
@@ -1156,10 +1553,15 @@ def runners(cfg, args, api, cache):
             if job in unconfirmed:
                 state = f'last seen {state} {duration(now-job.observed)} ago'
             wait = duration(job.queue if job.queue is not None else job.scheduler.get('wait_seconds'))
-            title, outcome = item['evidence'].get(job.id, ('', ''))
-            item['details'].append(' · '.join(filter(None, (job.id[:8], state, job.label, outcome))))
-            if title or job.scope:
-                item['details'].append(' · '.join(filter(None, (title, job.scope))))
+            session, outcome = item['evidence'][job.id]
+            item['details'].append(' · '.join(filter(None, (job.id[:8], state, job.command, job.scope, outcome))))
+            recorded = job.origin or {}
+            item['details'].append(' · '.join(filter(None, (
+                session, 'verified' if recorded.get('status') == 'verified' else '', recorded.get('session'),
+                'Checkout · '+job.label.partition(' · ')[0]))))
+            if job.steps:
+                heading = 'Planned steps' if job.command.endswith(' -c') else 'Files'
+                item['details'].append(heading+' · '+', '.join(job.steps))
             times = [f'wait {wait}', f'run {duration(job.execute)}']
             if job.placement is not None:
                 times.insert(0, 'placement '+duration(job.placement))
@@ -1170,5 +1572,6 @@ def runners(cfg, args, api, cache):
             state = job.state.replace('_', ' ')
             if state not in runner['TERMINAL'] and not fresh_receipt(now, job.observed):
                 state = 'last seen ' + state
-            item['events'].append((job.observed, f'{job.id[:8]} · {job.label} · {state}'))
+            tag = item['job_sessions'].get(job.id)
+            item['events'].append((job.observed, ' · '.join(filter(None, (job.id[:8], tag, job.command, job.scope, state)))))
         yield runner_focus(item, focus, now) if focus else item

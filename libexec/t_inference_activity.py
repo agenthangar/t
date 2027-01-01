@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 import re
+import runpy
 import shlex
 import sqlite3
 import subprocess
@@ -17,6 +18,7 @@ import urllib.request
 
 
 ACTIVITY_WINDOW = 86400
+jobs_ui = runpy.run_path(str(Path(__file__).with_name('t_watch_jobs.py')))
 ACTIVE_AGE = 120
 SESSION_SCAN_LIMIT = 32
 ASSIGNMENT_SCAN_LIMIT = 32
@@ -83,6 +85,8 @@ PROBE = """
 import fcntl, json, plistlib, re, subprocess, sys, time
 from pathlib import Path
 sample = {}
+if sys.argv[1] in ('runner', 'local'):
+    _, before = host_usage()
 root = Path.home() / '.local/share/t/runners'
 leases = []
 for file in (root / 'inference').glob('*.json'):
@@ -113,6 +117,10 @@ if sys.argv[1] == 'runner':
         except FileNotFoundError:
             continue
     sample.update(capacity=capacity, used=used, queued=queued)
+if sys.argv[1] in ('runner', 'local'):
+    if before:
+        time.sleep(.1)
+    sample.update(host_usage(before)[0])
 if sys.platform != 'darwin':
     print(json.dumps(sample))
     sys.exit()
@@ -125,11 +133,11 @@ page_size = int(re.search(r'page size of (\\d+)', vm)[1])
 free = pages * page_size
 total = int(read('/usr/sbin/sysctl', '-n', 'hw.memsize'))
 pressure = int(read('/usr/sbin/sysctl', '-n', 'kern.memorystatus_vm_pressure_level'))
-cores = int(read('/usr/sbin/sysctl', '-n', 'hw.logicalcpu'))
-processes = [line.split(None, 1) for line in read('/bin/ps', '-axo', '%cpu=,comm=').splitlines()]
-sample['cpu_percent'] = min(100, round(sum(float(r[0]) for r in processes if len(r) == 2) / cores))
-sample['cpu'] = round(sum(float(r[0]) for r in processes if len(r) == 2 and r[1].rstrip().endswith('/llama-server')))
 if sys.argv[1] == 'model':
+    cores = int(read('/usr/sbin/sysctl', '-n', 'hw.logicalcpu'))
+    processes = [line.split(None, 1) for line in read('/bin/ps', '-axo', '%cpu=,comm=').splitlines()]
+    sample['cpu_percent'] = min(100, round(sum(float(r[0]) for r in processes if len(r) == 2) / cores))
+    sample['cpu'] = round(sum(float(r[0]) for r in processes if len(r) == 2 and r[1].rstrip().endswith('/llama-server')))
     # The accelerator counter includes every process on the Mac. Never
     # substitute renderer activity, CPU use or a sleeping model for a GPU sample.
     try:
@@ -180,7 +188,11 @@ def native_title(db, sid, name, prompts=()):
     return '' if copied else title
 
 
-def source_name(value):
+IMAGE_SUFFIXES = {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.avif', '.heic'}
+CHANGE_SUFFIXES = {'.diff', '.patch'}
+
+
+def source_name(value, *, reading=False):
     """Only a source basename, never a search term, full path or arbitrary argument."""
     if not isinstance(value, str):
         return ''
@@ -188,10 +200,36 @@ def source_name(value):
     if (re.search(r'secret|credential|password|token|private[-_]key|(?:^|/)\.(?:ssh|gnupg|aws)(?:/|$)', value, re.I)
             or name.lower() in ('auth.json', 'settings.local.json')):
         return ''
+    if reading and re.fullmatch(r'[a-zA-Z0-9_][\w.-]{0,62}\.[a-zA-Z0-9]+', name) and len(name) <= 72:
+        suffix = Path(name).suffix.lower()
+        if suffix in CHANGE_SUFFIXES:
+            # Review bundles flatten paths into names like libexec--module.py.diff.
+            parts = Path(name).stem.lower().split('--')
+            if any(part.startswith('.') or part in ('auth.json', 'settings.local.json') for part in parts):
+                return ''
+            return name
+        if suffix in IMAGE_SUFFIXES | {'.txt', '.log', '.csv', '.xml', '.sql', '.pdf'}:
+            return name
     if (re.fullmatch(r'[a-zA-Z0-9_][\w.-]{0,62}\.(?:py|sh|zsh|js|jsx|ts|tsx|rs|go|swift|md|css|html|json|toml|ya?ml)', name)
             or name in ('Dockerfile', 'Makefile') or value == 'bin/t' or value.endswith('/bin/t')):
         return name
     return ''
+
+
+def read_operation(path, offset, limit):
+    name = source_name(path, reading=True)
+    if not name:
+        return 'file', 'a file'
+    suffix = Path(name).suffix.lower()
+    if suffix in IMAGE_SUFFIXES or suffix == '.pdf':
+        return 'view', name
+    start = 1 if offset is None else offset
+    if type(start) is int and 0 < start <= 1_000_000_000:
+        if type(limit) is int and 0 < limit <= 2000:
+            name += f' · line {start}' if limit == 1 else f' · lines {start}–{start+limit-1}'
+        elif limit is None and offset is not None:
+            name += f' · from line {start}'
+    return 'file', name
 
 
 def edited_files(path, metadata):
@@ -228,12 +266,16 @@ def watch_reference(args):
 
 def shell_operation(command):
     """Recognize a small set of operations without executing or echoing shell input."""
-    if not isinstance(command, str) or len(command) > 2048 or re.search(r'[\r\n;&`$<>]', command):
+    if not isinstance(command, str):
         return None
-    try:
-        words = shlex.split(command.split('|', 1)[0])
-    except ValueError:
-        return None
+    words = simple_argv(command) if command.lstrip().startswith('t runners runs watch ') else []
+    if not words:
+        if len(command) > 2048 or re.search(r'[\r\n;&`$<>]', command):
+            return None
+        try:
+            words = shlex.split(command.split('|', 1)[0])
+        except ValueError:
+            return None
     if not words:
         return None
     path = source_name(words[-1])
@@ -277,16 +319,51 @@ def shell_operation(command):
     return None
 
 
-def tool_activity(name, status, code, command, path, background=False, edits=None):
+def simple_argv(command):
+    """Only for the local SQL projection. Reject compound commands and keep quoted newlines."""
+    if not isinstance(command, str) or not command or len(command) > 16384:
+        return []
+    operators = ';&|<>\r\n'
+    lexer = shlex.shlex(command.strip(), posix=True, punctuation_chars=operators)
+    lexer.whitespace = ' \t'
+    lexer.whitespace_split = True
+    lexer.commenters = ''
+    try:
+        words = list(lexer)
+    except ValueError:
+        return []
+    if not words or any(word and not word.strip(operators) for word in words):
+        return []
+    return words
+
+
+def shell_invocation(words):
+    """Recognize a simple invocation, including a quoted inline runner script."""
+    if not words or any('$(' in word or '`' in word for word in words):
+        return
+    if words[:4] == ['t', 'runners', 'runs', 'start'] and '--' in words:
+        split = words.index('--')
+        if {'-h', '--help'}.intersection(words[4:split]):
+            return
+        words = words[split+1:]
+    plan = jobs_ui['invocation'](words)
+    if plan['command'] != 'Unrecognized':
+        return plan
+
+
+def tool_activity(name, status, code, command, path, background=False, edits=None, offset=None, limit=None,
+                  *, plan=None):
     """Generate only evidence-backed display labels; omit opaque successful calls."""
-    op = shell_operation(command) if name == 'shell' else {
-        'read': ('file', source_name(path) or 'a file'),
+    op = {
+        'read': read_operation(path, offset, limit) if name == 'read' else None,
         'grep': ('search', 'source files'), 'glob': ('search', 'project files'),
         'question': ('ask', 'user input'), 'wait_task': ('watch', 'worker result'),
         'wait_for_capacity': ('watch', 'capacity'),
         'subagent': ('delegate', 'a worker'),
     }.get(name)
-    if name in ('patch', 'apply_patch', 'edit', 'write'):
+    if name == 'shell':
+        op = ('run', plan['command']+' · '+plan['scope']) if plan else shell_operation(command)
+    elif name in ('patch', 'apply_patch', 'edit', 'write'):
         op = ('edit', edited_files(path, edits))
     if status == 'pending':
         return 'Pending '+clean(name)+(' · '+op[1] if op else '')
@@ -297,7 +374,7 @@ def tool_activity(name, status, code, command, path, background=False, edits=Non
     if action == 'watch' and (background or name == 'shell' and '|' in command):
         action = 'observe'
     current, past = {
-        'file': ('Reading', 'Read'), 'search': ('Searching', 'Searched'),
+        'file': ('Reading', 'Read'), 'view': ('Viewing', 'Viewed'), 'search': ('Searching', 'Searched'),
         'diff': ('Comparing', 'Compared'), 'status': ('Checking', 'Checked'),
         'run': ('Running', 'Ran'), 'edit': ('Editing', 'Edited'),
         'ask': ('Waiting for', 'Requested'), 'watch': ('Waiting for', 'Waited for'),
@@ -312,24 +389,53 @@ def tool_activity(name, status, code, command, path, background=False, edits=Non
         return (past if status == 'completed' else current) + ' ' + target
 
 
+def tool_event(name, status, code, command, path, *args):
+    words = simple_argv(command) if name == 'shell' else []
+    plan = shell_invocation(words)
+    text = tool_activity(name, status, code, command, path, *args, plan=plan)
+    if not text:
+        return
+    verb, _, target = text.partition(' ')
+    result = ('Cancelled' if status == 'cancelled' else 'Failed' if status in ('error', 'failed')
+              or isinstance(code, int) and code != 0 else verb)
+    if not plan:
+        tool = {'patch': 'apply_patch'}.get(name, name)
+        if name == 'shell':
+            if words[:3] == ['t', 'runners', 'runs'] and words[3:4] in (['watch'], ['inspect'], ['logs'], ['start']):
+                tool = ' '.join(words[:4])
+            elif words[:1] == ['git'] and words[1:2] in (['diff'], ['show'], ['status'], ['log']):
+                tool = ' '.join(words[:2])
+            elif words and words[0] in ('rg', 'grep', 'head', 'tail', 'cat', 'sed'):
+                tool = words[0]
+        target = target.removeprefix('for ') if verb in ('Waited', 'Waiting') else target
+        plan = dict(command=clean(tool), scope=target.removesuffix(' · failed').removesuffix(' · cancelled'))
+    return json.dumps(dict(plan, text=text, result=result))
+
+
 # Only this local SQL projection sees command arguments. Never retain them in
 # the snapshot, event timeline, JSON output or logs.
 def activity_query(db, prefix=''):
-    db.create_function('tool_activity', 7, tool_activity)
+    db.create_function('tool_activity', 9, tool_event)
     data = prefix+'data'
     return f"""tool_activity(json_extract({prefix}data,'$.name'),json_extract({prefix}data,'$.state.status'),
         json_extract({prefix}data,'$.state.metadata.exit'),
-        substr(json_extract({prefix}data,'$.state.input.command'),1,2049),
-        substr(coalesce(json_extract({data},'$.state.input.path'),json_extract({data},'$.state.input.filePath')),1,1024),
+        substr(json_extract({prefix}data,'$.state.input.command'),1,16385),
+        CASE WHEN length(coalesce(json_extract({data},'$.state.input.path'),json_extract({data},'$.state.input.filePath'))) <= 1024
+            THEN coalesce(json_extract({data},'$.state.input.path'),json_extract({data},'$.state.input.filePath')) END,
         json_extract({data},'$.state.input.background'),
         CASE WHEN json_extract({data},'$.name') IN ('patch','apply_patch','edit','write') THEN json_array(
             substr(json_extract({data},'$.state.metadata.files[0].file'),1,1024),
             substr(json_extract({data},'$.state.metadata.files[1].file'),1,1024),
             substr(json_extract({data},'$.state.metadata.files[2].file'),1,1024),
-            json_array_length({data},'$.state.metadata.files')) END)"""
+            json_array_length({data},'$.state.metadata.files')) END,
+        json_extract({data},'$.state.input.offset'),json_extract({data},'$.state.input.limit'))"""
 
 
-def tasks(path, providers, now, scan=None):
+WORK_ROLES = {'code': 'Coding', 'review': 'Reviewing', 'tests': 'Testing', 'research': 'Researching',
+              'debug': 'Debugging', 'explore': 'Exploring', 'plan': 'Planning', 'automation': 'Automating'}
+
+
+def tasks(path, providers, now, scan=None, *, running_model=None):
     """Project only public session metadata, plus counts and timings for the selected model."""
     with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=.1)) as db:
         db.execute('PRAGMA trusted_schema=OFF')
@@ -341,8 +447,9 @@ def tasks(path, providers, now, scan=None):
         operation = activity_query(db, 'p.')
         columns = {r[1] for r in db.execute('PRAGMA table_info(session_v2)')}
         parent = 'parent_id' if 'parent_id' in columns else 'NULL'
+        agent = 'agent' if 'agent' in columns else 'NULL'
         rows = db.execute(f'''SELECT id, {parent} AS parent, directory, title, model, time_busy, time_idle,
-            idle_outcome
+            idle_outcome, {agent} AS agent
             FROM session_v2 WHERE time_updated >= ? AND time_archived IS NULL
             AND json_valid(model) AND json_extract(model,'$.providerID') IN (''' +
             ','.join('?' for _ in providers) + ''')
@@ -360,7 +467,6 @@ def tasks(path, providers, now, scan=None):
                 continue
             info = json.loads(row['model'])
             # V2 sets time_suspended even for streaming background workers.
-            # Use the busy/idle pair and corroborate with the host below.
             active = busy > ended
             sid = row['id']
             title = native_title(db, sid, row['title'])
@@ -370,11 +476,12 @@ def tasks(path, providers, now, scan=None):
             where = """session_id=? AND type='assistant' AND json_extract(data,'$.model.providerID')=?
                        AND json_extract(data,'$.model.id')=?"""
             usage = db.execute("""SELECT count(*) AS responses,
-                CASE WHEN count(i)=count(*) THEN sum(i) END AS input,
+                CASE WHEN count(i)=count(*) THEN sum(i+w) END AS input,
                 CASE WHEN count(o)=count(*) THEN sum(o) END AS output,
                 CASE WHEN count(c)=count(*) THEN sum(c) END AS cached
                 FROM (SELECT json_extract(data,'$.tokens.input') i, json_extract(data,'$.tokens.output') o,
-                json_extract(data,'$.tokens.cache.read') c FROM session_message WHERE """ + where +
+                json_extract(data,'$.tokens.cache.read') c, coalesce(json_extract(data,'$.tokens.cache.write'),0) w
+                FROM session_message WHERE """ + where +
                 " AND json_extract(data,'$.time.completed') IS NOT NULL)", params).fetchone()
             last = db.execute("""SELECT id, time_created, json_extract(data,'$.time.firstToken') AS first,
                 json_extract(data,'$.time.streamed') AS streamed,
@@ -410,20 +517,35 @@ def tasks(path, providers, now, scan=None):
                     # Long replies can stream for minutes. Only a timestamp
                     # from this response can refresh its activity evidence.
                     stamp, = db.execute("""SELECT max(time_updated) FROM session_part
-                        WHERE session_id=? AND message_id=? AND type IN ('text','reasoning')""",
+                        WHERE session_id=? AND message_id=? AND (type IN ('text','reasoning')
+                        OR (type='tool' AND json_extract(data,'$.state.status')='streaming'))""",
                         (sid, step['id'])).fetchone()
                     observed = max(observed, stamp or 0)
-                if now - observed/1000 >= ACTIVE_AGE:
+                # A private worker can spend minutes on one reply without
+                # updating a part. Its launcher renews the assignment meanwhile.
+                heartbeat = (running_model == info['providerID']+'/'+info['id'] and not row['parent'])
+                if not heartbeat and now - observed/1000 >= ACTIVE_AGE:
                     active, ended, phase = False, observed, 'stale'
             previous = next((s for s in last if s['done'] and s['tokens']), None)
             rate = context = reply = None
-            events = [(t['stamp']/1000, t['activity']) for t in tools if t['activity']]
+            events = [(t['stamp']/1000, json.loads(t['activity'])) for t in tools if t['activity']]
             # A turn can already be streaming before it has any completed
             # messages or tool calls. Use native timestamps, not a host guess.
             last_operation = next((event for event in events if event[0] >= busy/1000), None)
+            # A search often follows several parallel reads. Only use a file
+            # from the same burst, never an older turn or an unrelated tool.
+            nearby_read = None
+            if last_operation and last_operation[1]['result'] == 'Searched':
+                for stamp, action in events[1:]:
+                    if stamp < max(busy/1000, last_operation[0]-10):
+                        break
+                    if action['result'] != 'Searched':
+                        if action['result'] == 'Read':
+                            nearby_read = action
+                        break
             if active and phase in ('generating', 'awaiting first token'):
                 events.append((phase_start/1000, 'First token received' if step['first'] else 'Requested a reply'))
-            elif active and not last_operation and not step:
+            elif active and not last_operation:
                 events.append((busy/1000, 'Turn started'))
             if not active and phase != 'stale':
                 outcome = {'succeeded': 'Completed', 'failed': 'Task failed',
@@ -436,8 +558,8 @@ def tasks(path, providers, now, scan=None):
                 cache = tokens.get('cache') or {}
                 if all(isinstance(tokens.get(k), int) for k in ('input', 'output')):
                     context = tokens['input'] + tokens['output'] + cache.get('read', 0) + cache.get('write', 0)
-                    reply = dict(at=previous['done']/1000, input=tokens['input'], output=tokens['output'],
-                                 cached=cache.get('read', 0)+cache.get('write', 0))
+                    reply = dict(at=previous['done']/1000, input=tokens['input']+cache.get('write', 0),
+                                 output=tokens['output'], cached=cache.get('read', 0))
                     finished = previous['streamed'] or previous['done']
                     if previous['first'] and finished > previous['first'] >= previous['time_created']:
                         reply['first_token_s'] = (previous['first'] - previous['time_created']) / 1000
@@ -451,20 +573,99 @@ def tasks(path, providers, now, scan=None):
                        updated=(observed if active else ended) / 1000, active=active, phase=phase,
                        elapsed=max(0, int((now if active else ended / 1000) - busy / 1000)),
                        phase_seconds=max(0, int(now - phase_start / 1000)) if active and phase_start else None,
-                       events=events[:12], last_operation=last_operation,
-                       operation=(current_tool['activity'] or 'Running '+clean(current_tool['name']))
+                       role=row['agent'] if row['agent'] in WORK_ROLES else None,
+                       events=events[:12], last_operation=last_operation, nearby_read=nearby_read,
+                       operation=(json.loads(current_tool['activity'])['text'] if current_tool['activity']
+                                  else 'Running '+clean(current_tool['name']))
                        if active and current_tool else None,
                        tools=tools[0]['total'] if tools else 0, last_tool=clean(tools[0]['name']) if tools else None,
                        last_tool_state=clean(tools[0]['status']) if tools else None,
                        last_tokens_per_second=rate, last_context=context, reply=reply, **dict(usage))
 
 
-def recent(providers, now):
+def assignment_record(path):
+    status = path.parents[2]/'status.json'
+    try:
+        if status.is_symlink() or not status.is_file() or status.stat().st_size > 65536:
+            return {}
+        record = json.loads(status.read_bytes())
+        if (isinstance(record, dict) and record.get('id') == status.parent.name
+                and isinstance(record.get('model'), str)):
+            return record
+    except (OSError, ValueError, RecursionError):
+        pass
+    return {}
+
+
+def legacy_launcher(ref):
+    """Recover only a unique, session-namespaced file submission on old launchers.
+
+    Neither the private checkout nor the worker's own native ID identifies
+    the parent. The private CLI must have received the exact file submitted
+    by that conversation. Never return the path or command to a watch.
+    """
+    state = Path(os.environ.get('XDG_STATE_HOME') or Path.home()/'.local/state')
+    root = state/'t/assignments'/ref
+    record = assignment_record(root/'data/opencode/opencode.db')
+    if 'owner' in record or 'origin' in record or record.get('dispatched') is not True:
+        return
+    log = root/'data/opencode/log/opencode.log'
+    data = Path(os.environ.get('XDG_DATA_HOME') or Path.home()/'.local/share')
+    main = data/'opencode/opencode.db'
+    started = record.get('started')
+    if (type(started) not in (int, float) or not 0 < started < 1e11
+            or log.resolve() != log or not log.is_file() or main.is_symlink() or not main.is_file()):
+        return
+    with log.open('rb') as stream:
+        block = stream.read(262145)
+    if len(block) > 262144:
+        return
+    launches = []
+    for line in block.splitlines():
+        if b'message="cli starting"' not in line or not line.endswith(b' role=cli') or b' args=' not in line:
+            continue
+        args = json.loads(json.loads(line.split(b' args=', 1)[1].removesuffix(b' role=cli')))
+        if isinstance(args, list) and args[:1] == ['run']:
+            launches.append(args)
+    if len(launches) != 1:
+        return
+    args = launches[0]
+    if (len(args) != 10 or args[1] != '--server'
+            or args[3:8] != ['--agent', 'build', '--model', record['model'], '--file']
+            or not isinstance(args[8], str) or not Path(args[8]).is_absolute()):
+        return
+    brief = args[8]
+    ids = re.findall(r'(?<![A-Za-z0-9])ses_[A-Za-z0-9]+(?=[./-]|$)', str(Path(brief).parent))
+    if len(ids) != 1:
+        return
+    # Bound the indexed lookup by launch time, but require an exact submission
+    # and check for competing launchers, including ones outside the live slots.
+    end = int(started*1000)
+    with closing(sqlite3.connect(main.as_uri()+'?mode=ro', uri=True, timeout=.05)) as db:
+        db.execute('PRAGMA trusted_schema=OFF')
+        until = time.monotonic()+.05
+        db.set_progress_handler(lambda: time.monotonic() > until, 1000)
+        calls = db.execute("""SELECT p.session_id, substr(json_extract(p.data,'$.state.input.command'),1,16385)
+            FROM session_message m CROSS JOIN session_part p ON p.session_id=m.session_id AND p.message_id=m.id
+            WHERE m.time_created BETWEEN ? AND ? AND m.type='assistant' AND p.type='tool'
+            AND json_extract(p.data,'$.name')='shell' AND json_extract(p.data,'$.time.ran') BETWEEN ? AND ?
+            AND instr(json_extract(p.data,'$.state.input.command'), ?) LIMIT 2""",
+                           (end-120000, end, end-30000, end, brief)).fetchall()
+    if len(calls) != 1 or calls[0][0] != ids[0]:
+        return
+    words = simple_argv(calls[0][1])
+    if (words and Path(words[0]).name == 't' and words[1:] == [
+            'models', 'assign', record['role'], '--tokens', str(record['tokens']), '--file', brief]):
+        return ids[0]
+
+
+def recent(providers, now, *, assignments_only=False):
     """Return observed sessions and whether active-session coverage was incomplete."""
     data = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share')
     state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
     folder = state / 't/assignments'
-    files = [data / 'opencode/opencode.db']
+    main = data / 'opencode/opencode.db'
+    files = [] if assignments_only else [(main, {}, None)]
     scan = {'partial': False}
     if folder.is_dir() and not os.environ.get('T_ASSIGNMENT_ACTIVE'):
         sources = []
@@ -482,32 +683,39 @@ def recent(providers, now):
             except OSError:
                 scan['partial'] = True
                 continue
-            if updated >= now-ACTIVITY_WINDOW:
-                sources.append((updated, path))
-        scan['partial'] |= len(sources) > ASSIGNMENT_SCAN_LIMIT
-        files.extend(path for _, path in sorted(sources, reverse=True)[:ASSIGNMENT_SCAN_LIMIT])
+            record = assignment_record(path)
+            stamp = record.get('updated')
+            running = (record.get('status') == 'running' and record.get('dispatched') is True
+                       and type(stamp) in (int, float) and 0 <= now-stamp < 30)
+            if running or updated >= now-(ACTIVE_AGE if assignments_only else ACTIVITY_WINDOW):
+                sources.append((running, updated, path, record))
+        # Live workers take precedence over history, even when their database
+        # hasn't changed since dispatch. Only omitted live data affects coverage.
+        sources.sort(reverse=True)
+        scan['partial'] |= any(running or updated >= now-ACTIVE_AGE
+                               for running, updated, _, _ in sources[ASSIGNMENT_SCAN_LIMIT:])
+        for running, _, path, record in sources[:ASSIGNMENT_SCAN_LIMIT]:
+            files.append((path, record, record['model'].split('#')[0] if running else None))
     rows = []
-    for path in files:
+    for path, assignment, running_model in files:
         if path.is_file() and not path.is_symlink():
             observed = []
             try:
-                observed.extend(tasks(path, providers, now, scan))
+                observed.extend(tasks(path, providers, now, scan, running_model=running_model))
             except (sqlite3.Error, OSError, KeyError, ValueError, TypeError):
                 # Keep the active rows yielded before the bounded scan stopped.
                 # Missing rows can also change whether a match on another DB is unique.
                 scan['partial'] = True
-            if observed and path != files[0]:
-                status = path.parents[2] / 'status.json'
-                if status.is_file() and not status.is_symlink():
-                    try:
-                        assignment = json.loads(status.read_bytes())
-                        for task in observed:
-                            if (assignment['id'] == status.parent.name and
-                                    assignment['model'].split('#')[0] == task['provider']+'/'+task['model']):
-                                task['role'] = clean(assignment['role'])
-                                task['assignment'] = clean(assignment['id'])
-                    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-                        pass
+            if observed and path != main:
+                for task in observed:
+                    task['isolated'] = True
+                    if assignment and assignment['model'].split('#')[0] == task['provider']+'/'+task['model']:
+                        role = clean(assignment.get('role'))
+                        if not task.get('parent_session') and role in WORK_ROLES:
+                            task['role'] = role
+                        task.update(assignment=clean(assignment['id']),
+                                    assignment_owner=assignment.get('owner'), assignment_origin=assignment.get('origin'),
+                                    assignment_running=bool(running_model))
             rows.extend(observed)
     return sorted(rows, key=lambda row: (row['active'], row['updated']), reverse=True), scan['partial']
 
@@ -519,8 +727,16 @@ def remote_probe(target, script, *args):
             shlex.join(['zsh', '-lic', command])]
 
 
+def usage_source():
+    capacity = runpy.run_path(str(Path(__file__).with_name('t_runner_capacity.py')))
+    return inspect.getsource(capacity['host_usage']) + '\n'
+
+
 def memory(target, mode='model'):
-    argv = remote_probe(target, PROBE, mode) if target else [sys.executable, '-IB', '-c', PROBE, mode]
+    script = PROBE
+    if mode in ('runner', 'local'):
+        script = usage_source() + script
+    argv = remote_probe(target, script, mode) if target else [sys.executable, '-IB', '-c', script, mode]
     return json.loads(subprocess.check_output(argv, timeout=3, text=True, stderr=subprocess.DEVNULL,
                                               stdin=subprocess.DEVNULL))
 
@@ -568,6 +784,7 @@ def metrics(text, model, previous):
     sample = dict(running=int(values['requests_processing']), queued=int(values['requests_deferred']),
                    decode_calls=values.get('n_decode_total'), peak_context=values.get('n_tokens_max'),
                    input=values.get('prompt_tokens_total'), output=values.get('tokens_predicted_total'),
+                   cached=values.get('prompt_tokens_cached_total'),
                    generation_seconds=values.get('tokens_predicted_seconds_total'))
     stamp = time.monotonic()
     before = previous.get(model)
@@ -624,6 +841,7 @@ def snapshot(cache):
     for key, spec in specs:
         provider = spec['provider']
         host = dict(name=clean(spec.get('label') or provider), provider=provider, models=[], tasks=[],
+                    location='Remote' if key == 'studio' else 'Local',
                     partial_scan=partial_scan)
         hosts.append(host)
         try:
@@ -695,20 +913,7 @@ def snapshot(cache):
             cache.get(provider, {}).pop('counters', None)
         matching = [row for row in rows if row['provider'] == provider]
         live = [row for row in matching if row['active']]
-        for row in live:
-            row['confirmed'] = False
-            if row['phase'] in ('generating', 'awaiting first token'):
-                matches = [item for item in host['models'] if item['id'] == row['model']]
-                unique = sum(t['model'] == row['model'] for t in live) == 1
-                if unique and matches and not partial_scan and now - row.get('updated', now) < ACTIVE_AGE:
-                    model = matches[0]
-                    if model.get('running') == 1 and model.get('queued') == 0:
-                        row['confirmed'] = True
-                    elif model.get('queued') == 1 and not model.get('running') and row['phase'] == 'awaiting first token':
-                        row.update(confirmed=True, phase='queued')
-                if not row['confirmed']:
-                    row['phase'] = 'activity unconfirmed'
-        # Recent activity spans this host, including sessions on profiles
-        # that have since unloaded. Current work is matched per profile.
+        # Server counters describe a profile, never a session. Preserve native
+        # activity even if only one request and one session happen to be live.
         host['tasks'] = live + [row for row in matching if not row['active']][:24]
     return hosts

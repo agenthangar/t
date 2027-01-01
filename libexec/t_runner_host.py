@@ -100,6 +100,7 @@ class Admission:
         self.delegated = False
         self.stop = threading.Event()
         self.observer = None
+        self.cpu_ticks = None
         self.started = time.monotonic()
 
     def eligible(self, used):
@@ -155,8 +156,11 @@ class Admission:
                         wait_seconds=round(time.monotonic() - self.started if pos else self.wait, 3))
 
     def report(self, info):
+        # Sample between progress updates, outside the admission lock. These
+        # readings are for the monitor, never inputs to placement or admission.
+        usage, self.cpu_ticks = capacity_policy['host_usage'](self.cpu_ticks)
         publish(self.directory / 'progress.json', dict(id=self.token, snapshot_id=self.snapshot_id,
-                status='queued' if info['position'] else 'running', scheduler=info))
+                status='queued' if info['position'] else 'running', scheduler=info, host_usage=usage))
 
     def observe(self):
         while not self.stop.wait(2):

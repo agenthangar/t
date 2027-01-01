@@ -442,7 +442,7 @@ class Worker:
             (job / 'assignment.json').chmod(0o600)
             cancel = threading.Event()
             if limits['mode'] == 'automatic':
-                admitted = inference()['helper']('t_local_manager')['Client'](dict(limits, timeout_seconds=timeout), 'worker', cancel=cancel)
+                admitted = inference()['helper']('t_local_manager')['Client'](dict(limits, timeout_seconds=timeout), 'worker', cancel=cancel, worker=task_id)
                 try:
                     admitted.__enter__()
                 except (OSError, ValueError) as exc:
@@ -499,7 +499,7 @@ class Worker:
                         with activity.endpoint(leased['base']) as observed:
                             status = run_worker(job, observed, leased['alias'], timeout, cancel, task['provider'], task['context_tokens'])
                     else:
-                        with admitted or local['helper']('t_local_manager')['Client'](chosen, 'worker', activity, cancel) as client:
+                        with admitted or local['helper']('t_local_manager')['Client'](chosen, 'worker', activity, cancel, worker=task_id) as client:
                             client.activity = activity
                             def progress():
                                 state = client.last.get('state', 'working')
