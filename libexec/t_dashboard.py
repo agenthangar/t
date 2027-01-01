@@ -684,7 +684,7 @@ class View:
         historical = bool(task and not task['active'] or r.get('previous_request'))
         queue = f"{r['queued']} queued" if r.get('queued') is not None else ''
         if r.get('position'):
-            queue = f"Queue #{r['position']}"
+            queue = f"Queue #{r['position']}"+(' · '+queue if queue and w >= 54 else '')
         elif w >= 46 and r.get('running') is not None and queue:
             queue = f"{r['running']} running · "+queue
         yield self.work_heading(r, w, queue, historical=historical)
@@ -779,7 +779,7 @@ class View:
         recent = section == 'recent'
         waiting = section == 'waiting'
         result = min(26, w//6) if w >= 68 else 0
-        history = [result, 10, 8 if w >= 40 else 0, 8 if w >= 88 else 0]
+        history = [result, 10, 8 if w >= 40 else 6, 8 if w >= 88 else 0]
         live = [0, 10, 0, 10 if w >= 45 else 6]
         # Allow more scope in active rows, but align all three tables on this host.
         track_width = w-2-max(sum(history), sum(live))
@@ -799,10 +799,15 @@ class View:
         if not recent:
             elapsed = job.scheduler.get('wait_seconds') if waiting else self.as_of()-job.created
         scope = job.scope or job.suite
-        if not recent and job.state not in ('running', 'queued'):
-            scope = activity['RUNNER_WAITS'].get(job.state, job.state.capitalize())+' · '+scope
         if width < 22:
             scope = short_suite(scope)
+        if not recent and job.state not in ('running', 'queued'):
+            stage = activity['RUNNER_WAITS'].get(job.state, job.state.capitalize())
+            if width < 22:
+                stage = {'preparing': 'Prep', 'uploading': 'Send'}.get(job.state, stage)
+                scope = stage+' '+scope
+            else:
+                scope = stage+' · '+scope
         left = self.command_columns(width, session=session, command=job.command, scope=scope, track_width=track_width)
         values = (outcome if state == 'Done' and outcome else state, job.id[:8], clock(job.execute), clock(elapsed))
         right = self.columns(values, widths, (tone(state), 'hint', 'action', 'action'))
@@ -979,11 +984,13 @@ class View:
                 choices += [prefix+model+' … '+settings[-1], short_prefix+model+' … '+settings[-1]]
         elif short_prefix != prefix:
             choices.append(short_prefix+full)
+        if settings and contrast is None:
+            choices.append(model+' … '+settings[-1])
         if contrast == 'provider' and settings:
             # The owner and model match; make room for the differing provider.
             choices.append(self.clip(model+' … '+settings[-1], space))
         brief = model+('…' if settings else '')
-        choices.append(prefix+brief)
+        choices.extend([prefix+brief, brief])
         return next((label for label in choices if self.width(label) <= space), short_prefix+brief)
 
     def inference_summary(self, groups, space):
@@ -1283,13 +1290,16 @@ class View:
             mark = self.status_mark(state)
             width = w-(2 if mark else 0)
             summary = run_summary(run)
+            if not detail and w < 66 and run.get('stale'):
+                summary = f"{run['id'][:8]} · Last seen {run['stale']}"
             if not detail and w >= 66 and run.get('id'):
                 stage = f"Queue #{run['position']}" if state == 'Waiting' and run.get('position') else state
+                elapsed = '' if run.get('stale') else clock(run.get('elapsed'))
                 command = run.get('command', '')
                 if widths[1] <= 13:
                     command = command.rpartition(' -m ')[2]
                 yield mark+self.columns((run.get('host', ''), command, run.get('scope') or run.get('suite', ''),
-                                         run['id'][:8], stage, clock(run.get('elapsed'))), widths,
+                                         run['id'][:8], stage, elapsed), widths,
                                         ('heading', 'action', 'action', 'hint', tone(state), 'action'))
                 continue
             lines = self.wrapped(summary, width) if detail else [self.clip(summary, width)]
@@ -1397,7 +1407,10 @@ class View:
             if r.get('waits'):
                 label, ms = r['waits'].most_common(1)[0]
                 elapsed = '<1s' if ms < 1000 else clock(ms/1000)
-                rows[5] = self.pair(self.wait_label(label, w-len(elapsed)-1), elapsed, w)
+                if r.get('queue_observation') and label.startswith('Runner capacity · ') and ' + ' not in label:
+                    rows[5] = self.paint('warning', self.clip(r['queue_observation'], w))
+                else:
+                    rows[5] = self.pair(self.wait_label(label, w-len(elapsed)-1), elapsed, w)
             yield from rows[:room]
             return
         yield from context
@@ -1470,7 +1483,9 @@ class View:
             phase = ''
         if self.last_known(r):
             phase = 'Last known'
-        yield self.status_pair(state, state, phase, w, tone(state), 'hint')
+        host = self.family == 'runners' and r.get('location')
+        yield self.status_pair(state, 'Host state' if host else state, (phase or state) if host else phase,
+                               w, tone(state), 'hint')
         if r.get('location'):
             location = r['location']
             route = LOCATION_MARKS[location]+' '+location
@@ -1515,6 +1530,8 @@ class View:
                 yield from self.related_runs(r['runs'], w)
                 yield ''
         facts = r.get('job_facts', []) + r['facts']
+        if host:
+            facts = [(name, value) for name, value in facts if name != 'Host state']
         label_width = max(13, min(w//2, max((self.width(name)+2 for name, _ in facts), default=13)))
         for name, value in facts:
             if self.width(name) >= label_width or self.width(clean(value)) > w-label_width:
@@ -1580,7 +1597,7 @@ class View:
         age = time.time()-self.at if self.at else 0
         if self.failed or age > 12 or self.source in ('Stale', 'Unavailable'):
             health, status = ('Unknown', 'Stale') if self.at and self.rows else ('Failed', 'Unavailable')
-        elif self.source == 'Partial':
+        elif self.source == 'Partial' or any(row.get('partial_scan') for row in self.rows):
             health, status = 'Unknown', 'Partial'
         elif self.source == 'Refreshing':
             health, status = 'Active', 'Refreshing'
